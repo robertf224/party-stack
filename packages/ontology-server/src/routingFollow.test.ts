@@ -2,7 +2,7 @@ import { queryHandler } from "@party-stack/ontology-backend";
 import { makeOntologyBackend } from "@party-stack/ontology-backend";
 import { makeMetadataBackend, pull } from "@party-stack/ontology-backend/meta";
 import { makeReplica } from "@party-stack/ontology-replica";
-import { o } from "@party-stack/ontology-spec";
+import { Type } from "@party-stack/ontology-spec";
 import { MemoryRuntime, Runtime, Runtimes } from "@party-stack/runtime";
 import { Effect, Fiber, PubSub, Stream } from "effect";
 import { expect, test } from "vite-plus/test";
@@ -22,12 +22,12 @@ const definition = (extra: OntologyIR["objectTypes"][number]["properties"] = [])
             displayName: "Item",
             pluralDisplayName: "Items",
             primaryKey: "id",
-            properties: [{ name: "id", displayName: "Id", type: o.string({}) }, ...extra],
+            properties: [{ name: "id", displayName: "Id", type: Type.string({}) }, ...extra],
         },
     ],
 });
 const v1 = definition();
-const v2 = definition([{ name: "label", displayName: "Label", type: o.string({}) }]);
+const v2 = definition([{ name: "label", displayName: "Label", type: Type.string({}) }]);
 const labelled = (ir: OntologyIR) =>
     ir.objectTypes[0]!.properties.some((property) => property.name === "label");
 

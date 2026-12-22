@@ -1,5 +1,5 @@
 import { it } from "@effect/vitest";
-import { o } from "@party-stack/ontology-spec";
+import { Type } from "@party-stack/ontology-spec";
 import * as q from "@party-stack/ontology-spec/query/ir";
 import { digestBytesSync } from "@party-stack/ontology-storage/blobs";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
@@ -24,8 +24,8 @@ const ir: OntologyIR = {
             pluralDisplayName: "Items",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "ID", type: o.string({}) },
-                { name: "value", displayName: "Value", type: o.integer({}) },
+                { name: "id", displayName: "ID", type: Type.string({}) },
+                { name: "value", displayName: "Value", type: Type.integer({}) },
             ],
         },
     ],

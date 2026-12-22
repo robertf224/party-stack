@@ -318,8 +318,6 @@ function projectExpression(opts: {
         }
         case "not":
         case "cast":
-        case "parse":
-        case "format":
         case "length": {
             const expression = projectExpression({ ...opts, expression: opts.expression.value.expression });
             return expression

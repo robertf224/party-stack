@@ -1,4 +1,4 @@
-import { o } from "@party-stack/ontology-spec";
+import { Type } from "@party-stack/ontology-spec";
 import {
     and,
     contains,
@@ -501,19 +501,19 @@ test("an optional field of an optional struct is never null once decoded", () =>
         pluralDisplayName: "Tasks",
         primaryKey: "id",
         properties: [
-            { name: "id", displayName: "ID", type: o.string({}) },
+            { name: "id", displayName: "ID", type: Type.string({}) },
             {
                 name: "details",
                 displayName: "Details",
-                type: o.optional({
-                    type: o.struct({
+                type: Type.optional({
+                    type: Type.struct({
                         fields: [
                             {
                                 name: "score",
                                 displayName: "Score",
-                                type: o.optional({ type: o.integer({}) }),
+                                type: Type.optional({ type: Type.integer({}) }),
                             },
-                            { name: "status", displayName: "Status", type: o.string({}) },
+                            { name: "status", displayName: "Status", type: Type.string({}) },
                         ],
                     }),
                 }),
@@ -521,8 +521,10 @@ test("an optional field of an optional struct is never null once decoded", () =>
             {
                 name: "required",
                 displayName: "Required",
-                type: o.struct({
-                    fields: [{ name: "note", displayName: "Note", type: o.optional({ type: o.string({}) }) }],
+                type: Type.struct({
+                    fields: [
+                        { name: "note", displayName: "Note", type: Type.optional({ type: Type.string({}) }) },
+                    ],
                 }),
             },
         ],

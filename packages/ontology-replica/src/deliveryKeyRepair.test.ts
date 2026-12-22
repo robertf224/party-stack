@@ -1,5 +1,5 @@
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
-import { o, type OntologyIR, type QueryDocument } from "@party-stack/ontology-spec";
+import { Type, type OntologyIR, type QueryDocument } from "@party-stack/ontology-spec";
 import {
     eq,
     evaluateQuery,
@@ -31,9 +31,9 @@ const ir: OntologyIR = {
             pluralDisplayName: "Items",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "ID", type: o.string({}) },
-                { name: "scope", displayName: "Scope", type: o.string({}) },
-                { name: "rank", displayName: "Rank", type: o.integer({}) },
+                { name: "id", displayName: "ID", type: Type.string({}) },
+                { name: "scope", displayName: "Scope", type: Type.string({}) },
+                { name: "rank", displayName: "Rank", type: Type.integer({}) },
             ],
         },
     ],
@@ -42,16 +42,16 @@ const ir: OntologyIR = {
         {
             name: "remove",
             displayName: "Remove",
-            parameters: [{ name: "id", displayName: "ID", type: o.string({}) }],
+            parameters: [{ name: "id", displayName: "ID", type: Type.string({}) }],
             logic: [],
         },
         {
             name: "write",
             displayName: "Write",
             parameters: [
-                { name: "id", displayName: "ID", type: o.string({}) },
-                { name: "scope", displayName: "Scope", type: o.string({}) },
-                { name: "rank", displayName: "Rank", type: o.integer({}) },
+                { name: "id", displayName: "ID", type: Type.string({}) },
+                { name: "scope", displayName: "Scope", type: Type.string({}) },
+                { name: "rank", displayName: "Rank", type: Type.integer({}) },
             ],
             logic: [],
         },

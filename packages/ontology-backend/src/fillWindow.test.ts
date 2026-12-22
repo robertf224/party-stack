@@ -1,4 +1,4 @@
-import { o, type OntologyIR } from "@party-stack/ontology-spec";
+import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import { cursorOf, eq, evaluateQuery, field } from "@party-stack/ontology-storage";
 import { Effect } from "effect";
 import { expect, test } from "vitest";
@@ -18,8 +18,8 @@ const ir: OntologyIR = {
             pluralDisplayName: "Tasks",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "Id", type: o.string({}) },
-                { name: "rank", displayName: "Rank", type: o.integer({}) },
+                { name: "id", displayName: "Id", type: Type.string({}) },
+                { name: "rank", displayName: "Rank", type: Type.integer({}) },
             ],
         },
     ],

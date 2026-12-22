@@ -1,8 +1,8 @@
-import { o } from "../ir/generated/builders.js";
+import { TypeDef as Type } from "../ir/generated/builders.js";
 import { castTargets } from "../ir/query-schema.js";
 import { isRelatedFromForeignKeySource, resolveRelatedLink } from "../utils/links.js";
 import { bindLookupScope, resolveLookupReference, type LookupScope } from "../utils/lookup.js";
-import { supportsCast, calendarFormat } from "./conversions.js";
+import { supportsCast } from "./conversions.js";
 import { resolveQuerySource } from "./sources.js";
 import type {
     Expression,
@@ -74,8 +74,8 @@ export function analyzeQueryDocument(
         return true;
     };
     const types = actionInputs?.valueTypes ?? new Map(ir.types.map((t) => [t.name, t.type]));
-    const unknown = o.unknown({});
-    const boolean = o.boolean({});
+    const unknown = Type.unknown({});
+    const boolean = Type.boolean({});
     const resolve = (type: TypeDef, seen = new Set<string>()): TypeDef => {
         if (type.kind === "optional") return resolve(type.value.type, seen);
         if (type.kind !== "ref") return type;
@@ -95,10 +95,10 @@ export function analyzeQueryDocument(
                 const found = source.types.find((d) => d.name === t.value.name);
                 return found ? expand(found.type, new Set([...seen, t.value.name])) : unknown;
             }
-            if (t.kind === "optional") return o.optional({ type: expand(t.value.type, seen) });
-            if (t.kind === "list") return o.list({ elementType: expand(t.value.elementType, seen) });
+            if (t.kind === "optional") return Type.optional({ type: expand(t.value.type, seen) });
+            if (t.kind === "list") return Type.list({ elementType: expand(t.value.elementType, seen) });
             if (t.kind === "struct")
-                return o.struct({
+                return Type.struct({
                     fields: t.value.fields.map((f) => ({ ...f, type: expand(f.type, seen) })),
                 });
             return t;
@@ -106,7 +106,7 @@ export function analyzeQueryDocument(
         const expanded = source === ir ? actionInputs?.expanded : undefined;
         const value =
             expanded?.get(object) ??
-            o.struct({ fields: object.properties.map((f) => ({ ...f, type: expand(f.type) })) });
+            Type.struct({ fields: object.properties.map((f) => ({ ...f, type: expand(f.type) })) });
         expanded?.set(object, value);
         entities.set(value, { object, ir: source });
         return value;
@@ -179,15 +179,15 @@ export function analyzeQueryDocument(
                 return typeof value === "boolean"
                     ? boolean
                     : typeof value === "number"
-                      ? o.double({})
+                      ? Type.double({})
                       : typeof value === "string"
-                        ? o.string({})
+                        ? Type.string({})
                         : temporal === "Temporal.Instant"
-                          ? o.timestamp({})
+                          ? Type.timestamp({})
                           : temporal === "Temporal.PlainDate"
-                            ? o.date({})
+                            ? Type.date({})
                             : Array.isArray(value)
-                              ? o.list({ elementType: unknown })
+                              ? Type.list({ elementType: unknown })
                               : unknown;
             }
             case "inputReference": {
@@ -243,12 +243,12 @@ export function analyzeQueryDocument(
                 );
                 return target
                     ? !onSource && link.cardinality === "many"
-                        ? o.list({ elementType: objectValue(target, entity!.ir) })
-                        : o.optional({ type: objectValue(target, entity!.ir) })
+                        ? Type.list({ elementType: objectValue(target, entity!.ir) })
+                        : Type.optional({ type: objectValue(target, entity!.ir) })
                     : unknown;
             }
             case "struct":
-                return o.struct({
+                return Type.struct({
                     fields: e.value.fields.map((f, i) => ({
                         name: f.name,
                         displayName: f.name,
@@ -267,11 +267,12 @@ export function analyzeQueryDocument(
                     [e.value.binding, source.kind === "list" ? source.value.elementType : unknown],
                 ]);
                 lookupScopes.set(body, bindLookupScope(ir, e.value, fields, lookupScopes.get(scope)));
-                return o.list({ elementType: expression(e.value.body, body, [...path, "value", "body"]) });
+                return Type.list({ elementType: expression(e.value.body, body, [...path, "value", "body"]) });
             }
             case "uuid":
             case "now":
-                if (options.execution === "action") return e.kind === "uuid" ? o.string({}) : o.timestamp({});
+                if (options.execution === "action")
+                    return e.kind === "uuid" ? Type.string({}) : Type.timestamp({});
                 issue("Clock and random expressions are not permitted in query plans.", path);
                 return unknown;
             case "exists":
@@ -295,27 +296,14 @@ export function analyzeQueryDocument(
                 }
                 const kind = identity(source).kind;
                 if (!supportsCast(kind, target)) issue("Cannot cast " + kind + " to " + target + ".", path);
-                const type = o[target]();
-                return source.kind === "optional" ? o.optional(type) : type;
-            }
-            case "parse":
-            case "format": {
-                const source = child(e.value.expression, "expression");
-                expect(source, e.kind === "parse" ? "string" : e.value.type, path);
-                try {
-                    calendarFormat(e.value);
-                } catch (error) {
-                    issue(error instanceof Error ? error.message : "Invalid calendar format.", path);
-                }
-                const type =
-                    e.kind === "format" ? o.string() : e.value.type === "date" ? o.date() : o.timestamp();
-                return source.kind === "optional" ? o.optional(type) : type;
+                const type = Type[target]();
+                return source.kind === "optional" ? Type.optional(type) : type;
             }
             case "length": {
                 const value = resolve(child(e.value.expression, "expression"));
                 if (!["list", "string", "unknown"].includes(value.kind))
                     issue("LENGTH requires a list or string operand.", path);
-                return o.integer({});
+                return Type.integer({});
             }
             case "and":
             case "or":
@@ -347,7 +335,7 @@ export function analyzeQueryDocument(
                 else if (values.some((v) => !same(values[0]!, v)))
                     issue("COALESCE operands have incompatible types.", path);
                 return e.kind === "concat"
-                    ? o.string({})
+                    ? Type.string({})
                     : (values.find((t) => resolve(t).kind !== "unknown") ?? unknown);
             }
             case "count":
@@ -359,7 +347,7 @@ export function analyzeQueryDocument(
                 const rows = aggregation;
                 if (!rows) {
                     issue("Aggregates are allowed only in a grouped query's select and orderBy.", path);
-                    return e.kind === "count" ? o.integer({}) : unknown;
+                    return e.kind === "count" ? Type.integer({}) : unknown;
                 }
                 // Aggregate arguments read the group's input rows, and cannot nest aggregates.
                 aggregation = undefined;
@@ -373,7 +361,7 @@ export function analyzeQueryDocument(
                             if (!orderedKinds.includes(value.kind))
                                 issue("COUNT of an expression requires scalar values.", path);
                         } else if (e.value.distinct) issue("A distinct count requires an expression.", path);
-                        return o.integer({});
+                        return Type.integer({});
                     }
                     const value = resolve(argument(e.value.expression, "expression"));
                     if (e.kind === "min" || e.kind === "max") {
@@ -384,7 +372,7 @@ export function analyzeQueryDocument(
                     if (!isNumeric(value)) issue("SUM, AVG and PERCENTILE require numeric values.", path);
                     if (e.kind === "percentile" && !(e.value.fraction >= 0 && e.value.fraction <= 1))
                         issue("A percentile fraction must be between 0 and 1.", path);
-                    return o.double({});
+                    return Type.double({});
                 } finally {
                     aggregation = rows;
                 }
@@ -407,7 +395,7 @@ export function analyzeQueryDocument(
                         issue("A bucket origin must be a timestamp.", path);
                     if (calendar) issue("An origin applies only to units of an hour or shorter.", path);
                 }
-                return value.kind === "date" ? o.date({}) : o.timestamp({});
+                return value.kind === "date" ? Type.date({}) : Type.timestamp({});
             }
             default: {
                 const left = resolve(child(e.value.left, "left"));
@@ -425,7 +413,7 @@ export function analyzeQueryDocument(
                 } else if (["add", "subtract", "multiply", "divide"].includes(e.kind)) {
                     if (!isNumeric(left) || !isNumeric(right))
                         issue("Arithmetic requires numeric operands.", path);
-                    return o.double({});
+                    return Type.double({});
                 } else {
                     if (
                         ["lt", "lte", "gt", "gte"].includes(e.kind) &&
@@ -552,7 +540,7 @@ export function analyzeQueryDocument(
         if (!binding || rows.has(binding))
             issue("Group binding is empty or shadows another binding.", [...path, "groupBy", "binding"]);
         const groups: Scope = new Map(parent);
-        groups.set(binding, o.struct({ fields }));
+        groups.set(binding, Type.struct({ fields }));
         const lookupScope = lookupScopes.get(parent);
         if (lookupScope) lookupScopes.set(groups, lookupScope);
         if (value.page?.after)

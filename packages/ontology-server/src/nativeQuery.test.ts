@@ -8,7 +8,7 @@ import {
 } from "@party-stack/ontology-backend";
 import { liveQuery, queryMaterializer } from "@party-stack/ontology-backend/query";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
-import { o, type OntologyIR, type QueryDocument } from "@party-stack/ontology-spec";
+import { Type, type OntologyIR, type QueryDocument } from "@party-stack/ontology-spec";
 import * as q from "@party-stack/ontology-spec/query/ir";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Deferred, Effect, Queue, Stream } from "effect";
@@ -33,8 +33,8 @@ const ir: OntologyIR = {
             pluralDisplayName: "Tasks",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "ID", type: o.string({}) },
-                { name: "effort", displayName: "Effort", type: o.integer({}) },
+                { name: "id", displayName: "ID", type: Type.string({}) },
+                { name: "effort", displayName: "Effort", type: Type.integer({}) },
             ],
         },
     ],
@@ -45,7 +45,7 @@ const ir: OntologyIR = {
 };
 const from = { source: { objectType: "Task" }, binding: "task" };
 const document: QueryDocument = {
-    inputs: [{ name: "tag", displayName: "Tag", type: o.unknown({}) }],
+    inputs: [{ name: "tag", displayName: "Tag", type: Type.unknown({}) }],
     select: [
         q.selectField("tag", q.input("tag")),
         q.sub("items", {

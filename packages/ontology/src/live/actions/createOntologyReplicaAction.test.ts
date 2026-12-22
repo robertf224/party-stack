@@ -1,5 +1,5 @@
 import { resolveReadActionParameters } from "@party-stack/ontology-backend/actions";
-import { o, type OntologyIR } from "@party-stack/ontology-spec";
+import { Type, Expression, type OntologyIR } from "@party-stack/ontology-spec";
 import { Effect } from "effect";
 import { Temporal } from "temporal-polyfill";
 import { describe, expect, it, vi } from "vite-plus/test";
@@ -13,37 +13,37 @@ const action: OntologyIR["actionTypes"][number] = {
         {
             name: "chained",
             displayName: "Chained",
-            type: o.string({}),
-            defaultValue: o.Expression.inputReference({
+            type: Type.string({}),
+            defaultValue: Expression.inputReference({
                 name: "base",
             }),
         },
         {
             name: "base",
             displayName: "Base",
-            type: o.string({}),
-            defaultValue: o.Expression.literal({
+            type: Type.string({}),
+            defaultValue: Expression.literal({
                 value: "base",
             }),
         },
         {
             name: "actor",
             displayName: "Actor",
-            type: o.string({}),
-            defaultValue: o.Expression.contextReference({
+            type: Type.string({}),
+            defaultValue: Expression.contextReference({
                 name: "actor",
             }),
         },
         {
             name: "entries",
             displayName: "Entries",
-            type: o.list({
-                elementType: o.struct({
+            type: Type.list({
+                elementType: Type.struct({
                     fields: [
                         {
                             name: "code",
                             displayName: "Code",
-                            type: o.string({}),
+                            type: Type.string({}),
                         },
                     ],
                 }),
@@ -52,28 +52,28 @@ const action: OntologyIR["actionTypes"][number] = {
         {
             name: "mapped",
             displayName: "Mapped",
-            type: o.list({
-                elementType: o.struct({
+            type: Type.list({
+                elementType: Type.struct({
                     fields: [
                         {
                             name: "label",
                             displayName: "Label",
-                            type: o.string({}),
+                            type: Type.string({}),
                         },
                     ],
                 }),
             }),
-            defaultValue: o.Expression.map({
-                source: o.Expression.inputReference({
+            defaultValue: Expression.map({
+                source: Expression.inputReference({
                     name: "entries",
                 }),
                 binding: "entry",
-                body: o.Expression.struct({
+                body: Expression.struct({
                     fields: [
                         {
                             name: "label",
-                            value: o.Expression.getAt({
-                                source: o.Expression.localReference({
+                            value: Expression.getAt({
+                                source: Expression.localReference({
                                     name: "entry",
                                 }),
                                 path: ["code"],
@@ -86,17 +86,17 @@ const action: OntologyIR["actionTypes"][number] = {
         {
             name: "user",
             displayName: "User",
-            type: o.objectReference({
+            type: Type.objectReference({
                 objectType: "User",
             }),
         },
         {
             name: "userName",
             displayName: "User name",
-            type: o.string({}),
-            defaultValue: o.Expression.getAt({
-                source: o.Expression.lookup({
-                    reference: o.Expression.inputReference({
+            type: Type.string({}),
+            defaultValue: Expression.getAt({
+                source: Expression.lookup({
+                    reference: Expression.inputReference({
                         name: "user",
                     }),
                 }),
@@ -106,14 +106,14 @@ const action: OntologyIR["actionTypes"][number] = {
         {
             name: "id",
             displayName: "ID",
-            type: o.string({}),
-            defaultValue: o.Expression.uuid({}),
+            type: Type.string({}),
+            defaultValue: Expression.uuid({}),
         },
         {
             name: "createdAt",
             displayName: "Created at",
-            type: o.timestamp({}),
-            defaultValue: o.Expression.now({}),
+            type: Type.timestamp({}),
+            defaultValue: Expression.now({}),
         },
     ],
     logic: [],
@@ -131,17 +131,17 @@ const ir: OntologyIR = {
                 {
                     name: "id",
                     displayName: "ID",
-                    type: o.string({}),
+                    type: Type.string({}),
                 },
                 {
                     name: "profile",
                     displayName: "Profile",
-                    type: o.struct({
+                    type: Type.struct({
                         fields: [
                             {
                                 name: "name",
                                 displayName: "Name",
-                                type: o.string({}),
+                                type: Type.string({}),
                             },
                         ],
                     }),

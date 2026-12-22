@@ -1,5 +1,5 @@
 /// <reference types="vite/client" />
-import { createOntologyReplica, o, type OntologyIR } from "@party-stack/ontology";
+import { createOntologyReplica, Type, type OntologyIR } from "@party-stack/ontology";
 import { queryHandler } from "@party-stack/ontology-backend";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
@@ -26,13 +26,17 @@ const ir: OntologyIR = {
             pluralDisplayName: "Notes",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "ID", type: o.string({}) },
-                { name: "image", displayName: "Image", type: o.optional({ type: o.attachment({}) }) },
+                { name: "id", displayName: "ID", type: Type.string({}) },
+                { name: "image", displayName: "Image", type: Type.optional({ type: Type.attachment({}) }) },
             ],
         },
     ],
 };
-type Definition = { objectTypes: { Note: { id: string } }; actionTypes: {}; functions: {} };
+type Definition = {
+    objectTypes: { Note: { primaryKey: "id"; properties: { id: string } } };
+    actionTypes: {};
+    functions: {};
+};
 const backendScope = Effect.runSync(Scope.make());
 const backend = await Effect.runPromise(
     ownedFixture({

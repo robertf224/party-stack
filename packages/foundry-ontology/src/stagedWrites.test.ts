@@ -1,4 +1,4 @@
-import { o } from "@party-stack/ontology";
+import { Type } from "@party-stack/ontology";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { createFoundryStagedWriteMutatorTx, runFoundryOntologyMutator } from "./stagedWrites.js";
 import type { FoundryStagedWriteClient } from "./stagedWrites.js";
@@ -16,7 +16,7 @@ const ir: OntologyIR = {
                 {
                     name: "id",
                     displayName: "ID",
-                    type: o.string({}),
+                    type: Type.string({}),
                 },
             ],
         },
@@ -80,7 +80,7 @@ it("encrypts plaintext and copies opaque Foundry handles through v2 staged edits
     schema.objectTypes[0]!.properties.push({
         name: "secret",
         displayName: "Secret",
-        type: o.optional({ type: o.encrypted({ type: o.string({}) }) }),
+        type: Type.optional({ type: Type.encrypted({ type: Type.string({}) }) }),
     });
     const create = vi.fn(async () => {});
     const update = vi.fn(async () => {});
@@ -123,7 +123,7 @@ it("preserves real OSDK ciphertext objects without invoking their decrypt method
     schema.objectTypes[0]!.properties.push({
         name: "secret",
         displayName: "Secret",
-        type: o.encrypted({ type: o.string({}) }),
+        type: Type.encrypted({ type: Type.string({}) }),
     });
     const decrypt = vi.fn(async () => "must-not-be-read");
     const sdkCiphertext = { decrypt };

@@ -1,4 +1,4 @@
-import { o, type OntologyIR } from "@party-stack/ontology-spec";
+import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import { OntologyStorageError, SchemaMismatch } from "@party-stack/ontology-storage";
 import { byteSource } from "@party-stack/ontology-storage/blobs";
 import { collectByteBlob } from "@party-stack/ontology-storage/blobs";
@@ -22,8 +22,8 @@ const ir: OntologyIR = {
         pluralDisplayName: name,
         primaryKey: "id",
         properties: [
-            { name: "id", displayName: "Id", type: o.string({}) },
-            { name: "count", displayName: "Count", type: o.integer({}) },
+            { name: "id", displayName: "Id", type: Type.string({}) },
+            { name: "count", displayName: "Count", type: Type.integer({}) },
         ],
     })),
     actionTypes: ["increment", "fail"].map((name) => ({
@@ -31,8 +31,8 @@ const ir: OntologyIR = {
         displayName: name,
         logic: [],
         parameters: [
-            { name: "id", displayName: "Id", type: o.string({}) },
-            { name: "amount", displayName: "Amount", type: o.integer({}) },
+            { name: "id", displayName: "Id", type: Type.string({}) },
+            { name: "amount", displayName: "Amount", type: Type.integer({}) },
         ],
     })),
 };
@@ -230,8 +230,8 @@ test("owned action transactions reject uploads collected before commit and retai
                             pluralDisplayName: "Assets",
                             primaryKey: "id",
                             properties: [
-                                { name: "id", displayName: "ID", type: o.string({}) },
-                                { name: "photo", displayName: "Photo", type: o.attachment({}) },
+                                { name: "id", displayName: "ID", type: Type.string({}) },
+                                { name: "photo", displayName: "Photo", type: Type.attachment({}) },
                             ],
                         },
                     ],
@@ -241,8 +241,8 @@ test("owned action transactions reject uploads collected before commit and retai
                             displayName: "Create",
                             logic: [],
                             parameters: [
-                                { name: "id", displayName: "ID", type: o.string({}) },
-                                { name: "photo", displayName: "Photo", type: o.attachment({}) },
+                                { name: "id", displayName: "ID", type: Type.string({}) },
+                                { name: "photo", displayName: "Photo", type: Type.attachment({}) },
                             ],
                         },
                     ],
@@ -417,7 +417,7 @@ test("unknown names are invalid requests, while declared capabilities without ha
                             name: "declared",
                             displayName: "Declared",
                             parameters: [],
-                            returnType: o.string({}),
+                            returnType: Type.string({}),
                         },
                     ],
                 },
@@ -464,14 +464,14 @@ test("action results commit with edits and survive receipt recovery without reex
                             displayName: "Result",
                             parameters: [],
                             logic: [],
-                            returnType: o.timestamp({}),
+                            returnType: Type.timestamp({}),
                         },
                         {
                             name: "invalidResult",
                             displayName: "Invalid result",
                             parameters: [],
                             logic: [],
-                            returnType: o.integer({}),
+                            returnType: Type.integer({}),
                         },
                     ],
                 };

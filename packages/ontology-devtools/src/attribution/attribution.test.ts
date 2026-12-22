@@ -20,7 +20,10 @@ const ir: OntologyIR = {
     })),
 };
 type Definition = {
-    objectTypes: { Note: { id: string }; Task: { id: string } };
+    objectTypes: {
+        Note: { primaryKey: "id"; properties: { id: string } };
+        Task: { primaryKey: "id"; properties: { id: string } };
+    };
     actionTypes: {};
     functions: {};
 };

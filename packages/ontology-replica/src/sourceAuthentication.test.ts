@@ -1,6 +1,6 @@
 import { it } from "@effect/vitest";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
-import { o } from "@party-stack/ontology-spec";
+import { Type } from "@party-stack/ontology-spec";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Clock, Deferred, Effect, Exit, Fiber, PubSub, Scope, Stream } from "effect";
 import { TestClock } from "effect/testing";
@@ -22,8 +22,8 @@ const ir: OntologyIR = {
             pluralDisplayName: "Items",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "ID", type: o.string({}) },
-                { name: "count", displayName: "Count", type: o.integer({}) },
+                { name: "id", displayName: "ID", type: Type.string({}) },
+                { name: "count", displayName: "Count", type: Type.integer({}) },
             ],
         },
     ],

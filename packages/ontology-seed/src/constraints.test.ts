@@ -1,47 +1,56 @@
 import { it } from "@effect/vitest";
-import { schema as s, o, validate, type OntologyIR, type TypeDef } from "@party-stack/ontology-spec";
+import {
+    schema as s,
+    Type,
+    StringConstraint,
+    validate,
+    type OntologyIR,
+    type TypeDef,
+} from "@party-stack/ontology-spec";
 import { compileEffectSchemas } from "@party-stack/ontology-spec/effect";
 import { Effect, Schema } from "effect";
 import { expect, expectTypeOf, test } from "vitest";
 import { describeOntology, seedOntology, syntheticOntology, type SeedDescription } from "./index.js";
 
 const field = <N extends string, T extends TypeDef>(name: N, type: T) => ({ name, displayName: name, type });
-const pattern = (regex: string) => o.string({ constraint: o.StringConstraint.regex({ regex }) });
+const pattern = (regex: string) => Type.string({ constraint: StringConstraint.regex({ regex }) });
 const tags = (...labels: string[]) =>
-    o.string({ constraint: o.StringConstraint.enum({ options: labels.map((value) => ({ value })) }) });
+    Type.string({ constraint: StringConstraint.enum({ options: labels.map((value) => ({ value })) }) });
 const defaults = { version: 1, seed: 29, objects: {} } as const;
 
-const category = s.named("CategoryId", s.enumeration("road", "river", "hill"));
-const code = s.named("Code", s.string({ constraint: o.StringConstraint.regex("^CASE-[A-Z]{2}\\d{5}$") }));
+const category = s.named("CategoryId", s.enumOf(["road", "river", "hill"]));
+const code = s.named("Code", s.string({ constraint: StringConstraint.regex("^CASE-[A-Z]{2}\\d{5}$") }));
 const extra = s.named(
     "Extra",
     s.struct({
-        code: s.string({ constraint: o.StringConstraint.regex("^(red|green)-[a-z]{2,4}$") }),
+        code: s.string({ constraint: StringConstraint.regex("^(red|green)-[a-z]{2,4}$") }),
         hint: s.optional(s.string({ suggestions: [{ value: "nearby" }] })),
-        counts: s.map(s.integer(), s.enumeration("yes", "no")),
+        counts: s.map(s.integer(), s.enumOf(["yes", "no"])),
         point: s.geopoint(),
     })
 );
 const ir = s.ontology({
-    objects: {
-        Category: s.objectType(
-            { id: s.enumeration("road", "river", "hill"), example: s.reference("Entry") },
-            { primaryKey: "id", pluralDisplayName: "Categories" }
-        ),
-        Entry: s.objectType(
-            {
+    objectTypes: {
+        Category: s.objectType({
+            properties: { id: s.enumOf(["road", "river", "hill"]), example: s.objectReference("Entry") },
+            primaryKey: "id",
+            pluralDisplayName: "Categories",
+        }),
+        Entry: s.objectType({
+            properties: {
                 id: code,
                 category,
                 report: extra,
                 status: s.union({ staged: s.boolean(), sent: s.timestamp() }),
-                tags: s.list(s.enumeration("one", "two")),
+                tags: s.list(s.enumOf(["one", "two"])),
                 result: s.result(s.integer(), s.string()),
-                thumbnail: s.image("image/webp"),
+                thumbnail: s.image(["image/webp"]),
             },
-            { primaryKey: "id", pluralDisplayName: "Entries" }
-        ),
+            primaryKey: "id",
+            pluralDisplayName: "Entries",
+        }),
     },
-    links: [
+    linkTypes: [
         {
             source: { objectType: "Entry", name: "entries", displayName: "Entries" },
             target: { objectType: "Category", name: "category", displayName: "Category" },
@@ -120,7 +129,7 @@ test("constraint failures report the property, even for options no random draw w
     for (const category of data.rows("Category")) expect(category.example).toBe("CASE-AX00021");
 });
 
-const single = (type: TypeDef, key: TypeDef = o.string({})): OntologyIR => ({
+const single = (type: TypeDef, key: TypeDef = Type.string({})): OntologyIR => ({
     types: [],
     functions: [],
     linkTypes: [],
@@ -144,9 +153,9 @@ test("explicit recipes cannot silently violate pattern constraints", () => {
     expect(data.row("Test", 0).value).toBe("ID-0");
     expect(() => data.row("Test", 10)).toThrow(/Test\[10\][\s\S]*value/);
     expect(() =>
-        seedOntology(single(o.integer({}), pattern("^[12]$")), { ...defaults, defaultCount: 3 })
+        seedOntology(single(Type.integer({}), pattern("^[12]$")), { ...defaults, defaultCount: 3 })
     ).toThrow(/Test.id.*distinct/);
-    const variable = single(o.integer({}), pattern("^(a|b)-[0-9]+$"));
+    const variable = single(Type.integer({}), pattern("^(a|b)-[0-9]+$"));
     expect(() => seedOntology(variable, { ...defaults, defaultCount: 2 })).toThrow(/Test.id.*keys/);
     expect(
         [
@@ -159,16 +168,19 @@ test("explicit recipes cannot silently violate pattern constraints", () => {
 });
 
 test("an optional recursive edge terminates and a required cycle reports its full path", () => {
-    const ir = single(o.ref({ name: "Node" }));
-    const self = o.ref({ name: "Node" });
+    const ir = single(Type.ref({ name: "Node" }));
+    const self = Type.ref({ name: "Node" });
     const schema = (next: TypeDef) => ({
         ...ir,
         types: [
-            { name: "Node", type: o.struct({ fields: [field("label", o.string({})), field("next", next)] }) },
+            {
+                name: "Node",
+                type: Type.struct({ fields: [field("label", Type.string({})), field("next", next)] }),
+            },
         ],
     });
     const config = { ...defaults, defaultCount: 1, optionalProbability: 1 };
-    expect(seedOntology(schema(o.optional({ type: self })), config).row("Test", 0).value).toEqual({
+    expect(seedOntology(schema(Type.optional({ type: self })), config).row("Test", 0).value).toEqual({
         label: "label 1",
     });
     expect(() => seedOntology(schema(self), config)).toThrow(/Test.value.next.*recursive/);
@@ -241,7 +253,7 @@ test("one-to-one links use just the compatible target keys, preserving optional 
     expect(schema.types).toEqual([]);
     schema.objectTypes[0]!.properties = [field("id", tags("west", "east", "north"))];
     const category = field("category", tags("east", "north") as TypeDef);
-    schema.objectTypes[1]!.properties = [field("id", o.integer({})), category];
+    schema.objectTypes[1]!.properties = [field("id", Type.integer({})), category];
     schema.linkTypes.push({
         source: { objectType: "Type1", name: "entries", displayName: "Entries" },
         target: { objectType: "Type0", name: "group", displayName: "Group" },
@@ -254,7 +266,7 @@ test("one-to-one links use just the compatible target keys, preserving optional 
     const more = { ...defaults, defaultCount: 3 };
     expect(() => seedOntology(schema, more)).toThrow(/Type1.category.*distinct compatible/);
     const changed = structuredClone(schema);
-    changed.objectTypes[1]!.properties[1]!.type = o.optional({ type: pattern("^(east|north)$") });
+    changed.objectTypes[1]!.properties[1]!.type = Type.optional({ type: pattern("^(east|north)$") });
     const another = seedOntology(changed, more);
     expect([...another.rows("Type1")].map((r) => r.category)).toEqual(["east", "north", undefined]);
     const none = structuredClone(schema);
@@ -262,13 +274,13 @@ test("one-to-one links use just the compatible target keys, preserving optional 
     expect(() => seedOntology(none, config)).toThrow(/no compatible keys/);
 });
 test("a bounded list of a recursive value terminates at the first back edge", () => {
-    const schema = single(o.ref({ name: "Node" }));
+    const schema = single(Type.ref({ name: "Node" }));
     schema.types.push({
         name: "Node",
-        type: o.struct({
+        type: Type.struct({
             fields: [
-                field("label", o.string({})),
-                field("related", o.list({ elementType: o.ref({ name: "Node" }) })),
+                field("label", Type.string({})),
+                field("related", Type.list({ elementType: Type.ref({ name: "Node" }) })),
             ],
         }),
     });
@@ -286,10 +298,10 @@ test("narrow linked enums find distant keys in target order without enumerating 
     });
     schema.objectTypes[0]!.properties = [field("id", pattern("^X[0-9]{10}$"))];
     schema.objectTypes[1]!.properties = [
-        field("id", o.string({})),
+        field("id", Type.string({})),
         field(
             "detail",
-            o.struct({
+            Type.struct({
                 fields: [field("code", tags("X2147483646", "X0000000001", "X2147483647", "X0000000032"))],
             })
         ),
@@ -321,7 +333,7 @@ test("a shared primary key follows its parent across automatic and explicit keys
         functions: 0,
         linkTypes: 0,
     });
-    for (const t of schema.objectTypes) t.properties = [field("id", o.string({}))];
+    for (const t of schema.objectTypes) t.properties = [field("id", Type.string({}))];
     schema.linkTypes.push({
         source: { objectType: "Type1", name: "extensions", displayName: "Extensions" },
         target: { objectType: "Type0", name: "base", displayName: "Base" },

@@ -1,10 +1,10 @@
-import { definePin, o } from "@party-stack/ontology";
+import { definePin, Type } from "@party-stack/ontology";
 import { eq, field, input, literal, related, local, sub } from "@party-stack/ontology/query/ir";
 
 export const downloadFolder = definePin<{ folderId: string }>("downloadFolder", {
     attachments: "all",
     query: {
-        inputs: [{ name: "folderId", displayName: "Folder", type: o.string({}) }],
+        inputs: [{ name: "folderId", displayName: "Folder", type: Type.string({}) }],
         select: [
             sub("folder", {
                 from: { source: { objectType: "Notebook" }, binding: "folder" },

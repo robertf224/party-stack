@@ -1,29 +1,29 @@
-import { o } from "./generated/builders.js";
+import { TypeDef as Type } from "./generated/builders.js";
 import type { FieldDef, NamedTypeDef, TypeDef } from "./generated/types.js";
 const field = (name: string, type: TypeDef): FieldDef => ({ name, displayName: name, type });
-const ref = (name: string) => o.ref({ name });
-const optional = (type: TypeDef) => o.optional({ type });
-const list = (name: string) => o.list({ elementType: ref(name) });
+const ref = (name: string) => Type.ref({ name });
+const optional = (type: TypeDef) => Type.optional({ type });
+const list = (name: string) => Type.list({ elementType: ref(name) });
 const struct = (name: string, description: string, fields: FieldDef[]): NamedTypeDef => ({
     name,
     description,
-    type: o.struct({ fields }),
+    type: Type.struct({ fields }),
 });
 export const policyTypes: NamedTypeDef[] = [
     struct("ContextDef", "Typed trusted execution context and optional stable data-partition paths.", [
         field("type", optional(ref("TypeDef"))),
-        field("partition", optional(o.list({ elementType: o.list({ elementType: o.string({}) }) }))),
+        field("partition", optional(Type.list({ elementType: Type.list({ elementType: Type.string({}) }) }))),
     ]),
     struct(
         "ActionParameterBinding",
         "A server-bound action parameter, hidden from the public parameter contract.",
-        [field("parameter", o.string({})), field("expression", ref("Expression"))]
+        [field("parameter", Type.string({})), field("expression", ref("Expression"))]
     ),
     struct(
         "ActionPolicy",
         "Authorizes one action through a check, with optional bindings and additional mutator reads.",
         [
-            field("actionType", o.string({})),
+            field("actionType", Type.string({})),
             field("check", ref("Expression")),
             field("bind", optional(list("ActionParameterBinding"))),
             field("additionalObjects", optional(ref("QueryDocument"))),
@@ -33,7 +33,7 @@ export const policyTypes: NamedTypeDef[] = [
         "FunctionPolicy",
         "Authorizes one function and optional additional trusted implementation reads.",
         [
-            field("function", o.string({})),
+            field("function", Type.string({})),
             field("check", ref("Expression")),
             field("additionalObjects", optional(ref("QueryDocument"))),
         ]
@@ -51,9 +51,9 @@ export const policyTypes: NamedTypeDef[] = [
         "OntologyDescriptor",
         "Singleton descriptive and execution-contract metadata for one ontology view.",
         [
-            field("id", o.string({})),
-            field("displayName", optional(o.string({}))),
-            field("description", optional(o.string({}))),
+            field("id", Type.string({})),
+            field("displayName", optional(Type.string({}))),
+            field("description", optional(Type.string({}))),
             field("context", optional(ref("ContextDef"))),
             field("policy", optional(ref("PolicyDef"))),
         ]

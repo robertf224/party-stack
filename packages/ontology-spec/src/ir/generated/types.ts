@@ -29,22 +29,6 @@ export type CastExpression = {
     target: "string" | "integer" | "double" | "float" | "boolean" | "date" | "timestamp";
 };
 
-/** Interpret text using a numeric calendar format. */
-export type ParseExpression = {
-    expression: Expression;
-    type: "date" | "timestamp";
-    format: string;
-    timeZone?: string;
-};
-
-/** Render a calendar value using an explicit numeric format. */
-export type FormatExpression = {
-    expression: Expression;
-    type: "date" | "timestamp";
-    format: string;
-    timeZone?: string;
-};
-
 /** A condition and its scalar result; branches are tested in order. */
 export type CaseBranch = {
     condition: Expression;
@@ -749,8 +733,6 @@ export type Expression = v.Union<{
     not: NotExpression;
     length: LengthExpression;
     cast: CastExpression;
-    parse: ParseExpression;
-    format: FormatExpression;
     case: CaseExpression;
     exists: ExistsExpression;
     count: CountExpression;

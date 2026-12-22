@@ -1,6 +1,6 @@
 import { BackendError } from "@party-stack/ontology-backend";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
-import { o } from "@party-stack/ontology-spec";
+import { Type } from "@party-stack/ontology-spec";
 import { TemporalTimestamp } from "@party-stack/ontology-spec/effect";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Table } from "@party-stack/ontology-storage/tables";
@@ -327,7 +327,7 @@ test("catalog bootstrap updates preserve the accepted record on source or contex
     await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
-                const boundIR = { ...ir, types: [{ name: "Value", type: o.string({}) }] };
+                const boundIR = { ...ir, types: [{ name: "Value", type: Type.string({}) }] };
                 const backend = yield* ownedFixture({
                     ir: boundIR,
                     tables: yield* Memory.make(),

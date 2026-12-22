@@ -6,7 +6,7 @@ import { trackActions } from "@party-stack/ontology-backend/protocol";
 import { objectDocument, liveQuery, materializeQuery } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
-import { o, type OntologyIR } from "@party-stack/ontology-spec";
+import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import * as q from "@party-stack/ontology-spec/query/ir";
 import { eq, field, fieldExpression, inArray, inValues } from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
@@ -31,8 +31,8 @@ const ir: OntologyIR = {
             pluralDisplayName: "Counters",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "ID", type: o.string({}) },
-                { name: "count", displayName: "Count", type: o.integer({}) },
+                { name: "id", displayName: "ID", type: Type.string({}) },
+                { name: "count", displayName: "Count", type: Type.integer({}) },
             ],
         },
     ],

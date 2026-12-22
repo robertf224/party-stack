@@ -312,7 +312,7 @@ A gateway can replace the upstream context definition and policy with its own:
 
 ```ts
 import { makeOntologyServer } from "@party-stack/ontology-server";
-import { o } from "@party-stack/ontology-spec";
+import { Type } from "@party-stack/ontology-spec";
 import { Effect } from "effect";
 import type { OntologyBackendService } from "@party-stack/ontology-backend";
 import type { ReplicaService } from "@party-stack/ontology-replica";
@@ -329,12 +329,12 @@ export const openApprovalGateway = Effect.fn("App.openApprovalGateway")(function
     const tokenIR = {
         ...upstreamIR,
         context: {
-            type: o.struct({
+            type: Type.struct({
                 fields: [
                     {
                         name: "approval",
                         displayName: "Approval",
-                        type: o.objectReference({ objectType: "PostApproval" }),
+                        type: Type.objectReference({ objectType: "PostApproval" }),
                     },
                 ],
             }),

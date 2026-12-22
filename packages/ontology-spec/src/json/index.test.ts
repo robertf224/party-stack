@@ -1,6 +1,6 @@
 import { Temporal } from "temporal-polyfill";
 import { describe, expect, it } from "vitest";
-import { o } from "../ir/generated/builders.js";
+import { TypeDef as Type } from "../ir/generated/builders.js";
 import { decode, decodeUnknown, encode, encodeUnknown } from "./index.js";
 import type { OntologyIR } from "../ir/generated/types.js";
 
@@ -11,30 +11,30 @@ it("round-trips Temporal inside portable Results/unions and forwards only encryp
             ...ir.types,
             {
                 name: "Nested",
-                type: o.result({
-                    okType: o.union({
+                type: Type.result({
+                    okType: Type.union({
                         variants: [
                             {
                                 name: "dated",
-                                type: o.struct({
+                                type: Type.struct({
                                     fields: [
-                                        { name: "created", displayName: "Created", type: o.timestamp({}) },
+                                        { name: "created", displayName: "Created", type: Type.timestamp({}) },
                                         {
                                             name: "dates",
                                             displayName: "Dates",
-                                            type: o.list({ elementType: o.date({}) }),
+                                            type: Type.list({ elementType: Type.date({}) }),
                                         },
                                         {
                                             name: "secret",
                                             displayName: "Secret",
-                                            type: o.encrypted({ type: o.timestamp({}) }),
+                                            type: Type.encrypted({ type: Type.timestamp({}) }),
                                         },
                                     ],
                                 }),
                             },
                         ],
                     }),
-                    errType: o.timestamp({}),
+                    errType: Type.timestamp({}),
                 }),
             },
         ],
@@ -101,10 +101,10 @@ const ir = {
     types: [
         {
             name: "Metadata",
-            type: o.struct({
+            type: Type.struct({
                 fields: [
-                    { name: "publishedOn", displayName: "Published On", type: o.date({}) },
-                    { name: "tags", displayName: "Tags", type: o.list({ elementType: o.string({}) }) },
+                    { name: "publishedOn", displayName: "Published On", type: Type.date({}) },
+                    { name: "tags", displayName: "Tags", type: Type.list({ elementType: Type.string({}) }) },
                 ],
             }),
         },
@@ -116,10 +116,10 @@ const ir = {
             pluralDisplayName: "Posts",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "ID", type: o.string({}) },
-                { name: "createdAt", displayName: "Created At", type: o.timestamp({}) },
-                { name: "metadata", displayName: "Metadata", type: o.ref({ name: "Metadata" }) },
-                { name: "subtitle", displayName: "Subtitle", type: o.optional({ type: o.string({}) }) },
+                { name: "id", displayName: "ID", type: Type.string({}) },
+                { name: "createdAt", displayName: "Created At", type: Type.timestamp({}) },
+                { name: "metadata", displayName: "Metadata", type: Type.ref({ name: "Metadata" }) },
+                { name: "subtitle", displayName: "Subtitle", type: Type.optional({ type: Type.string({}) }) },
             ],
         },
     ],
@@ -129,8 +129,8 @@ const ir = {
             name: "createPost",
             displayName: "Create post",
             parameters: [
-                { name: "metadata", displayName: "Metadata", type: o.ref({ name: "Metadata" }) },
-                { name: "subtitle", displayName: "Subtitle", type: o.optional({ type: o.string({}) }) },
+                { name: "metadata", displayName: "Metadata", type: Type.ref({ name: "Metadata" }) },
+                { name: "subtitle", displayName: "Subtitle", type: Type.optional({ type: Type.string({}) }) },
             ],
             logic: [],
         },
@@ -139,8 +139,8 @@ const ir = {
         {
             name: "getPost",
             displayName: "Get post",
-            parameters: [{ name: "id", displayName: "ID", type: o.string({}) }],
-            returnType: o.optional({ type: o.ref({ name: "Metadata" }) }),
+            parameters: [{ name: "id", displayName: "ID", type: Type.string({}) }],
+            returnType: Type.optional({ type: Type.ref({ name: "Metadata" }) }),
         },
     ],
 } as const satisfies OntologyIR;
@@ -319,8 +319,8 @@ describe("unknown values", () => {
                 ...ir.types,
                 {
                     name: "Bag",
-                    type: o.struct({
-                        fields: [{ name: "anything", displayName: "Anything", type: o.unknown({}) }],
+                    type: Type.struct({
+                        fields: [{ name: "anything", displayName: "Anything", type: Type.unknown({}) }],
                     }),
                 },
             ],

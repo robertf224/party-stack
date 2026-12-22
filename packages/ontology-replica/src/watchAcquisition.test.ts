@@ -2,7 +2,7 @@ import { BackendError, makeOntologyBackend } from "@party-stack/ontology-backend
 import { objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
-import { o } from "@party-stack/ontology-spec";
+import { Type } from "@party-stack/ontology-spec";
 import { eq, evaluateQuery, field, type Query } from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Table, type TablesService } from "@party-stack/ontology-storage/tables";
@@ -26,8 +26,8 @@ const ir: OntologyIR = {
             pluralDisplayName: "Items",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "ID", type: o.string({}) },
-                { name: "value", displayName: "Value", type: o.integer({}) },
+                { name: "id", displayName: "ID", type: Type.string({}) },
+                { name: "value", displayName: "Value", type: Type.integer({}) },
             ],
         },
     ],

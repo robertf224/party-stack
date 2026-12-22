@@ -61,7 +61,7 @@ type AttachmentAtTarget<Ontology extends AttachmentOntologyDefinition, Target> =
     objectType: infer ObjectType extends keyof Ontology["objectTypes"];
     property: infer Property;
 }
-    ? AttachmentAtField<Ontology["objectTypes"][ObjectType], Property>
+    ? AttachmentAtField<Ontology["objectTypes"][ObjectType]["properties"], Property>
     : Target extends {
             kind: "actionParameter";
             actionType: infer ActionType extends keyof Ontology["actionTypes"];

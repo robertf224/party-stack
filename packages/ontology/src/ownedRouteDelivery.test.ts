@@ -3,7 +3,7 @@ import * as BrowserWorkerRunner from "@effect/platform-browser/BrowserWorkerRunn
 import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
 import { makeOntologyServer } from "@party-stack/ontology-server";
 import { serveOntologyWorker } from "@party-stack/ontology-server/rpc/worker";
-import { o, type OntologyIR } from "@party-stack/ontology-spec";
+import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import { queryBuilder } from "@party-stack/ontology-spec/query";
 import { makeBlobStorage, type BlobStorageService } from "@party-stack/ontology-storage/blobs";
 import { MemoryRuntime, Runtime, RuntimePartition, Runtimes } from "@party-stack/runtime";
@@ -21,8 +21,8 @@ const record = (name: string) => ({
     pluralDisplayName: name,
     primaryKey: "id",
     properties: [
-        { name: "id", displayName: "ID", type: o.string({}) },
-        { name: "label", displayName: "Label", type: o.string({}) },
+        { name: "id", displayName: "ID", type: Type.string({}) },
+        { name: "label", displayName: "Label", type: Type.string({}) },
     ],
 });
 const ir: OntologyIR = {
@@ -31,7 +31,7 @@ const ir: OntologyIR = {
     functions: [],
     actionTypes: [],
     context: {
-        type: o.struct({ fields: [{ name: "userId", displayName: "User ID", type: o.string({}) }] }),
+        type: Type.struct({ fields: [{ name: "userId", displayName: "User ID", type: Type.string({}) }] }),
         partition: [["userId"]],
     },
     objectTypes: [record("Preference"), record("Workspace")],

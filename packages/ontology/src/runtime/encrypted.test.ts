@@ -2,7 +2,7 @@ import { makeOntologyBackend } from "@party-stack/ontology-backend";
 import { BackendError } from "@party-stack/ontology-backend";
 import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
-import { o, type OntologyIR } from "@party-stack/ontology-spec";
+import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import { TemporalTimestamp } from "@party-stack/ontology-spec/effect";
 import { queryBuilder } from "@party-stack/ontology-spec/query";
 import { makeEncryptedValues } from "@party-stack/ontology-storage/encrypted";
@@ -32,15 +32,15 @@ const ir: OntologyIR = {
             pluralDisplayName: "People",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "ID", type: o.string({}) },
+                { name: "id", displayName: "ID", type: Type.string({}) },
                 {
                     name: "secret",
                     displayName: "Secret",
-                    type: o.encrypted({
-                        type: o.struct({
+                    type: Type.encrypted({
+                        type: Type.struct({
                             fields: [
-                                { name: "token", displayName: "Token", type: o.string({}) },
-                                { name: "at", displayName: "At", type: o.timestamp({}) },
+                                { name: "token", displayName: "Token", type: Type.string({}) },
+                                { name: "at", displayName: "At", type: Type.timestamp({}) },
                             ],
                         }),
                     }),
@@ -372,7 +372,7 @@ test("journal refresh preserves the device copy only while the authoritative cip
                             ...ir.objectTypes[0]!,
                             properties: [
                                 ...ir.objectTypes[0]!.properties,
-                                { name: "title", displayName: "Title", type: o.string({}) },
+                                { name: "title", displayName: "Title", type: Type.string({}) },
                             ],
                         },
                     ],

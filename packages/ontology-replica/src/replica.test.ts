@@ -4,7 +4,7 @@ import { BackendError } from "@party-stack/ontology-backend";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
-import { o, type OntologyIR } from "@party-stack/ontology-spec";
+import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import { eq, field } from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Effect, Deferred, Scope, Exit, Result, Stream } from "effect";
@@ -25,8 +25,8 @@ const ir: OntologyIR = {
             pluralDisplayName: "Counters",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "Id", type: o.string({}) },
-                { name: "count", displayName: "Count", type: o.integer({}) },
+                { name: "id", displayName: "Id", type: Type.string({}) },
+                { name: "count", displayName: "Count", type: Type.integer({}) },
             ],
         },
     ],

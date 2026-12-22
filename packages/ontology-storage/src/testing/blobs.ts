@@ -1,4 +1,4 @@
-import { o, type OntologyIR } from "@party-stack/ontology-spec";
+import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import { Effect, Result } from "effect";
 import { byteSource } from "../blobs/bytes.js";
 import {
@@ -72,11 +72,11 @@ export const runBlobContract = Effect.fnUntraced(function* (tables: TablesServic
                         pluralDisplayName: "Drafts",
                         primaryKey: "id",
                         properties: [
-                            { name: "id", displayName: "ID", type: o.string({}) },
+                            { name: "id", displayName: "ID", type: Type.string({}) },
                             {
                                 name: "files",
                                 displayName: "Files",
-                                type: o.list({ elementType: o.attachment({}) }),
+                                type: Type.list({ elementType: Type.attachment({}) }),
                             },
                         ],
                     },
@@ -141,7 +141,7 @@ export const runBlobContract = Effect.fnUntraced(function* (tables: TablesServic
                     ...object,
                     properties: [
                         ...object.properties,
-                        { name: "slug", displayName: "Slug", type: o.string({}) },
+                        { name: "slug", displayName: "Slug", type: Type.string({}) },
                     ],
                 })),
             };

@@ -1,6 +1,6 @@
 import { queryHandler } from "@party-stack/ontology-backend";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
-import { o, type OntologyIR } from "@party-stack/ontology-spec";
+import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import { eq, field, like } from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Effect } from "effect";
@@ -19,8 +19,8 @@ const ir: OntologyIR = {
             pluralDisplayName: "Facilities",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "ID", type: o.string({}) },
-                { name: "title", displayName: "Title", type: o.string({}) },
+                { name: "id", displayName: "ID", type: Type.string({}) },
+                { name: "title", displayName: "Title", type: Type.string({}) },
             ],
         },
     ],

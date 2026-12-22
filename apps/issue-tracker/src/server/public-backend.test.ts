@@ -1,5 +1,5 @@
 import { makeBetterAuthStorage } from "@party-stack/better-auth/storage";
-import { o, type OntologyIR } from "@party-stack/ontology";
+import { Type, type OntologyIR } from "@party-stack/ontology";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { makeOntologyServer } from "@party-stack/ontology-server";
@@ -17,7 +17,7 @@ const object = (name: string, properties: string[]) => ({
     displayName: name,
     pluralDisplayName: name,
     primaryKey: "id",
-    properties: properties.map((name) => ({ name, displayName: name, type: o.string({}) })),
+    properties: properties.map((name) => ({ name, displayName: name, type: Type.string({}) })),
 });
 const full: OntologyIR = {
     types: [],

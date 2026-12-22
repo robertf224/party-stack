@@ -1,7 +1,7 @@
-import { defineModule, inputPath, o, recordExpression } from "@party-stack/ontology-spec";
+import { defineModule, inputPath, Type, Expression, recordExpression } from "@party-stack/ontology-spec";
 import type { OntologyIR, OntologyRevision, TypeDef } from "@party-stack/ontology-spec";
 
-const string = o.string({});
+const string = Type.string({});
 const field = (name: string, type: TypeDef, id?: string) => ({
     name,
     displayName: name,
@@ -9,13 +9,13 @@ const field = (name: string, type: TypeDef, id?: string) => ({
     ...(id && { id }),
 });
 const assign = (property: string, input = property) => ({ property: [property], value: inputPath(input) });
-const pin = { property: ["pinned"], value: o.Expression.literal({ value: false }) };
+const pin = { property: ["pinned"], value: Expression.literal({ value: false }) };
 export function notes(revision: string, body: string, type: TypeDef = string): OntologyRevision {
     const pinned = revision !== "1";
     const data = field(body, type, "text");
     const input = field(body, type, "edit-text");
     const id = field("id", string);
-    const ref = field("note", o.objectReference({ objectType: "Note" }));
+    const ref = field("note", Type.objectReference({ objectType: "Note" }));
     const ontology: OntologyIR = {
         types: [],
         linkTypes: [],
@@ -26,7 +26,7 @@ export function notes(revision: string, body: string, type: TypeDef = string): O
                 displayName: "Note",
                 pluralDisplayName: "Notes",
                 primaryKey: "id",
-                properties: [id, data, ...(pinned ? [field("pinned", o.boolean({}))] : [])],
+                properties: [id, data, ...(pinned ? [field("pinned", Type.boolean({}))] : [])],
             },
         ],
         actionTypes: [
@@ -66,7 +66,7 @@ export function notes(revision: string, body: string, type: TypeDef = string): O
                                       values: [
                                           {
                                               property: ["pinned"],
-                                              value: o.Expression.literal({ value: true }),
+                                              value: Expression.literal({ value: true }),
                                           },
                                       ],
                                   },

@@ -55,7 +55,7 @@ const common = {
                 Schema.Struct({
                     name: text,
                     objectType: text,
-                    kind: Schema.Literals(["size", "membership"]),
+                    kind: Schema.Literals(["length", "membership"]),
                     property: text,
                 }),
             ])

@@ -1,6 +1,6 @@
 import { objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
-import { o, type OntologyIR } from "@party-stack/ontology-spec";
+import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import { Effect, Exit, Fiber, Queue, Scope, Stream } from "effect";
 import { expect, test, vi } from "vite-plus/test";
 import { makeFoundryBackend } from "./backend.js";
@@ -45,7 +45,7 @@ const ir: OntologyIR = {
         displayName: name,
         pluralDisplayName: name,
         primaryKey: "id",
-        properties: [{ name: "id", displayName: "Id", type: o.string({}) }],
+        properties: [{ name: "id", displayName: "Id", type: Type.string({}) }],
     })),
 };
 const open = (socket: Socket) =>

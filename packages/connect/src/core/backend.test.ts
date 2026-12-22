@@ -1,5 +1,5 @@
 import { BackendError } from "@party-stack/ontology-backend";
-import { o, validate } from "@party-stack/ontology-spec";
+import { Type, validate } from "@party-stack/ontology-spec";
 import { makeEncryptedValues } from "@party-stack/ontology-storage/encrypted";
 import { MemoryBlobBytesStore } from "@party-stack/runtime";
 import { makeTestRuntime } from "@party-stack/runtime/testing";
@@ -193,9 +193,9 @@ test("application workflows require declared actions and validate parameters and
                             {
                                 name: "workflow",
                                 displayName: "Workflow",
-                                parameters: [{ name: "name", displayName: "Name", type: o.string({}) }],
+                                parameters: [{ name: "name", displayName: "Name", type: Type.string({}) }],
                                 logic: [],
-                                returnType: o.string({}),
+                                returnType: Type.string({}),
                             },
                         ],
                     },

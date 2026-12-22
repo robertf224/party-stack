@@ -4,7 +4,7 @@ import { objectDocument, liveQuery, materializeQuery } from "@party-stack/ontolo
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { seedOntology } from "@party-stack/ontology-seed";
-import { o, type OntologyIR } from "@party-stack/ontology-spec";
+import { Type, Expression, type OntologyIR } from "@party-stack/ontology-spec";
 import * as q from "@party-stack/ontology-spec/query/ir";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Deferred, Effect, Exit, Fiber, PubSub, Scope, Stream } from "effect";
@@ -19,7 +19,7 @@ const ir: OntologyIR = {
     actionTypes: [],
     functions: [],
     context: {
-        type: o.struct({ fields: [{ name: "userId", displayName: "User", type: o.string({}) }] }),
+        type: Type.struct({ fields: [{ name: "userId", displayName: "User", type: Type.string({}) }] }),
         partition: [["userId"]],
     },
     objectTypes: [
@@ -29,8 +29,8 @@ const ir: OntologyIR = {
             pluralDisplayName: "Projects",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "ID", type: o.string({}) },
-                { name: "owner", displayName: "Owner", type: o.string({}) },
+                { name: "id", displayName: "ID", type: Type.string({}) },
+                { name: "owner", displayName: "Owner", type: Type.string({}) },
             ],
         },
         {
@@ -39,8 +39,8 @@ const ir: OntologyIR = {
             pluralDisplayName: "Forms",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "ID", type: o.string({}) },
-                { name: "projectId", displayName: "Project", type: o.string({}) },
+                { name: "id", displayName: "ID", type: Type.string({}) },
+                { name: "projectId", displayName: "Project", type: Type.string({}) },
             ],
         },
         {
@@ -48,7 +48,7 @@ const ir: OntologyIR = {
             displayName: "Unused",
             pluralDisplayName: "Unused",
             primaryKey: "id",
-            properties: [{ name: "id", displayName: "ID", type: o.string({}) }],
+            properties: [{ name: "id", displayName: "ID", type: Type.string({}) }],
         },
     ],
     policy: {
@@ -690,13 +690,13 @@ test("lookup predicates conservatively watch all local target types", async () =
                 const definition: OntologyIR = {
                     ...ir,
                     context: {
-                        type: o.struct({
+                        type: Type.struct({
                             fields: [
-                                { name: "userId", displayName: "User", type: o.string({}) },
+                                { name: "userId", displayName: "User", type: Type.string({}) },
                                 {
                                     name: "project",
                                     displayName: "Project",
-                                    type: o.objectReference({ objectType: "Project" }),
+                                    type: Type.objectReference({ objectType: "Project" }),
                                 },
                             ],
                         }),
@@ -707,7 +707,7 @@ test("lookup predicates conservatively watch all local target types", async () =
                                 q.sub("forms", {
                                     from: { source: { objectType: "Form" }, binding: "f" },
                                     where: q.eq(
-                                        o.Expression.getAt({
+                                        Expression.getAt({
                                             source: q.lookup(q.context("project")),
                                             path: ["owner"],
                                         }),
@@ -765,8 +765,8 @@ test("related expression dependencies include both ends of the referenced link",
                                 q.sub("forms", {
                                     from: { source: { objectType: "Form" }, binding: "f" },
                                     where: q.eq(
-                                        o.Expression.getAt({
-                                            source: o.Expression.related({
+                                        Expression.getAt({
+                                            source: Expression.related({
                                                 source: q.local("f"),
                                                 link: "project",
                                             }),

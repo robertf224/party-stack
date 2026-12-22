@@ -1,6 +1,6 @@
 import { BackendError } from "@party-stack/ontology-backend";
 import { actionExpressions } from "@party-stack/ontology-backend/actions";
-import { o } from "@party-stack/ontology-spec";
+import { Type, Expression as IRExpression } from "@party-stack/ontology-spec";
 import { evaluateQuery } from "@party-stack/ontology-storage";
 import { Effect } from "effect";
 import { describe, expect, it, vi } from "vite-plus/test";
@@ -69,12 +69,12 @@ const ir: OntologyIR = {
                 {
                     name: "id",
                     displayName: "ID",
-                    type: o.string({}),
+                    type: Type.string({}),
                 },
                 {
                     name: "name",
                     displayName: "Name",
-                    type: o.string({}),
+                    type: Type.string({}),
                 },
             ],
         },
@@ -87,20 +87,20 @@ const ir: OntologyIR = {
                 {
                     name: "user",
                     displayName: "User",
-                    type: o.objectReference({
+                    type: Type.objectReference({
                         objectType: "User",
                     }),
                 },
                 {
                     name: "entries",
                     displayName: "Entries",
-                    type: o.list({
-                        elementType: o.struct({
+                    type: Type.list({
+                        elementType: Type.struct({
                             fields: [
                                 {
                                     name: "code",
                                     displayName: "Code",
-                                    type: o.string({}),
+                                    type: Type.string({}),
                                 },
                             ],
                         }),
@@ -147,9 +147,9 @@ describe("evaluateExpression", () => {
             evaluateExpression({
                 ir,
                 actionTypeName: "assign",
-                expression: o.Expression.getAt({
-                    source: o.Expression.lookup({
-                        reference: o.Expression.inputReference({ name: "user" }),
+                expression: IRExpression.getAt({
+                    source: IRExpression.lookup({
+                        reference: IRExpression.inputReference({ name: "user" }),
                     }),
                     path: ["name"],
                 }),
@@ -193,12 +193,12 @@ describe("evaluateExpression", () => {
                 {
                     name: "id",
                     displayName: "ID",
-                    type: o.string({}),
+                    type: Type.string({}),
                 },
                 {
                     name: "ownerId",
                     displayName: "Owner",
-                    type: o.string({}),
+                    type: Type.string({}),
                 },
             ],
         };
@@ -230,7 +230,7 @@ describe("evaluateExpression", () => {
                         {
                             name: "project",
                             displayName: "Project",
-                            type: o.objectReference({
+                            type: Type.objectReference({
                                 objectType: "Project",
                             }),
                         },
@@ -244,10 +244,10 @@ describe("evaluateExpression", () => {
             evaluateExpression({
                 ir: linkIr,
                 actionTypeName: "assign",
-                expression: o.Expression.getAt({
-                    source: o.Expression.related({
-                        source: o.Expression.lookup({
-                            reference: o.Expression.inputReference({
+                expression: IRExpression.getAt({
+                    source: IRExpression.related({
+                        source: IRExpression.lookup({
+                            reference: IRExpression.inputReference({
                                 name: "project",
                             }),
                         }),
@@ -268,9 +268,9 @@ describe("evaluateExpression", () => {
             evaluateExpression({
                 ir: linkIr,
                 actionTypeName: "assign",
-                expression: o.Expression.related({
-                    source: o.Expression.lookup({
-                        reference: o.Expression.inputReference({ name: "user" }),
+                expression: IRExpression.related({
+                    source: IRExpression.lookup({
+                        reference: IRExpression.inputReference({ name: "user" }),
                     }),
                     link: "projects",
                 }),
@@ -286,17 +286,17 @@ describe("evaluateExpression", () => {
             evaluateExpression({
                 ir,
                 actionTypeName: "assign",
-                expression: o.Expression.map({
-                    source: o.Expression.inputReference({
+                expression: IRExpression.map({
+                    source: IRExpression.inputReference({
                         name: "entries",
                     }),
                     binding: "entry",
-                    body: o.Expression.struct({
+                    body: IRExpression.struct({
                         fields: [
                             {
                                 name: "renamedCode",
-                                value: o.Expression.getAt({
-                                    source: o.Expression.localReference({
+                                value: IRExpression.getAt({
+                                    source: IRExpression.localReference({
                                         name: "entry",
                                     }),
                                     path: ["code"],
@@ -304,7 +304,7 @@ describe("evaluateExpression", () => {
                             },
                             {
                                 name: "actor",
-                                value: o.Expression.contextReference({
+                                value: IRExpression.contextReference({
                                     name: "user",
                                 }),
                             },
@@ -331,17 +331,17 @@ describe("evaluateExpression", () => {
     it("preserves an undefined optional map source", async () => {
         const optionalIr = structuredClone(ir);
         const entries = optionalIr.actionTypes[0]!.parameters.find((p) => p.name === "entries")!;
-        entries.type = o.optional({ type: entries.type });
+        entries.type = Type.optional({ type: entries.type });
         await expect(
             evaluateExpression({
                 ir: optionalIr,
                 actionTypeName: "assign",
-                expression: o.Expression.map({
-                    source: o.Expression.inputReference({
+                expression: IRExpression.map({
+                    source: IRExpression.inputReference({
                         name: "entries",
                     }),
                     binding: "entry",
-                    body: o.Expression.localReference({
+                    body: IRExpression.localReference({
                         name: "entry",
                     }),
                 }),
@@ -354,14 +354,17 @@ describe("evaluateExpression", () => {
 });
 
 it("replay fixes nested body UUIDs and time while keeping map items and expression locations distinct", async () => {
-    const expression = o.Expression.map({
-        source: o.Expression.literal({ type: o.list({ elementType: o.string({}) }), value: ["a", "b"] }),
+    const expression = IRExpression.map({
+        source: IRExpression.literal({
+            type: Type.list({ elementType: Type.string({}) }),
+            value: ["a", "b"],
+        }),
         binding: "item",
-        body: o.Expression.struct({
+        body: IRExpression.struct({
             fields: [
-                { name: "id", value: o.Expression.uuid({}) },
-                { name: "otherId", value: o.Expression.uuid({}) },
-                { name: "time", value: o.Expression.now({}) },
+                { name: "id", value: IRExpression.uuid({}) },
+                { name: "otherId", value: IRExpression.uuid({}) },
+                { name: "time", value: IRExpression.now({}) },
             ],
         }),
     });

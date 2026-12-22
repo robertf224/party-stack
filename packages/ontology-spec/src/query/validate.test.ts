@@ -1,6 +1,6 @@
 import { Temporal } from "temporal-polyfill";
 import { describe, expect, it } from "vitest";
-import { o, validate } from "../ir/index.js";
+import { Type, Expression, validate } from "../ir/index.js";
 import { contextPartition } from "../utils/context.js";
 import { certain, uncertain } from "../utils/uncertain.js";
 import {
@@ -22,7 +22,7 @@ import {
 import { compareValues, equalValues, evaluateOperator } from "./operators.js";
 import type { OntologyIR, QueryDocument } from "../ir/generated/types.js";
 
-const string = o.string({});
+const string = Type.string({});
 const property = (name: string, type: import("../ir/generated/types.js").TypeDef = string) => ({
     name,
     displayName: name,
@@ -32,7 +32,7 @@ const definition = (): OntologyIR => ({
     types: [],
     linkTypes: [],
     functions: [],
-    context: { type: o.struct({ fields: [property("user"), property("tenant")] }) },
+    context: { type: Type.struct({ fields: [property("user"), property("tenant")] }) },
     objectTypes: [
         {
             name: "Project",
@@ -42,7 +42,7 @@ const definition = (): OntologyIR => ({
             properties: [
                 property("id"),
                 property("title"),
-                property("admins", o.list({ elementType: string })),
+                property("admins", Type.list({ elementType: string })),
             ],
         },
     ],
@@ -61,15 +61,15 @@ const document = (): QueryDocument => ({
 describe("query semantic validation", () => {
     it("looks up MAP bindings over input reference lists, but not over row fields", () => {
         const ir = definition();
-        const reference = o.objectReference({ objectType: "Project" });
-        ir.objectTypes[0]!.properties.push(property("related", o.list({ elementType: reference })));
+        const reference = Type.objectReference({ objectType: "Project" });
+        ir.objectTypes[0]!.properties.push(property("related", Type.list({ elementType: reference })));
         const titles = (source: ReturnType<typeof input>) =>
-            o.Expression.map({
+            Expression.map({
                 source,
                 binding: "project",
-                body: o.Expression.getAt({ source: lookup(local("project")), path: ["title"] }),
+                body: Expression.getAt({ source: lookup(local("project")), path: ["title"] }),
             });
-        const inputs = [property("projects", o.list({ elementType: reference }))];
+        const inputs = [property("projects", Type.list({ elementType: reference }))];
         expect(
             validateQueryDocument(ir, { inputs, select: [selectField("titles", titles(input("projects")))] })
         ).toEqual([]);
@@ -167,7 +167,10 @@ describe("query semantic validation", () => {
 describe("partial knowledge and partition identity", () => {
     it("types Temporal literals as dates and timestamps, so they compare with date and timestamp properties", () => {
         const ir = definition();
-        ir.objectTypes[0]!.properties.push(property("due", o.timestamp({})), property("start", o.date({})));
+        ir.objectTypes[0]!.properties.push(
+            property("due", Type.timestamp({})),
+            property("start", Type.date({}))
+        );
         const dated = (where: Parameters<typeof gt>[1], on: string) => {
             const d = document();
             if (d.select[0]?.kind === "sub") d.select[0].value.query.where = gt(field("p", on), where);

@@ -1,7 +1,7 @@
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { makeOntologyHttpHandler } from "@party-stack/ontology-server/rpc/http";
-import { o } from "@party-stack/ontology-spec";
+import { Type } from "@party-stack/ontology-spec";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Effect } from "effect";
 import { expect, test } from "vite-plus/test";
@@ -22,7 +22,7 @@ test("the SDK HTTP client retains fetch configuration for requests after acquisi
                             displayName: "Issue",
                             pluralDisplayName: "Issues",
                             primaryKey: "id",
-                            properties: [{ name: "id", displayName: "ID", type: o.string({}) }],
+                            properties: [{ name: "id", displayName: "ID", type: Type.string({}) }],
                         },
                     ],
                 };

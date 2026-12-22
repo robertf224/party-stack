@@ -1138,10 +1138,16 @@ export type GetAvailableMeetingTimesReturn = {
 export type SalesforceTaskManagerOntology = {
     context: SalesforceTaskManagerOntologyContext;
     objectTypes: {
-        Task: Task;
-        User: User;
+        Task: {
+            primaryKey: "Id";
+            properties: Task;
+        };
+        User: {
+            primaryKey: "Id";
+            properties: User;
+        };
     };
-    links: {
+    linkTypes: {
         Task: {
             CreatedBy: { objectType: "User"; cardinality: "one" };
             LastModifiedBy: { objectType: "User"; cardinality: "one" };

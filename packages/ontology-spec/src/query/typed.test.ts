@@ -1,6 +1,6 @@
 import { Temporal } from "temporal-polyfill";
 import { describe, expect, expectTypeOf, it } from "vitest";
-import { o } from "../ir/index.js";
+import { Type, Expression } from "../ir/index.js";
 import * as raw from "./ir.js";
 import {
     and,
@@ -42,10 +42,13 @@ const objectType = (name: string, properties: ReturnType<typeof property>[]) => 
 const ir: OntologyIR = {
     types: [],
     context: {
-        type: o.struct({
+        type: Type.struct({
             fields: [
-                property("userId", o.string({})),
-                property("team", o.optional({ type: o.struct({ fields: [property("id", o.string({}))] }) })),
+                property("userId", Type.string({})),
+                property(
+                    "team",
+                    Type.optional({ type: Type.struct({ fields: [property("id", Type.string({}))] }) })
+                ),
             ],
         }),
     },
@@ -61,23 +64,23 @@ const ir: OntologyIR = {
     functions: [],
     objectTypes: [
         objectType("Task", [
-            property("id", o.string({})),
-            property("status", o.optional({ type: o.string({}) })),
-            property("estimate", o.optional({ type: o.double({}) })),
-            property("projectId", o.optional({ type: o.string({}) })),
-            property("labels", o.optional({ type: o.list({ elementType: o.string({}) }) })),
-            property("createdAt", o.timestamp({})),
+            property("id", Type.string({})),
+            property("status", Type.optional({ type: Type.string({}) })),
+            property("estimate", Type.optional({ type: Type.double({}) })),
+            property("projectId", Type.optional({ type: Type.string({}) })),
+            property("labels", Type.optional({ type: Type.list({ elementType: Type.string({}) }) })),
+            property("createdAt", Type.timestamp({})),
         ]),
         objectType("Project", [
-            property("id", o.string({})),
-            property("title", o.optional({ type: o.string({}) })),
+            property("id", Type.string({})),
+            property("title", Type.optional({ type: Type.string({}) })),
             property(
                 "site",
-                o.optional({
-                    type: o.struct({
+                Type.optional({
+                    type: Type.struct({
                         fields: [
-                            property("city", o.string({})),
-                            property("zip", o.optional({ type: o.string({}) })),
+                            property("city", Type.string({})),
+                            property("zip", Type.optional({ type: Type.string({}) })),
                         ],
                     }),
                 })
@@ -89,16 +92,22 @@ type TrackerOntology = {
     context: { userId: string; team?: { id: string } } & Record<string, unknown>;
     objectTypes: {
         Task: {
-            id: string;
-            status?: string;
-            estimate?: number;
-            projectId?: string;
-            labels?: string[];
-            createdAt: timestamp;
+            primaryKey: "id";
+            properties: {
+                id: string;
+                status?: string;
+                estimate?: number;
+                projectId?: string;
+                labels?: string[];
+                createdAt: timestamp;
+            };
         };
-        Project: { id: string; title?: string; site?: { city: string; zip?: string } };
+        Project: {
+            primaryKey: "id";
+            properties: { id: string; title?: string; site?: { city: string; zip?: string } };
+        };
     };
-    links: {
+    linkTypes: {
         Task: { project: { objectType: "Project"; cardinality: "one" } };
         Project: { tasks: { objectType: "Task"; cardinality: "many" } };
     };
@@ -139,11 +148,14 @@ describe("typed queries", () => {
         type Directory = {
             objectTypes: {
                 Team: {
-                    code: number;
-                    site?: { address: string };
-                    note: string;
-                    key: string;
-                    values: number[];
+                    primaryKey: "code";
+                    properties: {
+                        code: number;
+                        site?: { address: string };
+                        note: string;
+                        key: string;
+                        values: number[];
+                    };
                 };
             };
             actionTypes: {};
@@ -373,7 +385,9 @@ describe("typed queries", () => {
             ],
         });
         valid(document);
-        expectTypeOf<QueryResult<typeof linked>>().toEqualTypeOf<TrackerOntology["objectTypes"]["Task"][]>();
+        expectTypeOf<QueryResult<typeof linked>>().toEqualTypeOf<
+            TrackerOntology["objectTypes"]["Task"]["properties"][]
+        >();
         expectTypeOf<QueryInputs<typeof linked>>().toBeNever();
 
         // It is a boolean wherever a row is read, at any depth, and composes with other conditions.
@@ -416,8 +430,8 @@ describe("typed queries", () => {
     });
 
     it("require the inputs an exists query reads", () => {
-        const projects = query({ inputs: { title: o.string({}) } });
-        const tasks = query({ inputs: { status: o.string({}) } })
+        const projects = query({ inputs: { title: Type.string({}) } });
+        const tasks = query({ inputs: { status: Type.string({}) } })
             .from({ task: "Task" })
             .where(({ task, $inputs }) =>
                 and(
@@ -433,7 +447,7 @@ describe("typed queries", () => {
         const { document } = compileQuery(tasks);
         expect(document.inputs?.map(({ name }) => name)).toEqual(["status", "title"]);
         valid(document);
-        const clash = query({ inputs: { title: o.double({}) } })
+        const clash = query({ inputs: { title: Type.double({}) } })
             .from({ task: "Task" })
             .where(({ task }) => exists(projects.from({ project: related(task, "project") })));
         expect(() => compileQuery(clash)).toThrow('Input "title" is declared with two different types.');
@@ -533,7 +547,7 @@ describe("typed queries", () => {
             raw.selectField("city", raw.field("project", "site", "city")),
             raw.selectField(
                 "place",
-                o.Expression.struct({
+                Expression.struct({
                     fields: [
                         { name: "city", value: raw.field("project", "site", "city") },
                         { name: "zip", value: raw.field("project", "site", "zip") },
@@ -544,7 +558,7 @@ describe("typed queries", () => {
         expect(tags.ir.select).toEqual([
             raw.selectField(
                 "tags",
-                o.Expression.map({
+                Expression.map({
                     source: raw.field("task", "labels"),
                     binding: "label",
                     body: raw.concat(raw.literal("#"), raw.local("label")),
@@ -559,7 +573,7 @@ describe("typed queries", () => {
     });
 
     it("declare their inputs up front, in their document", () => {
-        const tasks = query({ inputs: { status: o.string({}), minimum: o.double({}) } });
+        const tasks = query({ inputs: { status: Type.string({}), minimum: Type.double({}) } });
         const open = tasks
             .from({ task: "Task" })
             .where(({ task, $inputs }) => {
@@ -575,7 +589,7 @@ describe("typed queries", () => {
                     count: count({ where: gt(other.estimate, $inputs.minimum) }),
                 })),
             }));
-        const site = query({ inputs: { city: o.optional({ type: o.string({}) }) } })
+        const site = query({ inputs: { city: Type.optional({ type: Type.string({}) }) } })
             .from({ project: "Project" })
             .select(({ project, $inputs }) => ({ near: eq(project.site.city, $inputs.city) }));
         expectTypeOf<QueryInputs<typeof open>>().toEqualTypeOf<{ status: string; minimum: number }>();
@@ -596,12 +610,12 @@ describe("typed queries", () => {
             eq(task.status, $inputs.status)
         );
         const declared = [
-            { name: "status", displayName: "status", type: o.string({}) },
-            { name: "minimum", displayName: "minimum", type: o.double({}) },
+            { name: "status", displayName: "status", type: Type.string({}) },
+            { name: "minimum", displayName: "minimum", type: Type.double({}) },
         ];
         expect(compileQuery(unread).document.inputs).toEqual(declared);
         expect(compileQuery(outer).document.inputs).toEqual([
-            { name: "city", displayName: "city", type: o.optional({ type: o.string({}) }) },
+            { name: "city", displayName: "city", type: Type.optional({ type: Type.string({}) }) },
         ]);
         const { document } = compileQuery({ open });
         expect(document.inputs).toEqual(declared);
@@ -609,7 +623,7 @@ describe("typed queries", () => {
         valid(document);
         const plain = from({ task: "Task" }).select(({ task }) => ({ id: task.id }));
         expectTypeOf<QueryInputs<typeof plain>>().toBeNever();
-        const clash = query({ inputs: { status: o.double({}) } })
+        const clash = query({ inputs: { status: Type.double({}) } })
             .from({ task: "Task" })
             .select(() => ({}));
         expect(() => compileQuery({ open, clash })).toThrow(
@@ -653,7 +667,7 @@ describe("typed queries", () => {
             raw.selectField("since", raw.literal(since)),
             raw.selectField(
                 "meta",
-                o.Expression.struct({
+                Expression.struct({
                     fields: [
                         { name: "day", value: raw.literal(day) },
                         { name: "kind", value: raw.literal("x") },
@@ -711,7 +725,7 @@ describe("typed queries", () => {
         ).toContain("Entity selections must preserve the source property name and binding.");
         // Policy reads take operation parameters, not caller inputs.
         const withInputs = compileQuery({
-            tasks: query({ inputs: { status: o.string({}) } })
+            tasks: query({ inputs: { status: Type.string({}) } })
                 .from({ task: "Task" })
                 .where(({ task, $inputs }) => eq(task.status, $inputs.status))
                 .select(({ task }) => ({ id: task.id })),
@@ -723,7 +737,9 @@ describe("typed queries", () => {
 
     it("return whole objects from a query without a selection", () => {
         const tasks = from({ task: "Task" }).where(({ task }) => eq(task.status, "Done"));
-        expectTypeOf<QueryResult<typeof tasks>>().toEqualTypeOf<TrackerOntology["objectTypes"]["Task"][]>();
+        expectTypeOf<QueryResult<typeof tasks>>().toEqualTypeOf<
+            TrackerOntology["objectTypes"]["Task"]["properties"][]
+        >();
         const { document, unwrap } = compileQuery(tasks);
         expect(document.select[0]).toMatchObject({
             kind: "sub",
@@ -741,8 +757,8 @@ describe("typed queries", () => {
         }));
         const lead = from({ task: "Task" }).first();
         expectTypeOf<QueryResult<{ projects: typeof projects; lead: typeof lead }>>().toEqualTypeOf<{
-            projects: { id: string; tasks: TrackerOntology["objectTypes"]["Task"][] }[];
-            lead: TrackerOntology["objectTypes"]["Task"] | undefined;
+            projects: { id: string; tasks: TrackerOntology["objectTypes"]["Task"]["properties"][] }[];
+            lead: TrackerOntology["objectTypes"]["Task"]["properties"] | undefined;
         }>();
         const both = compileQuery({ projects, lead });
         valid(both.document);
@@ -862,7 +878,7 @@ describe("typed queries", () => {
     });
 
     it("include fields by condition with selectCase", () => {
-        const tasks = query({ inputs: { expanded: o.boolean({}) } });
+        const tasks = query({ inputs: { expanded: Type.boolean({}) } });
         const projects = tasks.from({ project: "Project" }).select(({ project, $inputs }) => ({
             id: project.id,
             ...selectCase(
@@ -978,7 +994,7 @@ describe("typed queries", () => {
     });
 
     it("bucket time in a time zone that can be an input", () => {
-        const days = query({ inputs: { zone: o.string({}) } })
+        const days = query({ inputs: { zone: Type.string({}) } })
             .from({ task: "Task" })
             .groupBy(({ task, $inputs }) => ({
                 day: timeBucket(task.createdAt, { unit: "day", timeZone: $inputs.zone }),

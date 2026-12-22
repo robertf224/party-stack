@@ -1,6 +1,6 @@
 import { makeOntologyBackend } from "@party-stack/ontology-backend";
 import { makeReplica } from "@party-stack/ontology-replica";
-import { o, type OntologyIR } from "@party-stack/ontology-spec";
+import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import { eq as typedEq, queryBuilder } from "@party-stack/ontology-spec/query";
 import { field, selectField, sub, input, eq as queryEq } from "@party-stack/ontology-spec/query/ir";
 import { MemoryRuntime, Runtimes, Runtime } from "@party-stack/runtime";
@@ -21,7 +21,7 @@ const ir: OntologyIR = {
             displayName: "Note",
             pluralDisplayName: "Notes",
             primaryKey: "id",
-            properties: [{ name: "id", displayName: "Id", type: o.string({}) }],
+            properties: [{ name: "id", displayName: "Id", type: Type.string({}) }],
         },
     ],
 };
@@ -105,21 +105,21 @@ test("descriptor input types and canonical identity do not need registration", (
 
 test("pins take typed queries, with the inputs they require", () => {
     const query = queryBuilder<{
-        objectTypes: { Note: { id: string } };
+        objectTypes: { Note: { primaryKey: "id"; properties: { id: string } } };
         actionTypes: {};
         functions: {};
     }>();
     const notes = definePin("note", {
         attachments: "all",
         query: {
-            note: query({ inputs: { noteId: o.string({}) } })
+            note: query({ inputs: { noteId: Type.string({}) } })
                 .from({ note: "Note" })
                 .where(({ note, $inputs }) => typedEq(note.id, $inputs.noteId)),
         },
     });
     expectTypeOf(notes).toEqualTypeOf<import("./pins.js").PinDescriptor<{ noteId: string }>>();
     expect(notes.query).toEqual({
-        inputs: [{ name: "noteId", displayName: "noteId", type: o.string({}) }],
+        inputs: [{ name: "noteId", displayName: "noteId", type: Type.string({}) }],
         select: [
             sub("note", {
                 from: { source: { objectType: "Note" }, binding: "note" },
@@ -146,7 +146,7 @@ test("applications can join typed pin inputs to objects and command the family w
     const ontology = await createOntologyReplica({ ir, backend });
     const definition = definePin<{ noteId: string }>("notes", {
         query: {
-            inputs: [{ name: "noteId", displayName: "Note", type: o.string({}) }],
+            inputs: [{ name: "noteId", displayName: "Note", type: Type.string({}) }],
             select: [
                 sub("note", {
                     from: { source: { objectType: "Note" }, binding: "note" },
@@ -159,7 +159,7 @@ test("applications can join typed pin inputs to objects and command the family w
     const downloads = ontology.pins(definition);
     expectTypeOf(downloads.set).parameters.toEqualTypeOf<[inputs: { noteId: string }]>();
     const notes = queryBuilder<{
-        objectTypes: { Note: { id: string } };
+        objectTypes: { Note: { primaryKey: "id"; properties: { id: string } } };
         actionTypes: {};
         functions: {};
     }>().from({ note: "Note" });

@@ -2,7 +2,7 @@ import { queryHandler } from "@party-stack/ontology-backend";
 import { makeOntologyBackend } from "@party-stack/ontology-backend";
 import { BackendError } from "@party-stack/ontology-backend";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
-import { o, type OntologyIR } from "@party-stack/ontology-spec";
+import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import { evaluateQuery } from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { makeNetworkConnectivity } from "@party-stack/runtime";
@@ -25,8 +25,8 @@ const ir: OntologyIR = {
             pluralDisplayName: "Items",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "Id", type: o.string({}) },
-                { name: "count", displayName: "Count", type: o.integer({}) },
+                { name: "id", displayName: "Id", type: Type.string({}) },
+                { name: "count", displayName: "Count", type: Type.integer({}) },
             ],
         },
     ],

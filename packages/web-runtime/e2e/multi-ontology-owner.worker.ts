@@ -11,7 +11,7 @@ import { BackendError } from "@party-stack/ontology-backend";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { makeOntologyServer, type OntologyServer } from "@party-stack/ontology-server";
 import { serveOntologyWorker } from "@party-stack/ontology-server/rpc/worker";
-import { o } from "@party-stack/ontology-spec";
+import { Type } from "@party-stack/ontology-spec";
 import * as q from "@party-stack/ontology-spec/query/ir";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Runtime, Runtimes } from "@party-stack/runtime";
@@ -23,7 +23,7 @@ import { increment, ir as baseIr } from "./replica-fixture.js";
 const ir = {
     ...baseIr,
     context: {
-        type: o.struct({ fields: [{ name: "user", displayName: "User", type: o.string({}) }] }),
+        type: Type.struct({ fields: [{ name: "user", displayName: "User", type: Type.string({}) }] }),
         partition: [["user"]],
     },
 };
@@ -40,7 +40,7 @@ const forget = {
         {
             name: "connectionId",
             displayName: "Connection",
-            type: o.objectReference({ objectType: "ExternalSessionConnection" }),
+            type: Type.objectReference({ objectType: "ExternalSessionConnection" }),
         },
     ],
 };

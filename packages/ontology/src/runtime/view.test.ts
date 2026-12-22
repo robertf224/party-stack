@@ -2,7 +2,7 @@ import { BackendError } from "@party-stack/ontology-backend";
 import { liveQueryHandler } from "@party-stack/ontology-backend";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { replicaSessions } from "@party-stack/ontology-replica/infrastructure";
-import { o, type OntologyIR } from "@party-stack/ontology-spec";
+import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Runtime } from "@party-stack/runtime";
 import { makeTestRuntime } from "@party-stack/runtime/testing";
@@ -36,8 +36,8 @@ const ir: OntologyIR = {
             pluralDisplayName: "Notes",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "ID", type: o.string({}) },
-                { name: "title", displayName: "Title", type: o.string({}) },
+                { name: "id", displayName: "ID", type: Type.string({}) },
+                { name: "title", displayName: "Title", type: Type.string({}) },
             ],
         },
     ],

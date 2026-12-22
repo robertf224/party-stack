@@ -1,5 +1,5 @@
 import { it } from "@effect/vitest";
-import { o, type OntologyIR, type QueryDocument } from "@party-stack/ontology-spec";
+import { Type as IRType, type OntologyIR, type QueryDocument } from "@party-stack/ontology-spec";
 import * as q from "@party-stack/ontology-spec/query/ir";
 import { Effect, Schema } from "effect";
 import { expect, test } from "vitest";
@@ -28,7 +28,7 @@ const ir: OntologyIR = {
         properties: ["id", "label", ...(name === "Task" ? ["owner"] : [])].map((name) => ({
             name,
             displayName: name,
-            type: o.string({}),
+            type: IRType.string({}),
         })),
     })),
 };
@@ -138,7 +138,7 @@ const membership = (
     const template = query(windowed, inverse).select[0]!;
     if (template.kind !== "sub") throw new Error("Expected a subquery");
     return {
-        inputs: [{ name: "omit", displayName: "Omit", type: o.string({}) }],
+        inputs: [{ name: "omit", displayName: "Omit", type: IRType.string({}) }],
         select: [
             q.sub("root", {
                 ...template.value.query,

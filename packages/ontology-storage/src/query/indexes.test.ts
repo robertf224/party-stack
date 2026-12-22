@@ -1,4 +1,4 @@
-import { o } from "@party-stack/ontology-spec";
+import { Type } from "@party-stack/ontology-spec";
 import { Effect } from "effect";
 import { expect, test } from "vitest";
 import * as Memory from "../memory/tables.js";
@@ -30,7 +30,7 @@ import type { ObjectTypeDef, OntologyIR } from "@party-stack/ontology-spec";
 const property = (name: string, type: ObjectTypeDef["properties"][number]["type"]) => ({
     name,
     displayName: name,
-    type: o.optional({ type }),
+    type: Type.optional({ type }),
 });
 const object: ObjectTypeDef = {
     name: "Row",
@@ -38,16 +38,16 @@ const object: ObjectTypeDef = {
     pluralDisplayName: "Rows",
     primaryKey: "id",
     properties: [
-        { name: "id", displayName: "id", type: o.string({}) },
-        property("point", o.ref({ name: "Position" })),
-        property("rank", o.integer({})),
-        property("title", o.string({})),
-        property("tags", o.list({ elementType: o.string({}) })),
-        property("meta", o.struct({ fields: [{ name: "a", displayName: "a", type: o.integer({}) }] })),
+        { name: "id", displayName: "id", type: Type.string({}) },
+        property("point", Type.ref({ name: "Position" })),
+        property("rank", Type.integer({})),
+        property("title", Type.string({})),
+        property("tags", Type.list({ elementType: Type.string({}) })),
+        property("meta", Type.struct({ fields: [{ name: "a", displayName: "a", type: Type.integer({}) }] })),
     ],
 };
 const ir: OntologyIR = {
-    types: [{ name: "Position", type: o.geopoint({}) }],
+    types: [{ name: "Position", type: Type.geopoint({}) }],
     linkTypes: [],
     actionTypes: [],
     functions: [],

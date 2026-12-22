@@ -1,5 +1,5 @@
 import { it } from "@effect/vitest";
-import { o, type OntologyIR, type QueryDocument } from "@party-stack/ontology-spec";
+import { Type, type OntologyIR, type QueryDocument } from "@party-stack/ontology-spec";
 import * as q from "@party-stack/ontology-spec/query/ir";
 import { Effect, Schema } from "effect";
 import { expect, test } from "vite-plus/test";
@@ -101,7 +101,7 @@ test.each([undefined, false, true])(
 );
 
 const typed: OntologyIR = {
-    types: [{ name: "Id", type: o.integer({}) }],
+    types: [{ name: "Id", type: Type.integer({}) }],
     linkTypes: [],
     actionTypes: [],
     functions: [],
@@ -111,10 +111,16 @@ const typed: OntologyIR = {
         pluralDisplayName: name + "s",
         primaryKey: "id",
         properties: [
-            { name: "id", displayName: "ID", type: o.ref({ name: "Id" }) },
-            { name: "rank", displayName: "Rank", type: o.integer({}) },
+            { name: "id", displayName: "ID", type: Type.ref({ name: "Id" }) },
+            { name: "rank", displayName: "Rank", type: Type.integer({}) },
             ...(name === "Task"
-                ? [{ name: "projectId", displayName: "Project", type: o.optional({ type: o.integer({}) }) }]
+                ? [
+                      {
+                          name: "projectId",
+                          displayName: "Project",
+                          type: Type.optional({ type: Type.integer({}) }),
+                      },
+                  ]
                 : []),
         ],
     })),
@@ -202,7 +208,7 @@ test("a scalar semijoin needs a compatible primary key on at least one side", ()
         if (root.kind !== "sub") throw new Error("Expected subquery");
         expect(relationships(typed, root.value.query)?.links).toHaveLength(1);
         const different = structuredClone(typed);
-        different.objectTypes[0]!.properties[2]!.type = o.string({});
+        different.objectTypes[0]!.properties[2]!.type = Type.string({});
         expect(relationships(different, root.value.query)).toBeUndefined();
         const nonKey = structuredClone(typed);
         nonKey.objectTypes[1]!.primaryKey = "rank";

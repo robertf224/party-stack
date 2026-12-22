@@ -5,7 +5,7 @@ import { executeQuery } from "@party-stack/ontology-backend/query";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
-import { o, type OntologyIR } from "@party-stack/ontology-spec";
+import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import * as q from "@party-stack/ontology-spec/query/ir";
 import { evaluateQuery } from "@party-stack/ontology-storage";
 import { makeBlobStorage, byteSource } from "@party-stack/ontology-storage/blobs";
@@ -43,7 +43,7 @@ const ir: OntologyIR = {
             displayName: "Project",
             pluralDisplayName: "Projects",
             primaryKey: "id",
-            properties: [{ name: "id", displayName: "Id", type: o.string({}) }],
+            properties: [{ name: "id", displayName: "Id", type: Type.string({}) }],
         },
         {
             name: "Issue",
@@ -51,9 +51,9 @@ const ir: OntologyIR = {
             pluralDisplayName: "Issues",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "Id", type: o.string({}) },
-                { name: "project", displayName: "Project", type: o.string({}) },
-                { name: "file", displayName: "File", type: o.optional({ type: o.attachment({}) }) },
+                { name: "id", displayName: "Id", type: Type.string({}) },
+                { name: "project", displayName: "Project", type: Type.string({}) },
+                { name: "file", displayName: "File", type: Type.optional({ type: Type.attachment({}) }) },
             ],
         },
     ],
@@ -1087,7 +1087,7 @@ test("a definition reset clears only the changed type, and downloads drop and re
                                       {
                                           name: "title",
                                           displayName: "Title",
-                                          type: o.optional({ type: o.string({}) }),
+                                          type: Type.optional({ type: Type.string({}) }),
                                       },
                                   ],
                               }
@@ -1137,7 +1137,7 @@ test("a named value type that no object type reaches changes no cached rows", as
                 yield* Scope.close(scope, Exit.void);
                 const changed: OntologyIR = {
                     ...ir,
-                    types: [{ name: "Unused", type: o.string({}) }],
+                    types: [{ name: "Unused", type: Type.string({}) }],
                 };
                 yield* f.network.set(false);
                 const reset = yield* makeReplica({ ...options, ir: changed, onDefinitionChange: "reset" });
@@ -1222,7 +1222,7 @@ test("downloads that share rows of a reset type regain shared ownership, across 
                                       {
                                           name: "note",
                                           displayName: "Note",
-                                          type: o.optional({ type: o.string({}) }),
+                                          type: Type.optional({ type: Type.string({}) }),
                                       },
                                   ],
                               }

@@ -1,6 +1,6 @@
 import { BackendError, makeOntologyBackend, queryHandler, watchObjects } from "@party-stack/ontology-backend";
 import { compileObjectSubset, type CompiledSubset } from "@party-stack/ontology-backend/subset";
-import { o } from "@party-stack/ontology-spec";
+import { Type } from "@party-stack/ontology-spec";
 import { count, eq, ne, exists, queryBuilder, related } from "@party-stack/ontology-spec/query";
 import * as q from "@party-stack/ontology-spec/query/ir";
 import { evaluateQuery } from "@party-stack/ontology-storage";
@@ -23,7 +23,7 @@ const property = (name: string, type: OntologyIR["objectTypes"][number]["propert
     displayName: name,
     type,
 });
-const optionalString = o.optional({ type: o.string({}) });
+const optionalString = Type.optional({ type: Type.string({}) });
 const ir: OntologyIR = {
     types: [],
     functions: [],
@@ -39,7 +39,7 @@ const ir: OntologyIR = {
         {
             name: "save",
             displayName: "Save",
-            parameters: [property("edits", o.unknown({}))],
+            parameters: [property("edits", Type.unknown({}))],
             logic: [],
         },
     ],
@@ -50,8 +50,8 @@ const ir: OntologyIR = {
             pluralDisplayName: "Tasks",
             primaryKey: "id",
             properties: [
-                property("id", o.string({})),
-                property("title", o.string({})),
+                property("id", Type.string({})),
+                property("title", Type.string({})),
                 property("projectId", optionalString),
             ],
         },
@@ -60,15 +60,18 @@ const ir: OntologyIR = {
             displayName: "Project",
             pluralDisplayName: "Projects",
             primaryKey: "id",
-            properties: [property("id", o.string({})), property("region", o.string({}))],
+            properties: [property("id", Type.string({})), property("region", Type.string({}))],
         },
     ],
 };
 type Task = { id: string; title: string; projectId?: string };
 type Project = { id: string; region: string };
 type Tracker = {
-    objectTypes: { Task: Task; Project: Project };
-    links: {
+    objectTypes: {
+        Task: { primaryKey: "id"; properties: Task };
+        Project: { primaryKey: "id"; properties: Project };
+    };
+    linkTypes: {
         Task: { project: { objectType: "Project"; cardinality: "one" } };
         Project: { tasks: { objectType: "Task"; cardinality: "many" } };
     };
@@ -262,7 +265,7 @@ const tasks = query
             .select(({ project }) => ({ region: project.region }))
             .first(),
     }));
-const inputs = query({ inputs: { region: o.string({}) } });
+const inputs = query({ inputs: { region: Type.string({}) } });
 /** The first two tasks, by title, whose project is in a region. */
 const inRegion = inputs
     .from({ task: "Task" })
@@ -1215,7 +1218,7 @@ test("results and inputs are typed for typed queries, and documents take plain i
         f.live
             .liveQuery(
                 {
-                    inputs: [property("id", o.string({}))],
+                    inputs: [property("id", Type.string({}))],
                     select: [
                         q.sub("tasks", {
                             from: { source: { objectType: "Task" }, binding: "task" },

@@ -466,7 +466,7 @@ export const upgradeReplica = Effect.fn("Replica.upgrade")(function* (
         const previous = cacheView(from, type, schemas, name, parent);
         const old = previous.view;
         const convert = (row: Value) => {
-            const value = plan.row(source, row)!.value;
+            const value = plan.object(source, row)!.value;
             for (const property of previous.encrypted) {
                 const before = row[property] as Encrypted | undefined;
                 const copy = before && cachedCopy(before);

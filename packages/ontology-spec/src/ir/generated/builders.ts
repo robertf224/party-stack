@@ -27,74 +27,7 @@ function singleVariant<K extends string, F extends string, V extends Record<F, u
     return make;
 }
 
-export const string = emptyVariant<"string", Extract<t.TypeDef, { kind: "string" }>["value"]>("string");
-
-export const boolean = emptyVariant<"boolean", Extract<t.TypeDef, { kind: "boolean" }>["value"]>("boolean");
-
-export const integer = emptyVariant<"integer", Extract<t.TypeDef, { kind: "integer" }>["value"]>("integer");
-
-export const float = emptyVariant<"float", Extract<t.TypeDef, { kind: "float" }>["value"]>("float");
-
-export const double = emptyVariant<"double", Extract<t.TypeDef, { kind: "double" }>["value"]>("double");
-
-export const date = emptyVariant<"date", Extract<t.TypeDef, { kind: "date" }>["value"]>("date");
-
-export const timestamp = emptyVariant<"timestamp", Extract<t.TypeDef, { kind: "timestamp" }>["value"]>(
-    "timestamp"
-);
-
-export const geopoint = emptyVariant<"geopoint", Extract<t.TypeDef, { kind: "geopoint" }>["value"]>(
-    "geopoint"
-);
-
-export const list = singleVariant<"list", "elementType", Extract<t.TypeDef, { kind: "list" }>["value"]>(
-    "list",
-    "elementType"
-);
-
-export const map = <const Value extends Extract<t.TypeDef, { kind: "map" }>["value"]>(value: Value) => ({
-    kind: "map" as const,
-    value,
-});
-
-export const struct = singleVariant<"struct", "fields", Extract<t.TypeDef, { kind: "struct" }>["value"]>(
-    "struct",
-    "fields"
-);
-
-export const union = singleVariant<"union", "variants", Extract<t.TypeDef, { kind: "union" }>["value"]>(
-    "union",
-    "variants"
-);
-
-export const optional = singleVariant<"optional", "type", Extract<t.TypeDef, { kind: "optional" }>["value"]>(
-    "optional",
-    "type"
-);
-
-export const result = <const Value extends Extract<t.TypeDef, { kind: "result" }>["value"]>(
-    value: Value
-) => ({ kind: "result" as const, value });
-
-export const encrypted = singleVariant<
-    "encrypted",
-    "type",
-    Extract<t.TypeDef, { kind: "encrypted" }>["value"]
->("encrypted", "type");
-
-export const ref = singleVariant<"ref", "name", Extract<t.TypeDef, { kind: "ref" }>["value"]>("ref", "name");
-
-export const attachment = emptyVariant<"attachment", Extract<t.TypeDef, { kind: "attachment" }>["value"]>(
-    "attachment"
-);
-
-export const objectReference = singleVariant<
-    "objectReference",
-    "objectType",
-    Extract<t.TypeDef, { kind: "objectReference" }>["value"]
->("objectReference", "objectType");
-
-export const unknown = emptyVariant<"unknown", Extract<t.TypeDef, { kind: "unknown" }>["value"]>("unknown");
+export type QuerySelection = t.QuerySelection;
 
 export const QuerySelection = {
     field: <const Value extends Extract<t.QuerySelection, { kind: "field" }>["value"]>(value: Value) => ({
@@ -110,6 +43,8 @@ export const QuerySelection = {
     ) => ({ kind: "selectCase" as const, value }),
 };
 
+export type StringConstraint = t.StringConstraint;
+
 export const StringConstraint = {
     enum: singleVariant<"enum", "options", Extract<t.StringConstraint, { kind: "enum" }>["value"]>(
         "enum",
@@ -121,9 +56,62 @@ export const StringConstraint = {
     ),
 };
 
+export type TypeDef = t.TypeDef;
+
+export const TypeDef = {
+    string: emptyVariant<"string", Extract<t.TypeDef, { kind: "string" }>["value"]>("string"),
+    boolean: emptyVariant<"boolean", Extract<t.TypeDef, { kind: "boolean" }>["value"]>("boolean"),
+    integer: emptyVariant<"integer", Extract<t.TypeDef, { kind: "integer" }>["value"]>("integer"),
+    float: emptyVariant<"float", Extract<t.TypeDef, { kind: "float" }>["value"]>("float"),
+    double: emptyVariant<"double", Extract<t.TypeDef, { kind: "double" }>["value"]>("double"),
+    date: emptyVariant<"date", Extract<t.TypeDef, { kind: "date" }>["value"]>("date"),
+    timestamp: emptyVariant<"timestamp", Extract<t.TypeDef, { kind: "timestamp" }>["value"]>("timestamp"),
+    geopoint: emptyVariant<"geopoint", Extract<t.TypeDef, { kind: "geopoint" }>["value"]>("geopoint"),
+    list: singleVariant<"list", "elementType", Extract<t.TypeDef, { kind: "list" }>["value"]>(
+        "list",
+        "elementType"
+    ),
+    map: <const Value extends Extract<t.TypeDef, { kind: "map" }>["value"]>(value: Value) => ({
+        kind: "map" as const,
+        value,
+    }),
+    struct: singleVariant<"struct", "fields", Extract<t.TypeDef, { kind: "struct" }>["value"]>(
+        "struct",
+        "fields"
+    ),
+    union: singleVariant<"union", "variants", Extract<t.TypeDef, { kind: "union" }>["value"]>(
+        "union",
+        "variants"
+    ),
+    optional: singleVariant<"optional", "type", Extract<t.TypeDef, { kind: "optional" }>["value"]>(
+        "optional",
+        "type"
+    ),
+    result: <const Value extends Extract<t.TypeDef, { kind: "result" }>["value"]>(value: Value) => ({
+        kind: "result" as const,
+        value,
+    }),
+    encrypted: singleVariant<"encrypted", "type", Extract<t.TypeDef, { kind: "encrypted" }>["value"]>(
+        "encrypted",
+        "type"
+    ),
+    ref: singleVariant<"ref", "name", Extract<t.TypeDef, { kind: "ref" }>["value"]>("ref", "name"),
+    attachment: emptyVariant<"attachment", Extract<t.TypeDef, { kind: "attachment" }>["value"]>("attachment"),
+    objectReference: singleVariant<
+        "objectReference",
+        "objectType",
+        Extract<t.TypeDef, { kind: "objectReference" }>["value"]
+    >("objectReference", "objectType"),
+    unknown: emptyVariant<"unknown", Extract<t.TypeDef, { kind: "unknown" }>["value"]>("unknown"),
+};
+
+export type AttachmentContentConstraint = t.AttachmentContentConstraint;
+
 export const AttachmentContentConstraint = {
     image: emptyVariant<"image", Extract<t.AttachmentContentConstraint, { kind: "image" }>["value"]>("image"),
 };
+
+export type Expression = t.Expression;
 
 export const Expression = {
     inputReference: singleVariant<
@@ -251,14 +239,6 @@ export const Expression = {
         kind: "cast" as const,
         value,
     }),
-    parse: <const Value extends Extract<t.Expression, { kind: "parse" }>["value"]>(value: Value) => ({
-        kind: "parse" as const,
-        value,
-    }),
-    format: <const Value extends Extract<t.Expression, { kind: "format" }>["value"]>(value: Value) => ({
-        kind: "format" as const,
-        value,
-    }),
     case: <const Value extends Extract<t.Expression, { kind: "case" }>["value"]>(value: Value) => ({
         kind: "case" as const,
         value,
@@ -292,6 +272,8 @@ export const Expression = {
     ) => ({ kind: "timeBucket" as const, value }),
 };
 
+export type ActionLogicStep = t.ActionLogicStep;
+
 export const ActionLogicStep = {
     createObject: <const Value extends Extract<t.ActionLogicStep, { kind: "createObject" }>["value"]>(
         value: Value
@@ -302,31 +284,4 @@ export const ActionLogicStep = {
     deleteObject: <const Value extends Extract<t.ActionLogicStep, { kind: "deleteObject" }>["value"]>(
         value: Value
     ) => ({ kind: "deleteObject" as const, value }),
-};
-
-export const o = {
-    string,
-    boolean,
-    integer,
-    float,
-    double,
-    date,
-    timestamp,
-    geopoint,
-    list,
-    map,
-    struct,
-    union,
-    optional,
-    result,
-    encrypted,
-    ref,
-    attachment,
-    objectReference,
-    unknown,
-    QuerySelection,
-    StringConstraint,
-    AttachmentContentConstraint,
-    Expression,
-    ActionLogicStep,
 };

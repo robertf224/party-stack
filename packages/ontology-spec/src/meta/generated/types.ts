@@ -29,22 +29,6 @@ export type CastExpression = {
     target: "string" | "integer" | "double" | "float" | "boolean" | "date" | "timestamp";
 };
 
-/** Interpret text using a numeric calendar format. */
-export type ParseExpression = {
-    expression: Expression;
-    type: "date" | "timestamp";
-    format: string;
-    timeZone?: string;
-};
-
-/** Render a calendar value using an explicit numeric format. */
-export type FormatExpression = {
-    expression: Expression;
-    type: "date" | "timestamp";
-    format: string;
-    timeZone?: string;
-};
-
 /** A condition and its scalar result; branches are tested in order. */
 export type CaseBranch = {
     condition: Expression;
@@ -691,8 +675,6 @@ export type Expression = v.Union<{
     not: NotExpression;
     length: LengthExpression;
     cast: CastExpression;
-    parse: ParseExpression;
-    format: FormatExpression;
     case: CaseExpression;
     exists: ExistsExpression;
     count: CountExpression;
@@ -850,14 +832,32 @@ export type MetaOntologyContext = Record<string, unknown>;
 export type MetaOntology = {
     context: MetaOntologyContext;
     objectTypes: {
-        Ontology: Ontology;
-        ValueType: ValueType;
-        ObjectType: ObjectType;
-        LinkType: LinkType;
-        ActionType: ActionType;
-        Function: Function;
+        Ontology: {
+            primaryKey: "id";
+            properties: Ontology;
+        };
+        ValueType: {
+            primaryKey: "name";
+            properties: ValueType;
+        };
+        ObjectType: {
+            primaryKey: "name";
+            properties: ObjectType;
+        };
+        LinkType: {
+            primaryKey: "id";
+            properties: LinkType;
+        };
+        ActionType: {
+            primaryKey: "name";
+            properties: ActionType;
+        };
+        Function: {
+            primaryKey: "name";
+            properties: Function;
+        };
     };
-    links: {
+    linkTypes: {
         LinkType: {
             source: { objectType: "ObjectType"; cardinality: "one" };
             target: { objectType: "ObjectType"; cardinality: "one" };

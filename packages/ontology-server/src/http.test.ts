@@ -3,7 +3,7 @@ import { CurrentExecutionContext } from "@party-stack/ontology-backend/policy";
 import { objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
-import { o } from "@party-stack/ontology-spec";
+import { Type } from "@party-stack/ontology-spec";
 import { make } from "@party-stack/ontology-storage/memory/tables";
 import { Deferred, Effect, Exit, Fiber, Scope, Stream } from "effect";
 import { FetchHttpClient } from "effect/http";
@@ -31,7 +31,7 @@ test.each([false, true])(
                     displayName: "Issue",
                     pluralDisplayName: "Issues",
                     primaryKey: "id",
-                    properties: [{ name: "id", displayName: "ID", type: o.string({}) }],
+                    properties: [{ name: "id", displayName: "ID", type: Type.string({}) }],
                 },
             ],
         };
@@ -138,12 +138,12 @@ test.each(["predicate", "flag"] as const)(
         const ir = {
             types: [],
             linkTypes: [],
-            functions: [{ name: "actor", displayName: "Actor", parameters: [], returnType: o.string({}) }],
+            functions: [{ name: "actor", displayName: "Actor", parameters: [], returnType: Type.string({}) }],
             context: {
-                type: o.struct({
+                type: Type.struct({
                     fields: [
-                        { name: "user", displayName: "User", type: o.string({}) },
-                        { name: "role", displayName: "Role", type: o.string({}) },
+                        { name: "user", displayName: "User", type: Type.string({}) },
+                        { name: "role", displayName: "Role", type: Type.string({}) },
                     ],
                 }),
                 partition: [["user"]],
@@ -157,7 +157,7 @@ test.each(["predicate", "flag"] as const)(
                     properties: ["id", "owner", "secret"].map((name) => ({
                         name,
                         displayName: name,
-                        type: o.string({}),
+                        type: Type.string({}),
                     })),
                 },
             ],
@@ -166,8 +166,8 @@ test.each(["predicate", "flag"] as const)(
                     name: "create",
                     displayName: "Create",
                     parameters: [
-                        { name: "id", displayName: "ID", type: o.string({}) },
-                        { name: "owner", displayName: "Owner", type: o.string({}) },
+                        { name: "id", displayName: "ID", type: Type.string({}) },
+                        { name: "owner", displayName: "Owner", type: Type.string({}) },
                     ],
                     logic: [],
                 },
@@ -480,7 +480,7 @@ test.each(["missing-context", "async-internal-access", "auth-defect"] as const)(
                         linkTypes: [],
                         actionTypes: [],
                         functions: [],
-                        context: { type: o.struct({ fields: [] }) },
+                        context: { type: Type.struct({ fields: [] }) },
                         policy: { objects: { select: [] } },
                     };
                     const backend = yield* ownedFixture({

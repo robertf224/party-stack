@@ -3,13 +3,6 @@ import { buildJsDocs } from "./utils/buildJsDocs.js";
 import { checkBinding, modelNames, renderPropertyName } from "./utils/modelNames.js";
 import type { NamedTypeDef, OntologyIR, TypeDef, UnionTypeDef } from "../ir/index.js";
 
-export interface GenerateBuildersOpts {
-    /** The name of the main export (e.g., "o" for `o.string()`). */
-    exportName: string;
-    /** If set, promotes this union type's variants to the top level of the export. */
-    promoted?: string;
-}
-
 // A shorthand must be distinguishable from the record form at runtime.
 // Unknown, maps, and nested structs can themselves look like a field bag.
 function builderFor(types: Map<string, TypeDef>, name: string, variant: UnionTypeDef["variants"][number]) {
@@ -47,7 +40,7 @@ function builderFor(types: Map<string, TypeDef>, name: string, variant: UnionTyp
     return `<const Value extends ${shape}>(value: Value) => ({ kind: ${kind} as const, value })`;
 }
 
-export function generateBuilders(schema: Pick<OntologyIR, "types">, opts: GenerateBuildersOpts): string {
+export function generateBuilders(schema: Pick<OntologyIR, "types">): string {
     const project = new Project({ useInMemoryFileSystem: true });
     const sourceFile = project.createSourceFile("builders.ts", "");
 
@@ -73,16 +66,12 @@ export function generateBuilders(schema: Pick<OntologyIR, "types">, opts: Genera
             name: variant.name,
             builder: builderFor(types, aliases.types.get(name)!, variant),
         }));
-    const promotedType = unionTypes.find((type) => type.name === opts.promoted);
-    const promotedBuilders = promotedType ? unionTypeToBuilders(opts.promoted!, promotedType.type.value) : [];
-
-    const nestedTypes = unionTypes
-        .filter((type) => type.name !== opts.promoted)
-        .map((type) => ({
-            ...type,
-            builders: unionTypeToBuilders(type.name, type.type.value),
-        }));
-    const all = [...promotedBuilders, ...nestedTypes.flatMap((type) => type.builders)];
+    const nestedTypes = unionTypes.map((type) => ({
+        name: aliases.types.get(type.name)!,
+        builders: unionTypeToBuilders(type.name, type.type.value),
+        deprecated: type.deprecated,
+    }));
+    const all = nestedTypes.flatMap((type) => type.builders);
     if (all.some(({ builder }) => builder.startsWith("emptyVariant<")))
         sourceFile.addStatements(`function emptyVariant<K extends string, V>(kind: K) {
             function make(): {kind: K; value: Record<never, never>};
@@ -107,17 +96,14 @@ export function generateBuilders(schema: Pick<OntologyIR, "types">, opts: Genera
         return checkBinding(name);
     };
 
-    for (const builder of promotedBuilders) {
-        sourceFile.addVariableStatement({
-            isExported: true,
-            declarationKind: VariableDeclarationKind.Const,
-            declarations: [{ name: binding(builder.name), initializer: builder.builder }],
-            docs: buildJsDocs({ deprecated: promotedType?.deprecated }),
-        });
-    }
-
     for (const nestedType of nestedTypes) {
         const builders = nestedType.builders;
+        sourceFile.addTypeAlias({
+            isExported: true,
+            name: nestedType.name,
+            type: "t." + nestedType.name,
+            docs: buildJsDocs({ deprecated: nestedType.deprecated }),
+        });
         sourceFile.addVariableStatement({
             isExported: true,
             declarationKind: VariableDeclarationKind.Const,
@@ -130,16 +116,6 @@ export function generateBuilders(schema: Pick<OntologyIR, "types">, opts: Genera
             docs: buildJsDocs({ deprecated: nestedType.deprecated }),
         });
     }
-
-    const exportNames = [
-        ...promotedBuilders.map((builder) => builder.name),
-        ...nestedTypes.map((type) => type.name),
-    ];
-    sourceFile.addVariableStatement({
-        isExported: true,
-        declarationKind: VariableDeclarationKind.Const,
-        declarations: [{ name: binding(opts.exportName), initializer: `{ ${exportNames.join(", ")} }` }],
-    });
 
     const statements = sourceFile.getVariableStatements();
     for (const statement of statements.slice(0, -1)) {

@@ -1,7 +1,7 @@
 import { BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
 import { objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
-import { o, type OntologyIR } from "@party-stack/ontology-spec";
+import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import { ontologyDefinitionContractSignature } from "@party-stack/ontology-storage";
 import { digestBytes } from "@party-stack/ontology-storage/blobs";
 import { Deferred, Effect, Exit, Fiber, Scope, Stream } from "effect";
@@ -21,7 +21,7 @@ const ir: OntologyIR = {
             name: "edit",
             displayName: "Edit",
             logic: [],
-            parameters: [{ name: "file", displayName: "File", type: o.attachment({}) }],
+            parameters: [{ name: "file", displayName: "File", type: Type.attachment({}) }],
         },
     ],
     functions: [],
@@ -31,7 +31,7 @@ const ir: OntologyIR = {
             displayName: "Item",
             pluralDisplayName: "Items",
             primaryKey: "id",
-            properties: [{ name: "id", displayName: "ID", type: o.string({}) }],
+            properties: [{ name: "id", displayName: "ID", type: Type.string({}) }],
         },
     ],
 };
@@ -98,7 +98,7 @@ test.each([
                 changed.objectTypes[0]!.properties.push({
                     name: "count",
                     displayName: "Count",
-                    type: o.integer({}),
+                    type: Type.integer({}),
                 });
                 const metadataHash = yield* digestBytes({
                     type: "application/json",

@@ -6,7 +6,7 @@ preview, a local deployment and an offline replica with a pending edit.
 
 ## Author a contract
 
-`schema.ontology` returns ordinary ontology IR with type-only `Type` and `Keys` fields.
+`schema.ontology` returns ordinary ontology IR with a type-only `Type` field.
 `defineModule` takes a snapshot of the definition, its supported migration history,
 desired indexes and function sources. A function can be trusted, bundled ESM or a
 versioned import that a host must satisfy. See the [authoring types](../ontology-spec/src/module.ts).
@@ -23,18 +23,20 @@ import {
 import { cast, queryBuilder } from "@party-stack/ontology/query";
 
 const original = s.ontology({
-    objects: { Task: s.objectType({ id: s.string(), priority: s.string() }, { primaryKey: "id" }) },
+    objectTypes: {
+        Task: s.objectType({ properties: { id: s.string(), priority: s.string() }, primaryKey: "id" }),
+    },
 });
 const first = buildModule({ ontology: original });
 
 const revised = s.ontology({
-    objects: {
-        Task: s.objectType(
-            { id: s.string(), priority: s.integer(), pinned: s.boolean() },
-            { primaryKey: "id" }
-        ),
+    objectTypes: {
+        Task: s.objectType({
+            properties: { id: s.string(), priority: s.integer(), pinned: s.boolean() },
+            primaryKey: "id",
+        }),
     },
-    functions: { label: s.fn({ priority: s.integer() }, { returnType: s.string() }) },
+    functions: { label: s.functionType({ parameters: { priority: s.integer() }, returnType: s.string() }) },
 });
 const query = queryBuilder<typeof original.Type>();
 const projection = query.fragment("Task", (t) => ({
@@ -56,8 +58,8 @@ const preview = previewMigration(plan.steps[0]!, "Task", { limit: 10 });
 
 Run `yield* oldReplica.query(preview)` against the source. A sample verifies the
 projection for those rows. Installation still validates every converted value.
-`plan.row("Task", { id: "a", priority: "002" })` returns a task with numeric priority
-`2` and `pinned: false`. Bad input aborts the step. There is no implicit truncation.
+`plan.object("Task", { id: "a", priority: "002" })` returns a task with numeric priority
+`2` and `pinned: false`. This call only projects the object in memory. It returns the destination type and value, or `undefined` for an explicitly retired type. Bad input aborts the step. There is no implicit truncation.
 
 Record projections specify **all** output fields. Omitting a source field in an explicit
 projection drops it. Omitting a whole projection asks the compiler to prove preservation
@@ -71,6 +73,37 @@ Keep migrations oldest first. Each points to the next source or the current defi
 Generated steps pin the destination's definition digest. The release carries this history
 because the storage catalog retains fingerprints rather than enough information to recreate
 a missing definition or JavaScript file.
+
+## Bundle typed implementations
+
+For a source build, export a module with statically declared functions. A function can
+be inline or imported from its own file. For example, in a trusted `module.ts` file.
+
+```ts
+import { defineModule } from "@party-stack/ontology/module";
+import { revised } from "./schema.js";
+
+const prefix = "P";
+export default defineModule({
+    ontology: revised,
+    functions: {
+        label: ({ priority }) => prefix + priority,
+    },
+});
+```
+
+Run `ontology build --module module.ts` or use `yield* bundleModule("module.ts")`
+from `@party-stack/ontology/module/node`. The build evaluates the local module, extracts
+each handler with its static dependencies, and bundles each as a separate ESM artifact.
+Keep top-level helpers pure. Use a direct default object or `defineModule({...})`, named
+imports, constants and function declarations. Spreads in the functions record, mutable
+captures and dynamic imports in an inline body are unsupported. Type-check the source
+with the project compiler. The bundler transpiles TypeScript and the host calls the
+result with validated parameters, accepting a plain result or a Promise.
+
+An `ordered` index describes one or more properties. A `membership` index on a scalar
+list supports `contains`. A `length` index supports filtering by list length. Each of
+these last two takes a single `property` name.
 
 ## Build a release
 
@@ -125,7 +158,7 @@ a read transaction and parameters. Deploying a bundle with unresolved bindings f
 a field to Task without changing other objects or deploying code.
 
 ```ts
-import { applyOntologyPatch, o } from "@party-stack/ontology-spec";
+import { applyOntologyPatch, Type } from "@party-stack/ontology-spec";
 
 const task = revised.objectTypes.find((t) => t.name === "Task")!;
 const draft = applyOntologyPatch(revised, {
@@ -138,7 +171,7 @@ const draft = applyOntologyPatch(revised, {
                     {
                         name: "summary",
                         displayName: "Summary",
-                        type: o.optional(o.string()),
+                        type: Type.optional(Type.string()),
                     },
                 ],
             },
@@ -162,7 +195,7 @@ interface UpgradePlan {
     module: ReleaseManifest;
     from: OntologyRevision;
     steps: readonly UpgradeStep[]; // Per-edge object and action plans, added, removed, rewrites
-    row(type: string, value: Values): { objectType: string; value: Values } | undefined;
+    object(type: string, value: Values): { objectType: string; value: Values } | undefined;
     view(type: string): { objectType: string; read(row: Values): Values } | undefined;
     action(name: string, args: Values): { actionType: string; parameters: Values; explicit: boolean };
     property(type: string, path: readonly string[]): { objectType: string; path: string[] } | undefined;
@@ -173,7 +206,7 @@ interface UpgradePlan {
 
 `view` requires a reverse projection. `property`, `selection` and `demand` require equivalent
 paths and comparison semantics. For example, converting strings to integers can support
-`row` while changing which rows fall in a sorted page. A custom action needs an explicit
+`object` while changing which rows fall in a sorted page. A custom action needs an explicit
 compatibility assertion. Replacing a primary key needs a separate identity and reference plan.
 
 ## Open the authority

@@ -158,21 +158,6 @@ export function generateOntology(ir: OntologyIR, opts: GenerateOntologyOpts = {}
     // companion types come from generateTypes, without instantiating IR generics.
     const declarations = opts.declarations;
     if (declarations) checkTypeName(declarations.typeName);
-    const keys = declarations
-        ? ir.objectTypes
-              .map((object) => {
-                  const name = JSON.stringify(object.name);
-                  return (
-                      name +
-                      ': Definition["objectTypes"][' +
-                      name +
-                      "][" +
-                      JSON.stringify(object.primaryKey) +
-                      "];"
-                  );
-              })
-              .join("\n")
-        : "";
     return [
         ...(declarations
             ? [
@@ -191,10 +176,7 @@ export function generateOntology(ir: OntologyIR, opts: GenerateOntologyOpts = {}
         ...(temporal ? ['import { Temporal } from "temporal-polyfill";'] : []),
         "const ontology: OntologyIR = " + value + ";",
         ...(declarations
-            ? [
-                  "type Keys = {\n" + keys + "\n};",
-                  "export default ontology as TypedOntology<Definition, Keys>;",
-              ]
+            ? ["export default ontology as TypedOntology<Definition>;"]
             : ["export default ontology;"]),
     ].join("\n");
 }

@@ -1,11 +1,11 @@
-import { o } from "@party-stack/ontology-spec";
+import { Type } from "@party-stack/ontology-spec";
 import { metaOntology } from "@party-stack/ontology-spec/meta";
 import { expect, test } from "vite-plus/test";
 import { withObjectSources } from "./sources.js";
 import type { OntologyIR } from "@party-stack/ontology-spec";
 
 test("source decoration follows nested schema paths and never mutates shared input handles", () => {
-    const attachmentType = o.attachment({});
+    const attachmentType = Type.attachment({});
     const property = (name: string, type: import("@party-stack/ontology-spec").TypeDef) => ({
         name,
         displayName: name,
@@ -17,11 +17,11 @@ test("source decoration follows nested schema paths and never mutates shared inp
         displayName: "Issue",
         pluralDisplayName: "Issues",
         properties: [
-            property("id", o.string({})),
+            property("id", Type.string({})),
             property("first", attachmentType),
             property(
                 "nested",
-                o.list({ elementType: o.struct({ fields: [property("file", attachmentType)] }) })
+                Type.list({ elementType: Type.struct({ fields: [property("file", attachmentType)] }) })
             ),
         ],
     };
@@ -61,7 +61,9 @@ test("encrypted sources use entity keys, remain opaque, and omit private device 
         primaryKey: "id",
         displayName: "Issue",
         pluralDisplayName: "Issues",
-        properties: [{ name: "secret", displayName: "Secret", type: o.encrypted({ type: o.string({}) }) }],
+        properties: [
+            { name: "secret", displayName: "Secret", type: Type.encrypted({ type: Type.string({}) }) },
+        ],
     };
     const ir: OntologyIR = {
         types: [],
@@ -89,8 +91,8 @@ test("detaches nested metadata without interpreting type descriptions as actual 
         name: "edit",
         displayName: "Edit",
         parameters: [
-            { name: "file", displayName: "File", type: o.attachment({}) },
-            { name: "text", displayName: "Text", type: o.encrypted({ type: o.string({}) }) },
+            { name: "file", displayName: "File", type: Type.attachment({}) },
+            { name: "text", displayName: "Text", type: Type.encrypted({ type: Type.string({}) }) },
         ],
         logic: [],
         meta: { options: { labels: ["initial"] }, updated: new Date(0), optional: undefined },
@@ -113,9 +115,9 @@ test("still assigns file sources and strips private encryption metadata on looka
     const objectType = {
         ...action,
         properties: [
-            { name: "name", displayName: "Name", type: o.string({}) },
-            { name: "files", displayName: "Files", type: o.list({ elementType: o.attachment({}) }) },
-            { name: "secret", displayName: "Secret", type: o.encrypted({ type: o.string({}) }) },
+            { name: "name", displayName: "Name", type: Type.string({}) },
+            { name: "files", displayName: "Files", type: Type.list({ elementType: Type.attachment({}) }) },
+            { name: "secret", displayName: "Secret", type: Type.encrypted({ type: Type.string({}) }) },
         ],
     };
     const object = {

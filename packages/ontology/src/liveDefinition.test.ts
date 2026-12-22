@@ -3,7 +3,7 @@ import { makeOntologyBackend } from "@party-stack/ontology-backend";
 import { makeMetadataBackend } from "@party-stack/ontology-backend/meta";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
 import { makeOntologyServer } from "@party-stack/ontology-server";
-import { o } from "@party-stack/ontology-spec";
+import { Type } from "@party-stack/ontology-spec";
 import { queryBuilder } from "@party-stack/ontology-spec/query";
 import { evaluateQuery } from "@party-stack/ontology-storage";
 import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
@@ -22,7 +22,7 @@ const item = (extra: OntologyIR["objectTypes"][number]["properties"] = []) => ({
     displayName: "Item",
     pluralDisplayName: "Items",
     primaryKey: "id",
-    properties: [{ name: "id", displayName: "ID", type: o.string({}) }, ...extra],
+    properties: [{ name: "id", displayName: "ID", type: Type.string({}) }, ...extra],
 });
 const v1: OntologyIR = {
     types: [],
@@ -33,7 +33,7 @@ const v1: OntologyIR = {
 };
 const v2: OntologyIR = {
     ...v1,
-    objectTypes: [item([{ name: "label", displayName: "Label", type: o.string({}) }])],
+    objectTypes: [item([{ name: "label", displayName: "Label", type: Type.string({}) }])],
 };
 
 const labelled = (ir: OntologyIR) =>

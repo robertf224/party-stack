@@ -1,6 +1,6 @@
 import { BackendError, BackendErrorKindSchema } from "@party-stack/ontology-backend";
 import { ActionRequestSchema } from "@party-stack/ontology-backend/protocol";
-import { o } from "@party-stack/ontology-spec";
+import { Type, StringConstraint } from "@party-stack/ontology-spec";
 import { QueryDocumentSchema } from "@party-stack/ontology-spec/effect";
 import { digestBytesSync } from "@party-stack/ontology-storage/blobs";
 import { Table, eq, field } from "@party-stack/ontology-storage/tables";
@@ -81,12 +81,12 @@ export const pinOntology: OntologyIR = {
             color: "#76b6a3",
             properties: [
                 ...["id", "name", "definition", "attachments", "generation"].map((name) =>
-                    property(name, o.string({}))
+                    property(name, Type.string({}))
                 ),
-                property("query", o.unknown({})),
-                property("inputs", o.unknown({})),
-                property("ready", o.boolean({})),
-                property("error", o.optional({ type: o.unknown({}) })),
+                property("query", Type.unknown({})),
+                property("inputs", Type.unknown({})),
+                property("ready", Type.boolean({})),
+                property("error", Type.optional({ type: Type.unknown({}) })),
             ],
         },
     ],
@@ -95,7 +95,7 @@ export const pinOntology: OntologyIR = {
             name: "updatePins",
             displayName: "Update downloads",
             logic: [],
-            parameters: [property("change", o.unknown({}))],
+            parameters: [property("change", Type.unknown({}))],
         },
     ],
 };
@@ -154,18 +154,18 @@ export const replicaStatusObjectType: OntologyIR["objectTypes"][number] = {
     primaryKey: "id",
     icon: { name: "database" },
     properties: [
-        property("id", o.string({})),
-        property("sourceId", o.string({})),
-        property("upstreamId", o.string({})),
+        property("id", Type.string({})),
+        property("sourceId", Type.string({})),
+        property("upstreamId", Type.string({})),
         {
-            ...property("reachable", o.boolean({})),
+            ...property("reachable", Type.boolean({})),
             description: "Whether the replica can reach its source over the network links it uses.",
         },
         property(
             "authentication",
-            o.optional({
-                type: o.string({
-                    constraint: o.StringConstraint.enum({
+            Type.optional({
+                type: Type.string({
+                    constraint: StringConstraint.enum({
                         options: ["pending", "active", "inactive", "needs-auth", "error"].map((value) => ({
                             value,
                             label: value,
@@ -175,14 +175,14 @@ export const replicaStatusObjectType: OntologyIR["objectTypes"][number] = {
             })
         ),
         {
-            ...property("authenticationError", o.optional({ type: o.string({}) })),
+            ...property("authenticationError", Type.optional({ type: Type.string({}) })),
             description: "Why the connection needs a sign-in or failed, when known.",
         },
-        property("lastSyncedAt", o.optional({ type: o.timestamp({}) })),
-        property("lastSyncError", o.optional({ type: o.string({}) })),
-        property("definitionHash", o.optional({ type: o.string({}) })),
-        property("definitionError", o.optional({ type: o.string({}) })),
-        property("replicationError", o.optional({ type: o.string({}) })),
+        property("lastSyncedAt", Type.optional({ type: Type.timestamp({}) })),
+        property("lastSyncError", Type.optional({ type: Type.string({}) })),
+        property("definitionHash", Type.optional({ type: Type.string({}) })),
+        property("definitionError", Type.optional({ type: Type.string({}) })),
+        property("replicationError", Type.optional({ type: Type.string({}) })),
     ],
 };
 
@@ -191,11 +191,11 @@ export const replicaStatusObjectType: OntologyIR["objectTypes"][number] = {
  * replica serving it (`Replica`, one row). Served as the `system` resource and synced by clients
  * like any other ontology; access is the endpoint's internal access for now.
  */
-const optional = (name: string, type: TypeDef) => property(name, o.optional({ type }));
-const bytes = o.double({});
-const capacityEstimate = o.struct({
+const optional = (name: string, type: TypeDef) => property(name, Type.optional({ type }));
+const bytes = Type.double({});
+const capacityEstimate = Type.struct({
     fields: [
-        property("scope", o.string({})),
+        property("scope", Type.string({})),
         optional("usedBytes", bytes),
         optional("limitBytes", bytes),
         optional("availableBytes", bytes),
@@ -214,38 +214,38 @@ const replicaUsageQuery: OntologyIR["functions"][number] = {
     displayName: "Replica usage",
     description: "What the replica stores and has room for, measured now.",
     parameters: [],
-    returnType: o.struct({
+    returnType: Type.struct({
         fields: [
             optional(
                 "capacity",
-                o.struct({
+                Type.struct({
                     fields: [
                         optional("memory", capacityEstimate),
                         optional("storage", capacityEstimate),
-                        optional("memoryError", o.string({})),
-                        optional("storageError", o.string({})),
+                        optional("memoryError", Type.string({})),
+                        optional("storageError", Type.string({})),
                     ],
                 })
             ),
             property(
                 "cache",
-                o.struct({
+                Type.struct({
                     fields: [
                         optional(
                             "attachments",
-                            o.struct({ fields: [property("bytes", bytes), ...cacheBudget] })
+                            Type.struct({ fields: [property("bytes", bytes), ...cacheBudget] })
                         ),
                         property(
                             "objects",
-                            o.struct({
+                            Type.struct({
                                 fields: [
                                     property("bytes", bytes),
                                     optional(
                                         "byObjectType",
-                                        o.list({
-                                            elementType: o.struct({
+                                        Type.list({
+                                            elementType: Type.struct({
                                                 fields: [
-                                                    property("objectType", o.string({})),
+                                                    property("objectType", Type.string({})),
                                                     property("bytes", bytes),
                                                 ],
                                             }),
@@ -269,12 +269,12 @@ const pendingActionType: OntologyIR["objectTypes"][number] = {
     pluralDisplayName: "Pending actions",
     primaryKey: "id",
     properties: [
-        property("id", o.string({})),
-        property("actionType", o.string({})),
-        property("state", o.string({})),
-        property("attempts", o.integer({})),
-        property("optimistic", o.boolean({})),
-        property("forwarding", o.boolean({})),
+        property("id", Type.string({})),
+        property("actionType", Type.string({})),
+        property("state", Type.string({})),
+        property("attempts", Type.integer({})),
+        property("optimistic", Type.boolean({})),
+        property("forwarding", Type.boolean({})),
     ],
 };
 export const pendingActionRecord = (
@@ -332,8 +332,8 @@ export const systemOntology: OntologyIR = {
             displayName,
             logic: [],
             parameters: [
-                property("id", o.string({})),
-                ...(command === "edit" ? [property("invocation", o.unknown({}))] : []),
+                property("id", Type.string({})),
+                ...(command === "edit" ? [property("invocation", Type.unknown({}))] : []),
             ],
         })),
     ],
@@ -390,7 +390,7 @@ export const outboxOntology: OntologyIR = {
     objectTypes: [
         {
             ...pendingActionType,
-            properties: [...pendingActionType.properties, property("entry", o.unknown({}))],
+            properties: [...pendingActionType.properties, property("entry", Type.unknown({}))],
         },
     ],
 };
@@ -406,7 +406,7 @@ export const sessionOntology: OntologyIR = {
             displayName: "Action",
             pluralDisplayName: "Actions",
             primaryKey: "id",
-            properties: [property("id", o.string({}))],
+            properties: [property("id", Type.string({}))],
         },
     ],
 };

@@ -4,7 +4,7 @@ import { makeConnectManager, connectDeviceRoute } from "@party-stack/connect";
 import { BackendError } from "@party-stack/ontology-backend";
 import { makeOntologyServer } from "@party-stack/ontology-server";
 import { serveOntologyWorker } from "@party-stack/ontology-server/rpc/worker";
-import { o } from "@party-stack/ontology-spec";
+import { Type } from "@party-stack/ontology-spec";
 import metaOntology from "@party-stack/ontology-spec/meta";
 import { Runtime, Runtimes } from "@party-stack/runtime";
 import { makeSalesforceServiceConnector } from "@party-stack/salesforce-ontology";
@@ -21,7 +21,7 @@ import { instanceUrl, loginUrl, clientId, redirectUrl, apiVersion } from "./sale
 const metadata = {
     ...metaOntology,
     context: {
-        type: o.struct({ fields: [{ name: "userId", displayName: "User", type: o.string({}) }] }),
+        type: Type.struct({ fields: [{ name: "userId", displayName: "User", type: Type.string({}) }] }),
         partition: [["userId"]],
     },
 };

@@ -1,6 +1,6 @@
 import { it } from "@effect/vitest";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
-import { o } from "@party-stack/ontology-spec";
+import { Type } from "@party-stack/ontology-spec";
 import { field, gt, ontologyDefinitionSignature } from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { ConfigurationError, OntologyStorageError, Table } from "@party-stack/ontology-storage/tables";
@@ -10,7 +10,7 @@ import { makeReplica } from "./testing.js";
 import type { ReplicaOptions } from "./testing.js";
 import type { OntologyIR } from "@party-stack/ontology-spec";
 
-const definition = (label: string, countType = o.integer({})): OntologyIR => ({
+const definition = (label: string, countType = Type.integer({})): OntologyIR => ({
     types: [],
     linkTypes: [],
     functions: [],
@@ -22,7 +22,7 @@ const definition = (label: string, countType = o.integer({})): OntologyIR => ({
             primaryKey: "id",
             color: label,
             properties: [
-                { name: "id", displayName: label, type: o.string({}) },
+                { name: "id", displayName: label, type: Type.string({}) },
                 { name: "count", displayName: label, type: countType },
             ],
         },
@@ -89,7 +89,7 @@ test("cosmetic definition updates preserve rows, coverage, pin retention and que
                 // A genuine contract change must not reinterpret the retained data or
                 // erase the pending invocation when acquisition fails.
                 const changed = definition("New");
-                changed.objectTypes[0]!.properties[1]!.type = o.string({});
+                changed.objectTypes[0]!.properties[1]!.type = Type.string({});
                 expect(yield* Effect.result(makeReplica({ ...options, ir: changed }))).toMatchObject({
                     _tag: "Failure",
                     failure: { kind: "SchemaMismatch" },
@@ -250,7 +250,7 @@ test("a definition reset keeps queued actions and replays their predictions agai
                 yield* Scope.close(owner, Exit.void);
 
                 const changed = definition("New");
-                changed.objectTypes[0]!.properties[1]!.type = o.string({});
+                changed.objectTypes[0]!.properties[1]!.type = Type.string({});
                 const outbox = Table.make<{ prediction?: string }>({
                     name: JSON.stringify(["replica", "reset-cache", "outbox"]),
                 });
@@ -368,7 +368,7 @@ test("a reset rolls back with a failed open, a changed source is refused, an unr
 
                 // A different source is never reset into.
                 const changed = definition("New");
-                changed.objectTypes[0]!.properties[1]!.type = o.string({});
+                changed.objectTypes[0]!.properties[1]!.type = Type.string({});
                 expect(
                     yield* Effect.result(
                         open({

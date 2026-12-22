@@ -12,20 +12,22 @@ import type { ObjectSubset } from "@party-stack/ontology-spec/query/ir";
 /** Account-visible inventory, separate from one selected ontology's type metadata. */
 export const foundryPlatformOntology = s.ontology({
     context: {
-        type: s.struct({ userId: s.field(s.string(), { displayName: "User ID" }) }),
+        type: s.struct({ userId: s.property({ type: s.string(), displayName: "User ID" }) }),
         partition: foundryContext.partition,
     },
-    objects: {
-        Ontology: s.objectType(
-            {
-                id: s.field(s.string(), { displayName: "ID" }),
-                rid: s.field(s.string(), { displayName: "RID" }),
-                apiName: s.field(s.string(), { displayName: "API name" }),
-                displayName: s.field(s.string(), { displayName: "Name" }),
-                description: s.field(s.string(), { displayName: "Description" }),
+    objectTypes: {
+        Ontology: s.objectType({
+            properties: {
+                id: s.property({ type: s.string(), displayName: "ID" }),
+                rid: s.property({ type: s.string(), displayName: "RID" }),
+                apiName: s.property({ type: s.string(), displayName: "API name" }),
+                displayName: s.property({ type: s.string(), displayName: "Name" }),
+                description: s.property({ type: s.string(), displayName: "Description" }),
             },
-            { primaryKey: "id", title: "displayName", pluralDisplayName: "Ontologies" }
-        ),
+            primaryKey: "id",
+            title: "displayName",
+            pluralDisplayName: "Ontologies",
+        }),
     },
 });
 export type FoundryPlatformOntology = typeof foundryPlatformOntology.Type;

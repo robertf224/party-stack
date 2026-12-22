@@ -2,7 +2,7 @@ import { it } from "@effect/vitest";
 import { executeAction } from "@party-stack/ontology-backend/actions";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
-import { inputPath, o, recordExpression } from "@party-stack/ontology-spec";
+import { inputPath, Type, Expression, recordExpression } from "@party-stack/ontology-spec";
 import * as q from "@party-stack/ontology-spec/query/ir";
 import { transactionError } from "@party-stack/ontology-storage/driver";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
@@ -200,8 +200,8 @@ it.effect(
     () =>
         Effect.gen(function* () {
             const { open, first, tables } = yield* setup();
-            const integer = notes("3", "priority", o.integer({}));
-            const priority = o.Expression.cast({ target: "integer", expression: inputPath("body") });
+            const integer = notes("3", "priority", Type.integer({}));
+            const priority = Expression.cast({ target: "integer", expression: inputPath("body") });
             const module = {
                 ...integer,
                 migrations: [
@@ -212,7 +212,7 @@ it.effect(
                             Note: recordExpression({
                                 id: inputPath("id"),
                                 priority,
-                                pinned: o.Expression.literal({ value: false }),
+                                pinned: Expression.literal({ value: false }),
                             }),
                         },
                         actions: { edit: recordExpression({ note: inputPath("note"), priority }) },
@@ -310,9 +310,9 @@ it.effect("a saved predicate over a cast stays inspectable and unbound, even aft
                 yield* local.demand.pins.set(before);
             })
         );
-        const priority = o.Expression.cast({ target: "integer", expression: inputPath("content") });
+        const priority = Expression.cast({ target: "integer", expression: inputPath("content") });
         const module = {
-            ...notes("3", "priority", o.integer({})),
+            ...notes("3", "priority", Type.integer({})),
             migrations: [
                 {
                     id: "cast",

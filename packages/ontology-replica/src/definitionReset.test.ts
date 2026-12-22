@@ -1,20 +1,24 @@
-import { o, type OntologyIR } from "@party-stack/ontology-spec";
+import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import { expect, test } from "vite-plus/test";
 import { planDefinitionReset } from "./reset.js";
 
 const status = (options: readonly string[]) => ({
     name: "Status",
-    type: o.string({ constraint: { kind: "enum", value: { options: options.map((value) => ({ value })) } } }),
+    type: Type.string({
+        constraint: { kind: "enum", value: { options: options.map((value) => ({ value })) } },
+    }),
 });
 const objectType = (name: string, properties: OntologyIR["objectTypes"][number]["properties"]) => ({
     name,
     displayName: name,
     pluralDisplayName: `${name}s`,
     primaryKey: "id",
-    properties: [{ name: "id", displayName: "Id", type: o.string({}) }, ...properties],
+    properties: [{ name: "id", displayName: "Id", type: Type.string({}) }, ...properties],
 });
-const task = objectType("Task", [{ name: "status", displayName: "Status", type: o.ref({ name: "Status" }) }]);
-const note = objectType("Note", [{ name: "body", displayName: "Body", type: o.string({}) }]);
+const task = objectType("Task", [
+    { name: "status", displayName: "Status", type: Type.ref({ name: "Status" }) },
+]);
+const note = objectType("Note", [{ name: "body", displayName: "Body", type: Type.string({}) }]);
 const definition = (parts: Partial<OntologyIR>): OntologyIR => ({
     types: [],
     linkTypes: [],

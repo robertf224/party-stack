@@ -1,6 +1,6 @@
 import { pull } from "@party-stack/ontology-backend/meta";
 import { objectSubset, resolveSubsetSnapshot } from "@party-stack/ontology-backend/subset";
-import { o } from "@party-stack/ontology-spec";
+import { Type } from "@party-stack/ontology-spec";
 import metaOntology from "@party-stack/ontology-spec/meta";
 import { eq, field, inArray } from "@party-stack/ontology-storage";
 import { Effect } from "effect";
@@ -34,7 +34,7 @@ test("pull declares the known Foundry current-user context without an app transf
         })
     );
     expect(result.context).toEqual({
-        type: o.struct({ fields: [{ name: "userId", displayName: "User ID", type: o.string({}) }] }),
+        type: Type.struct({ fields: [{ name: "userId", displayName: "User ID", type: Type.string({}) }] }),
         partition: [["userId"]],
     });
 });

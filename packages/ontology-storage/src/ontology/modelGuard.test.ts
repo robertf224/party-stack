@@ -1,5 +1,5 @@
 import { it } from "@effect/vitest";
-import { defineOntology, o } from "@party-stack/ontology-spec";
+import { defineOntology, Type } from "@party-stack/ontology-spec";
 import { Effect, Result, Schema } from "effect";
 import { expect } from "vitest";
 import * as Memory from "../memory/tables.js";
@@ -17,7 +17,7 @@ const ir = defineOntology({
             displayName: "Item",
             pluralDisplayName: "Items",
             primaryKey: "id",
-            properties: [{ name: "id", displayName: "Id", type: o.string({}) }],
+            properties: [{ name: "id", displayName: "Id", type: Type.string({}) }],
         },
     ],
 });

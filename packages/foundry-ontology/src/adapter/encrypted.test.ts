@@ -1,4 +1,4 @@
-import { o } from "@party-stack/ontology-spec";
+import { Type, StringConstraint } from "@party-stack/ontology-spec";
 import { Effect, Exit } from "effect";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { convertFoundryMetaObjectType } from "../meta/convertMetaObjectType.js";
@@ -29,11 +29,11 @@ const ir: OntologyIR = {
             pluralDisplayName: "People",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "ID", type: o.string({}) },
+                { name: "id", displayName: "ID", type: Type.string({}) },
                 {
                     name: "ssn",
                     displayName: "SSN",
-                    type: o.optional({ type: o.encrypted({ type: o.string({}) }) }),
+                    type: Type.optional({ type: Type.encrypted({ type: Type.string({}) }) }),
                 },
             ],
         },
@@ -46,7 +46,7 @@ beforeEach(() => vi.resetAllMocks());
 describe("Foundry encrypted properties", () => {
     it("imports CipherText as an encrypted string and preserves opaque handles on snapshot/edit loads", () => {
         expect(convertFoundryObjectPropertyType({ type: "cipherText" })).toEqual(
-            o.encrypted({ type: o.string({}) })
+            Type.encrypted({ type: Type.string({}) })
         );
         const codec = createFoundryCodec(ir);
         for (const decode of [codec.decodeObject, codec.decodeEditObject]) {
@@ -59,8 +59,10 @@ describe("Foundry encrypted properties", () => {
                 ssn: undefined,
             });
         }
-        expect(codec.encodeValue(o.encrypted({ type: o.string({}) }), { ciphertext: cipher })).toBe(cipher);
-        expect(() => codec.encodeValue(o.encrypted({ type: o.string({}) }), "plaintext")).toThrow(
+        expect(codec.encodeValue(Type.encrypted({ type: Type.string({}) }), { ciphertext: cipher })).toBe(
+            cipher
+        );
+        expect(() => codec.encodeValue(Type.encrypted({ type: Type.string({}) }), "plaintext")).toThrow(
             "Expected object"
         );
         expect(calls.decrypt).not.toHaveBeenCalled();
@@ -127,7 +129,7 @@ describe("Foundry encrypted properties", () => {
             sharedPropertyTypeMapping: {},
         } as unknown as Parameters<typeof convertFoundryMetaObjectType>[0]);
         expect(converted.properties[0]?.type).toEqual(
-            o.optional({ type: o.encrypted({ type: o.ref({ name: "Ssn" }) }) })
+            Type.optional({ type: Type.encrypted({ type: Type.ref({ name: "Ssn" }) }) })
         );
     });
 
@@ -169,8 +171,8 @@ describe("Foundry encrypted properties", () => {
     it("validates the property plaintext schema and redacts invalid plaintext from errors", async () => {
         calls.decrypt.mockResolvedValue({ plaintext: "sensitive invalid plaintext" });
         const strict = structuredClone(ir);
-        strict.objectTypes[0]!.properties.find((property) => property.name === "ssn")!.type = o.encrypted({
-            type: o.string({ constraint: o.StringConstraint.regex({ regex: "^[0-9-]+$" }) }),
+        strict.objectTypes[0]!.properties.find((property) => property.name === "ssn")!.type = Type.encrypted({
+            type: Type.string({ constraint: StringConstraint.regex({ regex: "^[0-9-]+$" }) }),
         });
         const exit = await Effect.runPromiseExit(
             makeFoundryEncryptedValues(client, strict).decrypt({ ciphertext: cipher, source })
@@ -181,9 +183,11 @@ describe("Foundry encrypted properties", () => {
 
     it("rejects unsupported plaintext types before calling Foundry", async () => {
         const numeric = structuredClone(ir);
-        numeric.objectTypes[0]!.properties.find((property) => property.name === "ssn")!.type = o.encrypted({
-            type: o.integer({}),
-        });
+        numeric.objectTypes[0]!.properties.find((property) => property.name === "ssn")!.type = Type.encrypted(
+            {
+                type: Type.integer({}),
+            }
+        );
         expect(
             Exit.isFailure(
                 await Effect.runPromiseExit(

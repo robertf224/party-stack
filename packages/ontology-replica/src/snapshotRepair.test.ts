@@ -1,6 +1,6 @@
 import { makeOntologyBackend } from "@party-stack/ontology-backend";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
-import { o, type OntologyIR } from "@party-stack/ontology-spec";
+import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import { evaluateQuery, field, gt, inValues } from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Table } from "@party-stack/ontology-storage/tables";
@@ -22,8 +22,8 @@ const ir: OntologyIR = {
             pluralDisplayName: "Items",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "Id", type: o.string({}) },
-                { name: "rank", displayName: "Rank", type: o.integer({}) },
+                { name: "id", displayName: "Id", type: Type.string({}) },
+                { name: "rank", displayName: "Rank", type: Type.integer({}) },
             ],
         },
     ],
@@ -31,7 +31,7 @@ const ir: OntologyIR = {
         {
             name: "remove",
             displayName: "Remove",
-            parameters: [{ name: "id", displayName: "Id", type: o.string({}) }],
+            parameters: [{ name: "id", displayName: "Id", type: Type.string({}) }],
             logic: [],
         },
     ],

@@ -1,5 +1,5 @@
 import { it } from "@effect/vitest";
-import { o } from "@party-stack/ontology-spec";
+import { Type as IRType, Expression as IRExpression } from "@party-stack/ontology-spec";
 import { compileEffectSchemas } from "@party-stack/ontology-spec/effect";
 import {
     related,
@@ -48,7 +48,7 @@ import type { OntologyIR, QueryDocument, Expression } from "@party-stack/ontolog
 import type { QueryPage } from "@party-stack/ontology-spec/query/ir";
 import type { Query as Scan } from "@party-stack/ontology-storage";
 
-const text = o.string({});
+const text = IRType.string({});
 const p = (name: string, type: import("@party-stack/ontology-spec").TypeDef = text) => ({
     name,
     displayName: name,
@@ -67,21 +67,21 @@ const ir: OntologyIR = {
             cardinality: "many",
         },
     ],
-    context: { type: o.struct({ fields: [p("user")] }) },
+    context: { type: IRType.struct({ fields: [p("user")] }) },
     objectTypes: [
         {
             name: "Project",
             displayName: "Project",
             pluralDisplayName: "Projects",
             primaryKey: "id",
-            properties: [p("id"), p("title"), p("admins", o.list({ elementType: text }))],
+            properties: [p("id"), p("title"), p("admins", IRType.list({ elementType: text }))],
         },
         {
             name: "Issue",
             displayName: "Issue",
             pluralDisplayName: "Issues",
             primaryKey: "id",
-            properties: [p("id"), p("projectId"), p("title"), p("rank", o.integer({})), p("secret")],
+            properties: [p("id"), p("projectId"), p("title"), p("rank", IRType.integer({})), p("secret")],
         },
     ],
 };
@@ -674,8 +674,8 @@ it("query aliases preserve the source property of attachment and encrypted handl
                 ...ir.objectTypes[0]!,
                 properties: [
                     p("id"),
-                    p("file", o.attachment({})),
-                    p("secret", o.encrypted({ type: o.string({}) })),
+                    p("file", IRType.attachment({})),
+                    p("secret", IRType.encrypted({ type: IRType.string({}) })),
                 ],
             },
         ],
@@ -1078,7 +1078,7 @@ describe("finite hierarchical queries", () => {
         const definition = structuredClone(ir);
         definition.objectTypes
             .find((t) => t.name === "Issue")!
-            .properties.find((p) => p.name === "rank")!.type = o.optional({ type: o.integer({}) });
+            .properties.find((p) => p.name === "rank")!.type = IRType.optional({ type: IRType.integer({}) });
         const rows = [
             { id: "a", rank: undefined },
             { id: "b", rank: -1 },
@@ -1300,7 +1300,7 @@ describe("finite hierarchical queries", () => {
                     caseExpression({
                         branches: [
                             {
-                                condition: o.Expression.inputReference({ name: "missing" }),
+                                condition: IRExpression.inputReference({ name: "missing" }),
                                 result: literal("then"),
                             },
                         ],
@@ -1600,7 +1600,7 @@ it("Query IR aliases retain attachment/encrypted provenance without selecting th
     const definition = structuredClone(ir);
     definition.objectTypes
         .find((type) => type.name === "Issue")!
-        .properties.push(p("file", o.attachment({})), p("encrypted", o.encrypted({ type: text })));
+        .properties.push(p("file", IRType.attachment({})), p("encrypted", IRType.encrypted({ type: text })));
     definition.policy = {
         objects: {
             select: [
@@ -2457,7 +2457,7 @@ it("point queries with and without inputs do not recompile unrelated types", asy
                 displayName: "Row",
                 pluralDisplayName: "Rows",
                 primaryKey: "id",
-                properties: [{ name: "id", displayName: "ID", type: o.string({}) }],
+                properties: [{ name: "id", displayName: "ID", type: IRType.string({}) }],
             },
         ],
     };
@@ -2468,7 +2468,7 @@ it("point queries with and without inputs do not recompile unrelated types", asy
         const value = await Effect.runPromise(
             executeQuery(
                 {
-                    inputs: typed ? [{ name: "id", displayName: "ID", type: o.string({}) }] : undefined,
+                    inputs: typed ? [{ name: "id", displayName: "ID", type: IRType.string({}) }] : undefined,
                     select: [
                         sub("rows", {
                             from: { binding: "r", source: { objectType: "Row" } },

@@ -3,7 +3,7 @@ import { trackActions } from "@party-stack/ontology-backend/protocol";
 import { objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
-import { o, type OntologyIR } from "@party-stack/ontology-spec";
+import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import { eq, field } from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Effect, Exit, Scope, Stream } from "effect";
@@ -24,9 +24,9 @@ const ir: OntologyIR = {
             pluralDisplayName: "Items",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "ID", type: o.string({}) },
-                { name: "group", displayName: "Group", type: o.string({}) },
-                { name: "rank", displayName: "Rank", type: o.integer({}) },
+                { name: "id", displayName: "ID", type: Type.string({}) },
+                { name: "group", displayName: "Group", type: Type.string({}) },
+                { name: "rank", displayName: "Rank", type: Type.integer({}) },
             ],
         },
     ],
@@ -36,16 +36,16 @@ const ir: OntologyIR = {
             displayName: "Put",
             logic: [],
             parameters: [
-                { name: "id", displayName: "ID", type: o.string({}) },
-                { name: "group", displayName: "Group", type: o.string({}) },
-                { name: "rank", displayName: "Rank", type: o.integer({}) },
+                { name: "id", displayName: "ID", type: Type.string({}) },
+                { name: "group", displayName: "Group", type: Type.string({}) },
+                { name: "rank", displayName: "Rank", type: Type.integer({}) },
             ],
         },
         {
             name: "delete",
             displayName: "Delete",
             logic: [],
-            parameters: [{ name: "id", displayName: "ID", type: o.string({}) }],
+            parameters: [{ name: "id", displayName: "ID", type: Type.string({}) }],
         },
     ],
 };
@@ -475,7 +475,7 @@ test("protocol base preserves encrypted caches without mixing confirmed and inhe
                             {
                                 name: "secret",
                                 displayName: "Secret",
-                                type: o.optional({ type: o.encrypted({ type: o.string({}) }) }),
+                                type: Type.optional({ type: Type.encrypted({ type: Type.string({}) }) }),
                             },
                         ],
                     })),

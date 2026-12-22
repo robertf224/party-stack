@@ -12,7 +12,7 @@ Effect.gen(function* () {
         indexes: [
             { name: "queue", objectType: "Task", kind: "ordered", properties: ["owner", "rank"] },
             { name: "label", objectType: "Task", kind: "membership", property: "labels" },
-            { name: "length", objectType: "Task", kind: "size", property: "labels" },
+            { name: "length", objectType: "Task", kind: "length", property: "labels" },
         ],
     });
 
@@ -79,7 +79,7 @@ descriptions keep using encoded comparison columns until an installation upgrade
 their indexes in a single transaction. A failed switch preserves the old reader.
 
 Canonical keys maintain the portable order of UTF-16 strings, dates and
-nanosecond timestamps. A size index counts duplicate list elements.
+nanosecond timestamps. A length index counts duplicate list elements.
 Membership has one physical row per distinct element and key, indexed in both
 directions. Updating the object updates its membership in the same transaction.
 Ad hoc indexes can coexist with declared indexes. Avoid B-tree indexes on very

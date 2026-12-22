@@ -1,5 +1,5 @@
 import { it } from "@effect/vitest";
-import { o } from "@party-stack/ontology-spec";
+import { Type } from "@party-stack/ontology-spec";
 import * as q from "@party-stack/ontology-spec/query/ir";
 import { Effect } from "effect";
 import { describe, expect } from "vite-plus/test";
@@ -20,9 +20,9 @@ const ir: OntologyIR = {
             pluralDisplayName: "Facilities",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "ID", type: o.string({}) },
-                { name: "region", displayName: "Region", type: o.string({}) },
-                { name: "beds", displayName: "Beds", type: o.integer({}) },
+                { name: "id", displayName: "ID", type: Type.string({}) },
+                { name: "region", displayName: "Region", type: Type.string({}) },
+                { name: "beds", displayName: "Beds", type: Type.integer({}) },
             ],
         },
     ],

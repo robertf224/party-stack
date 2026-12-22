@@ -64,11 +64,20 @@ export type SearchPostsReturn = Array<string>;
 export type BlogOntology = {
     context: BlogOntologyContext;
     objectTypes: {
-        Author: Author;
-        Post: Post;
-        Comment: Comment;
+        Author: {
+            primaryKey: "authorId";
+            properties: Author;
+        };
+        Post: {
+            primaryKey: "postId";
+            properties: Post;
+        };
+        Comment: {
+            primaryKey: "commentId";
+            properties: Comment;
+        };
     };
-    links: {
+    linkTypes: {
         Post: {
             author: { objectType: "Author"; cardinality: "one" };
             comments: { objectType: "Comment"; cardinality: "many" };

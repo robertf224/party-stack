@@ -1,4 +1,4 @@
-import { o, type OntologyIR } from "@party-stack/ontology";
+import { Type, type OntologyIR } from "@party-stack/ontology";
 import { queryHandler } from "@party-stack/ontology-backend";
 import { objectSubset, resolveSubsetSnapshot } from "@party-stack/ontology-backend/subset";
 import * as q from "@party-stack/ontology-spec/query/ir";
@@ -25,8 +25,8 @@ describe("makeSalesforceOntologyBackend", () => {
                 pluralDisplayName: "Accounts",
                 primaryKey: "Id",
                 properties: [
-                    { name: "Id", displayName: "Id", type: o.string({}) },
-                    { name: "Name", displayName: "Name", type: o.string({}) },
+                    { name: "Id", displayName: "Id", type: Type.string({}) },
+                    { name: "Name", displayName: "Name", type: Type.string({}) },
                 ],
             },
         ],
@@ -45,7 +45,7 @@ describe("makeSalesforceOntologyBackend", () => {
                     {
                         name: "accountName",
                         displayName: "Account Name",
-                        type: o.string({}),
+                        type: Type.string({}),
                     },
                 ],
                 logic: [],
@@ -64,7 +64,7 @@ describe("makeSalesforceOntologyBackend", () => {
                     {
                         name: "Name",
                         displayName: "Name",
-                        type: o.string({}),
+                        type: Type.string({}),
                     },
                 ],
                 logic: [],
@@ -83,15 +83,15 @@ describe("makeSalesforceOntologyBackend", () => {
                     {
                         name: "recordId",
                         displayName: "Account ID",
-                        type: o.objectReference({
+                        type: Type.objectReference({
                             objectType: "Account",
                         }),
                     },
                     {
                         name: "Name",
                         displayName: "Name",
-                        type: o.optional({
-                            type: o.string({}),
+                        type: Type.optional({
+                            type: Type.string({}),
                         }),
                     },
                 ],
@@ -111,7 +111,7 @@ describe("makeSalesforceOntologyBackend", () => {
                     {
                         name: "recordId",
                         displayName: "Account ID",
-                        type: o.objectReference({
+                        type: Type.objectReference({
                             objectType: "Account",
                         }),
                     },
@@ -131,7 +131,7 @@ describe("makeSalesforceOntologyBackend", () => {
                     {
                         name: "meetingRequestId",
                         displayName: "Meeting Request ID",
-                        type: o.string({}),
+                        type: Type.string({}),
                     },
                 ],
                 logic: [],
@@ -145,18 +145,18 @@ describe("makeSalesforceOntologyBackend", () => {
                     {
                         name: "attendeeEmailAddresses",
                         displayName: "Attendee Email Addresses",
-                        type: o.list({
-                            elementType: o.string({}),
+                        type: Type.list({
+                            elementType: Type.string({}),
                         }),
                     },
                 ],
-                returnType: o.struct({
+                returnType: Type.struct({
                     fields: [
                         {
                             name: "timeSlots",
                             displayName: "Time Slots",
-                            type: o.optional({
-                                type: o.string({}),
+                            type: Type.optional({
+                                type: Type.string({}),
                             }),
                         },
                     ],

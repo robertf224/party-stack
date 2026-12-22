@@ -5,18 +5,18 @@ import { StrictMode, Suspense, useEffect, useLayoutEffect, useRef, useState } fr
 import { createRoot } from "react-dom/client";
 import { executeAction } from "../../ontology-backend/lib/actions.js";
 import { ownedFixture } from "../../ontology-backend/lib/testing.js";
-import { o, type OntologyIR } from "../../ontology-spec/lib/index.js";
+import { Type, ActionLogicStep, Expression, type OntologyIR } from "../../ontology-spec/lib/index.js";
 import * as Memory from "../../ontology-storage/lib/memory/tables.js";
 import { OntologyProvider, useLiveSuspenseQuery } from "../src/index.js";
 
 type Item = { id: string; title: string; group: string };
 type Definition = {
-    objectTypes: { Item: Item };
+    objectTypes: { Item: { primaryKey: "id"; properties: Item } };
     actionTypes: { put: { parameters: Item } };
     functions: {};
 };
 const params = new URLSearchParams(location.search);
-const property = (name: string) => ({ name, displayName: name, type: o.string({}) });
+const property = (name: string) => ({ name, displayName: name, type: Type.string({}) });
 const ir: OntologyIR = {
     types: [],
     linkTypes: [],
@@ -36,11 +36,11 @@ const ir: OntologyIR = {
             displayName: "Put",
             parameters: [property("id"), property("title"), property("group")],
             logic: [
-                o.ActionLogicStep.createObject({
+                ActionLogicStep.createObject({
                     objectType: "Item",
                     values: ["id", "title", "group"].map((name) => ({
                         property: [name],
-                        value: o.Expression.inputReference({ name }),
+                        value: Expression.inputReference({ name }),
                     })),
                 }),
             ],

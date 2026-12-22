@@ -1,5 +1,7 @@
 import { cloneDefinition } from "./ir/clone.js";
+import type { TypedOntology } from "./author.js";
 import type { OntologyIR } from "./ir/index.js";
+import type { OntologyDefinition } from "./model.js";
 import type { RecordExpression } from "./records.js";
 
 /** One immutable, named contract. Versions may be names or content IDs. */
@@ -24,7 +26,7 @@ export interface OntologyMigration {
 /** Desired access paths. Providers choose the physical names, layout and build strategy. */
 export type ModuleIndex = { readonly name: string; readonly objectType: string } & (
     | { readonly kind: "ordered"; readonly properties: readonly string[] }
-    | { readonly kind: "membership" | "size"; readonly property: string }
+    | { readonly kind: "membership" | "length"; readonly property: string }
 );
 
 /** Implementation sources provided by the author. JavaScript is one bundled
@@ -89,8 +91,27 @@ export interface ModuleRelease<IR extends OntologyIR = OntologyIR> {
     readonly artifacts: Readonly<Record<string, string>>;
 }
 
+/** The host calls implementations with validated parameter values, including attachment handles. */
+export type FunctionHandlers<IR extends TypedOntology> = {
+    readonly [K in keyof IR["Type"]["functions"]]: (
+        parameters: IR["Type"]["functions"][K]["parameters"]
+    ) => IR["Type"]["functions"][K]["returnType"] | Promise<IR["Type"]["functions"][K]["returnType"]>;
+};
+
+type Sources<IR extends OntologyIR> =
+    IR extends TypedOntology<infer O extends OntologyDefinition>
+        ? { readonly [K in keyof O["functions"]]: FunctionSource | FunctionHandlers<TypedOntology<O>>[K] }
+        : Readonly<Record<string, FunctionSource>>;
+
+/** Functions may be authored inline in a source module. Only compiled sources can enter a release. */
+export type ModuleInput<IR extends OntologyIR> = Omit<OntologyModule<IR>, "functions"> & {
+    readonly functions?: Sources<IR>;
+};
+
 /** Snapshot authored data before signatures, compatibility proofs or storage can depend on it. */
-export function defineModule<const M extends OntologyModule>(module: M): M {
+export function defineModule<const IR extends OntologyIR, const M extends ModuleInput<NoInfer<IR>>>(
+    module: { readonly ontology: IR } & M
+): M & { readonly ontology: IR } {
     return immutableDefinition(module);
 }
 

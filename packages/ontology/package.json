@@ -69,6 +69,22 @@
         "./authentication": {
             "types": "./lib/authentication.d.ts",
             "default": "./lib/authentication.js"
+        },
+        "./schema": {
+            "types": "./lib/schema.d.ts",
+            "default": "./lib/schema.js"
+        },
+        "./ir": {
+            "types": "./lib/ir.d.ts",
+            "default": "./lib/ir.js"
+        },
+        "./program": {
+            "types": "./lib/program.d.ts",
+            "default": "./lib/program.js"
+        },
+        "./expression": {
+            "types": "./lib/expression.d.ts",
+            "default": "./lib/expression.js"
         }
     },
     "scripts": {
@@ -92,8 +108,10 @@
         "@party-stack/sql-ontology-storage": "workspace:*",
         "change-case": "^5.4.4",
         "effect": "^4.1.7",
+        "esbuild": "^0.28.1",
         "jiti": "^2.6.1",
         "temporal-polyfill": "^0.3.0",
+        "ts-morph": "^27.0.2",
         "zod": "^4.4.3"
     },
     "devDependencies": {

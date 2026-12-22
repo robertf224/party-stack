@@ -1,7 +1,7 @@
 import { createOntologyReplica } from "@party-stack/ontology";
 import { readBudget } from "@party-stack/ontology-backend";
 import { objectSubset, resolveSubsetSnapshot } from "@party-stack/ontology-backend/subset";
-import { o } from "@party-stack/ontology-spec";
+import { Type } from "@party-stack/ontology-spec";
 import {
     and,
     eq,
@@ -64,15 +64,15 @@ const ir: OntologyIR = {
             pluralDisplayName: "Tasks",
             primaryKey: "id",
             properties: [
-                property("id", o.string({})),
-                property("title", o.optional({ type: o.string({}) })),
-                property("rank", o.optional({ type: o.integer({}) })),
-                property("done", o.optional({ type: o.boolean({}) })),
+                property("id", Type.string({})),
+                property("title", Type.optional({ type: Type.string({}) })),
+                property("rank", Type.optional({ type: Type.integer({}) })),
+                property("done", Type.optional({ type: Type.boolean({}) })),
                 property(
                     "details",
-                    o.optional({
-                        type: o.struct({
-                            fields: [property("status", o.optional({ type: o.string({}) }))],
+                    Type.optional({
+                        type: Type.struct({
+                            fields: [property("status", Type.optional({ type: Type.string({}) }))],
                         }),
                     })
                 ),
@@ -83,7 +83,7 @@ const ir: OntologyIR = {
             displayName: "User",
             pluralDisplayName: "Users",
             primaryKey: "id",
-            properties: [property("id", o.string({})), property("username", o.string({}))],
+            properties: [property("id", Type.string({})), property("username", Type.string({}))],
         },
     ],
 };
@@ -912,7 +912,7 @@ test("the public Foundry constructors pass their limits on to reads and to the u
 });
 
 const taskQuery = queryBuilder<{
-    objectTypes: { Task: { id: string; title: string } };
+    objectTypes: { Task: { primaryKey: "id"; properties: { id: string; title: string } } };
     actionTypes: {};
     functions: {};
 }>().from({ task: "Task" });

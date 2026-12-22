@@ -27,9 +27,12 @@ import type { AnyTypedQuery, QueryInputs } from "@party-stack/ontology-spec/quer
  * rows cannot address the private request parameters of the owning view. */
 export const systemQuery = queryBuilder<{
     objectTypes: {
-        Pin: { [P in keyof PinRecord]: PinRecord[P] };
-        Replica: { [P in keyof ReplicaStatusRecord]: ReplicaStatusRecord[P] };
-        PendingAction: PendingActionRecord;
+        Pin: { primaryKey: "id"; properties: { [P in keyof PinRecord]: PinRecord[P] } };
+        Replica: {
+            primaryKey: "id";
+            properties: { [P in keyof ReplicaStatusRecord]: ReplicaStatusRecord[P] };
+        };
+        PendingAction: { primaryKey: "id"; properties: PendingActionRecord };
     };
     actionTypes: {};
     functions: {};

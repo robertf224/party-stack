@@ -1,5 +1,5 @@
 import { expect, it } from "@effect/vitest";
-import { o, type OntologyIR } from "@party-stack/ontology-spec";
+import { Type as IRType, type OntologyIR } from "@party-stack/ontology-spec";
 import { Arbitrary, Schema, Effect, Deferred, Fiber, Exit, Result, Scope, Stream } from "effect";
 import { TestClock } from "effect/testing";
 import * as Memory from "../memory/tables.js";
@@ -544,16 +544,16 @@ it("attachment dependencies follow nested ontology unions, results, maps and lis
                     {
                         name: "payload",
                         displayName: "Payload",
-                        type: o.union({
+                        type: IRType.union({
                             variants: [
                                 {
                                     name: "files",
-                                    type: o.result({
-                                        okType: o.map({
-                                            keyType: o.string({}),
-                                            valueType: o.list({ elementType: o.attachment({}) }),
+                                    type: IRType.result({
+                                        okType: IRType.map({
+                                            keyType: IRType.string({}),
+                                            valueType: IRType.list({ elementType: IRType.attachment({}) }),
                                         }),
-                                        errType: o.string({}),
+                                        errType: IRType.string({}),
                                     }),
                                 },
                             ],

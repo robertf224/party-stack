@@ -1545,9 +1545,4 @@ const ontology: OntologyIR = {
         partition: [["userId"]],
     },
 };
-type Keys = {
-    Issue: Definition["objectTypes"]["Issue"]["issueId"];
-    Project: Definition["objectTypes"]["Project"]["projectId"];
-    User: Definition["objectTypes"]["User"]["id"];
-};
-export default ontology as TypedOntology<Definition, Keys>;
+export default ontology as TypedOntology<Definition>;

@@ -1,6 +1,6 @@
 import { it } from "@effect/vitest";
 import { seedOntology, type SeedDescription } from "@party-stack/ontology-seed";
-import { o, type OntologyIR, type TypeDef } from "@party-stack/ontology-spec";
+import { Type, type OntologyIR, type TypeDef } from "@party-stack/ontology-spec";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Table } from "@party-stack/ontology-storage/tables";
 import { Effect, Stream } from "effect";
@@ -9,7 +9,7 @@ import { objectDocument } from "./query.js";
 import { objectSubset } from "./subset.js";
 import { ownedFixture } from "./testing.js";
 
-const field = (name: string, type: TypeDef = o.string({})) => ({ name, displayName: name, type });
+const field = (name: string, type: TypeDef = Type.string({})) => ({ name, displayName: name, type });
 const ir: OntologyIR = {
     types: [],
     functions: [],
@@ -20,14 +20,14 @@ const ir: OntologyIR = {
             displayName: "Team",
             pluralDisplayName: "Teams",
             primaryKey: "id",
-            properties: [field("id", o.integer({})), field("label")],
+            properties: [field("id", Type.integer({})), field("label")],
         },
         {
             name: "Person",
             displayName: "Person",
             pluralDisplayName: "People",
             primaryKey: "key",
-            properties: [field("key"), field("team", o.integer({})), field("joined", o.timestamp({}))],
+            properties: [field("key"), field("team", Type.integer({})), field("joined", Type.timestamp({}))],
         },
     ],
     linkTypes: [

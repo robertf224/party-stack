@@ -97,7 +97,7 @@ export const makeServiceConnections = Effect.fn("Connect.connections")(function*
                 }),
             ],
         });
-        return (rows.rows as ConnectOntology["objectTypes"][N][])[0];
+        return (rows.rows as ConnectOntology["objectTypes"][N]["properties"][])[0];
     });
     const reference = Schema.Struct({
         objectType: Schema.Literals(["OAuthConnection", "ApiKeyConnection", "ExternalSessionConnection"]),
@@ -116,12 +116,12 @@ export const makeServiceConnections = Effect.fn("Connect.connections")(function*
                 ref.objectType === "OAuthConnection"
                     ? (yield* read(
                           "OAuthApplication",
-                          (row as ConnectOntology["objectTypes"]["OAuthConnection"]).application
+                          (row as ConnectOntology["objectTypes"]["OAuthConnection"]["properties"]).application
                       ))?.serviceInstance
                     : (
                           row as
-                              | ConnectOntology["objectTypes"]["ApiKeyConnection"]
-                              | ConnectOntology["objectTypes"]["ExternalSessionConnection"]
+                              | ConnectOntology["objectTypes"]["ApiKeyConnection"]["properties"]
+                              | ConnectOntology["objectTypes"]["ExternalSessionConnection"]["properties"]
                       ).serviceInstance;
             const serviceInstance = instanceId ? yield* read("ServiceInstance", instanceId) : undefined;
             if (!serviceInstance)
@@ -177,7 +177,7 @@ export const makeServiceConnections = Effect.fn("Connect.connections")(function*
                     if (
                         renewEarly &&
                         accessTokenNeedsRefresh(
-                            current as ConnectOntology["objectTypes"]["OAuthConnection"],
+                            current as ConnectOntology["objectTypes"]["OAuthConnection"]["properties"],
                             yield* Clock.currentTimeMillis
                         )
                     ) {
@@ -189,8 +189,9 @@ export const makeServiceConnections = Effect.fn("Connect.connections")(function*
                         return yield* currentCredential(false);
                     }
                     // This manager owns renewal, so the row read above is the one to use.
-                    const accessToken = (current as ConnectOntology["objectTypes"]["OAuthConnection"])
-                        .accessToken;
+                    const accessToken = (
+                        current as ConnectOntology["objectTypes"]["OAuthConnection"]["properties"]
+                    ).accessToken;
                     if (!accessToken)
                         return yield* new BackendError({
                             operation: "connect.read",
@@ -202,8 +203,8 @@ export const makeServiceConnections = Effect.fn("Connect.connections")(function*
                 }
                 const expiresAt = (
                     current as
-                        | ConnectOntology["objectTypes"]["ExternalSessionConnection"]
-                        | ConnectOntology["objectTypes"]["ApiKeyConnection"]
+                        | ConnectOntology["objectTypes"]["ExternalSessionConnection"]["properties"]
+                        | ConnectOntology["objectTypes"]["ApiKeyConnection"]["properties"]
                 ).expiresAt;
                 if (ref.objectType === "ExternalSessionConnection") {
                     (yield* CredentialObserver)(credentialVersion(current));
@@ -213,11 +214,14 @@ export const makeServiceConnections = Effect.fn("Connect.connections")(function*
                         yield* renew(credentialGeneration, "expiring");
                         return yield* currentCredential();
                     }
-                    return (current as ConnectOntology["objectTypes"]["ExternalSessionConnection"]).sessionId;
+                    return (
+                        current as ConnectOntology["objectTypes"]["ExternalSessionConnection"]["properties"]
+                    ).sessionId;
                 }
                 if (expiresAt && expiresAt.epochMilliseconds <= (yield* Clock.currentTimeMillis))
                     return yield* unavailable("The selected connection has expired.");
-                const apiKey = (current as ConnectOntology["objectTypes"]["ApiKeyConnection"]).apiKey;
+                const apiKey = (current as ConnectOntology["objectTypes"]["ApiKeyConnection"]["properties"])
+                    .apiKey;
                 if (!apiKey || !backend.encrypted) return yield* unavailable("API key is unavailable.");
                 return yield* decryptCredential(apiKey, "apiKey");
             });

@@ -8,7 +8,7 @@ import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { seedOntology } from "@party-stack/ontology-seed";
 import { makeOntologyServer } from "@party-stack/ontology-server";
-import { o, type QueryDocument, type OntologyIR } from "@party-stack/ontology-spec";
+import { Type, type QueryDocument, type OntologyIR } from "@party-stack/ontology-spec";
 import * as q from "@party-stack/ontology-spec/query/ir";
 import { Runtime, Runtimes } from "@party-stack/runtime";
 import { Effect } from "effect";
@@ -21,7 +21,7 @@ ok(mode === "changes" || mode === "query");
 ok(Number.isSafeInteger(count) && count >= 1_000 && count <= 100_000);
 ok(Number.isSafeInteger(iterations) && iterations > 0 && iterations <= 100);
 ok(storage === "sqlite" || storage === "memory");
-const text = (name: string) => ({ name, displayName: name, type: o.string({}) });
+const text = (name: string) => ({ name, displayName: name, type: Type.string({}) });
 const object = (name: string, field: string) => ({
     name,
     displayName: name,
@@ -34,7 +34,7 @@ const ir: OntologyIR = {
     linkTypes: [],
     actionTypes: [],
     functions: [],
-    context: { type: o.struct({ fields: [text("viewer")] }), partition: [["viewer"]] },
+    context: { type: Type.struct({ fields: [text("viewer")] }), partition: [["viewer"]] },
     objectTypes: [object("Project", "owner"), object("Task", "project")],
     policy: {
         objects: {

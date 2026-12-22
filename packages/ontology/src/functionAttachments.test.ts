@@ -2,7 +2,7 @@ import * as BrowserWorkerRunner from "@effect/platform-browser/BrowserWorkerRunn
 import { makeOntologyBackend, type OntologyBackendService } from "@party-stack/ontology-backend";
 import { makeOntologyServer } from "@party-stack/ontology-server";
 import { serveOntologyWorker } from "@party-stack/ontology-server/rpc/worker";
-import { o, type OntologyIR } from "@party-stack/ontology-spec";
+import { Type, AttachmentContentConstraint, type OntologyIR } from "@party-stack/ontology-spec";
 import { collectByteBlob } from "@party-stack/ontology-storage/blobs";
 import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
 import { Effect, Layer } from "effect";
@@ -23,7 +23,7 @@ const ir: OntologyIR = {
             displayName: "Visit",
             pluralDisplayName: "Visits",
             primaryKey: "id",
-            properties: [{ name: "id", displayName: "ID", type: o.string({}) }],
+            properties: [{ name: "id", displayName: "ID", type: Type.string({}) }],
         },
     ],
     functions: [
@@ -34,17 +34,17 @@ const ir: OntologyIR = {
                 {
                     name: "pages",
                     displayName: "Pages",
-                    type: o.list({
-                        elementType: o.attachment({
+                    type: Type.list({
+                        elementType: Type.attachment({
                             constraint: {
-                                content: o.AttachmentContentConstraint.image({ mediaTypes: ["image/png"] }),
+                                content: AttachmentContentConstraint.image({ mediaTypes: ["image/png"] }),
                             },
                         }),
                     }),
                 },
-                { name: "prompt", displayName: "Prompt", type: o.string({}) },
+                { name: "prompt", displayName: "Prompt", type: Type.string({}) },
             ],
-            returnType: o.string({}),
+            returnType: Type.string({}),
         },
     ],
 };

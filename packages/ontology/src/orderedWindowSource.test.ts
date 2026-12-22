@@ -1,7 +1,7 @@
 import { makeOntologyBackend } from "@party-stack/ontology-backend";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
 import { makeOntologyServer } from "@party-stack/ontology-server";
-import { o } from "@party-stack/ontology-spec";
+import { Type } from "@party-stack/ontology-spec";
 import { queryBuilder } from "@party-stack/ontology-spec/query";
 import { evaluateQuery } from "@party-stack/ontology-storage";
 import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
@@ -30,9 +30,9 @@ const ir: OntologyIR = {
             pluralDisplayName: "Tasks",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "ID", type: o.string({}) },
-                { name: "rank", displayName: "Rank", type: o.optional({ type: o.integer({}) }) },
-                { name: "title", displayName: "Title", type: o.string({}) },
+                { name: "id", displayName: "ID", type: Type.string({}) },
+                { name: "rank", displayName: "Rank", type: Type.optional({ type: Type.integer({}) }) },
+                { name: "title", displayName: "Title", type: Type.string({}) },
             ],
         },
     ],
@@ -97,7 +97,11 @@ const open = async () => {
     });
     const client = await createOntologyServerClient(localClient(server));
     const live = await createOntologyReplica({ client, ontology: "tasks" });
-    const tasks = queryBuilder<{ objectTypes: { Task: Task }; actionTypes: {}; functions: {} }>()
+    const tasks = queryBuilder<{
+        objectTypes: { Task: { primaryKey: "id"; properties: Task } };
+        actionTypes: {};
+        functions: {};
+    }>()
         .from({ task: "Task" })
         .orderBy(({ task }) => task.rank, "asc", "last")
         .orderBy(({ task }) => task.id)

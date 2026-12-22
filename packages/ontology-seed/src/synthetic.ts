@@ -8,7 +8,7 @@
  * 1,900 action types whose parameter counts have a long tail (a few typically, the largest a few
  * hundred), a few hundred functions and a few value types.
  */
-import { o } from "@party-stack/ontology-spec";
+import { Type as IRType, StringConstraint, Expression, ActionLogicStep } from "@party-stack/ontology-spec";
 import type { OntologyIR } from "@party-stack/ontology-spec";
 
 type ObjectTypeDef = OntologyIR["objectTypes"][number];
@@ -111,28 +111,28 @@ export function syntheticOntology(options: SyntheticOntologyOptions = {}): Ontol
     const types: OntologyIR["types"] = Array.from({ length: counts.valueTypes }, (_, index) => ({
         name: `Value${index}`,
         description: `A reusable ${sentence(next, 3)} value.`,
-        type: o.struct({
+        type: IRType.struct({
             fields: Array.from({ length: 2 + Math.floor(next() * 5) }, (_, field) => ({
                 name: `field${field}`,
                 displayName: `Field ${field}`,
-                type: o.string({}),
+                type: IRType.string({}),
             })),
         }),
     }));
 
     const scalar = (index: number): TypeDef => {
         const roll = next();
-        if (roll < 0.45) return o.string({});
-        if (roll < 0.6) return o.optional({ type: o.string({}) });
-        if (roll < 0.7) return o.double({});
-        if (roll < 0.78) return o.timestamp({});
-        if (roll < 0.83) return o.boolean({});
-        if (roll < 0.87) return o.list({ elementType: o.string({}) });
-        if (roll < 0.9) return o.optional({ type: o.attachment({}) });
+        if (roll < 0.45) return IRType.string({});
+        if (roll < 0.6) return IRType.optional({ type: IRType.string({}) });
+        if (roll < 0.7) return IRType.double({});
+        if (roll < 0.78) return IRType.timestamp({});
+        if (roll < 0.83) return IRType.boolean({});
+        if (roll < 0.87) return IRType.list({ elementType: IRType.string({}) });
+        if (roll < 0.9) return IRType.optional({ type: IRType.attachment({}) });
         if (roll < 0.93 && counts.valueTypes)
-            return o.optional({ type: o.ref({ name: `Value${index % counts.valueTypes}` }) });
-        return o.string({
-            constraint: o.StringConstraint.enum({
+            return IRType.optional({ type: IRType.ref({ name: `Value${index % counts.valueTypes}` }) });
+        return IRType.string({
+            constraint: StringConstraint.enum({
                 options: Array.from({ length: 3 + Math.floor(next() * 6) }, (_, option) => ({
                     value: `option${option}`,
                     label: `Option ${option}`,
@@ -157,7 +157,7 @@ export function syntheticOntology(options: SyntheticOntologyOptions = {}): Ontol
             description: `Records of ${sentence(next, 6)}.`,
             primaryKey: "id",
             properties: [
-                property("id", o.string({})),
+                property("id", IRType.string({})),
                 ...Array.from({ length: size - 1 }, (_, p) => property(`prop${p}`, scalar(p))),
             ],
         };
@@ -176,7 +176,7 @@ export function syntheticOntology(options: SyntheticOntologyOptions = {}): Ontol
         const target = objectTypes[endpoint()]!;
         const foreignKey = `link${index}Id`;
         const targetName = `link${index}`;
-        source.properties.push(property(foreignKey, o.optional({ type: o.string({}) })));
+        source.properties.push(property(foreignKey, IRType.optional({ type: IRType.string({}) })));
         linkTypes.push({
             id: `Link${index}`,
             source: {
@@ -201,7 +201,7 @@ export function syntheticOntology(options: SyntheticOntologyOptions = {}): Ontol
             parameters.push({
                 name: "target",
                 displayName: "Target",
-                type: o.objectReference({ objectType: objectType.name }),
+                type: IRType.objectReference({ objectType: objectType.name }),
             });
         // A parameter written into a property has that property's type.
         const writable = objectType.properties.slice(1);
@@ -217,31 +217,31 @@ export function syntheticOntology(options: SyntheticOntologyOptions = {}): Ontol
             .filter((parameter) => writable.some((property) => property.type === parameter.type))
             .map((parameter) => ({
                 property: [writable.find((property) => property.type === parameter.type)!.name],
-                value: o.Expression.inputReference({ name: parameter.name }),
+                value: Expression.inputReference({ name: parameter.name }),
             }));
         const logic: ActionTypeDef["logic"] =
             kind < 0.5
                 ? [
-                      o.ActionLogicStep.createObject({
+                      ActionLogicStep.createObject({
                           objectType: objectType.name,
                           values: [
-                              { property: ["id"], value: o.Expression.uuid({}) },
+                              { property: ["id"], value: Expression.uuid({}) },
                               ...assignments.filter((assignment) => assignment.property[0] !== "id"),
                           ],
                       }),
                   ]
                 : kind < 0.9
                   ? [
-                        o.ActionLogicStep.updateObject({
+                        ActionLogicStep.updateObject({
                             object: { name: "target" },
                             values: assignments,
                         }),
                     ]
-                  : [o.ActionLogicStep.deleteObject({ object: { name: "target" } })];
+                  : [ActionLogicStep.deleteObject({ object: { name: "target" } })];
         // Some updates include a second operation on the same target.
         if (next() < 0.5 && kind >= 0.5 && kind < 0.9)
             logic.push(
-                o.ActionLogicStep.updateObject({
+                ActionLogicStep.updateObject({
                     object: { name: "target" },
                     values: assignments.slice(0, 2),
                 })
@@ -262,9 +262,9 @@ export function syntheticOntology(options: SyntheticOntologyOptions = {}): Ontol
         parameters: Array.from({ length: logNormal(3, 3.5, 40) }, (_, p) => ({
             name: `param${p}`,
             displayName: `Param ${p}`,
-            type: o.string({}),
+            type: IRType.string({}),
         })),
-        returnType: o.list({ elementType: o.string({}) }),
+        returnType: IRType.list({ elementType: IRType.string({}) }),
     }));
 
     return {

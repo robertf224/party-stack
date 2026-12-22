@@ -1,4 +1,4 @@
-import { o, type TypeDef } from "@party-stack/ontology-spec";
+import { Type, StringConstraint, type TypeDef } from "@party-stack/ontology-spec";
 import { getAuthTables, getSchema } from "better-auth/db";
 import { Schema } from "effect";
 import { Temporal } from "temporal-polyfill";
@@ -11,24 +11,24 @@ export type AuthSchema = ReturnType<typeof getSchema>;
 export const fieldType = (attribute: DBFieldAttribute): TypeDef => {
     const type = attribute.type;
     if (Array.isArray(type))
-        return o.string({
-            constraint: o.StringConstraint.enum({ options: type.map((value) => ({ value, label: value })) }),
+        return Type.string({
+            constraint: StringConstraint.enum({ options: type.map((value) => ({ value, label: value })) }),
         });
     switch (type) {
         case "string":
-            return o.string({});
+            return Type.string({});
         case "number":
-            return o.double({});
+            return Type.double({});
         case "boolean":
-            return o.boolean({});
+            return Type.boolean({});
         case "date":
-            return o.timestamp({});
+            return Type.timestamp({});
         case "json":
-            return o.unknown({});
+            return Type.unknown({});
         case "string[]":
-            return o.list({ elementType: o.string({}) });
+            return Type.list({ elementType: Type.string({}) });
         case "number[]":
-            return o.list({ elementType: o.double({}) });
+            return Type.list({ elementType: Type.double({}) });
     }
 };
 

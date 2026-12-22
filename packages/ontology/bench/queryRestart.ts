@@ -7,7 +7,7 @@ import { makeOntologyBackend } from "@party-stack/ontology-backend";
 import { objectDocument } from "@party-stack/ontology-backend/query";
 import { compileObjectSubset, objectSubset } from "@party-stack/ontology-backend/subset";
 import { makeReplica, materializeQuery, type ReplicaService } from "@party-stack/ontology-replica";
-import { o, type OntologyIR } from "@party-stack/ontology-spec";
+import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import { evaluateQuery } from "@party-stack/ontology-storage";
 import { field, inArray, like } from "@party-stack/ontology-storage/tables";
 import { Runtime, Runtimes } from "@party-stack/runtime";
@@ -36,7 +36,7 @@ const ir: OntologyIR = {
             properties: ["id", "description", "notes"].map((name) => ({
                 name,
                 displayName: name,
-                type: o.string({}),
+                type: Type.string({}),
             })),
         },
     ],

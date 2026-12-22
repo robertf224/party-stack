@@ -1,6 +1,9 @@
-import { o } from "./ir/generated/builders.js";
+import { TypeDef as IRType, StringConstraint, AttachmentContentConstraint } from "./ir/generated/builders.js";
 import { validate } from "./ir/validate.js";
+import { createFor, type ObjectParameter } from "./program.js";
+import { exprIr, inputReferences, type Expr, type Ref } from "./query/typed.js";
 import { resolveType } from "./utils/types.js";
+import type { ActionLogicStep } from "./ir/generated/types.js";
 import type {
     ActionParameterDef,
     ActionTypeDef,
@@ -43,57 +46,76 @@ type StringValue<T> = T extends {
     ? S
     : string;
 export const string = <const T extends StringTypeDef = {}>(options?: T) =>
-    value<StringValue<T>>(o.string(options ?? {}));
-export const enumeration = <const S extends string>(...values: readonly [S, ...S[]]) =>
+    value<StringValue<T>>(IRType.string(options ?? {}));
+export const enumOf = <const S extends string>(values: readonly [S, ...S[]]) =>
     value<S>(
-        o.string({ constraint: o.StringConstraint.enum(values.map((value) => ({ value, label: value }))) })
+        IRType.string({ constraint: StringConstraint.enum(values.map((value) => ({ value, label: value }))) })
     );
-export const integer = () => value<number>(o.integer());
-export const float = () => value<number>(o.float());
-export const double = () => value<number>(o.double());
-export const boolean = () => value<boolean>(o.boolean());
-export const date = () => value<v.date>(o.date());
-export const timestamp = () => value<v.timestamp>(o.timestamp());
-export const geopoint = () => value<v.geopoint>(o.geopoint());
-export const unknown = () => value<unknown>(o.unknown());
+export const integer = () => value<number>(IRType.integer());
+export const float = () => value<number>(IRType.float());
+export const double = () => value<number>(IRType.double());
+export const boolean = () => value<boolean>(IRType.boolean());
+export const date = () => value<v.date>(IRType.date());
+export const timestamp = () => value<v.timestamp>(IRType.timestamp());
+export const geopoint = () => value<v.geopoint>(IRType.geopoint());
+export const unknown = () => value<unknown>(IRType.unknown());
 export const attachment = (options: AttachmentTypeDef = {}) =>
-    value<v.attachment, v.attachment | Blob>(o.attachment(options));
-export const image = <const M extends ImageMediaType>(...mediaTypes: readonly [M, ...M[]]) =>
+    value<v.attachment, v.attachment | Blob>(IRType.attachment(options));
+export const image = <const M extends ImageMediaType>(mediaTypes: readonly [M, ...M[]]) =>
     value<v.attachment<M>, v.attachment<M> | Blob>(
-        o.attachment({
-            constraint: { content: o.AttachmentContentConstraint.image({ mediaTypes: [...mediaTypes] }) },
+        IRType.attachment({
+            constraint: { content: AttachmentContentConstraint.image({ mediaTypes: [...mediaTypes] }) },
         })
     );
 
-export function reference(object: string, key?: "string"): Value<string>;
-export function reference(object: string, key: "integer"): Value<number>;
-export function reference(object: string, key: "string" | "integer" = "string"): Value<string | number> {
-    return { ...value<string | number>(o.objectReference(object)), dependencies: [{ object, key }] };
+export function objectReference(object: string, key?: "string"): Value<string>;
+export function objectReference(object: string, key: "integer"): Value<number>;
+export function objectReference(
+    object: string,
+    key: "string" | "integer" = "string"
+): Value<string | number> {
+    return { ...value<string | number>(IRType.objectReference(object)), dependencies: [{ object, key }] };
 }
 
-export const list = <A, I>(item: Value<A, I>) => value<A[], I[]>(o.list(item.ir), [item]);
+export const list = <A, I>(item: Value<A, I>) => value<A[], I[]>(IRType.list(item.ir), [item]);
 export const map = <A, I>(item: Value<A, I>, key: Value<string> = string()) =>
-    value<Record<string, A>, Record<string, I>>(o.map({ keyType: key.ir, valueType: item.ir }), [key, item]);
+    value<Record<string, A>, Record<string, I>>(IRType.map({ keyType: key.ir, valueType: item.ir }), [
+        key,
+        item,
+    ]);
 export const optional = <A, I>(item: Value<A, I>) => ({
-    ...value<A | undefined, I | undefined>(o.optional(item.ir), [item]),
+    ...value<A | undefined, I | undefined>(IRType.optional(item.ir), [item]),
     optional: true as const,
 });
-export const encrypted = <A>(item: Value<A>) => value<v.Encrypted<A>>(o.encrypted(item.ir), [item]);
+export const encrypted = <A>(item: Value<A>) => value<v.Encrypted<A>>(IRType.encrypted(item.ir), [item]);
 export const result = <A, I, B, J>(ok: Value<A, I>, err: Value<B, J>) =>
-    value<v.Result<A, B>, v.Result<I, J>>(o.result({ okType: ok.ir, errType: err.ir }), [ok, err]);
+    value<v.Result<A, B>, v.Result<I, J>>(IRType.result({ okType: ok.ir, errType: err.ir }), [ok, err]);
 export const union = <const V extends Fields>(variants: V) =>
     value<v.Union<{ [K in keyof V]: V[K]["Type"] }>, v.Union<{ [K in keyof V]: V[K]["Input"] }>>(
-        o.union(Object.entries(variants).map(([name, item]) => ({ name, type: item.ir }))),
+        IRType.union(Object.entries(variants).map(([name, item]) => ({ name, type: item.ir }))),
         Object.values(variants)
     );
 
 /** Metadata belongs to the field (or parameter), never to its underlying value type. */
-export const field = <T extends Value, const O extends FieldOptions>(type: T, options: O) => ({
-    ...type,
-    options,
-});
-export const withDefault = <T extends Value>(type: T, defaultValue: Expression) =>
-    field(type, { ...type.options, defaultValue });
+export function property<T extends Value>({
+    type,
+    ...options
+}: { type: T } & Omit<FieldOptions, "defaultValue">) {
+    return { ...type, options };
+}
+export function parameter<T extends Value>(
+    options: { type: T; defaultValue: Expr<NoInfer<T["Type"]>> } & Omit<FieldOptions, "defaultValue">
+): T & { options: FieldOptions & { defaultValue: Expression } };
+export function parameter<T extends Value>(
+    options: { type: T } & Omit<FieldOptions, "defaultValue">
+): T & { options: FieldOptions };
+export function parameter<T extends Value>({
+    type,
+    defaultValue,
+    ...options
+}: { type: T; defaultValue?: Expr<unknown> } & Omit<FieldOptions, "defaultValue">) {
+    return { ...type, options: { ...options, ...(defaultValue && { defaultValue: defaultValue[exprIr] }) } };
+}
 type Simplify<T> = { [K in keyof T]: T[K] };
 type OptionalKeys<F extends Fields, Action extends boolean> = {
     [K in keyof F]: F[K] extends { optional: true }
@@ -126,7 +148,7 @@ function fields(source: Fields, action = false) {
     });
 }
 export const struct = <const F extends Fields>(members: F) =>
-    value<Shape<F>, Shape<F, "Input">>(o.struct(fields(members)), Object.values(members));
+    value<Shape<F>, Shape<F, "Input">>(IRType.struct(fields(members)), Object.values(members));
 
 /** Reachable named types are collected once, even through several nested fields. */
 export function named<A, I>(
@@ -135,13 +157,13 @@ export function named<A, I>(
     options: Omit<NamedTypeDef, "name" | "type"> = {}
 ): Value<A, I> {
     return {
-        ...value<A, I>(o.ref(name)),
+        ...value<A, I>(IRType.ref(name)),
         dependencies: [...type.dependencies, { name, type: type.ir, ...options }],
     };
 }
 
 type ObjectOptions = Partial<Omit<ObjectTypeDef, "name" | "properties" | "primaryKey" | "title">>;
-type ObjectSchema = {
+export type ObjectSchema = {
     fields: Fields;
     options: ObjectOptions & { primaryKey: string; title?: string };
 };
@@ -149,10 +171,10 @@ type KeyField<F extends Fields> = {
     [K in keyof F]: F[K]["Type"] extends string | number ? K : never;
 }[keyof F] &
     string;
-export function objectType<const F extends Fields, const K extends KeyField<F>>(
-    properties: F,
-    options: ObjectOptions & { primaryKey: K; title?: keyof F & string }
-) {
+export function objectType<const F extends Fields, const K extends KeyField<F>>({
+    properties,
+    ...options
+}: ObjectOptions & { properties: F; primaryKey: K; title?: keyof F & string }) {
     return { fields: properties, options };
 }
 
@@ -162,14 +184,27 @@ type ActionOptions = Partial<Omit<ActionTypeDef, "name" | "parameters" | "return
 type FunctionOptions = Partial<Omit<FunctionDef, "name" | "parameters" | "returnType">> & {
     returnType: Value;
 };
-export const action = <const F extends Fields, const O extends ActionOptions = {}>(
-    parameters: F,
-    options?: O
-) => ({ fields: parameters, options: options ?? ({} as O) });
-export const fn = <const F extends Fields, const O extends FunctionOptions>(parameters: F, options: O) => ({
-    fields: parameters,
-    options,
-});
+type Inputs<F extends Fields> = {
+    [K in keyof F]: Ref<F[K]["Type"]> &
+        (F[K] extends ObjectParameter<infer D> ? ObjectParameter<D> : unknown);
+};
+type Program<F extends Fields> = (inputs: Inputs<F>) => readonly ActionLogicStep[];
+/** The callback builds portable steps once. No user callback is sent to the replica. */
+export function actionType<const F extends Fields, const O extends ActionOptions>({
+    parameters,
+    program,
+    ...options
+}: O & { parameters: F; program?: Program<NoInfer<F>> }) {
+    if (program && options.logic) throw new TypeError("Choose either program or raw logic");
+    const logic = program?.(inputReferences(Object.keys(parameters)) as Inputs<F>);
+    return { fields: parameters, options: { ...options, ...(logic && { logic: [...logic] }) } };
+}
+export function functionType<const F extends Fields, const O extends FunctionOptions>({
+    parameters,
+    ...options
+}: O & { parameters: F }) {
+    return { fields: parameters, options };
+}
 
 type Calls<O> = Record<string, { fields: Fields; options: O }>;
 type Signature<C extends Calls<ActionOptions | FunctionOptions>, A extends boolean> = {
@@ -193,15 +228,31 @@ type Links<L extends readonly LinkTypeDef[], K> = {
     };
 };
 
-export type TypedOntology<O = OntologyDefinition, Keys = Record<string, string | number>> = OntologyIR & {
+export type TypedOntology<O = OntologyDefinition> = OntologyIR & {
     /** Type-only witness for clients. The emitted object is plain, portable IR. */
     readonly Type: O;
-    readonly Keys: Keys;
 };
+function bindings<B extends Objects>(objects: B) {
+    return {
+        objectReference<N extends keyof B & string>(name: N) {
+            const def = objects[name];
+            const pk = def?.fields[def.options.primaryKey];
+            const key =
+                pk &&
+                resolveType(
+                    { types: pk.dependencies.filter((dep): dep is NamedTypeDef => !("object" in dep)) },
+                    pk.ir
+                ).kind;
+            if (key !== "string" && key !== "integer")
+                throw new TypeError("Expected a string or integer primary key for " + name);
+            const field = key === "integer" ? objectReference(name, key) : objectReference(name);
+            return field as unknown as Value<B[N]["fields"][B[N]["options"]["primaryKey"]]["Type"]> &
+                ObjectParameter<B[N]>;
+        },
+        createObject: createFor<B>(),
+    };
+}
 
-type PrimaryKeys<B extends Objects> = {
-    [K in keyof B]: B[K]["fields"][B[K]["options"]["primaryKey"]]["Type"];
-};
 type Definition<
     B extends Objects,
     A extends Calls<ActionOptions>,
@@ -210,8 +261,15 @@ type Definition<
     C extends Record<string, unknown>,
 > = {
     context: C;
-    objectTypes: { -readonly [K in keyof B]: Shape<B[K]["fields"]> };
-    links: { -readonly [K in keyof B]: Simplify<Links<L, K>> };
+    objectTypes: {
+        -readonly [K in keyof B]: {
+            primaryKey: B[K]["options"]["primaryKey"];
+            properties: Shape<B[K]["fields"]>;
+        };
+    };
+    linkTypes: {
+        -readonly [K in keyof B as keyof Links<L, K> extends never ? never : K]: Simplify<Links<L, K>>;
+    };
     actionTypes: Signature<A, true>;
     functions: Signature<F, false>;
 };
@@ -222,16 +280,18 @@ export function ontology<
     const L extends readonly LinkTypeDef[] = [],
     C extends Record<string, unknown> = Record<string, unknown>,
 >(options: {
-    objects?: B;
-    actions?: A;
+    objectTypes?: B;
+    actionTypes?: A | ((scope: ReturnType<typeof bindings<B>>) => A);
     functions?: F;
-    links?: L;
+    linkTypes?: L;
     context?: Omit<ContextDef, "type"> & { type: Value<C, unknown> };
     policy?: OntologyIR["policy"];
     displayName?: string;
     description?: string;
-}): TypedOntology<Definition<B, A, F, L, C>, PrimaryKeys<B>> {
-    const { objects, actions, functions, links, context, ...metadata } = options;
+}): TypedOntology<Definition<B, A, F, L, C>> {
+    const { objectTypes: objects, actionTypes, functions, linkTypes: links, context, ...metadata } = options;
+    const actions =
+        typeof actionTypes === "function" ? actionTypes(bindings(objects ?? ({} as B))) : actionTypes;
     const dependencies: Dependency[] = [];
     const record = (items: Fields, action = false) => {
         for (const item of Object.values(items)) dependencies.push(...item.dependencies);
@@ -287,5 +347,5 @@ export function ontology<
     }
     const checked = validate(definition);
     if (checked.kind === "err") throw new TypeError(checked.value.map((i) => i.message).join("\n"));
-    return definition as TypedOntology<Definition<B, A, F, L, C>, PrimaryKeys<B>>;
+    return definition as TypedOntology<Definition<B, A, F, L, C>>;
 }

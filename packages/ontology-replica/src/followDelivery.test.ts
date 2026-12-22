@@ -1,6 +1,6 @@
 import { makeOntologyBackend } from "@party-stack/ontology-backend";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
-import { o } from "@party-stack/ontology-spec";
+import { Type } from "@party-stack/ontology-spec";
 import { evaluateQuery } from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { MemoryRuntime, Runtime, Runtimes } from "@party-stack/runtime";
@@ -18,7 +18,7 @@ const type = (name: string, extra: OntologyIR["objectTypes"][number]["properties
     displayName: name,
     pluralDisplayName: name,
     primaryKey: "id",
-    properties: [{ name: "id", displayName: "Id", type: o.string({}) }, ...extra],
+    properties: [{ name: "id", displayName: "Id", type: Type.string({}) }, ...extra],
 });
 const definition = (itemExtra: OntologyIR["objectTypes"][number]["properties"] = []): OntologyIR => ({
     types: [],
@@ -31,7 +31,7 @@ const v1 = definition();
 const labelled = (ir: OntologyIR) =>
     ir.objectTypes.some((type) => type.properties.some(({ name }) => name === "label"));
 // Item gains a property; Other is unchanged.
-const v2 = definition([{ name: "label", displayName: "Label", type: o.string({}) }]);
+const v2 = definition([{ name: "label", displayName: "Label", type: Type.string({}) }]);
 
 // A reopened child holds the demand its previous run released for `idleRetentionMs`, so it
 // resumes with the same view: the parent re-sends only the types the definition changed, not rows

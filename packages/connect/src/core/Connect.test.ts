@@ -1,4 +1,4 @@
-import { o } from "@party-stack/ontology-spec";
+import { Type as IRType } from "@party-stack/ontology-spec";
 import { makeEncryptedValues } from "@party-stack/ontology-storage/encrypted";
 import { MemoryBlobBytesStore } from "@party-stack/runtime";
 import { makeTestRuntime } from "@party-stack/runtime/testing";
@@ -32,10 +32,10 @@ async function fixture(extended = false) {
     if (extended) {
         ir.objectTypes
             .find((object) => object.name === "OAuthConnection")!
-            .properties.push({ name: "project", displayName: "Project", type: o.string({}) } as never);
+            .properties.push({ name: "project", displayName: "Project", type: IRType.string({}) } as never);
         ir.objectTypes
             .find((object) => object.name === "OAuthAuthorizationAttempt")!
-            .properties.push({ name: "project", displayName: "Project", type: o.string({}) } as never);
+            .properties.push({ name: "project", displayName: "Project", type: IRType.string({}) } as never);
     }
     const scope = Effect.runSync(Scope.make());
     scopes.push(scope);

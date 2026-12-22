@@ -1,7 +1,7 @@
 import { Schema } from "effect";
 import { expect, test } from "vitest";
 import { compileEffectSchemas } from "../codecs/compiler.js";
-import { o } from "../ir/generated/builders.js";
+import { TypeDef as Type } from "../ir/generated/builders.js";
 import irSchema from "../ir/schema.js";
 import {
     and,
@@ -27,7 +27,7 @@ const ir: OntologyIR = {
         displayName: name,
         pluralDisplayName: name,
         primaryKey: "id",
-        properties: ["id", "projectId"].map((name) => ({ name, displayName: name, type: o.string({}) })),
+        properties: ["id", "projectId"].map((name) => ({ name, displayName: name, type: Type.string({}) })),
     })),
     linkTypes: [
         {

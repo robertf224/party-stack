@@ -1,4 +1,4 @@
-import { o } from "@party-stack/ontology-spec";
+import { Type } from "@party-stack/ontology-spec";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Effect } from "effect";
 import { expect, test, vi } from "vitest";
@@ -58,8 +58,8 @@ const ir: OntologyIR = {
             pluralDisplayName: "Items",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "ID", type: o.string({}) },
-                ...["left", "right"].map((name) => ({ name, displayName: name, type: o.integer({}) })),
+                { name: "id", displayName: "ID", type: Type.string({}) },
+                ...["left", "right"].map((name) => ({ name, displayName: name, type: Type.integer({}) })),
             ],
         },
     ],

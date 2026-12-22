@@ -1,5 +1,5 @@
 import { DatabaseSync } from "node:sqlite";
-import { o, type OntologyIR } from "@party-stack/ontology-spec";
+import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import { indexesForQuery, makeOntologyStorage, makeStorageModel } from "@party-stack/ontology-storage";
 import {
     Table,
@@ -284,12 +284,12 @@ test("SQLite applies the page limit when filtering on geopoint presence", async 
                         pluralDisplayName: "Places",
                         primaryKey: "id",
                         properties: [
-                            { name: "id", displayName: "ID", type: o.string({}) },
-                            { name: "title", displayName: "Title", type: o.string({}) },
+                            { name: "id", displayName: "ID", type: Type.string({}) },
+                            { name: "title", displayName: "Title", type: Type.string({}) },
                             {
                                 name: "point",
                                 displayName: "Point",
-                                type: o.optional({ type: o.geopoint({}) }),
+                                type: Type.optional({ type: Type.geopoint({}) }),
                             },
                         ],
                     },

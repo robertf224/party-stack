@@ -1,6 +1,6 @@
 import { makeOntologyBackend } from "@party-stack/ontology-backend";
 import { BackendError, type OntologyBackendService } from "@party-stack/ontology-backend";
-import { o, type OntologyIR } from "@party-stack/ontology-spec";
+import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import { byteSource } from "@party-stack/ontology-storage/blobs";
 import { makeBlobStorage, collectByteBlob, BlobStorageError } from "@party-stack/ontology-storage/blobs";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
@@ -19,7 +19,7 @@ const ir: OntologyIR = {
             name: "upload",
             displayName: "Upload",
             logic: [],
-            parameters: [{ name: "file", displayName: "File", type: o.attachment({}) }],
+            parameters: [{ name: "file", displayName: "File", type: Type.attachment({}) }],
         },
     ],
 };
@@ -292,8 +292,8 @@ test("replica snapshots and optimistic rows retain attachment identities and rel
                             pluralDisplayName: "Documents",
                             primaryKey: "id",
                             properties: [
-                                { name: "id", displayName: "ID", type: o.string({}) },
-                                { name: "file", displayName: "File", type: o.attachment({}) },
+                                { name: "id", displayName: "ID", type: Type.string({}) },
+                                { name: "file", displayName: "File", type: Type.attachment({}) },
                             ],
                         },
                     ],
@@ -580,9 +580,9 @@ test("plain replica reads and observations attach source locators without changi
                             pluralDisplayName: "Items",
                             primaryKey: "id",
                             properties: [
-                                property("id", o.string({})),
-                                property("file", o.attachment({})),
-                                property("secret", o.encrypted({ type: o.string({}) })),
+                                property("id", Type.string({})),
+                                property("file", Type.attachment({})),
+                                property("secret", Type.encrypted({ type: Type.string({}) })),
                             ],
                         },
                     ],

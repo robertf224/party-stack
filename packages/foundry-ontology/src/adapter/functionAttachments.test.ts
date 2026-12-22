@@ -9,10 +9,11 @@ import type { ConnectionEgress } from "@party-stack/connect";
 
 const ir = s.ontology({
     functions: {
-        readPages: s.fn(
-            { pages: s.list(s.attachment()), request: s.string() },
-            { displayName: "Read pages", returnType: s.string() }
-        ),
+        readPages: s.functionType({
+            parameters: { pages: s.list(s.attachment()), request: s.string() },
+            displayName: "Read pages",
+            returnType: s.string(),
+        }),
     },
 });
 const backend = (fetch: ConnectionEgress["fetch"]) =>

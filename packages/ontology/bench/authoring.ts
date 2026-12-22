@@ -29,8 +29,8 @@ try {
         "schema.ts",
         [
             'import { schema as s } from "@party-stack/ontology";',
-            "export default s.ontology({objects:{",
-            ...names.map((name) => name + ":s.objectType({" + fields + '},{primaryKey:"id"}),'),
+            "export default s.ontology({objectTypes:{",
+            ...names.map((name) => name + ":s.objectType({properties:{" + fields + '},primaryKey:"id"}),'),
             "}});",
         ].join("\n")
     );

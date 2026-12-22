@@ -1,10 +1,10 @@
 import { expect, it } from "vitest";
-import { o } from "./generated/builders.js";
+import { TypeDef as Type } from "./generated/builders.js";
 import { withDefinitionIds, withoutDefaultIds } from "./ids.js";
 import { applyOntologyPatch } from "./patch.js";
 import type { OntologyIR, ObjectTypeDef } from "./generated/types.js";
 
-const id = { name: "id", displayName: "ID", type: o.string({}) };
+const id = { name: "id", displayName: "ID", type: Type.string({}) };
 const task: ObjectTypeDef = {
     id: "task-ID",
     name: "Task",
@@ -23,7 +23,7 @@ const link = (objectType: string) => ({
 const base: OntologyIR = {
     description: "Initial",
     displayName: "Work",
-    types: [{ name: "Status", type: o.string({}) }],
+    types: [{ name: "Status", type: Type.string({}) }],
     objectTypes: [task, note],
     linkTypes: [link("Task")],
     actionTypes: [{ name: "edit", displayName: "Edit", parameters: [id], logic: [] }],

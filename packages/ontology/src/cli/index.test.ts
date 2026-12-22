@@ -87,11 +87,11 @@ describe("ontology CLI", () => {
         const schema = (members: string) =>
             [
                 'import { schema as s } from "@party-stack/ontology";',
-                "export default s.ontology({ objects: { Task: s.objectType({id:s.string(), " +
+                "export default s.ontology({ objectTypes: { Task: s.objectType({properties:{id:s.string(), " +
                     members +
-                    '}, {primaryKey: "id"}) } });',
+                    '},primaryKey: "id"}) } });',
             ].join("\n");
-        await write("src/ontology/ontology.ts", schema('priority:s.field(s.string(), {id:"rank"})'));
+        await write("src/ontology/ontology.ts", schema('priority:s.property({type:s.string(),id:"rank"})'));
         await write(
             "src/ontology/module.ts",
             'import ontology from "./ontology.js"; export default { ontology };'
@@ -103,7 +103,10 @@ describe("ontology CLI", () => {
         ).rejects.toThrow("Unexpected release ID");
         const deploy = (release: string) => command("deploy", "--release", release, "--target", "local");
         expect((await deploy("before.json")).stdout).toContain("Deployed " + previous.id);
-        await write("src/ontology/ontology.ts", schema('importance:s.field(s.integer(), {id:"rank"})'));
+        await write(
+            "src/ontology/ontology.ts",
+            schema('importance:s.property({type:s.integer(),id:"rank"})')
+        );
         const generate = () => command("migrate", "generate", "--from", "before.json", "--outDir", "upgrade");
         await generate();
         const output = await read("upgrade/index.ts");
@@ -155,9 +158,9 @@ describe("ontology CLI", () => {
                 [
                     'import { schema as s } from "@party-stack/ontology";',
                     migration ? 'import change from "./draft/index.js";' : "",
-                    "const ontology = s.ontology({ objects: { Task: s.objectType({" +
+                    "const ontology = s.ontology({ objectTypes: { Task: s.objectType({properties:{" +
                         fields +
-                        '}, {primaryKey:"id"}) } });',
+                        '},primaryKey:"id"}) } });',
                     "export default { ontology" + (migration ? ", migrations: [change]" : "") + " };",
                 ].join("\n")
             );

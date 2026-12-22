@@ -1,5 +1,5 @@
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
-import { o } from "@party-stack/ontology-spec";
+import { Type } from "@party-stack/ontology-spec";
 import { makeEncryptedValues } from "@party-stack/ontology-storage/encrypted";
 import { MemoryBlobBytesStore } from "@party-stack/runtime";
 import { makeTestRuntime } from "@party-stack/runtime/testing";
@@ -22,10 +22,10 @@ const legacyConnectOntology = {
             displayName: "Installation",
             pluralDisplayName: "Installations",
             properties: [
-                { name: "id", displayName: "Id", type: o.string({}) },
-                { name: "title", displayName: "Title", type: o.string({}) },
-                { name: "providerId", displayName: "Provider", type: o.string({}) },
-                { name: "instanceUrl", displayName: "URL", type: o.string({}) },
+                { name: "id", displayName: "Id", type: Type.string({}) },
+                { name: "title", displayName: "Title", type: Type.string({}) },
+                { name: "providerId", displayName: "Provider", type: Type.string({}) },
+                { name: "instanceUrl", displayName: "URL", type: Type.string({}) },
             ],
         },
         {
@@ -34,11 +34,11 @@ const legacyConnectOntology = {
             displayName: "Connector",
             pluralDisplayName: "Connectors",
             properties: [
-                { name: "id", displayName: "Id", type: o.string({}) },
-                { name: "title", displayName: "Title", type: o.string({}) },
-                { name: "installation", displayName: "Installation", type: o.string({}) },
-                { name: "flow", displayName: "Flow", type: o.string({}) },
-                { name: "clientId", displayName: "Client", type: o.string({}) },
+                { name: "id", displayName: "Id", type: Type.string({}) },
+                { name: "title", displayName: "Title", type: Type.string({}) },
+                { name: "installation", displayName: "Installation", type: Type.string({}) },
+                { name: "flow", displayName: "Flow", type: Type.string({}) },
+                { name: "clientId", displayName: "Client", type: Type.string({}) },
             ],
         },
         {
@@ -47,20 +47,20 @@ const legacyConnectOntology = {
             displayName: "Connection",
             pluralDisplayName: "Connections",
             properties: [
-                { name: "id", displayName: "Id", type: o.string({}) },
-                { name: "title", displayName: "Title", type: o.string({}) },
-                { name: "connector", displayName: "Connector", type: o.string({}) },
-                { name: "providerSubjectId", displayName: "User", type: o.string({}) },
-                { name: "status", displayName: "Status", type: o.string({}) },
+                { name: "id", displayName: "Id", type: Type.string({}) },
+                { name: "title", displayName: "Title", type: Type.string({}) },
+                { name: "connector", displayName: "Connector", type: Type.string({}) },
+                { name: "providerSubjectId", displayName: "User", type: Type.string({}) },
+                { name: "status", displayName: "Status", type: Type.string({}) },
                 {
                     name: "accessToken",
                     displayName: "Access token",
-                    type: o.optional({ type: o.encrypted({ type: o.string({}) }) }),
+                    type: Type.optional({ type: Type.encrypted({ type: Type.string({}) }) }),
                 },
                 {
                     name: "accessTokenExpiresAt",
                     displayName: "Expires",
-                    type: o.optional({ type: o.timestamp({}) }),
+                    type: Type.optional({ type: Type.timestamp({}) }),
                 },
             ],
         },

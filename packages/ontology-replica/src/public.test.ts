@@ -1,6 +1,6 @@
 import { makeOntologyBackend } from "@party-stack/ontology-backend";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
-import { o, type OntologyIR } from "@party-stack/ontology-spec";
+import { Type, Expression, ActionLogicStep, type OntologyIR } from "@party-stack/ontology-spec";
 import * as q from "@party-stack/ontology-spec/query/ir";
 import { evaluateQuery } from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
@@ -22,8 +22,8 @@ const ir: OntologyIR = {
             pluralDisplayName: "Items",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "Id", type: o.string({}) },
-                { name: "count", displayName: "Count", type: o.integer({}) },
+                { name: "id", displayName: "Id", type: Type.string({}) },
+                { name: "count", displayName: "Count", type: Type.integer({}) },
             ],
         },
     ],
@@ -35,13 +35,13 @@ const ir: OntologyIR = {
                 {
                     name: "id",
                     displayName: "Id",
-                    type: o.optional({ type: o.string({}) }),
-                    defaultValue: o.Expression.uuid({}),
+                    type: Type.optional({ type: Type.string({}) }),
+                    defaultValue: Expression.uuid({}),
                 },
-                { name: "count", displayName: "Count", type: o.integer({}) },
+                { name: "count", displayName: "Count", type: Type.integer({}) },
             ],
             logic: [
-                o.ActionLogicStep.createObject({
+                ActionLogicStep.createObject({
                     objectType: "Item",
                     values: [
                         { property: ["id"], value: q.input("id") },
@@ -255,15 +255,15 @@ test("native parameter resolution acquires narrow demand for a cold object looku
                                 {
                                     name: "item",
                                     displayName: "Item",
-                                    type: o.objectReference({ objectType: "Item" }),
+                                    type: Type.objectReference({ objectType: "Item" }),
                                 },
                                 {
                                     name: "count",
                                     displayName: "Count",
-                                    type: o.integer({}),
-                                    defaultValue: o.Expression.getAt({
-                                        source: o.Expression.lookup({
-                                            reference: o.Expression.inputReference({ name: "item" }),
+                                    type: Type.integer({}),
+                                    defaultValue: Expression.getAt({
+                                        source: Expression.lookup({
+                                            reference: Expression.inputReference({ name: "item" }),
                                         }),
                                         path: ["count"],
                                     }),

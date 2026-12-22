@@ -193,7 +193,7 @@ const replay = Effect.fnUntraced(function* (
         const converted = yield* checked(() =>
             rows.map(({ key, value }) => ({
                 key,
-                value: prepared.plan.row(from, value)!.value,
+                value: prepared.plan.object(from, value)!.value,
             }))
         );
         for (const row of rows) keys.delete(row.key);

@@ -1,5 +1,5 @@
 import { it } from "@effect/vitest";
-import { o } from "@party-stack/ontology-spec";
+import { Type, Expression } from "@party-stack/ontology-spec";
 import {
     contains,
     context,
@@ -32,20 +32,20 @@ import type { QueryReader } from "./query.js";
 import type { OntologyIR, Query as QueryIR, QuerySelection, TypeDef } from "@party-stack/ontology-spec";
 import type { Key, Query as Scan } from "@party-stack/ontology-storage";
 
-const property = (name: string, type: TypeDef = o.string({})) => ({ name, displayName: name, type });
+const property = (name: string, type: TypeDef = Type.string({})) => ({ name, displayName: name, type });
 const definition = (): OntologyIR => ({
     types: [],
     linkTypes: [],
     actionTypes: [],
     functions: [],
-    context: { type: o.struct({ fields: [property("user")] }) },
+    context: { type: Type.struct({ fields: [property("user")] }) },
     objectTypes: [
         {
             name: "Project",
             displayName: "Project",
             pluralDisplayName: "Projects",
             primaryKey: "id",
-            properties: [property("id"), property("admins", o.list({ elementType: o.string({}) }))],
+            properties: [property("id"), property("admins", Type.list({ elementType: Type.string({}) }))],
         },
         {
             name: "Issue",
@@ -56,7 +56,7 @@ const definition = (): OntologyIR => ({
                 property("id"),
                 property("title"),
                 property("projectId"),
-                property("rank", o.integer({})),
+                property("rank", Type.integer({})),
                 property("secret"),
             ],
         },
@@ -670,7 +670,7 @@ it("narrows a token's Post Approval/Bid grant while preserving the final caller 
         linkTypes: [],
         actionTypes: [],
         functions: [],
-        context: { type: o.struct({ fields: [property("approvalId")] }) },
+        context: { type: Type.struct({ fields: [property("approvalId")] }) },
         objectTypes: [
             {
                 name: "PostApproval",
@@ -688,7 +688,7 @@ it("narrows a token's Post Approval/Bid grant while preserving the final caller 
                     property("id"),
                     property("approvalId"),
                     property("status"),
-                    property("rank", o.integer({})),
+                    property("rank", Type.integer({})),
                 ],
             },
             {
@@ -892,8 +892,8 @@ it.effect.prop(
     ([generated, request]) =>
         Effect.gen(function* () {
             const ir = definition();
-            ir.objectTypes[1]!.properties.find((p) => p.name === "rank")!.type = o.optional({
-                type: o.integer({}),
+            ir.objectTypes[1]!.properties.find((p) => p.name === "rank")!.type = Type.optional({
+                type: Type.integer({}),
             });
             const grant = (name: string, project: string, change: Partial<QueryIR> = {}) =>
                 sub(name, {
@@ -914,7 +914,7 @@ it.effect.prop(
                 residual: [
                     grant("i", "p1", {
                         where: eq(
-                            o.Expression.coalesce({
+                            Expression.coalesce({
                                 expressions: [field("i", "projectId"), literal("none")],
                             }),
                             literal("p1")

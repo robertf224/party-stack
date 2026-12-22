@@ -6,7 +6,7 @@ import {
 import { BackendError, defaultReadLimits, makeOntologyBackend } from "@party-stack/ontology-backend";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
 import { makeOntologyServer } from "@party-stack/ontology-server";
-import { o } from "@party-stack/ontology-spec";
+import { Type } from "@party-stack/ontology-spec";
 import { evaluateQuery } from "@party-stack/ontology-storage";
 import { localClient } from "@party-stack/ontology/local";
 import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
@@ -40,11 +40,11 @@ const ir: OntologyIR = {
             pluralDisplayName: "Tasks",
             primaryKey: "id",
             properties: [
-                property("id", o.string({})),
-                property("title", o.string({})),
-                property("status", o.string({})),
-                property("ownerId", o.string({})),
-                property("group", o.string({})),
+                property("id", Type.string({})),
+                property("title", Type.string({})),
+                property("status", Type.string({})),
+                property("ownerId", Type.string({})),
+                property("group", Type.string({})),
             ],
         },
         {
@@ -52,7 +52,7 @@ const ir: OntologyIR = {
             displayName: "Person",
             pluralDisplayName: "People",
             primaryKey: "id",
-            properties: [property("id", o.string({})), property("name", o.string({}))],
+            properties: [property("id", Type.string({})), property("name", Type.string({}))],
         },
     ],
 };

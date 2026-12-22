@@ -1,4 +1,4 @@
-import { createOntologyReplica, o, type OntologyIR } from "@party-stack/ontology";
+import { createOntologyReplica, Type, type OntologyIR } from "@party-stack/ontology";
 import { makeOntologyBackend, watchObjects, BackendError } from "@party-stack/ontology-backend";
 import { eq, queryBuilder } from "@party-stack/ontology/query";
 import { Effect, Stream, Queue } from "effect";
@@ -38,12 +38,16 @@ const ir: OntologyIR = {
             properties: ["id", "group", "label"].map((name) => ({
                 name,
                 displayName: name,
-                type: o.string({}),
+                type: Type.string({}),
             })),
         },
     ],
 };
-const query = queryBuilder<{ objectTypes: { Item: Item }; actionTypes: {}; functions: {} }>();
+const query = queryBuilder<{
+    objectTypes: { Item: { primaryKey: "id"; properties: Item } };
+    actionTypes: {};
+    functions: {};
+}>();
 const search = (group: string) =>
     query
         .from({ item: "Item" })

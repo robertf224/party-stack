@@ -25,13 +25,7 @@ function independent(expression: Expression, binding: string): boolean {
     if (expression.kind === "getAt") return independent(expression.value.source, binding);
     if (expression.kind === "and" || expression.kind === "or")
         return expression.value.expressions.every((value) => independent(value, binding));
-    if (
-        expression.kind === "not" ||
-        expression.kind === "length" ||
-        expression.kind === "cast" ||
-        expression.kind === "parse" ||
-        expression.kind === "format"
-    )
+    if (expression.kind === "not" || expression.kind === "length" || expression.kind === "cast")
         return independent(expression.value.expression, binding);
     if ("left" in expression.value && "right" in expression.value)
         return independent(expression.value.left, binding) && independent(expression.value.right, binding);

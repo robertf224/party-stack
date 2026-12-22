@@ -3,7 +3,7 @@ import { trackActions } from "@party-stack/ontology-backend/protocol";
 import { objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
-import { o } from "@party-stack/ontology-spec";
+import { Type } from "@party-stack/ontology-spec";
 import * as q from "@party-stack/ontology-spec/query/ir";
 import { collectByteBlob } from "@party-stack/ontology-storage/blobs";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
@@ -18,7 +18,7 @@ import type { OwnedTransaction } from "@party-stack/ontology-backend/owned";
 import type { OntologyIR } from "@party-stack/ontology-spec";
 import type { ByteInput } from "@party-stack/ontology-storage/blobs";
 
-const property = (name: string) => ({ name, displayName: name, type: o.string({}) });
+const property = (name: string) => ({ name, displayName: name, type: Type.string({}) });
 const ir: OntologyIR = {
     types: [],
     linkTypes: [],
@@ -37,7 +37,7 @@ const ir: OntologyIR = {
             name: "edit",
             displayName: "Edit",
             parameters: [
-                { name: "item", displayName: "Item", type: o.objectReference({ objectType: "Item" }) },
+                { name: "item", displayName: "Item", type: Type.objectReference({ objectType: "Item" }) },
                 property("title"),
             ],
             logic: [],
@@ -71,7 +71,7 @@ test("local selection uses ordinary routes, context and policy checks", async ()
             Effect.gen(function* () {
                 const definition: OntologyIR = {
                     ...ir,
-                    context: { type: o.struct({ fields: [property("userId")] }), partition: [["userId"]] },
+                    context: { type: Type.struct({ fields: [property("userId")] }), partition: [["userId"]] },
                     policy: {
                         objects: {
                             select: [
@@ -392,8 +392,8 @@ test("a provider rejection interrupts stalled file reads and beats late chunk er
                         {
                             name: "read",
                             displayName: "Read",
-                            parameters: [{ name: "page", displayName: "Page", type: o.attachment({}) }],
-                            returnType: o.string({}),
+                            parameters: [{ name: "page", displayName: "Page", type: Type.attachment({}) }],
+                            returnType: Type.string({}),
                         },
                     ],
                 };

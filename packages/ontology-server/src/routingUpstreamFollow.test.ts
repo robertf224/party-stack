@@ -1,6 +1,6 @@
 import { BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
 import { compileObjectSubset, objectSubset } from "@party-stack/ontology-backend/subset";
-import { o } from "@party-stack/ontology-spec";
+import { Type } from "@party-stack/ontology-spec";
 import {
     evaluateQuery,
     ontologyDefinitionContractHash,
@@ -28,8 +28,8 @@ const definition = (text: boolean): OntologyIR => ({
             pluralDisplayName: "Items",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "Id", type: o.string({}) },
-                { name: "count", displayName: "Count", type: text ? o.string({}) : o.integer({}) },
+                { name: "id", displayName: "Id", type: Type.string({}) },
+                { name: "count", displayName: "Count", type: text ? Type.string({}) : Type.integer({}) },
             ],
         },
     ],

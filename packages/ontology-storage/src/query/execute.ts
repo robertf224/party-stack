@@ -984,8 +984,6 @@ export function queryExecutor<E>(options: QueryExecutionOptions<E>) {
                     return visit(e.value.else);
                 case "not":
                 case "cast":
-                case "parse":
-                case "format":
                 case "length":
                 case "timeBucket":
                     return visit(e.value.expression);

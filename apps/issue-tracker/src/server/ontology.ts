@@ -1,4 +1,4 @@
-import { o, projectFields, type OntologyIR, type TypeDef } from "@party-stack/ontology";
+import { Type, projectFields, type OntologyIR, type TypeDef } from "@party-stack/ontology";
 import {
     context,
     eq,
@@ -12,10 +12,10 @@ import {
 import ontology from "../ontology/ontology";
 import type { AuthModelView } from "@party-stack/better-auth/storage";
 
-const string = o.string({});
-const instant = o.timestamp({});
-const optional = (type: TypeDef) => o.optional({ type });
-const person = o.objectReference({ objectType: "User" });
+const string = Type.string({});
+const instant = Type.timestamp({});
+const optional = (type: TypeDef) => Type.optional({ type });
+const person = Type.objectReference({ objectType: "User" });
 const object = (name: string, fields: Record<string, TypeDef>, primaryKey = "id") => ({
     name,
     displayName: name,
@@ -71,7 +71,7 @@ export const serverOntology: OntologyIR = {
                 ...ontology.objectTypes.find((object) => object.name === "User")!.properties,
                 ...Object.entries({
                     displayName: string,
-                    emailVerified: o.boolean({}),
+                    emailVerified: Type.boolean({}),
                     avatarUrl: optional(string),
                     createdAt: instant,
                     updatedAt: instant,

@@ -1,11 +1,11 @@
-import { o, type OntologyIR, type QueryDocument, type TypeDef } from "@party-stack/ontology-spec";
+import { Type, type OntologyIR, type QueryDocument, type TypeDef } from "@party-stack/ontology-spec";
 import { evaluateQuery } from "@party-stack/ontology-storage";
 import { Effect, Stream, Option } from "effect";
 import { BackendError } from "./errors.js";
 import { executeQuery } from "./query.js";
 import type { BackendChangePage, OntologyBackendService } from "./index.js";
 
-const property = (name: string, type: TypeDef = o.string({})) => ({ name, displayName: name, type });
+const property = (name: string, type: TypeDef = Type.string({})) => ({ name, displayName: name, type });
 /** A finite view of an already authorized journal page. A position is an
  * opaque identity. Only the order within the page has comparison semantics. */
 export const changePageOntology: OntologyIR = {
@@ -21,9 +21,9 @@ export const changePageOntology: OntologyIR = {
             primaryKey: "id",
             properties: [
                 property("id"),
-                property("ordinal", o.integer({})),
-                property("operationId", o.optional({ type: o.string({}) })),
-                property("changeCount", o.integer({})),
+                property("ordinal", Type.integer({})),
+                property("operationId", Type.optional({ type: Type.string({}) })),
+                property("changeCount", Type.integer({})),
             ],
         },
         {
@@ -34,10 +34,10 @@ export const changePageOntology: OntologyIR = {
             properties: [
                 property("id"),
                 property("commitId"),
-                property("ordinal", o.integer({})),
+                property("ordinal", Type.integer({})),
                 property("objectType"),
                 property("kind"),
-                property("key", o.unknown({})),
+                property("key", Type.unknown({})),
             ],
         },
     ],

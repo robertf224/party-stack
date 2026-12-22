@@ -1,6 +1,6 @@
 import { objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset, resolveSubsetSnapshot } from "@party-stack/ontology-backend/subset";
-import { o } from "@party-stack/ontology-spec";
+import { Type } from "@party-stack/ontology-spec";
 import { and, contains, eq, field, inArray, ilike, like, or } from "@party-stack/ontology-storage";
 import { Effect, Exit, Redacted, Scope, Stream, Fiber } from "effect";
 import { expect, test, vi } from "vite-plus/test";
@@ -34,11 +34,11 @@ const ir: OntologyIR = {
             pluralDisplayName: "Issues",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "Id", type: o.string({}) },
-                { name: "project", displayName: "Project", type: o.string({}) },
-                { name: "title", displayName: "Title", type: o.string({}) },
-                { name: "rank", displayName: "Rank", type: o.integer({}) },
-                { name: "tags", displayName: "Tags", type: o.list({ elementType: o.string({}) }) },
+                { name: "id", displayName: "Id", type: Type.string({}) },
+                { name: "project", displayName: "Project", type: Type.string({}) },
+                { name: "title", displayName: "Title", type: Type.string({}) },
+                { name: "rank", displayName: "Rank", type: Type.integer({}) },
+                { name: "tags", displayName: "Tags", type: Type.list({ elementType: Type.string({}) }) },
             ],
         },
     ],
@@ -743,17 +743,17 @@ test("reads ask for hints only when a filter needs them, then send a Selectable 
                 pluralDisplayName: "Tasks",
                 primaryKey: "id",
                 properties: [
-                    { name: "id", displayName: "Id", type: o.string({}) },
+                    { name: "id", displayName: "Id", type: Type.string({}) },
                     {
                         name: "details",
                         displayName: "Details",
-                        type: o.optional({
-                            type: o.struct({
+                        type: Type.optional({
+                            type: Type.struct({
                                 fields: [
                                     {
                                         name: "status",
                                         displayName: "Status",
-                                        type: o.optional({ type: o.string({}) }),
+                                        type: Type.optional({ type: Type.string({}) }),
                                     },
                                 ],
                             }),

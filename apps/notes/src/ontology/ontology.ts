@@ -1,4 +1,11 @@
-import { o, type OntologyIR, type TypeDef } from "@party-stack/ontology";
+import {
+    Type,
+    Expression,
+    StringConstraint,
+    ActionLogicStep,
+    type OntologyIR,
+    type TypeDef,
+} from "@party-stack/ontology";
 import {
     and,
     context,
@@ -12,12 +19,12 @@ import {
 } from "@party-stack/ontology/query/ir";
 
 const property = (name: string, type: TypeDef) => ({ name, displayName: name, type });
-const text = () => o.string({});
-const optional = (type: TypeDef) => o.optional({ type });
+const text = () => Type.string({});
+const optional = (type: TypeDef) => Type.optional({ type });
 const common = [property("id", text()), property("ownerId", text())];
-const times = [property("createdAt", o.timestamp({})), property("updatedAt", o.timestamp({}))];
-const ref = (objectType: string) => o.objectReference({ objectType });
-const value = (name: string) => o.Expression.inputReference({ name });
+const times = [property("createdAt", Type.timestamp({})), property("updatedAt", Type.timestamp({}))];
+const ref = (objectType: string) => Type.objectReference({ objectType });
+const value = (name: string) => Expression.inputReference({ name });
 const assignment = (name: string) => ({ property: [name], value: value(name) });
 const owned = (type: string, binding: string, id: ReturnType<typeof input>) => ({
     from: { source: { objectType: type }, binding },
@@ -35,8 +42,8 @@ const definition = {
             color: "#76b6a3",
             properties: [
                 ...common,
-                property("foldersWidth", o.integer({})),
-                property("notesWidth", o.integer({})),
+                property("foldersWidth", Type.integer({})),
+                property("notesWidth", Type.integer({})),
             ],
         },
         {
@@ -62,15 +69,15 @@ const definition = {
                 property("bodyMarkdown", text()),
                 property(
                     "kind",
-                    o.string({
-                        constraint: o.StringConstraint.enum({
+                    Type.string({
+                        constraint: StringConstraint.enum({
                             options: ["note", "secure", "login"].map((value) => ({ value, label: value })),
                         }),
                     })
                 ),
-                property("favorite", o.boolean({})),
-                property("trashed", o.boolean({})),
-                property("secret", optional(o.encrypted({ type: text() }))),
+                property("favorite", Type.boolean({})),
+                property("trashed", Type.boolean({})),
+                property("secret", optional(Type.encrypted({ type: text() }))),
                 ...times,
             ],
         },
@@ -84,8 +91,8 @@ const definition = {
             properties: [
                 ...common,
                 property("noteId", ref("Note")),
-                property("file", o.attachment({})),
-                property("createdAt", o.timestamp({})),
+                property("file", Type.attachment({})),
+                property("createdAt", Type.timestamp({})),
             ],
         },
     ],
@@ -111,11 +118,11 @@ const definition = {
             displayName: "Set panel widths",
             parameters: [
                 property("preferences", ref("Preferences")),
-                property("foldersWidth", o.integer({})),
-                property("notesWidth", o.integer({})),
+                property("foldersWidth", Type.integer({})),
+                property("notesWidth", Type.integer({})),
             ],
             logic: [
-                o.ActionLogicStep.updateObject({
+                ActionLogicStep.updateObject({
                     object: { name: "preferences" },
                     values: ["foldersWidth", "notesWidth"].map(assignment),
                 }),
@@ -126,7 +133,7 @@ const definition = {
             displayName: "New folder",
             parameters: [property("id", text()), property("name", text()), property("color", text())],
             logic: [
-                o.ActionLogicStep.createObject({
+                ActionLogicStep.createObject({
                     objectType: "Notebook",
                     values: [
                         ...["id", "name", "color"].map(assignment),
@@ -144,7 +151,7 @@ const definition = {
                 property("color", text()),
             ],
             logic: [
-                o.ActionLogicStep.updateObject({
+                ActionLogicStep.updateObject({
                     object: { name: "notebook" },
                     values: ["name", "color"].map(assignment),
                 }),
@@ -164,20 +171,20 @@ const definition = {
                 property("notebookId", ref("Notebook")),
                 property("title", text()),
                 property("kind", text()),
-                property("secret", optional(o.encrypted({ type: text() }))),
+                property("secret", optional(Type.encrypted({ type: text() }))),
             ],
             logic: [
-                o.ActionLogicStep.createObject({
+                ActionLogicStep.createObject({
                     objectType: "Note",
                     values: [
                         ...["id", "notebookId", "title", "kind", "secret"].map(assignment),
                         { property: ["ownerId"], value: context("userId") },
-                        { property: ["bodyMarkdown"], value: o.Expression.literal({ value: "" }) },
-                        { property: ["favorite"], value: o.Expression.literal({ value: false }) },
-                        { property: ["trashed"], value: o.Expression.literal({ value: false }) },
+                        { property: ["bodyMarkdown"], value: Expression.literal({ value: "" }) },
+                        { property: ["favorite"], value: Expression.literal({ value: false }) },
+                        { property: ["trashed"], value: Expression.literal({ value: false }) },
                         ...["createdAt", "updatedAt"].map((name) => ({
                             property: [name],
-                            value: o.Expression.now({}),
+                            value: Expression.now({}),
                         })),
                     ],
                 }),
@@ -190,18 +197,18 @@ const definition = {
                 property("note", ref("Note")),
                 ...["title", "bodyMarkdown"].map((name) => property(name, optional(text()))),
                 property("notebookId", optional(ref("Notebook"))),
-                property("favorite", optional(o.boolean({}))),
-                property("trashed", optional(o.boolean({}))),
-                property("secret", optional(o.encrypted({ type: text() }))),
+                property("favorite", optional(Type.boolean({}))),
+                property("trashed", optional(Type.boolean({}))),
+                property("secret", optional(Type.encrypted({ type: text() }))),
             ],
             logic: [
-                o.ActionLogicStep.updateObject({
+                ActionLogicStep.updateObject({
                     object: { name: "note" },
                     values: [
                         ...["title", "bodyMarkdown", "notebookId"].map(assignment),
                         {
                             property: ["favorite"],
-                            value: o.Expression.case({
+                            value: Expression.case({
                                 branches: [
                                     {
                                         condition: eq(input("trashed"), literal(true)),
@@ -212,7 +219,7 @@ const definition = {
                             }),
                         },
                         ...["trashed", "secret"].map(assignment),
-                        { property: ["updatedAt"], value: o.Expression.now({}) },
+                        { property: ["updatedAt"], value: Expression.now({}) },
                     ],
                 }),
             ],
@@ -223,15 +230,15 @@ const definition = {
             parameters: [
                 property("id", text()),
                 property("noteId", ref("Note")),
-                property("file", o.attachment({})),
+                property("file", Type.attachment({})),
             ],
             logic: [
-                o.ActionLogicStep.createObject({
+                ActionLogicStep.createObject({
                     objectType: "NoteAttachment",
                     values: [
                         ...["id", "noteId", "file"].map(assignment),
                         { property: ["ownerId"], value: context("userId") },
-                        { property: ["createdAt"], value: o.Expression.now({}) },
+                        { property: ["createdAt"], value: Expression.now({}) },
                     ],
                 }),
             ],
@@ -240,7 +247,7 @@ const definition = {
             name: "removeAttachment",
             displayName: "Remove attachment",
             parameters: [property("attachment", ref("NoteAttachment"))],
-            logic: [o.ActionLogicStep.deleteObject({ object: { name: "attachment" } })],
+            logic: [ActionLogicStep.deleteObject({ object: { name: "attachment" } })],
         },
     ],
     // App-only experiment: encrypt before enqueueing a write. Compare with
@@ -250,14 +257,14 @@ const definition = {
             name: "sealSecret",
             displayName: "Encrypt secret",
             parameters: [property("value", text())],
-            returnType: o.encrypted({ type: text() }),
+            returnType: Type.encrypted({ type: text() }),
         },
     ],
 } satisfies OntologyIR;
 
 export const notesOntology: OntologyIR = {
     ...definition,
-    context: { type: o.struct({ fields: [property("userId", text())] }), partition: [["userId"]] },
+    context: { type: Type.struct({ fields: [property("userId", text())] }), partition: [["userId"]] },
     policy: {
         objects: {
             select: definition.objectTypes.map((type) =>

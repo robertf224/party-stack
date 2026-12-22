@@ -1,4 +1,4 @@
-import { defineModule, inputPath, o, recordExpression } from "@party-stack/ontology-spec";
+import { defineModule, inputPath, Type, Expression, recordExpression } from "@party-stack/ontology-spec";
 import { eq, field, selectField, sub, local } from "@party-stack/ontology-spec/query/ir";
 import { expect, test } from "vitest";
 import { contentAndPins, notes, v1, v2 } from "../testing/notes.js";
@@ -11,7 +11,7 @@ test("stable identities map the read, write and existing rows without turning ed
     const plan = planUpgrade(contentAndPins, v1);
     expect(plan.steps[0]?.actions.get("create")?.kind).toBe("inferred");
     expect(plan.steps[0]?.actions.get("edit")?.kind).toBe("inferred");
-    expect(plan.row("Note", old)).toEqual({
+    expect(plan.object("Note", old)).toEqual({
         objectType: "Note",
         value: { id: "n", content: "before", pinned: false },
     });
@@ -33,7 +33,7 @@ test("installing across a skipped release composes adjacent proofs in both direc
     const module = defineModule({ ...target, migrations: [edge, { id: "rename", from: v2 }] });
     const plan = planUpgrade(module, v1);
     expect(plan.steps.map((s) => s.id)).toEqual(["content-and-pins", "rename"]);
-    expect(plan.row("Note", old)?.value).toEqual({ id: "n", text: "before", pinned: false });
+    expect(plan.object("Note", old)?.value).toEqual({ id: "n", text: "before", pinned: false });
     expect(plan.view("Note")!.read({ id: "n", text: "changed", pinned: true })).toEqual({
         id: "n",
         body: "changed",
@@ -94,9 +94,9 @@ test("without evidence a rename needs an explicit row and argument mapping", () 
 });
 
 test("a conversion must be checked and cannot be used to prove order or inferred reverse reads", () => {
-    const next = notes("3", "priority", o.integer({}));
+    const next = notes("3", "priority", Type.integer({}));
     const transition = { id: "numeric", from: v2 };
-    const priority = o.Expression.cast({ target: "integer", expression: inputPath("content") });
+    const priority = Expression.cast({ target: "integer", expression: inputPath("content") });
     expect(() => planUpgrade({ ...next, migrations: [transition] }, v2)).toThrow("explicit conversion");
     const plan = planUpgrade(
         {
@@ -121,9 +121,9 @@ test("a conversion must be checked and cannot be used to prove order or inferred
     expect(() => plan.action("create", { id: "a", content: "2" })).toThrow("explicit conversion");
     expect(plan.property("Note", ["content"])).toBeUndefined();
     expect(plan.view("Note")).toBeUndefined();
-    expect(() => plan.row("Note", { id: "n", content: "two", pinned: true })).toThrow("integer text");
+    expect(() => plan.object("Note", { id: "n", content: "two", pinned: true })).toThrow("integer text");
     expect(
-        ["10", "2"].map((content) => plan.row("Note", { id: "n", content, pinned: true })?.value.priority)
+        ["10", "2"].map((content) => plan.object("Note", { id: "n", content, pinned: true })?.value.priority)
     ).toEqual([10, 2]);
 });
 
@@ -171,7 +171,7 @@ test("module requirements reject ambiguous code and unsupported physical index k
         ...v2,
         ontology: {
             ...v2.ontology,
-            functions: [{ name: "title", displayName: "Title", parameters: [], returnType: o.string({}) }],
+            functions: [{ name: "title", displayName: "Title", parameters: [], returnType: Type.string({}) }],
         },
     };
     const release = (binding: import("@party-stack/ontology-spec").FunctionBinding) => ({
@@ -208,10 +208,10 @@ test("module requirements reject ambiguous code and unsupported physical index k
 
 test("invalid defaults, unknown inputs and a rekey fail at planning time even on an empty store", () => {
     for (const [bad, reason] of [
-        [o.Expression.literal({ value: "false" }), /boolean/i],
+        [Expression.literal({ value: "false" }), /boolean/i],
         [inputPath("missing"), /Unknown query input/],
         [inputPath("body"), /Incompatible conversion/],
-        [o.Expression.now({}), /Clock and random/],
+        [Expression.now({}), /Clock and random/],
     ] as const) {
         expect(() =>
             planUpgrade(

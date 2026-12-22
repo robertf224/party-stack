@@ -1,4 +1,4 @@
-import { o } from "@party-stack/ontology-spec";
+import { Type, Expression, QuerySelection as IRQuerySelection } from "@party-stack/ontology-spec";
 import { context, eq, field, literal, sub } from "@party-stack/ontology-spec/query/ir";
 import { Effect } from "effect";
 import { expect, test } from "vite-plus/test";
@@ -22,7 +22,7 @@ const ir: OntologyIR = {
             displayName: "Item",
             pluralDisplayName: "Items",
             primaryKey: "id",
-            properties: ["id", "owner"].map((name) => ({ name, displayName: name, type: o.string({}) })),
+            properties: ["id", "owner"].map((name) => ({ name, displayName: name, type: Type.string({}) })),
         },
     ],
 };
@@ -44,7 +44,7 @@ test.each<{ name: string; select: QuerySelection[]; allowed: boolean }>([
         select: [
             sub("items", {
                 ...query,
-                where: eq(o.Expression.localReference({ name: "item" }), literal({ id: "a" })),
+                where: eq(Expression.localReference({ name: "item" }), literal({ id: "a" })),
             }),
         ],
         allowed: false,
@@ -52,7 +52,7 @@ test.each<{ name: string; select: QuerySelection[]; allowed: boolean }>([
     { name: "window", select: [sub("items", { ...query, page: { limit: 1 } })], allowed: false },
     {
         name: "singular selection",
-        select: [o.QuerySelection.sub({ name: "item", query, cardinality: "one" })],
+        select: [IRQuerySelection.sub({ name: "item", query, cardinality: "one" })],
         allowed: false,
     },
     {
@@ -64,7 +64,7 @@ test.each<{ name: string; select: QuerySelection[]; allowed: boolean }>([
     },
     {
         name: "conditional grant without specialization",
-        select: [o.QuerySelection.selectCase({ branches: [{ condition: literal(true), select: [grant] }] })],
+        select: [IRQuerySelection.selectCase({ branches: [{ condition: literal(true), select: [grant] }] })],
         allowed: false,
     },
 ])("receipt proof conservatively handles $name", async ({ select, allowed }) => {

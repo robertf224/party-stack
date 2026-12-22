@@ -1,5 +1,5 @@
 import { it } from "@effect/vitest";
-import { o, type OntologyIR } from "@party-stack/ontology-spec";
+import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import {
     avg,
     compileQuery,
@@ -18,7 +18,7 @@ import { groupedQuery } from "./groupedQuery.js";
 import { queryOracle } from "./queryOracle.js";
 import type { SourceRow } from "./queryInput.js";
 
-const property = (name: string, type: Parameters<typeof o.optional>[0]["type"]) => ({
+const property = (name: string, type: Parameters<typeof Type.optional>[0]["type"]) => ({
     name,
     displayName: name,
     type,
@@ -35,19 +35,19 @@ const ir: OntologyIR = {
             pluralDisplayName: "Facts",
             primaryKey: "id",
             properties: [
-                property("id", o.string({})),
-                property("team", o.optional({ type: o.string({}) })),
-                property("label", o.optional({ type: o.string({}) })),
-                property("score", o.optional({ type: o.double({}) })),
-                property("paid", o.boolean({})),
+                property("id", Type.string({})),
+                property("team", Type.optional({ type: Type.string({}) })),
+                property("label", Type.optional({ type: Type.string({}) })),
+                property("score", Type.optional({ type: Type.double({}) })),
+                property("paid", Type.boolean({})),
             ],
         },
     ],
 };
 type Fact = { id: string; team?: string; label?: string; score?: number; paid: boolean };
 const source = queryBuilder<{
-    objectTypes: { Fact: Fact };
-    links: {};
+    objectTypes: { Fact: { primaryKey: "id"; properties: Fact } };
+    linkTypes: {};
     actionTypes: {};
     functions: {};
 }>().from({ fact: "Fact" });

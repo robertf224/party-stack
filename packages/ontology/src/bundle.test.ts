@@ -1,0 +1,82 @@
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { resolve } from "node:path";
+import { schema as s } from "@party-stack/ontology-spec";
+import { Effect } from "effect";
+import { expect, test } from "vite-plus/test";
+import { bundleModule } from "./bundle.js";
+import { loadTrustedJavaScript } from "./module-node.js";
+import { defineModule, resolveRelease } from "./module.js";
+
+const tasks = s.ontology({
+    functions: { label: s.functionType({ parameters: { priority: s.integer() }, returnType: s.string() }) },
+});
+test("module implementations receive the ontology's types", () => {
+    const module = defineModule({
+        ontology: tasks,
+        functions: { label: ({ priority }) => priority.toFixed() },
+    });
+    expect(module.functions.label({ priority: 7 })).toBe("7");
+    // @ts-expect-error labels return strings
+    defineModule({ ontology: tasks, functions: { label: ({ priority }) => priority } });
+    // @ts-expect-error no such parameter
+    defineModule({ ontology: tasks, functions: { label: ({ missing }) => String(missing) } });
+});
+
+test("the source build bundles just the code each handler reaches and rejects dynamic captures", async () => {
+    const directory = await mkdtemp(resolve(import.meta.dirname, "../.test-bundle-"));
+    try {
+        const path = resolve(directory, "module.ts");
+        const write = (handler: string, kind = "const") =>
+            writeFile(
+                path,
+                [
+                    'import {defineModule} from "@party-stack/ontology/module";',
+                    'import * as s from "@party-stack/ontology/schema";',
+                    'import { prefix } from "./prefix.js";',
+                    'import other from "./other.js";',
+                    'const ignored = "unrelated-data";',
+                    'const { privateValue } = { privateValue: "dynamic" };',
+                    kind + ' suffix = "!";',
+                    "function format(n: number) {return prefix + n + suffix}",
+                    "const signature = s.functionType({parameters:{priority:s.integer()},returnType:s.string()});",
+                    "const ontology=s.ontology({functions:{label:signature,other:signature}});",
+                    "export default defineModule({ontology, functions:{label:" + handler + ", other}});",
+                ].join("\n")
+            );
+        const build = () => Effect.runPromise(bundleModule(path));
+        await writeFile(resolve(directory, "prefix.ts"), 'export const prefix="P"');
+        await writeFile(
+            resolve(directory, "other.ts"),
+            'export default ({priority}:{priority:number})=>"second-"+priority'
+        );
+        await write("({priority})=>format(priority)");
+        const first = await build();
+        expect((await build()).id).toBe(first.id);
+        expect(Object.values(first.artifacts)).toHaveLength(2);
+        expect(Object.values(first.artifacts).join("")).not.toContain("unrelated-data");
+        const refs = first.manifest.implementation.functions;
+        const label = refs.label!;
+        if (!label.artifact) throw new Error("Expected a bundled function");
+        expect(first.artifacts[label.artifact]).not.toContain("second-");
+        const loaded = await Effect.runPromise(
+            loadTrustedJavaScript({ id: label.artifact, source: first.artifacts[label.artifact]! })
+        );
+        expect((loaded.default as (params: { priority: number }) => string)({ priority: 7 })).toBe("P7!");
+        await Effect.runPromise(resolveRelease(first, { loadJavaScript: loadTrustedJavaScript }));
+        await writeFile(resolve(directory, "prefix.ts"), 'export const prefix="Priority "');
+        const next = await build();
+        expect(next.manifest.revision).toEqual(first.manifest.revision);
+        expect(next.manifest.implementation.functions.other).toEqual(refs.other);
+        expect(next.manifest.implementation.functions.label).not.toEqual(label);
+        await write("({priority})=>format(priority)", "let");
+        await expect(build()).rejects.toThrow();
+        await write("() => privateValue");
+        await expect(build()).rejects.toThrow("Only top-level constants");
+        await write("() => 'a', ...{ label: () => 'b' }");
+        await expect(build()).rejects.toThrow("Use static properties");
+        await write("async () => import('./other.js')");
+        await expect(build()).rejects.toThrow();
+    } finally {
+        await rm(directory, { recursive: true, force: true });
+    }
+}, 20000);

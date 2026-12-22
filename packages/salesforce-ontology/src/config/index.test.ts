@@ -1,4 +1,4 @@
-import { o, type OntologyIR } from "@party-stack/ontology";
+import { Type, type OntologyIR } from "@party-stack/ontology";
 import { Runtimes, MemoryRuntime } from "@party-stack/runtime";
 import { Effect } from "effect";
 import { describe, expect, it, vi } from "vite-plus/test";
@@ -134,20 +134,20 @@ describe("makeSalesforcePullBackend", () => {
                         {
                             name: "Id",
                             displayName: "ID",
-                            type: o.string({}),
+                            type: Type.string({}),
                         },
                         {
                             name: "CreatedById",
                             displayName: "Created By",
-                            type: o.objectReference({
+                            type: Type.objectReference({
                                 objectType: "User",
                             }),
                         },
                         {
                             name: "AccountId",
                             displayName: "Account",
-                            type: o.optional({
-                                type: o.objectReference({
+                            type: Type.optional({
+                                type: Type.objectReference({
                                     objectType: "Account",
                                 }),
                             }),
@@ -163,7 +163,7 @@ describe("makeSalesforcePullBackend", () => {
                         {
                             name: "Id",
                             displayName: "ID",
-                            type: o.string({}),
+                            type: Type.string({}),
                         },
                     ],
                 },
@@ -185,13 +185,13 @@ describe("makeSalesforcePullBackend", () => {
         const task = transformed.objectTypes.find((objectType) => objectType.name === "Task")!;
 
         expect(task.properties.find((property) => property.name === "CreatedById")?.type).toEqual(
-            o.objectReference({
+            Type.objectReference({
                 objectType: "User",
             })
         );
         expect(task.properties.find((property) => property.name === "AccountId")?.type).toEqual(
-            o.optional({
-                type: o.string({}),
+            Type.optional({
+                type: Type.string({}),
             })
         );
     });

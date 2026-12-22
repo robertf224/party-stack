@@ -3,7 +3,7 @@ import { executeAction } from "@party-stack/ontology-backend/actions";
 import { CurrentExecutionContext } from "@party-stack/ontology-backend/policy";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
-import { o } from "@party-stack/ontology-spec";
+import { Type, ActionLogicStep, Expression } from "@party-stack/ontology-spec";
 import {
     and,
     context,
@@ -39,7 +39,7 @@ import type {
 } from "@party-stack/ontology-backend/owned";
 import type { OntologyIR, TypeDef } from "@party-stack/ontology-spec";
 
-const property = (name: string, type: TypeDef = o.string({})) => ({ name, displayName: name, type });
+const property = (name: string, type: TypeDef = Type.string({})) => ({ name, displayName: name, type });
 function definition(): OntologyIR {
     const target = {
         from: { source: { objectType: "Item" }, binding: "target" },
@@ -50,7 +50,7 @@ function definition(): OntologyIR {
         types: [],
         linkTypes: [],
         context: {
-            type: o.struct({ fields: [property("user"), property("tenant"), property("role")] }),
+            type: Type.struct({ fields: [property("user"), property("tenant"), property("role")] }),
             partition: [["tenant"], ["user"]],
         },
         objectTypes: [
@@ -63,8 +63,8 @@ function definition(): OntologyIR {
                     property("id"),
                     property("owner"),
                     property("title"),
-                    property("secret", o.optional({ type: o.string({}) })),
-                    property("personal", o.optional({ type: o.string({}) })),
+                    property("secret", Type.optional({ type: Type.string({}) })),
+                    property("personal", Type.optional({ type: Type.string({}) })),
                 ],
             },
         ],
@@ -73,7 +73,7 @@ function definition(): OntologyIR {
                 name: "edit",
                 displayName: "Edit",
                 parameters: [
-                    property("item", o.objectReference({ objectType: "Item" })),
+                    property("item", Type.objectReference({ objectType: "Item" })),
                     property("title"),
                     property("owner"),
                 ],
@@ -83,8 +83,8 @@ function definition(): OntologyIR {
         functions: ["peek", "privileged"].map((name) => ({
             name,
             displayName: name,
-            parameters: [property("item", o.objectReference({ objectType: "Item" }))],
-            returnType: o.optional({ type: o.string({}) }),
+            parameters: [property("item", Type.objectReference({ objectType: "Item" }))],
+            returnType: Type.optional({ type: Type.string({}) }),
         })),
         policy: {
             objects: {
@@ -151,10 +151,10 @@ test.each(["inline", "named"] as const)(
             Effect.scoped(
                 Effect.gen(function* () {
                     const ir = definition();
-                    const resultType = o.struct({ fields: [property("message")] });
+                    const resultType = Type.struct({ fields: [property("message")] });
                     if (kind === "named") ir.types.push({ name: "SaveResult", type: resultType });
                     ir.actionTypes[0]!.returnType =
-                        kind === "named" ? o.ref({ name: "SaveResult" }) : resultType;
+                        kind === "named" ? Type.ref({ name: "SaveResult" }) : resultType;
                     const result = { message: "saved" };
                     const backend = yield* ownedFixture({
                         ir,
@@ -407,8 +407,8 @@ test("a policy-bound owned function cannot receive an independent storage reader
                 ir.functions.push({
                     name: "inspect",
                     displayName: "Inspect",
-                    parameters: [property("file", o.attachment({}))],
-                    returnType: o.boolean({}),
+                    parameters: [property("file", Type.attachment({}))],
+                    returnType: Type.boolean({}),
                 });
                 ir.policy!.functions!.push({ function: "inspect", check: literal(true) });
                 const owned = yield* ownedFixture({
@@ -539,7 +539,7 @@ test("generated action updates preserve unread properties and untouched nested f
         Effect.gen(function* () {
             const ir = definition();
             ir.objectTypes[0]!.properties.push(
-                property("profile", o.struct({ fields: [property("visible"), property("hidden")] }))
+                property("profile", Type.struct({ fields: [property("visible"), property("hidden")] }))
             );
             const root = ir.policy!.objects.select[0]!;
             if (root.kind === "sub")
@@ -547,13 +547,13 @@ test("generated action updates preserve unread properties and untouched nested f
                     (s) => s.kind !== "field" || s.value.name !== "owner"
                 );
             ir.actionTypes[0]!.logic = [
-                o.ActionLogicStep.updateObject({
+                ActionLogicStep.updateObject({
                     object: { name: "item" },
                     values: [
-                        { property: ["title"], value: o.Expression.inputReference({ name: "title" }) },
+                        { property: ["title"], value: Expression.inputReference({ name: "title" }) },
                         {
                             property: ["profile", "visible"],
-                            value: o.Expression.inputReference({ name: "title" }),
+                            value: Expression.inputReference({ name: "title" }),
                         },
                     ],
                 }),
@@ -607,11 +607,11 @@ test("a shared native backend uses each invocation's trusted context without ret
         Effect.gen(function* () {
             const ir = definition();
             ir.actionTypes[0]!.logic = [
-                o.ActionLogicStep.updateObject({
+                ActionLogicStep.updateObject({
                     object: { name: "item" },
                     values: [
-                        { property: ["title"], value: o.Expression.inputReference({ name: "title" }) },
-                        { property: ["owner"], value: o.Expression.contextReference({ name: "user" }) },
+                        { property: ["title"], value: Expression.inputReference({ name: "title" }) },
+                        { property: ["owner"], value: Expression.contextReference({ name: "user" }) },
                     ],
                 }),
             ];
@@ -619,7 +619,7 @@ test("a shared native backend uses each invocation's trusted context without ret
                 name: "actor",
                 displayName: "Actor",
                 parameters: [],
-                returnType: o.string({}),
+                returnType: Type.string({}),
             });
             ir.policy!.functions!.push({ function: "actor", check: literal(true) });
             const tables = yield* Memory.make();
@@ -903,7 +903,7 @@ test("a token gateway replaces upstream context and policy, strips bindings and 
                     types: [],
                     linkTypes: [],
                     functions: [],
-                    context: { type: o.struct({ fields: [property("user")] }) },
+                    context: { type: Type.struct({ fields: [property("user")] }) },
                     objectTypes: [
                         object("PostApproval", ["person"]),
                         object("Person", ["name", "ssn"]),
@@ -915,15 +915,15 @@ test("a token gateway replaces upstream context and policy, strips bindings and 
                             name: "submitBid",
                             displayName: "Submit bid",
                             parameters: [
-                                property("approval", o.objectReference({ objectType: "PostApproval" })),
+                                property("approval", Type.objectReference({ objectType: "PostApproval" })),
                                 property("title"),
                                 {
-                                    ...property("note", o.optional({ type: o.string({}) })),
+                                    ...property("note", Type.optional({ type: Type.string({}) })),
                                     defaultValue: context("user"),
                                 },
                             ],
                             logic: [
-                                o.ActionLogicStep.createObject({
+                                ActionLogicStep.createObject({
                                     objectType: "Bid",
                                     values: [
                                         { property: ["id"], value: literal("new-bid") },
@@ -993,8 +993,10 @@ test("a token gateway replaces upstream context and policy, strips bindings and 
                 const tokenIR: OntologyIR = {
                     ...sourceIR,
                     context: {
-                        type: o.struct({
-                            fields: [property("approval", o.objectReference({ objectType: "PostApproval" }))],
+                        type: Type.struct({
+                            fields: [
+                                property("approval", Type.objectReference({ objectType: "PostApproval" })),
+                            ],
                         }),
                         partition: [["approval"]],
                     },
@@ -1139,7 +1141,7 @@ test("ontology drift in policy fields, bound parameters or their types fails clo
         (p) => p.name !== "owner"
     );
     const changedParameter = definition();
-    changedParameter.actionTypes[0]!.parameters.find((p) => p.name === "owner")!.type = o.integer({});
+    changedParameter.actionTypes[0]!.parameters.find((p) => p.name === "owner")!.type = Type.integer({});
     for (const ir of [changedField, removedParameter, changedParameter]) {
         expect(
             await Effect.runPromise(

@@ -6,7 +6,7 @@ import { makeReplica } from "@party-stack/ontology-replica";
 import { makeOntologyServer } from "@party-stack/ontology-server";
 import { makeOntologyHttpHandler } from "@party-stack/ontology-server/rpc/http";
 import { makeOntologyHttpClient } from "@party-stack/ontology-server/rpc/http";
-import { o, type OntologyIR } from "@party-stack/ontology-spec";
+import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import { Runtime } from "@party-stack/runtime";
 import { Effect } from "effect";
 import { FetchHttpClient } from "effect/http";
@@ -23,8 +23,8 @@ const ir: OntologyIR = {
             pluralDisplayName: "Items",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "ID", type: o.string({}) },
-                { name: "count", displayName: "Count", type: o.integer({}) },
+                { name: "id", displayName: "ID", type: Type.string({}) },
+                { name: "count", displayName: "Count", type: Type.integer({}) },
             ],
         },
     ],

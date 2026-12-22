@@ -13,7 +13,7 @@ import { ontologyCollections } from "./descriptors.js";
 import type { OntologyDefinition } from "@party-stack/ontology-spec";
 
 interface Definition extends OntologyDefinition {
-    objectTypes: { Article: { slug: string; title: string } };
+    objectTypes: { Article: { primaryKey: "slug"; properties: { slug: string; title: string } } };
 }
 
 test("descriptors carry explicit primary keys without acquiring a client or rows", () => {
@@ -24,14 +24,17 @@ test("descriptors carry explicit primary keys without acquiring a client or rows
     expect(objects.Article).not.toBe(cachedObjects.Article);
     expect(Object.isFrozen(objects.Article)).toBe(true);
     expect(isCollectionOptions(objects.Article)).toBe(true);
-    expectTypeOf(objects.Article.primaryKey).toEqualTypeOf<"slug" | "title">();
+    expectTypeOf(objects.Article.primaryKey).toEqualTypeOf<"slug">();
 });
 
 test("descriptor links follow both directions and nested self-links in the consuming client", async () => {
     interface LinkedDefinition extends OntologyDefinition {
         objectTypes: {
-            Folder: { id: string };
-            Note: { id: string; folderId: string; title: string; parent?: { id: string } };
+            Folder: { primaryKey: "id"; properties: { id: string } };
+            Note: {
+                primaryKey: "id";
+                properties: { id: string; folderId: string; title: string; parent?: { id: string } };
+            };
         };
     }
     const metadata = {

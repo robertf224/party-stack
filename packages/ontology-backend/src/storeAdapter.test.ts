@@ -1,5 +1,5 @@
 import { it } from "@effect/vitest";
-import { o, type QueryDocument } from "@party-stack/ontology-spec";
+import { Type, type QueryDocument } from "@party-stack/ontology-spec";
 import * as q from "@party-stack/ontology-spec/query/ir";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Table, transactionMode } from "@party-stack/ontology-storage/tables";
@@ -16,7 +16,7 @@ import type { OwnedReadTransaction } from "./owned.js";
 
 const { v1, contentAndPins } = notesUpgradeFixture;
 const ir = v1.ontology;
-const key = { name: "key", displayName: "Key", type: o.string({}) };
+const key = { name: "key", displayName: "Key", type: Type.string({}) };
 const inputDoc: QueryDocument = {
     inputs: [key],
     select: [
@@ -305,7 +305,7 @@ const events = {
             ...ir.objectTypes[0]!,
             properties: [
                 ...ir.objectTypes[0]!.properties,
-                { name: "at", displayName: "At", type: o.timestamp({}) },
+                { name: "at", displayName: "At", type: Type.timestamp({}) },
             ],
         },
     ],

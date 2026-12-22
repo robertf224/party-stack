@@ -7,7 +7,7 @@ import type { OntologyDefinition as LiveDefinition } from "./live/OntologyReplic
 
 describe("ontology spec compatibility", () => {
     it("keeps existing public imports backed by the same definitions and functions", () => {
-        expect(Legacy.o).toBe(Spec.o);
+        expect(Legacy.Type).toBe(Spec.Type);
         expect(Legacy.defineOntology).toBe(Spec.defineOntology);
         expect(Legacy.applyLensToObject).toBe(Spec.applyLensToObject);
         expect(LegacyJson.encode).toBe(SpecJson.encode);

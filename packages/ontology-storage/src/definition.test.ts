@@ -1,5 +1,5 @@
 import { it } from "@effect/vitest";
-import { o } from "@party-stack/ontology-spec";
+import { Type, Expression, StringConstraint, QuerySelection } from "@party-stack/ontology-spec";
 import { OntologyIRSchema } from "@party-stack/ontology-spec/effect";
 import { Arbitrary, Effect, Schema } from "effect";
 import { Temporal } from "temporal-polyfill";
@@ -34,7 +34,7 @@ test("definition identity ignores the order of named collections and of properti
         properties: properties.map((property) => ({
             name: property,
             displayName: property,
-            type: o.string({}),
+            type: Type.string({}),
         })),
     });
     const ordered: OntologyIR = { ...definition, objectTypes: [type("A"), type("B")] };
@@ -70,7 +70,7 @@ test("provider ids identify a definition but are not part of its contract", () =
                 displayName: "A",
                 pluralDisplayName: "A",
                 primaryKey: "id",
-                properties: [{ name: "id", displayName: "id", type: o.string({}) }],
+                properties: [{ name: "id", displayName: "id", type: Type.string({}) }],
             },
         ],
     });
@@ -85,7 +85,7 @@ test("provider ids identify a definition but are not part of its contract", () =
 
 test("definition identity ignores the order of action and function parameters", () => {
     const parameters = (names: string[]) =>
-        names.map((name) => ({ name, displayName: name, type: o.string({}) }));
+        names.map((name) => ({ name, displayName: name, type: Type.string({}) }));
     const withParameters = (names: string[]): OntologyIR => ({
         ...definition,
         actionTypes: [{ name: "submit", displayName: "Submit", parameters: parameters(names), logic: [] }],
@@ -94,7 +94,7 @@ test("definition identity ignores the order of action and function parameters", 
                 name: "lookup",
                 displayName: "Lookup",
                 parameters: parameters(names),
-                returnType: o.string({}),
+                returnType: Type.string({}),
             },
         ],
     });
@@ -108,7 +108,7 @@ test("definition identity ignores the order of action and function parameters", 
 
 test("definition identity ignores the order of struct fields wherever a definition declares types", () => {
     const struct = (names: string[]) =>
-        o.struct({ fields: names.map((name) => ({ name, displayName: name, type: o.string({}) })) });
+        Type.struct({ fields: names.map((name) => ({ name, displayName: name, type: Type.string({}) })) });
     // Providers may list a struct's fields in a different order on every request.
     const withStruct = (names: string[]): OntologyIR => ({
         ...definition,
@@ -121,8 +121,8 @@ test("definition identity ignores the order of struct fields wherever a definiti
                 pluralDisplayName: "Items",
                 primaryKey: "id",
                 properties: [
-                    { name: "id", displayName: "Id", type: o.string({}) },
-                    { name: "pair", displayName: "Pair", type: o.optional({ type: struct(names) }) },
+                    { name: "id", displayName: "Id", type: Type.string({}) },
+                    { name: "pair", displayName: "Pair", type: Type.optional({ type: struct(names) }) },
                 ],
             },
         ],
@@ -131,7 +131,11 @@ test("definition identity ignores the order of struct fields wherever a definiti
                 name: "consume",
                 displayName: "Consume",
                 parameters: [
-                    { name: "entries", displayName: "Entries", type: o.list({ elementType: struct(names) }) },
+                    {
+                        name: "entries",
+                        displayName: "Entries",
+                        type: Type.list({ elementType: struct(names) }),
+                    },
                 ],
                 logic: [],
                 returnType: struct(names),
@@ -142,7 +146,7 @@ test("definition identity ignores the order of struct fields wherever a definiti
                 name: "lookup",
                 displayName: "Lookup",
                 parameters: [{ name: "pair", displayName: "Pair", type: struct(names) }],
-                returnType: o.list({ elementType: struct(names) }),
+                returnType: Type.list({ elementType: struct(names) }),
             },
         ],
     });
@@ -165,8 +169,8 @@ test("definition identity ignores the order of struct fields wherever a definiti
                     {
                         name: "entries",
                         displayName: "Entries",
-                        type: o.list({ elementType: struct(["count", "item"]) }),
-                        defaultValue: o.Expression.literal({ value }),
+                        type: Type.list({ elementType: struct(["count", "item"]) }),
+                        defaultValue: Expression.literal({ value }),
                     },
                 ],
                 logic: [],
@@ -189,8 +193,8 @@ test("definition identity preserves typed literal values and meaningful array or
                     {
                         name: "input",
                         displayName: "Input",
-                        type: o.optional({ type: o.timestamp({}) }),
-                        defaultValue: o.Expression.literal({ value }),
+                        type: Type.optional({ type: Type.timestamp({}) }),
+                        defaultValue: Expression.literal({ value }),
                     },
                 ],
                 logic: [],
@@ -214,15 +218,15 @@ const decorated = (label: string): OntologyIR => ({
         {
             name: "Details",
             description: label,
-            type: o.struct({
+            type: Type.struct({
                 fields: [
                     {
                         name: "state",
                         displayName: label,
                         description: label,
-                        type: o.string({
+                        type: Type.string({
                             suggestions: [{ value: label, label }],
-                            constraint: o.StringConstraint.enum({ options: [{ value: "open", label }] }),
+                            constraint: StringConstraint.enum({ options: [{ value: "open", label }] }),
                         }),
                     },
                 ],
@@ -240,8 +244,8 @@ const decorated = (label: string): OntologyIR => ({
             color: label,
             icon: { name: label === "Old" ? "document" : "folder" },
             properties: [
-                { name: "id", displayName: label, description: label, type: o.string({}) },
-                { name: "details", displayName: label, type: o.ref({ name: "Details" }) },
+                { name: "id", displayName: label, description: label, type: Type.string({}) },
+                { name: "details", displayName: label, type: Type.ref({ name: "Details" }) },
             ],
         },
     ],
@@ -264,12 +268,14 @@ const decorated = (label: string): OntologyIR => ({
                     name: "input",
                     displayName: label,
                     description: label,
-                    type: o.string({}),
-                    defaultValue: o.Expression.literal({ value: { title: "data", description: "data" } }),
+                    type: Type.string({}),
+                    defaultValue: Expression.literal({ value: { title: "data", description: "data" } }),
                 },
             ],
             logic: [],
-            returnType: o.struct({ fields: [{ name: "result", displayName: label, type: o.boolean({}) }] }),
+            returnType: Type.struct({
+                fields: [{ name: "result", displayName: label, type: Type.boolean({}) }],
+            }),
         },
     ],
     functions: [
@@ -277,16 +283,18 @@ const decorated = (label: string): OntologyIR => ({
             name: "read",
             displayName: label,
             description: label,
-            parameters: [{ name: "input", displayName: label, type: o.string({}) }],
-            returnType: o.list({
-                elementType: o.struct({
-                    fields: [{ name: "value", displayName: label, type: o.string({}) }],
+            parameters: [{ name: "input", displayName: label, type: Type.string({}) }],
+            returnType: Type.list({
+                elementType: Type.struct({
+                    fields: [{ name: "value", displayName: label, type: Type.string({}) }],
                 }),
             }),
         },
     ],
-    context: { type: o.struct({ fields: [{ name: "user", displayName: label, type: o.string({}) }] }) },
-    policy: { objects: { inputs: [{ name: "input", displayName: label, type: o.string({}) }], select: [] } },
+    context: { type: Type.struct({ fields: [{ name: "user", displayName: label, type: Type.string({}) }] }) },
+    policy: {
+        objects: { inputs: [{ name: "input", displayName: label, type: Type.string({}) }], select: [] },
+    },
 });
 
 test("contract identity ignores presentation only on explicitly known definition nodes", () => {
@@ -306,30 +314,30 @@ test("contract identity preserves property types, enum values, provider metadata
             ...original,
             objectTypes: original.objectTypes.map((object) => ({ ...object, primaryKey: "details" })),
         },
-        { ...original, types: [{ ...original.types[0]!, type: o.integer({}) }] },
+        { ...original, types: [{ ...original.types[0]!, type: Type.integer({}) }] },
         {
             ...original,
             types: [
                 {
                     ...original.types[0]!,
-                    type: o.string({
-                        constraint: o.StringConstraint.enum({ options: [{ value: "closed", label: "Old" }] }),
+                    type: Type.string({
+                        constraint: StringConstraint.enum({ options: [{ value: "closed", label: "Old" }] }),
                     }),
                 },
             ],
         },
         {
             ...original,
-            types: [{ ...original.types[0]!, type: o.attachment({ meta: { description: "provider" } }) }],
+            types: [{ ...original.types[0]!, type: Type.attachment({ meta: { description: "provider" } }) }],
         },
         {
             ...original,
             policy: {
                 objects: {
                     select: [
-                        o.QuerySelection.field({
+                        QuerySelection.field({
                             name: "title",
-                            expression: o.Expression.literal({ value: "allowed" }),
+                            expression: Expression.literal({ value: "allowed" }),
                         }),
                     ],
                 },
@@ -349,8 +357,8 @@ const withLiteral = (value: unknown): OntologyIR => ({
                 {
                     name: "input",
                     displayName: "Input",
-                    type: o.string({}),
-                    defaultValue: o.Expression.literal({ value }),
+                    type: Type.string({}),
+                    defaultValue: Expression.literal({ value }),
                 },
             ],
             logic: [],

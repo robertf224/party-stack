@@ -4,6 +4,8 @@ export {
     type ModuleRelease,
     type ReleaseManifest,
     type FunctionSource,
+    type FunctionHandlers,
+    type ModuleInput,
     type FunctionBinding,
     type OntologyMigration,
     type OntologyRevision,

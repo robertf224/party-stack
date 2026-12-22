@@ -4,7 +4,7 @@ import { fieldExpression, rebindFilter } from "@party-stack/ontology-storage";
 import { Effect, Predicate as EffectPredicate, Schema } from "effect";
 import { BackendError } from "./errors.js";
 import { objectRead, queryExecutor } from "./query.js";
-import type { OntologyIR, Expression } from "@party-stack/ontology-spec";
+import type { OntologyIR } from "@party-stack/ontology-spec";
 import type { ObjectSubset } from "@party-stack/ontology-spec/query/ir";
 import type { Query } from "@party-stack/ontology-storage";
 

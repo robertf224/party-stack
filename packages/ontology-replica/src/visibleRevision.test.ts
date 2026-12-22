@@ -4,7 +4,7 @@ import { objectDocument } from "@party-stack/ontology-backend/query";
 import { materializeQuery } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
-import { o } from "@party-stack/ontology-spec";
+import { Type } from "@party-stack/ontology-spec";
 import { evaluateQuery, field, lt } from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Table } from "@party-stack/ontology-storage/tables";
@@ -264,8 +264,8 @@ const ir: OntologyIR = {
             pluralDisplayName: "Items",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "ID", type: o.string({}) },
-                { name: "value", displayName: "Value", type: o.integer({}) },
+                { name: "id", displayName: "ID", type: Type.string({}) },
+                { name: "value", displayName: "Value", type: Type.integer({}) },
             ],
         },
     ],
@@ -273,7 +273,7 @@ const ir: OntologyIR = {
         {
             name: "put",
             displayName: "Put",
-            parameters: [{ name: "value", displayName: "Value", type: o.integer({}) }],
+            parameters: [{ name: "value", displayName: "Value", type: Type.integer({}) }],
             logic: [],
         },
     ],

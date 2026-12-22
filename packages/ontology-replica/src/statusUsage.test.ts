@@ -3,7 +3,7 @@ import { makeOntologyBackend } from "@party-stack/ontology-backend";
 import { objectDocument } from "@party-stack/ontology-backend/query";
 import { materializeQuery } from "@party-stack/ontology-backend/query";
 import { compileObjectSubset, objectSubset } from "@party-stack/ontology-backend/subset";
-import { o, type OntologyIR } from "@party-stack/ontology-spec";
+import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import { evaluateQuery } from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { makeNetworkConnectivity } from "@party-stack/runtime";
@@ -23,7 +23,7 @@ const ir: OntologyIR = {
             name: "edit",
             displayName: "Edit",
             logic: [],
-            parameters: [{ name: "secret", displayName: "Secret", type: o.string({}) }],
+            parameters: [{ name: "secret", displayName: "Secret", type: Type.string({}) }],
         },
     ],
     objectTypes: [
@@ -33,8 +33,8 @@ const ir: OntologyIR = {
             pluralDisplayName: "Items",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "Id", type: o.string({}) },
-                { name: "title", displayName: "Title", type: o.string({}) },
+                { name: "id", displayName: "Id", type: Type.string({}) },
+                { name: "title", displayName: "Title", type: Type.string({}) },
             ],
         },
     ],

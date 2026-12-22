@@ -1,4 +1,4 @@
-import { o } from "@party-stack/ontology-spec";
+import { Type } from "@party-stack/ontology-spec";
 import { compileEffectSchemas } from "@party-stack/ontology-spec/effect";
 import { context } from "@party-stack/ontology-spec/query/ir";
 import { contextPartition } from "@party-stack/ontology-spec/utils";
@@ -17,7 +17,7 @@ const ir: OntologyIR = {
     linkTypes: [],
     functions: [],
     context: {
-        type: o.struct({ fields: [{ name: "tenant", displayName: "Tenant", type: o.string({}) }] }),
+        type: Type.struct({ fields: [{ name: "tenant", displayName: "Tenant", type: Type.string({}) }] }),
         partition: [["tenant"]],
     },
     objectTypes: [
@@ -27,8 +27,8 @@ const ir: OntologyIR = {
             pluralDisplayName: "Counters",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "ID", type: o.string({}) },
-                { name: "count", displayName: "Count", type: o.integer({}) },
+                { name: "id", displayName: "ID", type: Type.string({}) },
+                { name: "count", displayName: "Count", type: Type.integer({}) },
             ],
         },
     ],
@@ -40,7 +40,7 @@ const ir: OntologyIR = {
                 {
                     name: "tenantHint",
                     displayName: "Tenant",
-                    type: o.optional({ type: o.string({}) }),
+                    type: Type.optional({ type: Type.string({}) }),
                     defaultValue: context("tenant"),
                 },
             ],

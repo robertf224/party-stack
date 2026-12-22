@@ -1,7 +1,7 @@
 import { DatabaseSync } from "node:sqlite";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
-import { o, projectFields, type OntologyIR, type TypeDef } from "@party-stack/ontology-spec";
+import { Type, projectFields, type OntologyIR, type TypeDef } from "@party-stack/ontology-spec";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Tables } from "@party-stack/ontology-storage/tables";
 import * as SQLite from "@party-stack/sql-ontology-storage/sqlite";
@@ -13,9 +13,9 @@ import { partyStack } from "../partyStack.js";
 import { makeBetterAuthStorage } from "./index.js";
 import type { AuthModelView } from "./view.js";
 
-const optional = (type: TypeDef) => o.optional({ type });
-const str = o.string({});
-const timestamp = o.timestamp({});
+const optional = (type: TypeDef) => Type.optional({ type });
+const str = Type.string({});
+const timestamp = Type.timestamp({});
 const object = (name: string, fields: Record<string, TypeDef>, primaryKey = "id") => ({
     name,
     displayName: name,
@@ -34,25 +34,25 @@ const ir: OntologyIR = {
             {
                 personId: str,
                 displayName: str,
-                contact: o.struct({
+                contact: Type.struct({
                     fields: [
                         { name: "email", displayName: "Email", type: str },
                         { name: "phone", displayName: "Phone", type: optional(str) },
                     ],
                 }),
-                emailVerified: o.boolean({}),
+                emailVerified: Type.boolean({}),
                 avatar: optional(str),
                 createdAt: timestamp,
                 updatedAt: timestamp,
-                labels: optional(o.list({ elementType: str })),
-                profile: optional(o.unknown({})),
+                labels: optional(Type.list({ elementType: str })),
+                profile: optional(Type.unknown({})),
                 department: str,
             },
             "personId"
         ),
         object("LoginSession", {
             id: str,
-            userId: o.objectReference({ objectType: "Person" }),
+            userId: Type.objectReference({ objectType: "Person" }),
             token: str,
             expiresAt: timestamp,
             createdAt: timestamp,
@@ -65,7 +65,7 @@ const ir: OntologyIR = {
             issuer: str,
             accountId: str,
             providerId: str,
-            userId: o.objectReference({ objectType: "Person" }),
+            userId: Type.objectReference({ objectType: "Person" }),
             accessToken: optional(str),
             refreshToken: optional(str),
             idToken: optional(str),
@@ -84,7 +84,7 @@ const ir: OntologyIR = {
             createdAt: timestamp,
             updatedAt: timestamp,
         }),
-        object("Counter", { id: str, value: o.double({}) }),
+        object("Counter", { id: str, value: Type.double({}) }),
         object("Membership", { id: str, owner: str, role: str }),
     ],
 };

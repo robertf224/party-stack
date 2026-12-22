@@ -1,4 +1,4 @@
-import { adaptSdkHandlers, o, type OntologyIR, type OntologyMutatorRegistry } from "@party-stack/ontology";
+import { adaptSdkHandlers, Type, type OntologyIR, type OntologyMutatorRegistry } from "@party-stack/ontology";
 import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ontologyServerHandlers } from "@party-stack/ontology-server";
@@ -29,8 +29,8 @@ const ir: OntologyIR = {
             pluralDisplayName: "Items",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "ID", type: o.string({}) },
-                { name: "file", displayName: "File", type: o.attachment({}) },
+                { name: "id", displayName: "ID", type: Type.string({}) },
+                { name: "file", displayName: "File", type: Type.attachment({}) },
             ],
         },
     ],
@@ -40,8 +40,8 @@ const ir: OntologyIR = {
             displayName: "Save",
             logic: [],
             parameters: [
-                { name: "id", displayName: "ID", type: o.string({}) },
-                { name: "file", displayName: "File", type: o.attachment({}) },
+                { name: "id", displayName: "ID", type: Type.string({}) },
+                { name: "file", displayName: "File", type: Type.attachment({}) },
             ],
         },
     ],

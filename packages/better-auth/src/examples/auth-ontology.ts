@@ -1,11 +1,11 @@
-import { o, type OntologyIR, type TypeDef } from "@party-stack/ontology-spec";
+import { Type, type OntologyIR, type TypeDef } from "@party-stack/ontology-spec";
 import type { AuthModelView } from "../storage/index.js";
 
-const text = o.string({});
-const timestamp = o.timestamp({});
-const optional = (type: TypeDef) => o.optional({ type });
+const text = Type.string({});
+const timestamp = Type.timestamp({});
+const optional = (type: TypeDef) => Type.optional({ type });
 const timestamps = { createdAt: timestamp, updatedAt: timestamp };
-const userId = o.objectReference({ objectType: "AuthUser" });
+const userId = Type.objectReference({ objectType: "AuthUser" });
 const object = (name: string, fields: Record<string, TypeDef>) => ({
     name,
     displayName: name,
@@ -27,7 +27,7 @@ export const authOntology: OntologyIR = {
         object("AuthUser", {
             name: text,
             email: text,
-            emailVerified: o.boolean({}),
+            emailVerified: Type.boolean({}),
             image: optional(text),
             ...timestamps,
         }),

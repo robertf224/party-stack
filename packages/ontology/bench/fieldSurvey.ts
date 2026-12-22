@@ -13,7 +13,7 @@ import { objectDocument } from "@party-stack/ontology-backend/query";
 import { compileObjectSubset, objectSubset } from "@party-stack/ontology-backend/subset";
 import { seedOntology, type SeedDescription } from "@party-stack/ontology-seed";
 import { makeOntologyServer } from "@party-stack/ontology-server";
-import { o, type OntologyIR, type TypeDef } from "@party-stack/ontology-spec";
+import { Type, type OntologyIR, type TypeDef } from "@party-stack/ontology-spec";
 import { Table, field, like } from "@party-stack/ontology-storage/tables";
 import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
 import { Effect, Exit, Layer, Scope, Stream } from "effect";
@@ -29,7 +29,7 @@ const [count = 3000, width = 80, seed = 42, latency = 20] = process.argv.slice(2
 ok(Number.isSafeInteger(count) && count >= 300 && Number.isSafeInteger(width) && width >= 8);
 ok(Number.isSafeInteger(latency) && latency >= 0);
 const kinds = ["BirdSurvey", "TrailReport", "WaterSample"];
-const property = (name: string, type: TypeDef = o.string({})) => ({ name, displayName: name, type });
+const property = (name: string, type: TypeDef = Type.string({})) => ({ name, displayName: name, type });
 const entity = (name: string, properties: ReturnType<typeof property>[]) => ({
     name,
     displayName: name,
@@ -51,14 +51,14 @@ const ir: OntologyIR = {
                 property("title"),
                 property("stationId"),
                 property("notes"),
-                property("photo", o.attachment({})),
-                property("latitude", o.double({})),
-                property("longitude", o.double({})),
-                property("recorded", o.timestamp({})),
+                property("photo", Type.attachment({})),
+                property("latitude", Type.double({})),
+                property("longitude", Type.double({})),
+                property("recorded", Type.timestamp({})),
                 ...Array.from({ length: width - 8 }, (_, i) =>
                     property(
                         "measurement" + i,
-                        i % 8 === 0 ? o.boolean({}) : i % 5 === 0 ? o.integer({}) : o.string({})
+                        i % 8 === 0 ? Type.boolean({}) : i % 5 === 0 ? Type.integer({}) : Type.string({})
                     )
                 ),
             ])

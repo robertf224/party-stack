@@ -2,7 +2,7 @@ import { makeConnectManager, connectPublicOntologyIR, ConnectError } from "@part
 import { BackendError } from "@party-stack/ontology-backend";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
-import { o } from "@party-stack/ontology-spec";
+import { Type } from "@party-stack/ontology-spec";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { MemoryBlobBytesStore, Runtime } from "@party-stack/runtime";
 import { makeTestRuntime } from "@party-stack/runtime/testing";
@@ -14,7 +14,9 @@ import { makeOntologyHttpClient, makeOntologyHttpHandler } from "./rpcHttp.js";
 import type { ServiceConnector } from "@party-stack/connect";
 
 const issuesIR = {
-    context: { type: o.struct({ fields: [{ name: "user", displayName: "User", type: o.string({}) }] }) },
+    context: {
+        type: Type.struct({ fields: [{ name: "user", displayName: "User", type: Type.string({}) }] }),
+    },
     types: [],
     linkTypes: [],
     actionTypes: [],
@@ -25,7 +27,7 @@ const issuesIR = {
             primaryKey: "id",
             displayName: "Issue",
             pluralDisplayName: "Issues",
-            properties: [{ name: "id", displayName: "Id", type: o.string({}) }],
+            properties: [{ name: "id", displayName: "Id", type: Type.string({}) }],
         },
     ],
 };

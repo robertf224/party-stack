@@ -1,6 +1,6 @@
 import { Temporal } from "temporal-polyfill";
 import { certain, uncertain } from "../utils/uncertain.js";
-import { castScalar, parseCalendar, formatCalendar } from "./conversions.js";
+import { castScalar } from "./conversions.js";
 import { likeTokens } from "./like.js";
 import type { Expression } from "../ir/generated/types.js";
 import type { Uncertain } from "../utils/uncertain.js";
@@ -108,8 +108,6 @@ export function evaluateOperator(
         b = values[1];
     if (typeof operator !== "string") {
         if (operator.kind === "cast") return certain(castScalar(a, operator.value.target));
-        if (operator.kind === "parse") return certain(parseCalendar(a, operator.value));
-        if (operator.kind === "format") return certain(formatCalendar(a, operator.value));
     }
     if (kind === "not") return certain(!booleanValue(a));
     // A missing list or string has no elements, as in TanStack DB.

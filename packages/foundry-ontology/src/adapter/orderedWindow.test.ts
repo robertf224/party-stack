@@ -1,5 +1,5 @@
 import { objectSubset, resolveSubsetSnapshot } from "@party-stack/ontology-backend/subset";
-import { o } from "@party-stack/ontology-spec";
+import { Type } from "@party-stack/ontology-spec";
 import * as q from "@party-stack/ontology-spec/query/ir";
 import {
     and,
@@ -49,12 +49,16 @@ const ir: OntologyIR = {
             pluralDisplayName: "Tasks",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "Id", type: o.string({}) },
-                { name: "title", displayName: "Title", type: o.optional({ type: o.string({}) }) },
-                { name: "rank", displayName: "Rank", type: o.optional({ type: o.integer({}) }) },
-                { name: "updatedAt", displayName: "Updated", type: o.optional({ type: o.timestamp({}) }) },
-                { name: "done", displayName: "Done", type: o.optional({ type: o.boolean({}) }) },
-                { name: "tags", displayName: "Tags", type: o.list({ elementType: o.string({}) }) },
+                { name: "id", displayName: "Id", type: Type.string({}) },
+                { name: "title", displayName: "Title", type: Type.optional({ type: Type.string({}) }) },
+                { name: "rank", displayName: "Rank", type: Type.optional({ type: Type.integer({}) }) },
+                {
+                    name: "updatedAt",
+                    displayName: "Updated",
+                    type: Type.optional({ type: Type.timestamp({}) }),
+                },
+                { name: "done", displayName: "Done", type: Type.optional({ type: Type.boolean({}) }) },
+                { name: "tags", displayName: "Tags", type: Type.list({ elementType: Type.string({}) }) },
             ],
         },
     ],
@@ -283,7 +287,11 @@ test("a broad parent filter on a sparse link only transfers the probes, the refe
                 ...task,
                 properties: [
                     ...task.properties,
-                    { name: "parentId", displayName: "Parent", type: o.optional({ type: o.string({}) }) },
+                    {
+                        name: "parentId",
+                        displayName: "Parent",
+                        type: Type.optional({ type: Type.string({}) }),
+                    },
                 ],
             },
         ],

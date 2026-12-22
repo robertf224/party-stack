@@ -1,14 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { o } from "../ir/generated/builders.js";
+import { TypeDef as Type, AttachmentContentConstraint } from "../ir/generated/builders.js";
 import { getTargetValueType, hasAttachments, resolveType, unwrapValueType } from "./types.js";
 import type { OntologyIR, TypeDef } from "../ir/generated/types.js";
 
 it("detects attachments through recursive named types without following cycles forever", () => {
-    const node = o.ref({ name: "Node" });
-    const children = { name: "children", displayName: "Children", type: o.list({ elementType: node }) };
-    const file = { name: "file", displayName: "File", type: o.optional({ type: o.attachment({}) }) };
-    expect(hasAttachments(node, new Map([["Node", o.struct({ fields: [children] })]]))).toBe(false);
-    expect(hasAttachments(node, new Map([["Node", o.struct({ fields: [children, file] })]]))).toBe(true);
+    const node = Type.ref({ name: "Node" });
+    const children = { name: "children", displayName: "Children", type: Type.list({ elementType: node }) };
+    const file = { name: "file", displayName: "File", type: Type.optional({ type: Type.attachment({}) }) };
+    expect(hasAttachments(node, new Map([["Node", Type.struct({ fields: [children] })]]))).toBe(false);
+    expect(hasAttachments(node, new Map([["Node", Type.struct({ fields: [children, file] })]]))).toBe(true);
 });
 
 describe("unwrapValueType", () => {
@@ -20,15 +20,15 @@ describe("unwrapValueType", () => {
             actionTypes: [],
             functions: [],
         };
-        const type = o.optional({
-            type: o.list({
-                elementType: o.optional({
-                    type: o.string({}),
+        const type = Type.optional({
+            type: Type.list({
+                elementType: Type.optional({
+                    type: Type.string({}),
                 }),
             }),
         });
 
-        expect(unwrapValueType(ir, type)).toEqual(o.string({}));
+        expect(unwrapValueType(ir, type)).toEqual(Type.string({}));
     });
 
     it("unwraps refs through named types", () => {
@@ -36,10 +36,10 @@ describe("unwrapValueType", () => {
             types: [
                 {
                     name: "AttachmentList",
-                    type: o.optional({
-                        type: o.list({
-                            elementType: o.optional({
-                                type: o.attachment({}),
+                    type: Type.optional({
+                        type: Type.list({
+                            elementType: Type.optional({
+                                type: Type.attachment({}),
                             }),
                         }),
                     }),
@@ -51,7 +51,7 @@ describe("unwrapValueType", () => {
             functions: [],
         };
 
-        expect(unwrapValueType(ir, o.ref({ name: "AttachmentList" }))).toEqual(o.attachment({}));
+        expect(unwrapValueType(ir, Type.ref({ name: "AttachmentList" }))).toEqual(Type.attachment({}));
     });
 
     it("throws when a ref cannot be resolved", () => {
@@ -63,7 +63,7 @@ describe("unwrapValueType", () => {
             functions: [],
         };
 
-        expect(() => unwrapValueType(ir, o.ref({ name: "MissingType" }))).toThrow(
+        expect(() => unwrapValueType(ir, Type.ref({ name: "MissingType" }))).toThrow(
             'Unknown type reference "MissingType".'
         );
     });
@@ -73,8 +73,8 @@ describe("resolveType", () => {
     it("resolves refs recursively", () => {
         const ir: OntologyIR = {
             types: [
-                { name: "AttachmentAlias", type: o.ref({ name: "AttachmentType" }) },
-                { name: "AttachmentType", type: o.attachment({}) },
+                { name: "AttachmentAlias", type: Type.ref({ name: "AttachmentType" }) },
+                { name: "AttachmentType", type: Type.attachment({}) },
             ],
             objectTypes: [],
             linkTypes: [],
@@ -82,7 +82,7 @@ describe("resolveType", () => {
             functions: [],
         };
 
-        expect(resolveType(ir, o.ref({ name: "AttachmentAlias" }))).toEqual(o.attachment({}));
+        expect(resolveType(ir, Type.ref({ name: "AttachmentAlias" }))).toEqual(Type.attachment({}));
     });
 
     it("throws when a ref cannot be resolved", () => {
@@ -94,17 +94,17 @@ describe("resolveType", () => {
             functions: [],
         };
 
-        expect(() => resolveType(ir, o.ref({ name: "MissingType" }))).toThrow(
+        expect(() => resolveType(ir, Type.ref({ name: "MissingType" }))).toThrow(
             'Unknown type reference "MissingType".'
         );
     });
 });
 
 describe("getTargetValueType", () => {
-    const png = o.attachment({
-        constraint: { content: o.AttachmentContentConstraint.image({ mediaTypes: ["image/png"] }) },
+    const png = Type.attachment({
+        constraint: { content: AttachmentContentConstraint.image({ mediaTypes: ["image/png"] }) },
     });
-    const page = o.ref({ name: "Page" });
+    const page = Type.ref({ name: "Page" });
     const targetType = (type: TypeDef) =>
         getTargetValueType(
             {
@@ -117,7 +117,7 @@ describe("getTargetValueType", () => {
                         name: "scan",
                         displayName: "Scan",
                         parameters: [{ name: "input", displayName: "Input", type }],
-                        returnType: o.string({}),
+                        returnType: Type.string({}),
                     },
                 ],
             },
@@ -125,34 +125,34 @@ describe("getTargetValueType", () => {
         );
 
     it("resolves a single attachment definition across named and nested function inputs", () => {
-        const input = o.union({
+        const input = Type.union({
             variants: [
-                { name: "text", type: o.string({}) },
-                { name: "pages", type: o.optional({ type: o.list({ elementType: page }) }) },
+                { name: "text", type: Type.string({}) },
+                { name: "pages", type: Type.optional({ type: Type.list({ elementType: page }) }) },
                 { name: "cover", type: png },
             ],
         });
         expect(targetType(input)).toEqual(png);
-        expect(() => targetType(o.encrypted({ type: page }))).toThrow("takes no attachments");
+        expect(() => targetType(Type.encrypted({ type: page }))).toThrow("takes no attachments");
     });
 
     it("rejects a function target with different attachment definitions in fields or variants", () => {
         const fields = [
             { name: "image", displayName: "Image", type: page },
-            { name: "document", displayName: "Document", type: o.attachment({}) },
+            { name: "document", displayName: "Document", type: Type.attachment({}) },
         ];
-        expect(() => targetType(o.struct({ fields }))).toThrow("Ambiguous attachment target");
-        expect(() => targetType(o.union({ variants: fields }))).toThrow("Ambiguous attachment target");
+        expect(() => targetType(Type.struct({ fields }))).toThrow("Ambiguous attachment target");
+        expect(() => targetType(Type.union({ variants: fields }))).toThrow("Ambiguous attachment target");
     });
 
     it("compares nested constraints independently of property order", () => {
-        const first = o.attachment({ constraint: { size: { min: 1, max: 2 } } });
-        const second = o.attachment({ constraint: { size: { max: 2, min: 1 } } });
+        const first = Type.attachment({ constraint: { size: { min: 1, max: 2 } } });
+        const second = Type.attachment({ constraint: { size: { max: 2, min: 1 } } });
         const variants = [
             { name: "first", type: first },
             { name: "second", type: second },
         ];
-        expect(targetType(o.union({ variants }))).toEqual(first);
+        expect(targetType(Type.union({ variants }))).toEqual(first);
     });
 
     it("returns the unwrapped type for a target property", () => {
@@ -160,10 +160,10 @@ describe("getTargetValueType", () => {
             types: [
                 {
                     name: "AttachmentList",
-                    type: o.optional({
-                        type: o.list({
-                            elementType: o.optional({
-                                type: o.attachment({}),
+                    type: Type.optional({
+                        type: Type.list({
+                            elementType: Type.optional({
+                                type: Type.attachment({}),
                             }),
                         }),
                     }),
@@ -176,11 +176,11 @@ describe("getTargetValueType", () => {
                     pluralDisplayName: "Posts",
                     primaryKey: "id",
                     properties: [
-                        { name: "id", displayName: "ID", type: o.string({}) },
+                        { name: "id", displayName: "ID", type: Type.string({}) },
                         {
                             name: "attachments",
                             displayName: "Attachments",
-                            type: o.ref({ name: "AttachmentList" }),
+                            type: Type.ref({ name: "AttachmentList" }),
                         },
                     ],
                 },
@@ -196,7 +196,7 @@ describe("getTargetValueType", () => {
                 objectType: "Post",
                 property: "attachments",
             })
-        ).toEqual(o.attachment({}));
+        ).toEqual(Type.attachment({}));
     });
 
     it("throws when the object type is missing", () => {
@@ -226,7 +226,7 @@ describe("getTargetValueType", () => {
                     displayName: "Post",
                     pluralDisplayName: "Posts",
                     primaryKey: "id",
-                    properties: [{ name: "id", displayName: "ID", type: o.string({}) }],
+                    properties: [{ name: "id", displayName: "ID", type: Type.string({}) }],
                 },
             ],
             linkTypes: [],

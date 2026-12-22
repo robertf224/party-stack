@@ -4,11 +4,11 @@
  * Do not retain the data or depend on the order in which an app requests pages. */
 import { deepStrictEqual, equal, ok } from "node:assert/strict";
 import { seedOntology, syntheticOntology } from "@party-stack/ontology-seed";
-import { o, type OntologyIR, type TypeDef } from "@party-stack/ontology-spec";
+import { Type, StringConstraint, type OntologyIR, type TypeDef } from "@party-stack/ontology-spec";
 
 const [rows = 1_000_000, seed = 42] = process.argv.slice(2).map(Number);
 ok(Number.isSafeInteger(rows) && rows > 0);
-const field = (name: string, type: TypeDef = o.string({})) => ({ name, displayName: name, type });
+const field = (name: string, type: TypeDef = Type.string({})) => ({ name, displayName: name, type });
 const ir: OntologyIR = {
     types: [],
     functions: [],
@@ -19,7 +19,7 @@ const ir: OntologyIR = {
             displayName: "Zone",
             pluralDisplayName: "Zones",
             primaryKey: "id",
-            properties: [field("id", o.integer({})), field("label")],
+            properties: [field("id", Type.integer({})), field("label")],
         },
         {
             name: "Reading",
@@ -28,18 +28,18 @@ const ir: OntologyIR = {
             primaryKey: "id",
             properties: [
                 field("id"),
-                field("zone", o.integer({})),
+                field("zone", Type.integer({})),
                 field("label"),
                 field(
                     "status",
-                    o.string({
-                        constraint: o.StringConstraint.enum({
+                    Type.string({
+                        constraint: StringConstraint.enum({
                             options: ["new", "seen", "complete"].map((value) => ({ value })),
                         }),
                     })
                 ),
-                field("score", o.integer({})),
-                field("active", o.boolean({})),
+                field("score", Type.integer({})),
+                field("active", Type.boolean({})),
             ],
         },
     ],

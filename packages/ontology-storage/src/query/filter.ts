@@ -137,8 +137,6 @@ function rewrite(expression: Expression, replace: (e: Expression) => Expression 
                 return { kind: e.kind, value: { expressions: e.value.expressions.map(visit) } };
             case "not":
             case "cast":
-            case "parse":
-            case "format":
             case "length":
                 return {
                     kind: e.kind,

@@ -2,7 +2,7 @@ import { queryHandler } from "@party-stack/ontology-backend";
 import { BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
 import { makeMetadataBackend } from "@party-stack/ontology-backend/meta";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
-import { o } from "@party-stack/ontology-spec";
+import { Type } from "@party-stack/ontology-spec";
 import metaOntology from "@party-stack/ontology-spec/meta";
 import { evaluateQuery } from "@party-stack/ontology-storage";
 import * as MemoryTables from "@party-stack/ontology-storage/memory/tables";
@@ -20,7 +20,7 @@ const type = (name: string, extra: OntologyIR["objectTypes"][number]["properties
     displayName: name,
     pluralDisplayName: `${name}s`,
     primaryKey: "id",
-    properties: [{ name: "id", displayName: "Id", type: o.string({}) }, ...extra],
+    properties: [{ name: "id", displayName: "Id", type: Type.string({}) }, ...extra],
 });
 const v1: OntologyIR = {
     types: [],
@@ -29,7 +29,7 @@ const v1: OntologyIR = {
     actionTypes: [],
     objectTypes: [type("Item"), type("Other")],
 };
-const label = { name: "label", displayName: "Label", type: o.string({}) };
+const label = { name: "label", displayName: "Label", type: Type.string({}) };
 
 /** Metadata that can be edited and taken offline. Watches report each edit. */
 const editableMetadata = (initial: OntologyIR, options: { readonly slow?: string } = {}) =>
@@ -267,10 +267,10 @@ test("an edit whose metadata arrives in parts reopens the replica once, under al
                     Effect.forkScoped
                 );
                 // Item gains a property of a new named value type, whose row reloads later.
-                const status = { name: "status", displayName: "Status", type: o.ref({ name: "Status" }) };
+                const status = { name: "status", displayName: "Status", type: Type.ref({ name: "Status" }) };
                 yield* metadata.edit({
                     ...v1,
-                    types: [{ name: "Status", type: o.string({}) }],
+                    types: [{ name: "Status", type: Type.string({}) }],
                     objectTypes: [type("Item", [status]), type("Other")],
                 });
                 // Promptly: reading before the value type arrives would fail and wait for a retry.

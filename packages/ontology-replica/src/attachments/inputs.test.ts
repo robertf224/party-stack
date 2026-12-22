@@ -1,5 +1,5 @@
 import { BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
-import { o } from "@party-stack/ontology-spec";
+import { Type } from "@party-stack/ontology-spec";
 import { collectActionAttachments, makeBlobStorage } from "@party-stack/ontology-storage/blobs";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { MemoryBlobBytesStore, makeNetworkConnectivity } from "@party-stack/runtime";
@@ -16,17 +16,17 @@ const ir: OntologyIR = {
     types: [
         {
             name: "Bundle",
-            type: o.struct({
+            type: Type.struct({
                 fields: [
                     {
                         name: "items",
                         displayName: "Items",
-                        type: o.list({ elementType: o.optional({ type: o.attachment({}) }) }),
+                        type: Type.list({ elementType: Type.optional({ type: Type.attachment({}) }) }),
                     },
                     {
                         name: "byName",
                         displayName: "By name",
-                        type: o.map({ keyType: o.string({}), valueType: o.attachment({}) }),
+                        type: Type.map({ keyType: Type.string({}), valueType: Type.attachment({}) }),
                     },
                 ],
             }),
@@ -44,16 +44,16 @@ const ir: OntologyIR = {
                 {
                     name: "file",
                     displayName: "File",
-                    type: o.attachment({ constraint: { size: { max: 8 } } }),
+                    type: Type.attachment({ constraint: { size: { max: 8 } } }),
                 },
-                { name: "bundle", displayName: "Bundle", type: o.ref({ name: "Bundle" }) },
+                { name: "bundle", displayName: "Bundle", type: Type.ref({ name: "Bundle" }) },
                 {
                     name: "choice",
                     displayName: "Choice",
-                    type: o.union({
+                    type: Type.union({
                         variants: [
-                            { name: "file", type: o.attachment({}) },
-                            { name: "label", type: o.string({}) },
+                            { name: "file", type: Type.attachment({}) },
+                            { name: "label", type: Type.string({}) },
                         ],
                     }),
                 },
@@ -150,8 +150,8 @@ test("constraints reject before bytes are staged, including nested attachment ta
                                 {
                                     name: "files",
                                     displayName: "Files",
-                                    type: o.list({
-                                        elementType: o.attachment({
+                                    type: Type.list({
+                                        elementType: Type.attachment({
                                             constraint: {
                                                 content: {
                                                     kind: "image",

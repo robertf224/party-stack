@@ -1,6 +1,6 @@
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { makeOntologyServer } from "@party-stack/ontology-server";
-import { o } from "@party-stack/ontology-spec";
+import { Type } from "@party-stack/ontology-spec";
 import { count, eq, exists, map, concat, queryBuilder, related, sum } from "@party-stack/ontology-spec/query";
 import * as q from "@party-stack/ontology-spec/query/ir";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
@@ -33,14 +33,14 @@ const ir: OntologyIR = {
             pluralDisplayName: "Tasks",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "ID", type: o.string({}) },
-                { name: "status", displayName: "Status", type: o.string({}) },
-                { name: "points", displayName: "Points", type: o.optional({ type: o.double({}) }) },
-                { name: "projectId", displayName: "Project", type: o.optional({ type: o.string({}) }) },
+                { name: "id", displayName: "ID", type: Type.string({}) },
+                { name: "status", displayName: "Status", type: Type.string({}) },
+                { name: "points", displayName: "Points", type: Type.optional({ type: Type.double({}) }) },
+                { name: "projectId", displayName: "Project", type: Type.optional({ type: Type.string({}) }) },
                 {
                     name: "labels",
                     displayName: "Labels",
-                    type: o.optional({ type: o.list({ elementType: o.string({}) }) }),
+                    type: Type.optional({ type: Type.list({ elementType: Type.string({}) }) }),
                 },
             ],
         },
@@ -50,13 +50,13 @@ const ir: OntologyIR = {
             pluralDisplayName: "Projects",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "ID", type: o.string({}) },
+                { name: "id", displayName: "ID", type: Type.string({}) },
                 {
                     name: "site",
                     displayName: "Site",
-                    type: o.optional({
-                        type: o.struct({
-                            fields: [{ name: "city", displayName: "City", type: o.string({}) }],
+                    type: Type.optional({
+                        type: Type.struct({
+                            fields: [{ name: "city", displayName: "City", type: Type.string({}) }],
                         }),
                     }),
                 },
@@ -66,10 +66,19 @@ const ir: OntologyIR = {
 };
 type TasksOntology = {
     objectTypes: {
-        Task: { id: string; status: string; points?: number; projectId?: string; labels?: string[] };
-        Project: { id: string; site?: { city: string } };
+        Task: {
+            primaryKey: "id";
+            properties: {
+                id: string;
+                status: string;
+                points?: number;
+                projectId?: string;
+                labels?: string[];
+            };
+        };
+        Project: { primaryKey: "id"; properties: { id: string; site?: { city: string } } };
     };
-    links: {
+    linkTypes: {
         Task: { project: { objectType: "Project"; cardinality: "one" } };
         Project: { tasks: { objectType: "Task"; cardinality: "many" } };
     };
@@ -123,7 +132,7 @@ test("OntologyReplica.query runs a grouped query once through its server, withou
         try {
             const result = await live.query(
                 {
-                    inputs: [{ name: "minimum", displayName: "minimum", type: o.double({}) }],
+                    inputs: [{ name: "minimum", displayName: "minimum", type: Type.double({}) }],
                     select: [
                         q.sub("byStatus", {
                             from: { source: { objectType: "Task" }, binding: "t" },
@@ -184,7 +193,7 @@ test("OntologyReplica.query runs a grouped query once through its server, withou
                 ],
             });
             // A single query resolves to its rows; its inputs are declared by the document it runs as.
-            const byStatus = query({ inputs: { status: o.string({}) } })
+            const byStatus = query({ inputs: { status: Type.string({}) } })
                 .from({ task: "Task" })
                 .where(({ task, $inputs }) => eq(task.status, $inputs.status))
                 .orderBy(({ task }) => task.id)
@@ -220,7 +229,7 @@ test("OntologyReplica.query runs a grouped query once through its server, withou
                     }))
                     .first(),
             });
-            expectTypeOf(whole.done).toEqualTypeOf<TasksOntology["objectTypes"]["Task"][]>();
+            expectTypeOf(whole.done).toEqualTypeOf<TasksOntology["objectTypes"]["Task"]["properties"][]>();
             expect(whole).toEqual({
                 done: [
                     { id: "c", status: "done", points: 2, projectId: "q" },
@@ -253,7 +262,7 @@ test("the same typed relationship filter runs at the source, in a view and as a 
         const live = await createOntologyReplica({ client, ontology: "tasks" });
         try {
             const query = queryBuilder<TasksOntology>();
-            const tasks = query({ inputs: { city: o.string({}) } })
+            const tasks = query({ inputs: { city: Type.string({}) } })
                 .from({ task: "Task" })
                 .where(({ task, $inputs }) =>
                     exists(

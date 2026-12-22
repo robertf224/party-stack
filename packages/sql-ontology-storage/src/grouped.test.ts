@@ -6,7 +6,7 @@ import { boundedReader, executeQuery } from "@party-stack/ontology-backend/query
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import {
     defineModule,
-    o,
+    Type,
     type OntologyIR,
     type QueryDocument,
     type TypeDef,
@@ -25,20 +25,20 @@ import type { SqlError } from "effect/sql/SqlError";
 const dialectLayer = (dialect: string): Layer.Layer<SqlClient, SqlError> =>
     dialect === "sqlite" ? SqliteClient.layer({ filename: ":memory:" }) : PgliteClient.layer();
 
-const property = (name: string, type: TypeDef = o.string({})) => ({ name, displayName: name, type });
+const property = (name: string, type: TypeDef = Type.string({})) => ({ name, displayName: name, type });
 const ir: OntologyIR = {
     types: [],
     linkTypes: [],
     actionTypes: [],
     functions: [],
-    context: { type: o.struct({ fields: [property("allowed", o.boolean({}))] }) },
+    context: { type: Type.struct({ fields: [property("allowed", Type.boolean({}))] }) },
     objectTypes: [
         {
             name: "Project",
             displayName: "Project",
             pluralDisplayName: "Projects",
             primaryKey: "id",
-            properties: [property("id"), property("allowed", o.boolean({}))],
+            properties: [property("id"), property("allowed", Type.boolean({}))],
         },
         {
             name: "Issue",
@@ -49,8 +49,8 @@ const ir: OntologyIR = {
                 property("id"),
                 property("projectId"),
                 property("title"),
-                property("rank", o.optional({ type: o.integer({}) })),
-                property("visible", o.boolean({})),
+                property("rank", Type.optional({ type: Type.integer({}) })),
+                property("visible", Type.boolean({})),
             ],
         },
     ],

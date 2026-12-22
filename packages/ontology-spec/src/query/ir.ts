@@ -1,4 +1,4 @@
-import { o } from "../ir/generated/builders.js";
+import { Expression as IRExpression, QuerySelection as IRQuerySelection } from "../ir/generated/builders.js";
 import type {
     CaseExpression,
     Expression,
@@ -46,18 +46,18 @@ export interface ObjectSubset extends Subset {
 }
 
 /** Pure low-level construction. Schema-aware proxy builders produce these same nodes. */
-export const literal = (value: unknown): Expression => o.Expression.literal({ value });
-export const input = (name: string): Expression => o.Expression.inputReference({ name });
+export const literal = (value: unknown): Expression => IRExpression.literal({ value });
+export const input = (name: string): Expression => IRExpression.inputReference({ name });
 export const context = (name: string, ...path: string[]): Expression => {
-    const source = o.Expression.contextReference({ name });
-    return path.length ? o.Expression.getAt({ source, path }) : source;
+    const source = IRExpression.contextReference({ name });
+    return path.length ? IRExpression.getAt({ source, path }) : source;
 };
 /** Follow a declared link from an ancestor query row. */
 export const related = (source: Expression, link: string): QuerySource => ({ related: { source, link } });
 /** Reference the value of a local binding in an expression. */
-export const local = (name: string): Expression => o.Expression.localReference({ name });
+export const local = (name: string): Expression => IRExpression.localReference({ name });
 export const field = (name: string, ...path: string[]): Expression =>
-    o.Expression.getAt({ source: local(name), path });
+    IRExpression.getAt({ source: local(name), path });
 
 const binary =
     (
@@ -78,7 +78,7 @@ const binary =
             | "divide"
     ) =>
     (left: Expression, right: Expression): Expression =>
-        o.Expression[kind]({ left, right });
+        IRExpression[kind]({ left, right });
 export const eq = binary("eq");
 export const ne = binary("ne");
 export const lt = binary("lt");
@@ -93,21 +93,21 @@ export const add = binary("add");
 export const subtract = binary("subtract");
 export const multiply = binary("multiply");
 export const divide = binary("divide");
-export const and = (...expressions: Expression[]): Expression => o.Expression.and({ expressions });
-export const or = (...expressions: Expression[]): Expression => o.Expression.or({ expressions });
-export const concat = (...expressions: Expression[]): Expression => o.Expression.concat({ expressions });
-export const coalesce = (...expressions: Expression[]): Expression => o.Expression.coalesce({ expressions });
-export const not = (expression: Expression): Expression => o.Expression.not({ expression });
+export const and = (...expressions: Expression[]): Expression => IRExpression.and({ expressions });
+export const or = (...expressions: Expression[]): Expression => IRExpression.or({ expressions });
+export const concat = (...expressions: Expression[]): Expression => IRExpression.concat({ expressions });
+export const coalesce = (...expressions: Expression[]): Expression => IRExpression.coalesce({ expressions });
+export const not = (expression: Expression): Expression => IRExpression.not({ expression });
 /** Elements in a list, or UTF-16 code units in a string; a missing value has length 0. */
 export const cast = (expression: Expression, target: import("./conversions.js").CastTarget): Expression =>
-    o.Expression.cast({ expression, target });
-export const length = (expression: Expression): Expression => o.Expression.length({ expression });
-export const caseExpression = (options: CaseExpression): Expression => o.Expression.case(options);
-export const lookup = (reference: Expression): Expression => o.Expression.lookup({ reference });
+    IRExpression.cast({ expression, target });
+export const length = (expression: Expression): Expression => IRExpression.length({ expression });
+export const caseExpression = (options: CaseExpression): Expression => IRExpression.case(options);
+export const lookup = (reference: Expression): Expression => IRExpression.lookup({ reference });
 /** Existence needs a source and predicate, without a result projection. `flip` is a plan hint:
  * true reads the related rows first, false the enclosing rows. It never changes the result. */
 export const exists = (query: Query | ObjectSubset, options: { readonly flip?: boolean } = {}): Expression =>
-    o.Expression.exists({
+    IRExpression.exists({
         query: { ...query, select: "select" in query ? query.select : [] },
         ...(options.flip === undefined ? {} : { flip: options.flip }),
     });
@@ -117,7 +117,7 @@ export const count = (
     expression?: Expression,
     options: { readonly distinct?: boolean; readonly where?: Expression } = {}
 ): Expression =>
-    o.Expression.count({
+    IRExpression.count({
         ...(expression ? { expression } : {}),
         ...(options.distinct ? { distinct: true } : {}),
         ...(options.where ? { where: options.where } : {}),
@@ -125,7 +125,7 @@ export const count = (
 const aggregate =
     (kind: "sum" | "avg" | "min" | "max") =>
     (expression: Expression, options: { readonly where?: Expression } = {}): Expression =>
-        o.Expression[kind]({ expression, ...(options.where ? { where: options.where } : {}) });
+        IRExpression[kind]({ expression, ...(options.where ? { where: options.where } : {}) });
 export const sum = aggregate("sum");
 export const avg = aggregate("avg");
 export const min = aggregate("min");
@@ -136,13 +136,13 @@ export const percentile = (
     fraction: number,
     options: { readonly where?: Expression } = {}
 ): Expression =>
-    o.Expression.percentile({ expression, fraction, ...(options.where ? { where: options.where } : {}) });
+    IRExpression.percentile({ expression, fraction, ...(options.where ? { where: options.where } : {}) });
 /** The start of the bucket containing a timestamp. Units up to an hour are fixed durations from
  * `origin` (the Unix epoch by default); days and longer follow the calendar in `timeZone` (UTC). */
 export const timeBucket = (
     expression: Expression,
     options: Omit<TimeBucketExpression, "expression">
-): Expression => o.Expression.timeBucket({ expression, ...options });
+): Expression => IRExpression.timeBucket({ expression, ...options });
 
 /** One object type's rows, filtered, grouped by keys and reduced by aggregate measures. This is
  * the unit an aggregating backend answers. Expressions read the row binding; other operands are
@@ -165,11 +165,11 @@ export interface AggregateSnapshot {
 }
 
 export const selectField = (name: string, expression: Expression): QuerySelection =>
-    o.QuerySelection.field({ name, expression });
+    IRQuerySelection.field({ name, expression });
 export const sub = (name: string, query: Query, cardinality: "one" | "many" = "many"): QuerySelection =>
-    o.QuerySelection.sub({ name, query, cardinality });
+    IRQuerySelection.sub({ name, query, cardinality });
 export const selectCase = (options: SelectCaseSelection): QuerySelection =>
-    o.QuerySelection.selectCase(options);
+    IRQuerySelection.selectCase(options);
 
 export { validateQueryDocument, selectedProperty } from "./validate.js";
 export type { QueryValidationOptions } from "./validate.js";

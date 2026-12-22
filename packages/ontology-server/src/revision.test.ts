@@ -1,7 +1,7 @@
 import { objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
-import { o, type OntologyIR } from "@party-stack/ontology-spec";
+import { Type, Expression, type OntologyIR } from "@party-stack/ontology-spec";
 import { eq, field, input, literal, lookup, selectField, sub } from "@party-stack/ontology-spec/query/ir";
 import { make as memory } from "@party-stack/ontology-storage/memory/tables";
 import { notesUpgradeFixture } from "@party-stack/ontology-storage/testing";
@@ -13,7 +13,7 @@ test("an older contract reads and writes through the current principal's project
     const { contentAndPins } = notesUpgradeFixture;
     const ir: OntologyIR = {
         ...contentAndPins.ontology,
-        context: { type: o.struct({ fields: [] }) },
+        context: { type: Type.struct({ fields: [] }) },
         policy: {
             objects: {
                 select: [
@@ -31,7 +31,7 @@ test("an older contract reads and writes through the current principal's project
                 {
                     actionType: "edit",
                     check: eq(
-                        o.Expression.getAt({ source: lookup(input("note")), path: ["pinned"] }),
+                        Expression.getAt({ source: lookup(input("note")), path: ["pinned"] }),
                         literal(false)
                     ),
                 },

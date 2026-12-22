@@ -1,7 +1,7 @@
 import { it } from "@effect/vitest";
 import { makeOntologyBackend } from "@party-stack/ontology-backend";
 import { BackendError, type OntologyBackendService } from "@party-stack/ontology-backend";
-import { o, type OntologyIR } from "@party-stack/ontology-spec";
+import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Table } from "@party-stack/ontology-storage/tables";
 import { Deferred, Effect, Exit, Fiber, Scope, Stream } from "effect";
@@ -21,7 +21,7 @@ const ir: OntologyIR = {
             name: "write",
             displayName: "Write",
             logic: [],
-            parameters: [{ name: "value", displayName: "Value", type: o.string({}) }],
+            parameters: [{ name: "value", displayName: "Value", type: Type.string({}) }],
         },
     ],
 };

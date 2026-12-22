@@ -1,4 +1,4 @@
-import { o, type OntologyIR } from "@party-stack/ontology";
+import { Type, type OntologyIR } from "@party-stack/ontology";
 import { BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import {
@@ -28,8 +28,8 @@ const ir: OntologyIR = {
             pluralDisplayName: "Counters",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "ID", type: o.string({}) },
-                { name: "count", displayName: "Count", type: o.integer({}) },
+                { name: "id", displayName: "ID", type: Type.string({}) },
+                { name: "count", displayName: "Count", type: Type.integer({}) },
             ],
         },
     ],
@@ -64,7 +64,7 @@ test("framework composition retains platform/transport after acquisition, confir
         const definition = {
             ...ir,
             context: {
-                type: o.struct({ fields: [{ name: "user", displayName: "User", type: o.string({}) }] }),
+                type: Type.struct({ fields: [{ name: "user", displayName: "User", type: Type.string({}) }] }),
             },
         };
         const backend = yield* ownedFixture({
@@ -99,7 +99,7 @@ test("framework composition retains platform/transport after acquisition, confir
     });
     const live = await createOntologyReplica<{
         context: { user: string };
-        objectTypes: { Counter: { id: string; count: number } };
+        objectTypes: { Counter: { primaryKey: "id"; properties: { id: string; count: number } } };
         actionTypes: { increment: { parameters: Record<string, never> } };
         functions: {};
     }>({
@@ -121,7 +121,7 @@ test("framework composition retains platform/transport after acquisition, confir
         expect(parent!.description.speculative).toBeUndefined();
         const rows = await live.query(
             queryBuilder<{
-                objectTypes: { Counter: { id: string; count: number } };
+                objectTypes: { Counter: { primaryKey: "id"; properties: { id: string; count: number } } };
                 actionTypes: {};
                 functions: {};
             }>().from({ counter: "Counter" }),
@@ -134,7 +134,9 @@ test("framework composition retains platform/transport after acquisition, confir
             (
                 await live.query(
                     queryBuilder<{
-                        objectTypes: { Counter: { id: string; count: number } };
+                        objectTypes: {
+                            Counter: { primaryKey: "id"; properties: { id: string; count: number } };
+                        };
                         actionTypes: {};
                         functions: {};
                     }>().from({ counter: "Counter" }),
@@ -164,10 +166,10 @@ test("automatic client namespaces separate sources under the declared context ow
     const definition: OntologyIR = {
         ...ir,
         context: {
-            type: o.struct({
+            type: Type.struct({
                 fields: [
-                    { name: "user", displayName: "User", type: o.string({}) },
-                    { name: "tenant", displayName: "Tenant", type: o.string({}) },
+                    { name: "user", displayName: "User", type: Type.string({}) },
+                    { name: "tenant", displayName: "Tenant", type: Type.string({}) },
                 ],
             }),
             partition: [["tenant"], ["user"]],

@@ -2,7 +2,14 @@ import * as PgClient from "@effect/sql-pg/PgClient";
 import { executeQuery } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { deployFixture, ownedFixture, upgradeFixture } from "@party-stack/ontology-backend/testing";
-import { schema as s, defineModule, o, type TypeDef, type OntologyIR } from "@party-stack/ontology-spec";
+import {
+    schema as s,
+    defineModule,
+    Type,
+    StringConstraint,
+    type TypeDef,
+    type OntologyIR,
+} from "@party-stack/ontology-spec";
 import { cast } from "@party-stack/ontology-spec/query";
 import * as q from "@party-stack/ontology-spec/query/ir";
 import {
@@ -286,8 +293,8 @@ const ir: OntologyIR = {
             pluralDisplayName: "Counters",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "ID", type: o.string({}) },
-                { name: "count", displayName: "Count", type: o.integer({}) },
+                { name: "id", displayName: "ID", type: Type.string({}) },
+                { name: "count", displayName: "Count", type: Type.integer({}) },
             ],
         },
         // A different type uses attachments. Counter writes must still avoid the
@@ -298,8 +305,8 @@ const ir: OntologyIR = {
             pluralDisplayName: "Documents",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "ID", type: o.string({}) },
-                { name: "file", displayName: "File", type: o.attachment({}) },
+                { name: "id", displayName: "ID", type: Type.string({}) },
+                { name: "file", displayName: "File", type: Type.attachment({}) },
             ],
         },
     ],
@@ -308,7 +315,7 @@ const ir: OntologyIR = {
             name: "increment",
             displayName: "Increment",
             logic: [],
-            parameters: [{ name: "id", displayName: "ID", type: o.string({}) }],
+            parameters: [{ name: "id", displayName: "ID", type: Type.string({}) }],
         },
     ],
 };
@@ -1082,7 +1089,7 @@ const onlineIndex = Effect.gen(function* () {
     const id = prefix();
     const tables = yield* make({ prefix: id });
     const namespace = "index-build";
-    const module = notesUpgradeFixture.notes("1", "rank", o.integer({}));
+    const module = notesUpgradeFixture.notes("1", "rank", Type.integer({}));
     const migrations = yield* makePostgresMigrations({ prefix: id });
     const options = { tables, namespace, store: { migrations } };
     const owner = yield* ownedFixture({ ...options, module });
@@ -1362,7 +1369,7 @@ test("managed PostgreSQL reuses the existing string sort key and activates a com
                         ...oType,
                         properties: [
                             ...oType.properties,
-                            { name: "priority", displayName: "Priority", type: o.integer({}) },
+                            { name: "priority", displayName: "Priority", type: Type.integer({}) },
                         ],
                     })),
                 },
@@ -1444,9 +1451,9 @@ test.each([8, 128])(
                 const sql = yield* SqlClient.SqlClient;
                 const id = prefix();
                 const namespace = "domain-types";
-                const list = (elementType: TypeDef) => o.list({ elementType });
+                const list = (elementType: TypeDef) => Type.list({ elementType });
                 const marker = "a'b\\c";
-                const status = o.ref({ name: "Status" });
+                const status = Type.ref({ name: "Status" });
                 const prop = (name: string, type: TypeDef) => ({ name, displayName: name, type });
                 const module = defineModule({
                     revision: "1",
@@ -1455,8 +1462,8 @@ test.each([8, 128])(
                             {
                                 name: "Status",
                                 id: "stored-state",
-                                type: o.string({
-                                    constraint: o.StringConstraint.enum({
+                                type: Type.string({
+                                    constraint: StringConstraint.enum({
                                         options: [{ value: "ok" }, { value: marker }],
                                     }),
                                 }),
@@ -1466,14 +1473,14 @@ test.each([8, 128])(
                             {
                                 ...ir.objectTypes[0]!,
                                 properties: [
-                                    prop("id", o.string({})),
+                                    prop("id", Type.string({})),
                                     prop("state", status),
                                     prop("states", list(status)),
-                                    prop("flags", list(o.boolean({}))),
-                                    prop("names", list(o.string({}))),
-                                    prop("counts", list(o.integer({}))),
-                                    prop("prices", list(o.double({}))),
-                                    prop("large", o.optional({ type: list(o.string({})) })),
+                                    prop("flags", list(Type.boolean({}))),
+                                    prop("names", list(Type.string({}))),
+                                    prop("counts", list(Type.integer({}))),
+                                    prop("prices", list(Type.double({}))),
+                                    prop("large", Type.optional({ type: list(Type.string({})) })),
                                 ],
                             },
                         ],
@@ -1626,7 +1633,7 @@ test("native PostgreSQL reduces and semijoins requested roots without reading ca
                         ...ir.objectTypes[0]!,
                         properties: [
                             ...ir.objectTypes[0]!.properties,
-                            { name: "parent", displayName: "Parent", type: o.string({}) },
+                            { name: "parent", displayName: "Parent", type: Type.string({}) },
                         ],
                     },
                 ],
@@ -2000,7 +2007,7 @@ test("a concurrent PostgreSQL build uses the nullable value column and serves pa
             const id = prefix();
             const tables = yield* make({ prefix: id });
             const namespace = "optional-build";
-            const module = notesUpgradeFixture.notes("1", "rank", o.optional({ type: o.integer({}) }));
+            const module = notesUpgradeFixture.notes("1", "rank", Type.optional({ type: Type.integer({}) }));
             const options = {
                 namespace,
                 tables,
@@ -2146,14 +2153,19 @@ test("a checked projection previews only the selected page, rolls back a failed 
             const namespace = "checked-cast";
             const config = { namespace, tables };
             const previous = s.ontology({
-                objects: { Task: s.objectType({ id: s.string(), rank: s.string() }, { primaryKey: "id" }) },
+                objectTypes: {
+                    Task: s.objectType({
+                        properties: { id: s.string(), rank: s.string() },
+                        primaryKey: "id",
+                    }),
+                },
             });
             const next = s.ontology({
-                objects: {
-                    Task: s.objectType(
-                        { id: s.string(), rank: s.integer(), pinned: s.boolean() },
-                        { primaryKey: "id" }
-                    ),
+                objectTypes: {
+                    Task: s.objectType({
+                        properties: { id: s.string(), rank: s.integer(), pinned: s.boolean() },
+                        primaryKey: "id",
+                    }),
                 },
             });
             const source = buildModule({ ontology: previous });

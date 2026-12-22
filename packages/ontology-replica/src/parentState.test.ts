@@ -4,7 +4,7 @@ import { clientRegistry } from "@party-stack/ontology-backend/clients";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
-import { o } from "@party-stack/ontology-spec";
+import { Type } from "@party-stack/ontology-spec";
 import { evaluateQuery } from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Table } from "@party-stack/ontology-storage/tables";
@@ -27,8 +27,8 @@ const ir: OntologyIR = {
             pluralDisplayName: "Counters",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "ID", type: o.string({}) },
-                { name: "count", displayName: "Count", type: o.integer({}) },
+                { name: "id", displayName: "ID", type: Type.string({}) },
+                { name: "count", displayName: "Count", type: Type.integer({}) },
             ],
         },
     ],
@@ -36,7 +36,7 @@ const ir: OntologyIR = {
         {
             name: "increment",
             displayName: "Increment",
-            parameters: [{ name: "delta", displayName: "Delta", type: o.integer({}) }],
+            parameters: [{ name: "delta", displayName: "Delta", type: Type.integer({}) }],
             logic: [],
         },
     ],

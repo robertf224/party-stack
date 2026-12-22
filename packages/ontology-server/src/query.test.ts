@@ -1,6 +1,6 @@
 import { makeOntologyBackend } from "@party-stack/ontology-backend";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
-import { o } from "@party-stack/ontology-spec";
+import { Type } from "@party-stack/ontology-spec";
 import * as q from "@party-stack/ontology-spec/query/ir";
 import { Effect } from "effect";
 import { RpcTest } from "effect/rpc";
@@ -15,7 +15,9 @@ const ir: OntologyIR = {
     linkTypes: [],
     actionTypes: [],
     functions: [],
-    context: { type: o.struct({ fields: [{ name: "user", displayName: "User", type: o.string({}) }] }) },
+    context: {
+        type: Type.struct({ fields: [{ name: "user", displayName: "User", type: Type.string({}) }] }),
+    },
     objectTypes: [
         {
             name: "Item",
@@ -25,7 +27,7 @@ const ir: OntologyIR = {
             properties: ["id", "owner", "title", "secret"].map((name) => ({
                 name,
                 displayName: name,
-                type: o.string({}),
+                type: Type.string({}),
             })),
         },
     ],

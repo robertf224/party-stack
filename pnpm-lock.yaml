@@ -1889,12 +1889,18 @@ importers:
       effect:
         specifier: 4.1.7
         version: 4.1.7
+      esbuild:
+        specifier: ^0.28.1
+        version: 0.28.2
       jiti:
         specifier: ^2.6.1
         version: 2.6.1
       temporal-polyfill:
         specifier: ^0.3.0
         version: 0.3.0
+      ts-morph:
+        specifier: ^27.0.2
+        version: 27.0.2
       zod:
         specifier: ^4.4.3
         version: 4.4.3

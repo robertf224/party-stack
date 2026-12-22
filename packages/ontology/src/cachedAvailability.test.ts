@@ -2,7 +2,7 @@ import { makeOntologyBackend } from "@party-stack/ontology-backend";
 import { objectDocument } from "@party-stack/ontology-backend/query";
 import { compileObjectSubset, objectSubset } from "@party-stack/ontology-backend/subset";
 import { makeReplica, materializeQuery } from "@party-stack/ontology-replica";
-import { o } from "@party-stack/ontology-spec";
+import { Type } from "@party-stack/ontology-spec";
 import { evaluateQuery, eq, field } from "@party-stack/ontology-storage";
 import { Runtime } from "@party-stack/runtime";
 import { memoryRuntimeFixture, runtimeFixtureContext } from "@party-stack/runtime/testing";
@@ -27,8 +27,8 @@ const ir: OntologyIR = {
             pluralDisplayName: "Items",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "ID", type: o.string({}) },
-                { name: "title", displayName: "Title", type: o.string({}) },
+                { name: "id", displayName: "ID", type: Type.string({}) },
+                { name: "title", displayName: "Title", type: Type.string({}) },
             ],
         },
     ],

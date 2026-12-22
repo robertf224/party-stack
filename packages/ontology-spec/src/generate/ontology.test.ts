@@ -1,12 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { o } from "../ir/index.js";
+import { Type, Expression } from "../ir/index.js";
 import { generateOntology } from "./ontology.js";
 import type { OntologyIR } from "../ir/index.js";
 
 describe("generateOntology", () => {
     it("leaves provider ids out of generated source", () => {
         const output = generateOntology({
-            types: [{ id: "provider-status", name: "Status", type: o.string({}) }],
+            types: [{ id: "provider-status", name: "Status", type: Type.string({}) }],
             linkTypes: [
                 {
                     id: "provider-link",
@@ -25,7 +25,7 @@ describe("generateOntology", () => {
                     pluralDisplayName: "Tasks",
                     primaryKey: "id",
                     properties: [
-                        { id: "provider-property", name: "id", displayName: "ID", type: o.string({}) },
+                        { id: "provider-property", name: "id", displayName: "ID", type: Type.string({}) },
                     ],
                 },
             ],
@@ -35,7 +35,7 @@ describe("generateOntology", () => {
                     name: "complete",
                     displayName: "Complete",
                     parameters: [
-                        { name: "id", id: "provider-parameter", displayName: "ID", type: o.string() },
+                        { name: "id", id: "provider-parameter", displayName: "ID", type: Type.string() },
                     ],
                     logic: [],
                 },
@@ -65,11 +65,11 @@ describe("generateOntology", () => {
                     },
                     color: "#2d72d2",
                     properties: [
-                        { name: "id", displayName: "ID", type: o.string({}) },
+                        { name: "id", displayName: "ID", type: Type.string({}) },
                         {
                             name: "name",
                             displayName: "Name",
-                            type: o.string({
+                            type: Type.string({
                                 suggestions: [
                                     {
                                         value: "Ada",
@@ -114,20 +114,20 @@ describe("generateOntology", () => {
                     displayName: "Membership",
                     pluralDisplayName: "Memberships",
                     primaryKey: "id",
-                    properties: [{ name: "id", displayName: "ID", type: o.string({}) }],
+                    properties: [{ name: "id", displayName: "ID", type: Type.string({}) }],
                 },
             ],
             linkTypes: [],
             actionTypes: [],
             functions: [],
             context: {
-                type: o.struct({
+                type: Type.struct({
                     fields: [
                         {
                             name: "user",
                             displayName: "User",
-                            type: o.optional({
-                                type: o.objectReference({
+                            type: Type.optional({
+                                type: Type.objectReference({
                                     objectType: "Membership",
                                 }),
                             }),
@@ -153,8 +153,8 @@ describe("generateOntology", () => {
                     pluralDisplayName: "Employees",
                     primaryKey: "id",
                     properties: [
-                        { name: "id", displayName: "ID", type: o.string({}) },
-                        { name: "name", displayName: "Name", type: o.string({}) },
+                        { name: "id", displayName: "ID", type: Type.string({}) },
+                        { name: "name", displayName: "Name", type: Type.string({}) },
                     ],
                 },
             ],
@@ -172,15 +172,15 @@ describe("generateOntology", () => {
                         {
                             name: "employee",
                             displayName: "Employee",
-                            type: o.objectReference({ objectType: "Employee" }),
+                            type: Type.objectReference({ objectType: "Employee" }),
                         },
                         {
                             name: "name",
                             displayName: "Name",
-                            type: o.string({}),
-                            defaultValue: o.Expression.getAt({
-                                source: o.Expression.lookup({
-                                    reference: o.Expression.inputReference({
+                            type: Type.string({}),
+                            defaultValue: Expression.getAt({
+                                source: Expression.lookup({
+                                    reference: Expression.inputReference({
                                         name: "employee",
                                     }),
                                 }),

@@ -1,6 +1,6 @@
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
-import { o, type OntologyIR } from "@party-stack/ontology-spec";
+import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Effect } from "effect";
 import { expect, test } from "vite-plus/test";
@@ -18,25 +18,25 @@ const ir: OntologyIR = {
             pluralDisplayName: "Tasks",
             primaryKey: "Id",
             properties: [
-                { name: "Id", displayName: "Id", type: o.string({}) },
+                { name: "Id", displayName: "Id", type: Type.string({}) },
                 {
                     name: "settings",
                     displayName: "Settings",
-                    type: o.optional({
-                        type: o.struct({
+                    type: Type.optional({
+                        type: Type.struct({
                             fields: [
                                 {
                                     name: "flag",
                                     displayName: "Flag",
-                                    type: o.optional({ type: o.boolean({}) }),
+                                    type: Type.optional({ type: Type.boolean({}) }),
                                 },
                                 {
                                     name: "nested",
                                     displayName: "Nested",
-                                    type: o.optional({
-                                        type: o.struct({
+                                    type: Type.optional({
+                                        type: Type.struct({
                                             fields: [
-                                                { name: "flag", displayName: "Flag", type: o.boolean({}) },
+                                                { name: "flag", displayName: "Flag", type: Type.boolean({}) },
                                             ],
                                         }),
                                     }),
@@ -48,9 +48,9 @@ const ir: OntologyIR = {
                 {
                     name: "labels",
                     displayName: "Labels",
-                    type: o.list({
-                        elementType: o.struct({
-                            fields: [{ name: "name", displayName: "Name", type: o.string({}) }],
+                    type: Type.list({
+                        elementType: Type.struct({
+                            fields: [{ name: "name", displayName: "Name", type: Type.string({}) }],
                         }),
                     }),
                 },

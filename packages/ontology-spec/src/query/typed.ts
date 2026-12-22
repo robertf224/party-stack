@@ -1,4 +1,4 @@
-import { o } from "../ir/generated/builders.js";
+import { Expression as IRExpression, QuerySelection as IRQuerySelection } from "../ir/generated/builders.js";
 import { resolveQuerySource } from "./sources.js";
 import type { Value } from "../author.js";
 import type {
@@ -90,7 +90,7 @@ export type Operand<T, S extends ExprScope = never, I = never> = Expr<T, S, I> |
 /** An operand of any scope, reading any inputs. Results combine its scope and inputs. */
 type AnyOperand<T> = Operand<T, ExprScope, unknown>;
 const lower = (value: unknown): Expression =>
-    isExpr(value) ? value[exprIr] : o.Expression.literal({ value });
+    isExpr(value) ? value[exprIr] : IRExpression.literal({ value });
 const irOf = (value: Expr<unknown, ExprScope, unknown>): Expression => value[exprIr];
 
 // References: a row, a group's keys, a list element, or one of their struct fields.
@@ -111,7 +111,7 @@ type Fields<T, S extends ExprScope> = [NonNullable<T>] extends [never]
 export type Ref<T, S extends ExprScope = "row"> = Expr<T, S> & Fields<T, S>;
 /** One object type's row. It also records the type, so `related` can follow its links. */
 export type RowRef<O extends OntologyDefinition, N extends string, S extends ExprScope = "row"> = Ref<
-    O["objectTypes"][N],
+    O["objectTypes"][N]["properties"],
     S
 > & { readonly [rowOf]?: { readonly ontology: O; readonly objectType: N } };
 
@@ -125,12 +125,12 @@ const refOf = (ir: Expression): never =>
             typeof key === "string"
                 ? refOf(
                       ir.kind === "getAt"
-                          ? o.Expression.getAt({ ...ir.value, path: [...ir.value.path, key] })
-                          : o.Expression.getAt({ source: ir, path: [key] })
+                          ? IRExpression.getAt({ ...ir.value, path: [...ir.value.path, key] })
+                          : IRExpression.getAt({ source: ir, path: [key] })
                   )
                 : Reflect.get(target, key),
     }) as never;
-const local = (name: string) => o.Expression.localReference({ name });
+const local = (name: string) => IRExpression.localReference({ name });
 const single = <V>(record: Record<string, V>, where: string): [string, V] => {
     const entries = Object.entries(record);
     if (entries.length !== 1) throw new Error(`${where} takes one named source, like { issue: "Issue" }.`);
@@ -145,14 +145,14 @@ const binary =
         left: Expr<T, S, I>,
         right: R
     ): Expr<boolean, S | ScopeOf<R>, I | InputsOf<R>> =>
-        expr(o.Expression[kind]({ left: irOf(left), right: lower(right) }), left, right);
+        expr(IRExpression[kind]({ left: irOf(left), right: lower(right) }), left, right);
 const arithmetic =
     (kind: "add" | "subtract" | "multiply" | "divide") =>
     <const L extends AnyOperand<number | Nullish>, const R extends AnyOperand<number | Nullish>>(
         left: L,
         right: R
     ): Expr<number | undefined, ScopeOf<L> | ScopeOf<R>, InputsOf<L> | InputsOf<R>> =>
-        expr(o.Expression[kind]({ left: lower(left), right: lower(right) }), left, right);
+        expr(IRExpression[kind]({ left: lower(left), right: lower(right) }), left, right);
 const variadic =
     (kind: "and" | "or") =>
     <const E extends readonly AnyOperand<boolean | Nullish>[]>(
@@ -176,7 +176,7 @@ export const or = variadic("or");
 export const not = <const E extends AnyOperand<boolean | Nullish>>(
     expression: E
 ): Expr<boolean, ScopeOf<E>, InputsOf<E>> =>
-    expr(o.Expression.not({ expression: lower(expression) }), expression);
+    expr(IRExpression.not({ expression: lower(expression) }), expression);
 /** Whether `value` is one of `values`. */
 export const inArray = <
     T,
@@ -187,7 +187,7 @@ export const inArray = <
     value: Expr<T, S, I>,
     values: R
 ): Expr<boolean, S | ScopeOf<R>, I | InputsOf<R>> =>
-    expr(o.Expression.in({ left: irOf(value), right: lower(values) }), value, values);
+    expr(IRExpression.in({ left: irOf(value), right: lower(values) }), value, values);
 /** Whether a list contains an item. */
 export const contains = <
     T,
@@ -198,14 +198,14 @@ export const contains = <
     list: Expr<readonly T[] | Nullish, S, I>,
     item: R
 ): Expr<boolean, S | ScopeOf<R>, I | InputsOf<R>> =>
-    expr(o.Expression.contains({ left: irOf(list), right: lower(item) }), list, item);
+    expr(IRExpression.contains({ left: irOf(list), right: lower(item) }), list, item);
 const pattern =
     (kind: "like" | "ilike") =>
     <S extends ExprScope = never, I = never, const R extends AnyOperand<string> = never>(
         value: Expr<string | Nullish, S, I>,
         pattern: R
     ): Expr<boolean, S | ScopeOf<R>, I | InputsOf<R>> =>
-        expr(o.Expression[kind]({ left: irOf(value), right: lower(pattern) }), value, pattern);
+        expr(IRExpression[kind]({ left: irOf(value), right: lower(pattern) }), value, pattern);
 /**
  * Whether `value` matches `pattern`: `%` matches any run of characters and `_` exactly one. A
  * backslash makes the character after it literal (`\%`, `\_`, `\\`); `escapeLike(text)`
@@ -217,7 +217,7 @@ export const ilike = pattern("ilike");
 export const concat = <const E extends readonly AnyOperand<string | Nullish>[]>(
     ...values: E
 ): Expr<string, ScopeOf<E[number]>, InputsOf<E[number]>> =>
-    expr(o.Expression.concat({ expressions: values.map(lower) }), ...values);
+    expr(IRExpression.concat({ expressions: values.map(lower) }), ...values);
 /** The first present value. */
 export const coalesce = <
     T,
@@ -228,9 +228,9 @@ export const coalesce = <
     value: Expr<T, S, I>,
     ...fallbacks: E
 ): Expr<T, S | ScopeOf<E[number]>, I | InputsOf<E[number]>> =>
-    expr(o.Expression.coalesce({ expressions: [irOf(value), ...fallbacks.map(lower)] }), value, ...fallbacks);
+    expr(IRExpression.coalesce({ expressions: [irOf(value), ...fallbacks.map(lower)] }), value, ...fallbacks);
 type Converted<A, B> = B | (Extract<A, Nullish> extends never ? never : undefined);
-/** Standard scalar conversions are strict. Use parseDate/parseTimestamp for other formats. */
+/** Standard scalar conversions are strict. */
 export const cast = <
     T extends CastTarget,
     A extends CastSource<NoInfer<T>> | Nullish,
@@ -239,32 +239,11 @@ export const cast = <
 >(
     value: Expr<A, S, I>,
     target: T
-): Expr<Converted<A, Scalar[T]>, S, I> => expr(o.Expression.cast({ expression: irOf(value), target }), value);
-export const parseDate = <A extends string | Nullish, S extends ExprScope, I>(
-    value: Expr<A, S, I>,
-    format: string
-): Expr<Converted<A, date>, S, I> =>
-    expr(o.Expression.parse({ expression: irOf(value), type: "date", format }), value);
-export const formatDate = <A extends date | Nullish, S extends ExprScope, I>(
-    value: Expr<A, S, I>,
-    format: string
-): Expr<Converted<A, string>, S, I> =>
-    expr(o.Expression.format({ expression: irOf(value), type: "date", format }), value);
-type TimestampFormat = { readonly format: string; readonly timeZone: string };
-export const parseTimestamp = <A extends string | Nullish, S extends ExprScope, I>(
-    value: Expr<A, S, I>,
-    options: TimestampFormat
-): Expr<Converted<A, timestamp>, S, I> =>
-    expr(o.Expression.parse({ expression: irOf(value), type: "timestamp", ...options }), value);
-export const formatTimestamp = <A extends timestamp | Nullish, S extends ExprScope, I>(
-    value: Expr<A, S, I>,
-    options: TimestampFormat
-): Expr<Converted<A, string>, S, I> =>
-    expr(o.Expression.format({ expression: irOf(value), type: "timestamp", ...options }), value);
+): Expr<Converted<A, Scalar[T]>, S, I> => expr(IRExpression.cast({ expression: irOf(value), target }), value);
 /** Elements in a list or code units in a string. */
 export const length = <S extends ExprScope = never, I = never>(
     value: Expr<string | readonly unknown[] | Nullish, S, I>
-): Expr<number | undefined, S, I> => expr(o.Expression.length({ expression: irOf(value) }), value);
+): Expr<number | undefined, S, I> => expr(IRExpression.length({ expression: irOf(value) }), value);
 type ValueOf<V> = V extends Expr<infer T, ExprScope, unknown> ? T : V;
 type CaseBranch = { readonly when: AnyOperand<boolean | Nullish>; readonly then: unknown };
 type CaseElse = { readonly else: unknown };
@@ -305,7 +284,7 @@ export const caseWhen = <const A extends CaseArgs>(
 ): Expr<CaseValue<A>, ScopeOf<CaseOperands<A[number]>>, InputsOf<CaseOperands<A[number]>>> => {
     const { branches, otherwise } = caseArgs<CaseBranch, CaseElse>(args, "caseWhen");
     return expr(
-        o.Expression.case({
+        IRExpression.case({
             branches: branches.map((branch) => ({
                 condition: lower(branch.when),
                 result: lower(branch.then),
@@ -317,7 +296,9 @@ export const caseWhen = <const A extends CaseArgs>(
     );
 };
 /** A literal value, for when a plain value would be ambiguous. */
-export const literal = <const T>(value: T): Expr<T> => expr(o.Expression.literal({ value }));
+export const now = (): Expr<timestamp> => expr(IRExpression.now());
+export const uuid = (): Expr<string> => expr(IRExpression.uuid());
+export const literal = <const T>(value: T): Expr<T> => expr(IRExpression.literal({ value }));
 /**
  * A value supplied when the query runs: `ontology.query(query, { inputs: { projectId } })`. The
  * query stays the same document for every value, so it can be cached, pooled and compared. Its
@@ -326,7 +307,7 @@ export const literal = <const T>(value: T): Expr<T> => expr(o.Expression.literal
 type InputSpec = Value | FieldDef["type"];
 const input = (name: string, spec: InputSpec): Expr<unknown> =>
     new TypedExpr(
-        o.Expression.inputReference(name),
+        IRExpression.inputReference(name),
         new Map([[name, { name, displayName: name, type: "ir" in spec ? spec.ir : spec }]])
     );
 
@@ -378,7 +359,7 @@ export const timeBucket = <
     }
 ): Expr<T, S | ScopeOf<Z> | ScopeOf<R>, I | InputsOf<Z> | InputsOf<R>> =>
     expr(
-        o.Expression.timeBucket({
+        IRExpression.timeBucket({
             expression: irOf(value),
             unit: options.unit,
             ...(options.step !== undefined ? { step: options.step } : {}),
@@ -420,7 +401,7 @@ export const map = <
 > => {
     const [binding, list] = single(source, "map");
     const value = body({ [binding]: refOf(local(binding)) } as never);
-    return expr(o.Expression.map({ source: irOf(list), binding, body: irOf(value) }), list, value);
+    return expr(IRExpression.map({ source: irOf(list), binding, body: irOf(value) }), list, value);
 };
 
 // Aggregates: they read rows and produce a group's value.
@@ -444,10 +425,10 @@ export function count(
 ): Expr<number, "group", unknown> {
     if (!isExpr(value)) {
         const rows = value as Where<RowFilter> | undefined;
-        return expr(o.Expression.count({ ...filter(rows) }), rows?.where);
+        return expr(IRExpression.count({ ...filter(rows) }), rows?.where);
     }
     return expr(
-        o.Expression.count({
+        IRExpression.count({
             expression: value[exprIr],
             ...(options?.distinct ? { distinct: true } : {}),
             ...filter(options),
@@ -462,14 +443,14 @@ const numeric =
         value: V,
         options?: Where<W>
     ): Expr<number | undefined, "group", InputsOf<V> | InputsOf<W>> =>
-        expr(o.Expression[kind]({ expression: irOf(value), ...filter(options) }), value, options?.where);
+        expr(IRExpression[kind]({ expression: irOf(value), ...filter(options) }), value, options?.where);
 const ordered =
     (kind: "min" | "max") =>
     <T, I = never, const W extends RowFilter = never>(
         value: Expr<T, "row", I>,
         options?: Where<W>
     ): Expr<NonNullable<T> | undefined, "group", I | InputsOf<W>> =>
-        expr(o.Expression[kind]({ expression: irOf(value), ...filter(options) }), value, options?.where);
+        expr(IRExpression[kind]({ expression: irOf(value), ...filter(options) }), value, options?.where);
 export const sum = numeric("sum");
 export const avg = numeric("avg");
 export const min = ordered("min");
@@ -484,7 +465,7 @@ export const percentile = <
     options?: Where<W>
 ): Expr<number | undefined, "group", InputsOf<V> | InputsOf<W>> =>
     expr(
-        o.Expression.percentile({ expression: irOf(value), fraction, ...filter(options) }),
+        IRExpression.percentile({ expression: irOf(value), fraction, ...filter(options) }),
         value,
         options?.where
     );
@@ -499,7 +480,7 @@ export interface Related<N extends string> {
 type LinksOf<R> = R extends {
     readonly [rowOf]?: { readonly ontology: infer O; readonly objectType: infer N };
 }
-    ? O extends { links?: infer L }
+    ? O extends { linkTypes?: infer L }
         ? N extends keyof NonNullable<L>
             ? NonNullable<L>[N]
             : never
@@ -802,7 +783,7 @@ const compile = (
                   ...Object.fromEntries(
                       (keys ?? []).map(({ name }) => [
                           name,
-                          refOf(o.Expression.getAt({ source: local(group), path: [name] })),
+                          refOf(IRExpression.getAt({ source: local(group), path: [name] })),
                       ])
                   ),
                   ...env,
@@ -834,7 +815,7 @@ const compile = (
         query: {
             from: { source: state.source, binding: alias },
             ...(where.length
-                ? { where: where.length === 1 ? where[0]! : o.Expression.and({ expressions: where }) }
+                ? { where: where.length === 1 ? where[0]! : IRExpression.and({ expressions: where }) }
                 : {}),
             ...(keys && group ? { groupBy: { binding: group, keys } } : {}),
             ...(state.approximate ? { accuracy: "approximate" as const } : {}),
@@ -850,29 +831,35 @@ const struct = (
     value: Record<string, unknown>,
     inputs: Map<string, FieldDef>
 ): import("../records.js").RecordExpression => {
-    return o.Expression.struct({
+    return IRExpression.struct({
         fields: Object.entries(value).map(([name, field]) => {
             if (field instanceof Builder)
                 throw new Error("A struct field cannot be a query; select the query itself.");
             if (field instanceof SelectCase)
                 throw new Error("selectCase goes in a query's selection, not in a struct.");
-            if (isPlain(field)) return { name, value: o.Expression.literal({ value: field }) };
+            if (isPlain(field) || Array.isArray(field))
+                return { name, value: IRExpression.literal({ value: field }) };
             if (!isExpr(field)) return { name, value: struct(field as Record<string, unknown>, inputs) };
             for (const [input, definition] of field[exprInputs]) mergeInput(inputs, input, definition);
             return { name, value: field[exprIr] };
         }),
     });
 };
+/** References shared by closed projections and action programs. */
+export function inputReferences<Row>(names: readonly string[]): Ref<Row> {
+    const fields = names.map((name) => ({ name, value: IRExpression.inputReference(name) }));
+    const row = new TypedExpr(IRExpression.struct({ fields }), new Map());
+    for (const { name, value } of fields)
+        Object.defineProperty(row, name, { value: refOf(value), enumerable: true });
+    return row as unknown as Ref<Row>;
+}
 /** Compile a query fragment against a closed record of named inputs.
  * Properties are enumerable so a spread can carry unchanged fields. */
 export function projectRecord<Row>(
     fields: readonly { readonly name: string }[],
     select: (row: Ref<Row>) => Record<string, unknown>
 ) {
-    const entries = fields.map(({ name }) => ({ name, value: o.Expression.inputReference({ name }) }));
-    const row = new TypedExpr(o.Expression.struct({ fields: entries }), new Map());
-    for (const { name, value } of entries)
-        Object.defineProperty(row, name, { value: refOf(value), enumerable: true });
+    const row = inputReferences<Row>(fields.map((f) => f.name));
     const inputs = new Map<string, FieldDef>();
     const selection = select(row as unknown as Ref<Row>);
     if (isExpr(selection)) throw new Error("Select a record of fields.");
@@ -890,14 +877,14 @@ const selections = (
         if (value instanceof Builder) {
             const compiled = value.compile(scope, ir);
             for (const [input, definition] of compiled.inputs) mergeInput(inputs, input, definition);
-            return o.QuerySelection.sub({
+            return IRQuerySelection.sub({
                 name,
                 query: compiled.query,
                 cardinality: value.cardinality === "many" ? "many" : "one",
             });
         }
         if (value instanceof SelectCase)
-            return o.QuerySelection.selectCase({
+            return IRQuerySelection.selectCase({
                 branches: value.branches.map(([condition, select]) => {
                     for (const [input, definition] of inputsOf(condition))
                         mergeInput(inputs, input, definition);
@@ -906,14 +893,14 @@ const selections = (
                 ...(value.otherwise ? { else: selections(value.otherwise, scope, inputs, ir) } : {}),
             });
         if (isPlain(value))
-            return o.QuerySelection.field({ name, expression: o.Expression.literal({ value }) });
+            return IRQuerySelection.field({ name, expression: IRExpression.literal({ value }) });
         if (!isExpr(value))
-            return o.QuerySelection.field({
+            return IRQuerySelection.field({
                 name,
                 expression: struct(value as Record<string, unknown>, inputs),
             });
         for (const [input, definition] of value[exprInputs]) mergeInput(inputs, input, definition);
-        return o.QuerySelection.field({ name, expression: value[exprIr] });
+        return IRQuerySelection.field({ name, expression: value[exprIr] });
     });
 
 /**
@@ -957,9 +944,9 @@ export interface From<
     I = never,
     E = QueryEnv<O>,
     Order extends readonly unknown[] = readonly [],
-> extends TypedQuery<Rows<O["objectTypes"][N], "many", false>, I> {
+> extends TypedQuery<Rows<O["objectTypes"][N]["properties"], "many", false>, I> {
     /** At most one whole object: the first. */
-    first(): Selected<O["objectTypes"][N], "one", false, I>;
+    first(): Selected<O["objectTypes"][N]["properties"], "one", false, I>;
     where<const P extends Expr<boolean | Nullish, "row", unknown>>(
         predicate: (refs: RowRefs<O, A, N, E>) => P
     ): From<O, A, N, I | InputsOf<P>, E, Order>;
@@ -972,7 +959,7 @@ export interface From<
     offset(offset: number): From<O, A, N, I, E, Order>;
     /** Continue after a whole source row. The SDK extracts the primary key and
      * the ordered properties, including nested fields, using the ontology definition. */
-    after(row: O["objectTypes"][N]): From<O, A, N, I, E, Order>;
+    after(row: O["objectTypes"][N]["properties"]): From<O, A, N, I, E, Order>;
     /** For computed orders or projected rows. Supply one value per orderBy in declaration
      * order and the source primary key to break ties. Use a larger limit instead
      * when an expanding list should keep the earlier rows in view. */
@@ -1148,7 +1135,7 @@ export const exists = <
     const builder: Builder = rows;
     const { query, inputs } = builder.select(() => ({})).compile();
     const flip = options.flip === undefined ? {} : { flip: options.flip };
-    return new TypedExpr(o.Expression.exists({ query, ...flip }), inputs) as never;
+    return new TypedExpr(IRExpression.exists({ query, ...flip }), inputs) as never;
 };
 
 /** Whether a value is a typed query, or a record of them, rather than a plain `QueryDocument`. */
@@ -1265,7 +1252,7 @@ const contextRefs = new Proxy(
     {},
     {
         get: (_, key) =>
-            typeof key === "string" ? refOf(o.Expression.contextReference({ name: key })) : undefined,
+            typeof key === "string" ? refOf(IRExpression.contextReference({ name: key })) : undefined,
     }
 );
 const reserved: ReadonlySet<string> = new Set<Reserved>(["$inputs", "$context"]);
@@ -1303,7 +1290,7 @@ export interface QueryBuilder<O extends OntologyDefinition> extends QueryStart<O
      * the rows, and every query from the returned `from` requires them all, read or not:
      *
      * ```ts
-     * const tasks = query({ inputs: { projectId: o.string({}) } })
+     * const tasks = query({ inputs: { projectId: string() } })
      *     .from({ task: "Task" })
      *     .where(({ task, $inputs }) => eq(task.projectId, $inputs.projectId))
      *     .select(({ task }) => ({ id: task.id }));

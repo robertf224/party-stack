@@ -1,10 +1,10 @@
-import { o, type OntologyIR } from "@party-stack/ontology-spec";
+import { Expression, Type, ActionLogicStep, type OntologyIR } from "@party-stack/ontology-spec";
 import { describe, expect, it } from "vite-plus/test";
 import { projectOntologyDefinition } from "./definitionProjection.js";
 
 function contextEmail() {
-    return o.Expression.getAt({
-        source: o.Expression.contextReference({ name: "user" }),
+    return Expression.getAt({
+        source: Expression.contextReference({ name: "user" }),
         path: ["email"],
     });
 }
@@ -19,12 +19,12 @@ const ir: OntologyIR = {
             pluralDisplayName: "Notes",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "ID", type: o.string({}) },
-                { name: "title", displayName: "Title", type: o.string({}) },
-                { name: "ownerEmail", displayName: "Owner", type: o.string({}) },
-                { name: "updatedAt", displayName: "Updated at", type: o.string({}) },
-                { name: "directContext", displayName: "Direct context", type: o.string({}) },
-                { name: "secret", displayName: "Secret", type: o.string({}) },
+                { name: "id", displayName: "ID", type: Type.string({}) },
+                { name: "title", displayName: "Title", type: Type.string({}) },
+                { name: "ownerEmail", displayName: "Owner", type: Type.string({}) },
+                { name: "updatedAt", displayName: "Updated at", type: Type.string({}) },
+                { name: "directContext", displayName: "Direct context", type: Type.string({}) },
+                { name: "secret", displayName: "Secret", type: Type.string({}) },
             ],
         },
     ],
@@ -33,30 +33,30 @@ const ir: OntologyIR = {
             name: "createNote",
             displayName: "Create note",
             parameters: [
-                { name: "id", displayName: "ID", type: o.string({}) },
-                { name: "title", displayName: "Title", type: o.string({}) },
-                { name: "ownerEmail", displayName: "Owner", type: o.string({}) },
-                { name: "updatedAt", displayName: "Updated at", type: o.string({}) },
+                { name: "id", displayName: "ID", type: Type.string({}) },
+                { name: "title", displayName: "Title", type: Type.string({}) },
+                { name: "ownerEmail", displayName: "Owner", type: Type.string({}) },
+                { name: "updatedAt", displayName: "Updated at", type: Type.string({}) },
             ],
             logic: [
-                o.ActionLogicStep.createObject({
+                ActionLogicStep.createObject({
                     objectType: "Note",
                     values: [
                         {
                             property: ["id"],
-                            value: o.Expression.inputReference({ name: "id" }),
+                            value: Expression.inputReference({ name: "id" }),
                         },
                         {
                             property: ["title"],
-                            value: o.Expression.inputReference({ name: "title" }),
+                            value: Expression.inputReference({ name: "title" }),
                         },
                         {
                             property: ["ownerEmail"],
-                            value: o.Expression.inputReference({ name: "ownerEmail" }),
+                            value: Expression.inputReference({ name: "ownerEmail" }),
                         },
                         {
                             property: ["updatedAt"],
-                            value: o.Expression.inputReference({ name: "updatedAt" }),
+                            value: Expression.inputReference({ name: "updatedAt" }),
                         },
                         {
                             property: ["directContext"],
@@ -64,7 +64,7 @@ const ir: OntologyIR = {
                         },
                         {
                             property: ["secret"],
-                            value: o.Expression.inputReference({ name: "title" }),
+                            value: Expression.inputReference({ name: "title" }),
                         },
                     ],
                 }),
@@ -76,31 +76,35 @@ const ir: OntologyIR = {
             name: "publicSearch",
             displayName: "Public search",
             parameters: [],
-            returnType: o.string({}),
+            returnType: Type.string({}),
         },
         {
             name: "privateSearch",
             displayName: "Private search",
             parameters: [],
-            returnType: o.string({}),
+            returnType: Type.string({}),
         },
     ],
 };
 
 describe("secured ontology projection", () => {
     it("preserves a coalesced default when a declared optional context value is absent", () => {
-        const fallback = o.Expression.coalesce({
+        const fallback = Expression.coalesce({
             expressions: [
-                o.Expression.contextReference({ name: "label" }),
-                o.Expression.literal({ value: "Untitled" }),
+                Expression.contextReference({ name: "label" }),
+                Expression.literal({ value: "Untitled" }),
             ],
         });
         const optionalContextIR: OntologyIR = {
             ...ir,
             context: {
-                type: o.struct({
+                type: Type.struct({
                     fields: [
-                        { name: "label", displayName: "Label", type: o.optional({ type: o.string({}) }) },
+                        {
+                            name: "label",
+                            displayName: "Label",
+                            type: Type.optional({ type: Type.string({}) }),
+                        },
                     ],
                 }),
             },
@@ -110,7 +114,12 @@ describe("secured ontology projection", () => {
                     displayName: "Create",
                     logic: [],
                     parameters: [
-                        { name: "title", displayName: "Title", type: o.string({}), defaultValue: fallback },
+                        {
+                            name: "title",
+                            displayName: "Title",
+                            type: Type.string({}),
+                            defaultValue: fallback,
+                        },
                     ],
                 },
             ],
@@ -123,26 +132,26 @@ describe("secured ontology projection", () => {
         expect(projected.actionTypes[0]!.parameters[0]!.defaultValue).toEqual(fallback);
     });
     it("guards defaults loaded through typed context reference paths", () => {
-        const lookup = o.Expression.lookup({
-            reference: o.Expression.getAt({
-                source: o.Expression.contextReference({ name: "selection" }),
+        const lookup = Expression.lookup({
+            reference: Expression.getAt({
+                source: Expression.contextReference({ name: "selection" }),
                 path: ["note"],
             }),
         });
         const contextIR: OntologyIR = {
             ...ir,
             context: {
-                type: o.struct({
+                type: Type.struct({
                     fields: [
                         {
                             name: "selection",
                             displayName: "Selection",
-                            type: o.struct({
+                            type: Type.struct({
                                 fields: [
                                     {
                                         name: "note",
                                         displayName: "Note",
-                                        type: o.objectReference({ objectType: "Note" }),
+                                        type: Type.objectReference({ objectType: "Note" }),
                                     },
                                 ],
                             }),
@@ -158,8 +167,8 @@ describe("secured ontology projection", () => {
                     parameters: ["title", "secret"].map((name) => ({
                         name,
                         displayName: name,
-                        type: o.string({}),
-                        defaultValue: o.Expression.getAt({ source: lookup, path: [name] }),
+                        type: Type.string({}),
+                        defaultValue: Expression.getAt({ source: lookup, path: [name] }),
                     })),
                 },
             ],
@@ -176,12 +185,12 @@ describe("secured ontology projection", () => {
     });
     it("guards defaults that look up each object of a list parameter", () => {
         const titles = (name: string) =>
-            o.Expression.map({
-                source: o.Expression.inputReference({ name: "notes" }),
+            Expression.map({
+                source: Expression.inputReference({ name: "notes" }),
                 binding: "note",
-                body: o.Expression.getAt({
-                    source: o.Expression.lookup({
-                        reference: o.Expression.localReference({ name: "note" }),
+                body: Expression.getAt({
+                    source: Expression.lookup({
+                        reference: Expression.localReference({ name: "note" }),
                     }),
                     path: [name],
                 }),
@@ -197,12 +206,12 @@ describe("secured ontology projection", () => {
                         {
                             name: "notes",
                             displayName: "Notes",
-                            type: o.list({ elementType: o.objectReference({ objectType: "Note" }) }),
+                            type: Type.list({ elementType: Type.objectReference({ objectType: "Note" }) }),
                         },
                         ...["title", "secret"].map((name) => ({
                             name,
                             displayName: name,
-                            type: o.list({ elementType: o.string({}) }),
+                            type: Type.list({ elementType: Type.string({}) }),
                             defaultValue: titles(name),
                         })),
                     ],
@@ -226,7 +235,7 @@ describe("secured ontology projection", () => {
             fixedActionParameterValues: {
                 createNote: {
                     ownerEmail: contextEmail(),
-                    updatedAt: o.Expression.now({}),
+                    updatedAt: Expression.now({}),
                 },
             },
         });
@@ -241,31 +250,31 @@ describe("secured ontology projection", () => {
         expect(step.value.values).toEqual([
             {
                 property: ["id"],
-                value: o.Expression.inputReference({ name: "id" }),
+                value: Expression.inputReference({ name: "id" }),
             },
             {
                 property: ["title"],
-                value: o.Expression.inputReference({ name: "title" }),
+                value: Expression.inputReference({ name: "title" }),
             },
             {
                 property: ["updatedAt"],
-                value: o.Expression.now({}),
+                value: Expression.now({}),
             },
         ]);
     });
 
     it("projects map expressions over visible parameters", () => {
-        const mapping = o.Expression.map({
-            source: o.Expression.inputReference({
+        const mapping = Expression.map({
+            source: Expression.inputReference({
                 name: "entries",
             }),
             binding: "entry",
-            body: o.Expression.struct({
+            body: Expression.struct({
                 fields: [
                     {
                         name: "renamedCode",
-                        value: o.Expression.getAt({
-                            source: o.Expression.localReference({
+                        value: Expression.getAt({
+                            source: Expression.localReference({
                                 name: "entry",
                             }),
                             path: ["code"],
@@ -289,8 +298,8 @@ describe("secured ontology projection", () => {
                         {
                             name: "entries",
                             displayName: "Entries",
-                            type: o.list({
-                                elementType: o.unknown({}),
+                            type: Type.list({
+                                elementType: Type.unknown({}),
                             }),
                         },
                     ],
@@ -303,8 +312,8 @@ describe("secured ontology projection", () => {
                             {
                                 name: "entries",
                                 displayName: "Entries",
-                                type: o.list({
-                                    elementType: o.unknown({}),
+                                type: Type.list({
+                                    elementType: Type.unknown({}),
                                 }),
                             },
                         ],
@@ -355,8 +364,8 @@ describe("secured ontology projection", () => {
                         pluralDisplayName: "Employees",
                         primaryKey: "id",
                         properties: [
-                            { name: "id", displayName: "ID", type: o.string({}) },
-                            { name: "name", displayName: "Name", type: o.string({}) },
+                            { name: "id", displayName: "ID", type: Type.string({}) },
+                            { name: "name", displayName: "Name", type: Type.string({}) },
                         ],
                     },
                 ],
@@ -368,15 +377,15 @@ describe("secured ontology projection", () => {
                             {
                                 name: "employee",
                                 displayName: "Employee",
-                                type: o.objectReference({ objectType: "Employee" }),
+                                type: Type.objectReference({ objectType: "Employee" }),
                             },
                             {
                                 name: "name",
                                 displayName: "Name",
-                                type: o.string({}),
-                                defaultValue: o.Expression.getAt({
-                                    source: o.Expression.lookup({
-                                        reference: o.Expression.inputReference({
+                                type: Type.string({}),
+                                defaultValue: Expression.getAt({
+                                    source: Expression.lookup({
+                                        reference: Expression.inputReference({
                                             name: "employee",
                                         }),
                                     }),
@@ -386,8 +395,8 @@ describe("secured ontology projection", () => {
                             {
                                 name: "notes",
                                 displayName: "Notes",
-                                type: o.string({}),
-                                defaultValue: o.Expression.literal({
+                                type: Type.string({}),
+                                defaultValue: Expression.literal({
                                     value: "Default",
                                 }),
                             },
@@ -404,7 +413,7 @@ describe("secured ontology projection", () => {
 
         expect(projected.actionTypes[0]?.parameters[1]?.defaultValue).toBeUndefined();
         expect(projected.actionTypes[0]?.parameters[2]?.defaultValue).toEqual(
-            o.Expression.literal({
+            Expression.literal({
                 value: "Default",
             })
         );
@@ -417,14 +426,14 @@ describe("secured ontology projection", () => {
                 types: [
                     {
                         name: "SecretStruct",
-                        type: o.struct({
-                            fields: [{ name: "token", displayName: "Token", type: o.string({}) }],
+                        type: Type.struct({
+                            fields: [{ name: "token", displayName: "Token", type: Type.string({}) }],
                         }),
                     },
                     {
                         name: "VisibleStruct",
-                        type: o.struct({
-                            fields: [{ name: "label", displayName: "Label", type: o.string({}) }],
+                        type: Type.struct({
+                            fields: [{ name: "label", displayName: "Label", type: Type.string({}) }],
                         }),
                     },
                 ],
@@ -436,8 +445,12 @@ describe("secured ontology projection", () => {
                         pluralDisplayName: "Hidden",
                         primaryKey: "id",
                         properties: [
-                            { name: "id", displayName: "ID", type: o.string({}) },
-                            { name: "secret", displayName: "Secret", type: o.ref({ name: "SecretStruct" }) },
+                            { name: "id", displayName: "ID", type: Type.string({}) },
+                            {
+                                name: "secret",
+                                displayName: "Secret",
+                                type: Type.ref({ name: "SecretStruct" }),
+                            },
                         ],
                     },
                 ],

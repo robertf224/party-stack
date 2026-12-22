@@ -1,5 +1,5 @@
 import { it } from "@effect/vitest";
-import { inputPath, o, recordExpression } from "@party-stack/ontology-spec";
+import { inputPath, Expression, Type, recordExpression } from "@party-stack/ontology-spec";
 import { Effect, Exit } from "effect";
 import { expect } from "vitest";
 import { configurationError } from "../errors.js";
@@ -74,9 +74,9 @@ it.effect("an invalid value after the first copy page leaves the prior layout an
                     });
             })
         );
-        const priority = o.Expression.cast({ target: "integer", expression: inputPath("content") });
+        const priority = Expression.cast({ target: "integer", expression: inputPath("content") });
         const module = {
-            ...notes("3", "priority", o.integer({})),
+            ...notes("3", "priority", Type.integer({})),
             migrations: [
                 {
                     id: "convert",
@@ -145,7 +145,7 @@ it.effect(
                             Note: recordExpression({
                                 id: inputPath("id"),
                                 content: inputPath("body"),
-                                pinned: o.Expression.literal({ value: true }),
+                                pinned: Expression.literal({ value: true }),
                             }),
                         },
                     },
@@ -182,7 +182,7 @@ it.effect("a new optional property cannot inherit a renamed field's bytes", () =
                                 id: "new-text",
                                 name: "body",
                                 displayName: "body",
-                                type: o.optional({ type: o.string({}) }),
+                                type: Type.optional({ type: Type.string({}) }),
                             },
                         ],
                     })),
@@ -207,7 +207,7 @@ it.effect(
             const ontology = {
                 ...v1.ontology,
                 functions: [
-                    { name: "title", displayName: "Title", parameters: [], returnType: o.string({}) },
+                    { name: "title", displayName: "Title", parameters: [], returnType: Type.string({}) },
                 ],
             };
             const install = (id: string, artifact: string) =>

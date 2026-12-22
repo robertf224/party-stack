@@ -2,7 +2,7 @@ import { CurrentExecutionContext } from "@party-stack/ontology-backend/policy";
 import { objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
-import { o, type OntologyIR } from "@party-stack/ontology-spec";
+import { Type, Expression, ActionLogicStep, type OntologyIR } from "@party-stack/ontology-spec";
 import { eq, queryBuilder } from "@party-stack/ontology-spec/query";
 import { eq as storageEq, evaluateQuery, field } from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
@@ -13,7 +13,10 @@ import { executeTransactionMutator, withTransactionReads } from "./transactions.
 
 type Counter = { id: string; count: number };
 const query = queryBuilder<{
-    objectTypes: { Counter: Counter; Audit: Counter };
+    objectTypes: {
+        Counter: { primaryKey: "id"; properties: Counter };
+        Audit: { primaryKey: "id"; properties: Counter };
+    };
     actionTypes: {};
     functions: {};
 }>();
@@ -33,8 +36,8 @@ const ir: OntologyIR = {
         pluralDisplayName: name,
         primaryKey: "id",
         properties: [
-            { name: "id", displayName: "Id", type: o.string({}) },
-            { name: "count", displayName: "Count", type: o.integer({}) },
+            { name: "id", displayName: "Id", type: Type.string({}) },
+            { name: "count", displayName: "Count", type: Type.integer({}) },
         ],
     })),
     actionTypes: ["increment", "reject"].map((name) => ({
@@ -114,8 +117,8 @@ test("mutator queries lazily read transaction-local persisted rows and earlier w
 });
 
 test("action null clears optional properties while omitted inputs preserve existing values", async () => {
-    const optional = o.optional({ type: o.string({}) });
-    const assignments = [{ property: ["label"], value: o.Expression.inputReference({ name: "label" }) }];
+    const optional = Type.optional({ type: Type.string({}) });
+    const assignments = [{ property: ["label"], value: Expression.inputReference({ name: "label" }) }];
     const nullableIR: OntologyIR = {
         types: [],
         linkTypes: [],
@@ -127,9 +130,9 @@ test("action null clears optional properties while omitted inputs preserve exist
                 pluralDisplayName: "Notes",
                 primaryKey: "id",
                 properties: [
-                    { name: "id", displayName: "Id", type: o.string({}) },
+                    { name: "id", displayName: "Id", type: Type.string({}) },
                     { name: "label", displayName: "Label", type: optional },
-                    { name: "payload", displayName: "Payload", type: o.unknown({}) },
+                    { name: "payload", displayName: "Payload", type: Type.unknown({}) },
                 ],
             },
         ],
@@ -138,16 +141,16 @@ test("action null clears optional properties while omitted inputs preserve exist
                 name: "create",
                 displayName: "Create",
                 parameters: [
-                    { name: "id", displayName: "Id", type: o.string({}) },
+                    { name: "id", displayName: "Id", type: Type.string({}) },
                     { name: "label", displayName: "Label", type: optional },
                 ],
                 logic: [
-                    o.ActionLogicStep.createObject({
+                    ActionLogicStep.createObject({
                         objectType: "Note",
                         values: [
-                            { property: ["id"], value: o.Expression.inputReference({ name: "id" }) },
+                            { property: ["id"], value: Expression.inputReference({ name: "id" }) },
                             ...assignments,
-                            { property: ["payload"], value: o.Expression.literal({ value: null }) },
+                            { property: ["payload"], value: Expression.literal({ value: null }) },
                         ],
                     }),
                 ],
@@ -156,10 +159,10 @@ test("action null clears optional properties while omitted inputs preserve exist
                 name: "update",
                 displayName: "Update",
                 parameters: [
-                    { name: "note", displayName: "Note", type: o.objectReference({ objectType: "Note" }) },
+                    { name: "note", displayName: "Note", type: Type.objectReference({ objectType: "Note" }) },
                     { name: "label", displayName: "Label", type: optional },
                 ],
-                logic: [o.ActionLogicStep.updateObject({ object: { name: "note" }, values: assignments })],
+                logic: [ActionLogicStep.updateObject({ object: { name: "note" }, values: assignments })],
             },
         ],
     };
@@ -345,7 +348,7 @@ test("correlated transaction queries and limited includes read only matching row
                         }))
                 );
                 expect(included).toEqual([{ id: "two", audits: [{ id: "audit-three" }] }]);
-                const parameterized = query({ inputs: { id: o.string({}) } })
+                const parameterized = query({ inputs: { id: Type.string({}) } })
                     .from({ row: "Counter" })
                     .where(({ row, $inputs }) => eq(row.id, $inputs.id))
                     .first();
@@ -373,17 +376,17 @@ test("correlated transaction queries and limited includes read only matching row
 test("SDK handlers share declarative writes and use the request context before the backend default", async () => {
     const definition: OntologyIR = {
         ...ir,
-        functions: [{ name: "actor", displayName: "Actor", parameters: [], returnType: o.string({}) }],
+        functions: [{ name: "actor", displayName: "Actor", parameters: [], returnType: Type.string({}) }],
         actionTypes: ["create", "createAndEdit"].map((name) => ({
             name,
             displayName: name,
-            parameters: [{ name: "id", displayName: "ID", type: o.string({}) }],
+            parameters: [{ name: "id", displayName: "ID", type: Type.string({}) }],
             logic: [
-                o.ActionLogicStep.createObject({
+                ActionLogicStep.createObject({
                     objectType: "Counter",
                     values: [
-                        { property: ["id"], value: o.Expression.inputReference({ name: "id" }) },
-                        { property: ["count"], value: o.Expression.literal({ value: 1 }) },
+                        { property: ["id"], value: Expression.inputReference({ name: "id" }) },
+                        { property: ["count"], value: Expression.literal({ value: 1 }) },
                     ],
                 }),
             ],

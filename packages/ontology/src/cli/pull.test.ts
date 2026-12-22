@@ -107,17 +107,22 @@ describe("native metadata CLI", () => {
 
     it("round trips typed IR, preserves provider IDs on request and omits them by default", async () => {
         const original = s.ontology({
-            objects: {
-                Task: s.objectType(
-                    { id: s.string(), title: s.field(s.string(), { id: "source-property" }) },
-                    { id: "source-object", primaryKey: "id", description: "Testing */ comments" }
-                ),
+            objectTypes: {
+                Task: s.objectType({
+                    properties: {
+                        id: s.string(),
+                        title: s.property({ type: s.string(), id: "source-property" }),
+                    },
+                    id: "source-object",
+                    primaryKey: "id",
+                    description: "Testing */ comments",
+                }),
             },
-            actions: {
-                edit: s.action(
-                    { title: s.field(s.string(), { id: "source-parameter" }) },
-                    { id: "source-action" }
-                ),
+            actionTypes: {
+                edit: s.actionType({
+                    parameters: { title: s.parameter({ type: s.string(), id: "source-parameter" }) },
+                    id: "source-action",
+                }),
             },
         });
         const config = {
@@ -134,7 +139,7 @@ describe("native metadata CLI", () => {
         const source = await readFile(path, "utf8");
         expect(source).toContain("source-parameter");
         expect(source).toContain("TasksOntology as Definition");
-        expect(source).toContain('Definition["objectTypes"]["Task"]["id"]');
+        expect(source).toContain("TypedOntology<Definition>");
         const loaded = (await loadDefault(path)) as OntologyIR;
         expect(loaded).toEqual(original);
         expect(revisionOf(loaded).revision).toEqual(revisionOf(original).revision);

@@ -1,7 +1,7 @@
 import { BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
 import { objectDocument } from "@party-stack/ontology-backend/query";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
-import { o } from "@party-stack/ontology-spec";
+import { Type } from "@party-stack/ontology-spec";
 import { evaluateQuery, ontologyDefinitionContractHash } from "@party-stack/ontology-storage";
 import { MemoryRuntime, Runtime, Runtimes } from "@party-stack/runtime";
 import { Effect, Queue, Stream } from "effect";
@@ -18,8 +18,8 @@ const item = (extra: OntologyIR["objectTypes"][number]["properties"] = []) => ({
     pluralDisplayName: "Items",
     primaryKey: "id",
     properties: [
-        { name: "id", displayName: "Id", type: o.string({}) },
-        { name: "count", displayName: "Count", type: o.integer({}) },
+        { name: "id", displayName: "Id", type: Type.string({}) },
+        { name: "count", displayName: "Count", type: Type.integer({}) },
         ...extra,
     ],
 });
@@ -28,7 +28,7 @@ const other = {
     displayName: "Other",
     pluralDisplayName: "Others",
     primaryKey: "id",
-    properties: [{ name: "id", displayName: "Id", type: o.string({}) }],
+    properties: [{ name: "id", displayName: "Id", type: Type.string({}) }],
 };
 const v1: OntologyIR = {
     types: [],
@@ -42,7 +42,7 @@ const labelled = (ir: OntologyIR) =>
 // Item gains a property; Other is unchanged.
 const v2: OntologyIR = {
     ...v1,
-    objectTypes: [item([{ name: "label", displayName: "Label", type: o.string({}) }]), other],
+    objectTypes: [item([{ name: "label", displayName: "Label", type: Type.string({}) }]), other],
 };
 
 test("a replica that follows its definition reopens behind the same handle", async () => {
@@ -151,7 +151,7 @@ test("a replica that follows its definition reopens behind the same handle", asy
 test("a definition that cannot open is reported in status until one opens", async () => {
     const v3: OntologyIR = {
         ...v1,
-        objectTypes: [item([{ name: "size", displayName: "Size", type: o.integer({}) }]), other],
+        objectTypes: [item([{ name: "size", displayName: "Size", type: Type.integer({}) }]), other],
     };
     await Effect.runPromise(
         Effect.scoped(

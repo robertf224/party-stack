@@ -2,7 +2,7 @@ import { it } from "@effect/vitest";
 import { watchObjects } from "@party-stack/ontology-backend";
 import { BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
-import { o, type OntologyIR } from "@party-stack/ontology-spec";
+import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import { eq, evaluateQuery, field } from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Cause, Deferred, Effect, Fiber, Queue, Schema, Stream } from "effect";
@@ -29,9 +29,9 @@ const ir: OntologyIR = {
             pluralDisplayName: "Items",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "ID", type: o.string({}) },
-                { name: "value", displayName: "Value", type: o.integer({}) },
-                { name: "group", displayName: "Group", type: o.string({}) },
+                { name: "id", displayName: "ID", type: Type.string({}) },
+                { name: "value", displayName: "Value", type: Type.integer({}) },
+                { name: "group", displayName: "Group", type: Type.string({}) },
             ],
         },
     ],
@@ -39,7 +39,7 @@ const ir: OntologyIR = {
         {
             name: "increment",
             displayName: "Increment",
-            parameters: [{ name: "id", displayName: "ID", type: o.string({}) }],
+            parameters: [{ name: "id", displayName: "ID", type: Type.string({}) }],
             logic: [],
         },
     ],

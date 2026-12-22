@@ -39,11 +39,14 @@ type Transforms<Before, After> = {
               source: Ref<Before[K]>
           ) => K extends keyof After ? Projection<After[K]> : Record<string, unknown>);
 };
+type ObjectsOf<O extends OntologyDefinition> = {
+    [K in keyof O["objectTypes"]]: O["objectTypes"][K]["properties"];
+};
 type ParametersOf<O extends OntologyDefinition> = {
     [K in keyof O["actionTypes"]]: O["actionTypes"][K]["parameters"];
 };
 export interface MigrationOptions<Before extends OntologyDefinition, After extends OntologyDefinition> {
-    readonly objects?: Transforms<Before["objectTypes"], After["objectTypes"]>;
+    readonly objects?: Transforms<ObjectsOf<Before>, ObjectsOf<After>>;
     readonly actions?: Transforms<ParametersOf<Before>, ParametersOf<After>>;
 }
 export function revisionOf<O extends OntologyIR>(

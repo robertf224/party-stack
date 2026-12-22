@@ -5,7 +5,7 @@ import { policyView } from "@party-stack/ontology-backend/policy";
 import { executeQuery, type QueryReader } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
-import { defineModule, o, type TypeDef, type QueryDocument } from "@party-stack/ontology-spec";
+import { defineModule, Type, type TypeDef, type QueryDocument } from "@party-stack/ontology-spec";
 import * as q from "@party-stack/ontology-spec/query/ir";
 import { makeStorageModel, makeOntologyStorage } from "@party-stack/ontology-storage";
 import { compiledModel, parseInstant, parsePlainDate, utf8Bytes } from "@party-stack/ontology-storage/driver";
@@ -62,18 +62,18 @@ const queue = defineModule({
                 displayName: "Job",
                 pluralDisplayName: "Jobs",
                 properties: [
-                    property("id", o.string({})),
-                    property("group", o.string({})),
-                    property("cost", o.double({})),
-                    property("enabled", o.boolean({})),
-                    property("n", o.integer({})),
-                    property("day", o.date({})),
-                    property("seen", o.timestamp({})),
-                    property("priority", o.optional({ type: o.integer({}) })),
-                    property("budget", o.optional({ type: o.double({}) })),
-                    property("billable", o.optional({ type: o.boolean({}) })),
-                    property("suffix", o.optional({ type: o.string({}) })),
-                    property("tags", o.list({ elementType: o.string({}) })),
+                    property("id", Type.string({})),
+                    property("group", Type.string({})),
+                    property("cost", Type.double({})),
+                    property("enabled", Type.boolean({})),
+                    property("n", Type.integer({})),
+                    property("day", Type.date({})),
+                    property("seen", Type.timestamp({})),
+                    property("priority", Type.optional({ type: Type.integer({}) })),
+                    property("budget", Type.optional({ type: Type.double({}) })),
+                    property("billable", Type.optional({ type: Type.boolean({}) })),
+                    property("suffix", Type.optional({ type: Type.string({}) })),
+                    property("tags", Type.list({ elementType: Type.string({}) })),
                 ],
             },
         ],
@@ -89,7 +89,7 @@ const queue = defineModule({
         { name: "recent", objectType: "Job", kind: "ordered", properties: ["seen"] },
         { name: "suffix", objectType: "Job", kind: "ordered", properties: ["suffix"] },
         { name: "labels", objectType: "Job", kind: "membership", property: "tags" },
-        { name: "tag-count", objectType: "Job", kind: "size", property: "tags" },
+        { name: "tag-count", objectType: "Job", kind: "length", property: "tags" },
     ],
 });
 const rows = Array.from({ length: 32 }, (_, n) => {

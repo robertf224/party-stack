@@ -89,13 +89,13 @@ Use the same helper-built documents for multiple roots, correlated subqueries,
 computed fields, conditional selections and pagination:
 
 ```ts
-import { o } from "@party-stack/ontology-spec";
+import { Type } from "@party-stack/ontology-spec";
 import { eq, field, input, selectField, sub } from "@party-stack/ontology-spec/query/ir";
 import { OntologyStorage } from "@party-stack/ontology-storage";
 import { Effect } from "effect";
 
 const document = {
-    inputs: [{ name: "projectId", displayName: "Project", type: o.string({}) }],
+    inputs: [{ name: "projectId", displayName: "Project", type: Type.string({}) }],
     select: [
         sub("tasks", {
             from: { source: { objectType: "Task" }, binding: "task" },

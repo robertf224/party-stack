@@ -1,6 +1,6 @@
 import { BackendError } from "@party-stack/ontology-backend";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
-import { o, type OntologyIR } from "@party-stack/ontology-spec";
+import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import { eq, field, literal, selectField, sub } from "@party-stack/ontology-spec/query/ir";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { makeMemoryEncryptionKeyring } from "@party-stack/runtime";
@@ -24,8 +24,8 @@ const ir: OntologyIR = {
             pluralDisplayName: "People",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "ID", type: o.string({}) },
-                { name: "secret", displayName: "Secret", type: o.encrypted({ type: o.timestamp({}) }) },
+                { name: "id", displayName: "ID", type: Type.string({}) },
+                { name: "secret", displayName: "Secret", type: Type.encrypted({ type: Type.timestamp({}) }) },
             ],
         },
     ],

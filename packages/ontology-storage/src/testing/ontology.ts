@@ -1,4 +1,4 @@
-import { defineOntology, o, type OntologyIR } from "@party-stack/ontology-spec";
+import { defineOntology, Type, type OntologyIR } from "@party-stack/ontology-spec";
 import { Result as ResultCodec, TemporalTimestamp } from "@party-stack/ontology-spec/effect";
 import { Effect, Result, Schema } from "effect";
 import { Temporal } from "temporal-polyfill";
@@ -39,8 +39,8 @@ const ir = defineOntology({
             pluralDisplayName: "Users",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "ID", type: o.string({}) },
-                { name: "name", displayName: "Name", type: o.string({}) },
+                { name: "id", displayName: "ID", type: Type.string({}) },
+                { name: "name", displayName: "Name", type: Type.string({}) },
             ],
         },
         {
@@ -49,17 +49,21 @@ const ir = defineOntology({
             pluralDisplayName: "Tasks",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "ID", type: o.integer({}) },
-                { name: "owner", displayName: "Owner", type: o.objectReference({ objectType: "User" }) },
-                { name: "rank", displayName: "Rank", type: o.integer({}) },
-                { name: "tags", displayName: "Tags", type: o.list({ elementType: o.string({}) }) },
+                { name: "id", displayName: "ID", type: Type.integer({}) },
+                { name: "owner", displayName: "Owner", type: Type.objectReference({ objectType: "User" }) },
+                { name: "rank", displayName: "Rank", type: Type.integer({}) },
+                { name: "tags", displayName: "Tags", type: Type.list({ elementType: Type.string({}) }) },
                 {
                     name: "outcome",
                     displayName: "Outcome",
-                    type: o.result({ okType: o.string({}), errType: o.string({}) }),
+                    type: Type.result({ okType: Type.string({}), errType: Type.string({}) }),
                 },
-                { name: "updated", displayName: "Updated", type: o.timestamp({}) },
-                { name: "thumbnail", displayName: "Thumbnail", type: o.optional({ type: o.attachment({}) }) },
+                { name: "updated", displayName: "Updated", type: Type.timestamp({}) },
+                {
+                    name: "thumbnail",
+                    displayName: "Thumbnail",
+                    type: Type.optional({ type: Type.attachment({}) }),
+                },
             ],
         },
     ],
@@ -187,7 +191,7 @@ export const runOntologyContract = Effect.fnUntraced(function* (tables: TablesSe
         "Presentation edits changed storage identity."
     );
     const changed: OntologyIR = structuredClone(ir);
-    changed.objectTypes[1]!.properties.find((property) => property.name === "rank")!.type = o.double({});
+    changed.objectTypes[1]!.properties.find((property) => property.name === "rank")!.type = Type.double({});
     const drifted = yield* makeStorageModel({ namespace: model.namespace, ir: changed, schemas });
     yield* errorReason(
         makeOntologyStorage(drifted, tables).get(drifted.objects.Task, 1),

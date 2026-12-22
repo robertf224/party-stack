@@ -6,7 +6,7 @@ import { webRuntime } from "@party-stack/web-runtime";
 import { Play, RotateCcw, Trash2 } from "lucide-react";
 import { Component, Suspense, useState, type ReactNode } from "react";
 const builder = queryBuilder<{
-    objectTypes: { Todo: { id: string; title: string; done: boolean } };
+    objectTypes: { Todo: { primaryKey: "id"; properties: { id: string; title: string; done: boolean } } };
     actionTypes: {};
     functions: {};
 }>();

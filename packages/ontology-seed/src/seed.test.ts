@@ -1,11 +1,11 @@
 import { it } from "@effect/vitest";
-import { o, type OntologyIR, type TypeDef } from "@party-stack/ontology-spec";
+import { Type, StringConstraint, type OntologyIR, type TypeDef } from "@party-stack/ontology-spec";
 import { Effect, Schema } from "effect";
 import { Temporal } from "temporal-polyfill";
 import { expect, test } from "vitest";
 import { seedOntology, type SeedDescription } from "./index.js";
 
-const field = (name: string, type: TypeDef = o.string({})) => ({ name, displayName: name, type });
+const field = (name: string, type: TypeDef = Type.string({})) => ({ name, displayName: name, type });
 const ir: OntologyIR = {
     types: [],
     functions: [],
@@ -16,7 +16,7 @@ const ir: OntologyIR = {
             displayName: "Team",
             pluralDisplayName: "Teams",
             primaryKey: "id",
-            properties: [field("id", o.integer({})), field("label")],
+            properties: [field("id", Type.integer({})), field("label")],
         },
         {
             name: "Person",
@@ -26,16 +26,16 @@ const ir: OntologyIR = {
             properties: [
                 field("key"),
                 field("name"),
-                field("team", o.integer({})),
-                field("joined", o.timestamp({})),
-                field("phone", o.optional({ type: o.string({}) })),
-                field("score", o.integer({})),
-                field("active", o.boolean({})),
-                field("tags", o.list({ elementType: o.string({}) })),
+                field("team", Type.integer({})),
+                field("joined", Type.timestamp({})),
+                field("phone", Type.optional({ type: Type.string({}) })),
+                field("score", Type.integer({})),
+                field("active", Type.boolean({})),
+                field("tags", Type.list({ elementType: Type.string({}) })),
                 field(
                     "state",
-                    o.string({
-                        constraint: o.StringConstraint.enum({
+                    Type.string({
+                        constraint: StringConstraint.enum({
                             options: [
                                 { value: "open", label: "Open" },
                                 { value: "closed", label: "Closed" },
@@ -85,7 +85,7 @@ it.effect.prop(
             const data = seedOntology(ir, { ...description, seed });
             const shuffled = structuredClone(ir);
             shuffled.objectTypes.reverse();
-            shuffled.objectTypes[0]!.properties.unshift(field("added", o.double({})));
+            shuffled.objectTypes[0]!.properties.unshift(field("added", Type.double({})));
             const expanded = seedOntology(shuffled, JSON.parse(JSON.stringify({ ...description, seed })));
             const rows = [...data.rows("Person", offset, offset + 5)];
             for (let i = 4; i >= 0; i--) {
@@ -142,8 +142,8 @@ test("wide text and photo references are stable across page boundaries and do no
                 properties: [
                     field("id"),
                     field("notes"),
-                    field("photo", o.attachment({})),
-                    field("thumbnail", o.attachment({})),
+                    field("photo", Type.attachment({})),
+                    field("thumbnail", Type.attachment({})),
                 ],
             },
         ],

@@ -1,5 +1,5 @@
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
-import { o, type OntologyIR, type TypeDef } from "@party-stack/ontology-spec";
+import { Type, type OntologyIR, type TypeDef } from "@party-stack/ontology-spec";
 import * as q from "@party-stack/ontology-spec/query/ir";
 import { evaluateQuery } from "@party-stack/ontology-storage";
 import { createLiveQueryCollection, eq, IR, type LoadSubsetOptions } from "@tanstack/db";
@@ -12,7 +12,7 @@ import { analyzeOntologySubset } from "./subset.js";
 import type { ObjectSubset } from "@party-stack/ontology-spec/query/ir";
 
 const property = (name: string, type: TypeDef) => ({ name, displayName: name, type });
-const definition = (rank: TypeDef = o.timestamp({})): OntologyIR => ({
+const definition = (rank: TypeDef = Type.timestamp({})): OntologyIR => ({
     types: [],
     linkTypes: [],
     actionTypes: [],
@@ -24,10 +24,10 @@ const definition = (rank: TypeDef = o.timestamp({})): OntologyIR => ({
             pluralDisplayName: "Notes",
             primaryKey: "id",
             properties: [
-                property("id", o.string({})),
+                property("id", Type.string({})),
                 property("rank", rank),
-                property("pinned", o.boolean({})),
-                property("trashed", o.boolean({})),
+                property("pinned", Type.boolean({})),
+                property("trashed", Type.boolean({})),
             ],
         },
     ],
@@ -41,24 +41,24 @@ const admits = (options: LoadSubsetOptions, ir = definition()) =>
     analyzeOntologySubset(options, ir, "Note").orderedWindowExact;
 
 test.each([
-    o.boolean({}),
-    o.integer({}),
-    o.float({}),
-    o.double({}),
-    o.string({}),
-    o.timestamp({}),
-    o.date({}),
-    o.optional({ type: o.integer({}) }),
+    Type.boolean({}),
+    Type.integer({}),
+    Type.float({}),
+    Type.double({}),
+    Type.string({}),
+    Type.timestamp({}),
+    Type.date({}),
+    Type.optional({ type: Type.integer({}) }),
 ])("finite ordered windows use declared scalar types, including %j", (type) => {
     expect(admits(request(), definition(type))).toBe(true);
 });
 
 test("ordered windows decline uncertain domains and inexact pushdown", () => {
-    expect(admits(request(), definition(o.unknown({})))).toBe(false);
-    expect(admits(request(), definition(o.list({ elementType: o.string({}) })))).toBe(false);
+    expect(admits(request(), definition(Type.unknown({})))).toBe(false);
+    expect(admits(request(), definition(Type.list({ elementType: Type.string({}) })))).toBe(false);
     expect(admits({ ...request(), orderBy: [term("missing"), term("id")] })).toBe(false);
     const optionalKey = definition();
-    optionalKey.objectTypes[0]!.properties[0]!.type = o.optional({ type: o.string({}) });
+    optionalKey.objectTypes[0]!.properties[0]!.type = Type.optional({ type: Type.string({}) });
     expect(admits(request(), optionalKey)).toBe(false);
     for (const limit of [undefined, -1, Infinity, 1.5]) expect(admits({ ...request(), limit })).toBe(false);
     for (const offset of [-1, Infinity, 1.5]) expect(admits({ ...request(), offset })).toBe(false);

@@ -1,4 +1,4 @@
-import { o, validate, type OntologyIR } from "@party-stack/ontology-spec";
+import { Type, AttachmentContentConstraint, validate, type OntologyIR } from "@party-stack/ontology-spec";
 import { expect, test } from "vite-plus/test";
 import definition from "./ontology";
 import { transformPulledOntology } from "./transformPulledOntology";
@@ -6,8 +6,8 @@ import { transformPulledOntology } from "./transformPulledOntology";
 test("the app transform constrains issue images without losing Foundry metadata or mutating the pull", () => {
     const pulled: OntologyIR = structuredClone(definition);
     pulled.objectTypes = pulled.objectTypes.filter((type) => type.name !== "User");
-    const unconstrained = o.optional({
-        type: o.list({ elementType: o.attachment({ meta: { foundry: { kind: "attachment" } } }) }),
+    const unconstrained = Type.optional({
+        type: Type.list({ elementType: Type.attachment({ meta: { foundry: { kind: "attachment" } } }) }),
     });
     pulled.objectTypes
         .find((type) => type.name === "Issue")!
@@ -19,12 +19,12 @@ test("the app transform constrains issue images without losing Foundry metadata 
     }
     const before = structuredClone(pulled);
     const transformed = transformPulledOntology(pulled);
-    const expected = o.optional({
-        type: o.list({
-            elementType: o.attachment({
+    const expected = Type.optional({
+        type: Type.list({
+            elementType: Type.attachment({
                 meta: { foundry: { kind: "attachment" } },
                 constraint: {
-                    content: o.AttachmentContentConstraint.image({ mediaTypes: ["image/png", "image/jpeg"] }),
+                    content: AttachmentContentConstraint.image({ mediaTypes: ["image/png", "image/jpeg"] }),
                 },
             }),
         }),

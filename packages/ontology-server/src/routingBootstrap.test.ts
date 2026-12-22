@@ -3,7 +3,7 @@ import { BackendError } from "@party-stack/ontology-backend";
 import { makeMetadataBackend } from "@party-stack/ontology-backend/meta";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
-import { o } from "@party-stack/ontology-spec";
+import { Type } from "@party-stack/ontology-spec";
 import { contextPartition } from "@party-stack/ontology-spec/utils";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
@@ -14,13 +14,13 @@ import { makeOntologyLocalClient } from "./rpcLocal.js";
 import type { OntologyServerClient } from "./rpc.js";
 import type { OntologyBackendService } from "@party-stack/ontology-backend";
 
-const property = (name: string) => ({ name, displayName: name, type: o.string({}) });
+const property = (name: string) => ({ name, displayName: name, type: Type.string({}) });
 const ir = {
     types: [],
     linkTypes: [],
     actionTypes: [],
     functions: [],
-    context: { type: o.struct({ fields: [property("userId")] }), partition: [["userId"]] },
+    context: { type: Type.struct({ fields: [property("userId")] }), partition: [["userId"]] },
     objectTypes: [
         {
             name: "Note",
@@ -141,7 +141,7 @@ test("a context written in any key order reopens its retained bootstrap offline"
     const accountIr = {
         ...ir,
         context: {
-            type: o.struct({ fields: [property("userId"), property("tenant")] }),
+            type: Type.struct({ fields: [property("userId"), property("tenant")] }),
             partition: [["userId"]],
         },
     };

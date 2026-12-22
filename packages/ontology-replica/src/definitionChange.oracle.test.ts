@@ -2,7 +2,7 @@ import { it } from "@effect/vitest";
 import { BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
 import { executeAction } from "@party-stack/ontology-backend/actions";
 import { compileObjectSubset, objectSubset } from "@party-stack/ontology-backend/subset";
-import { o, type OntologyIR, type QueryDocument } from "@party-stack/ontology-spec";
+import { Type as IRType, type OntologyIR, type QueryDocument } from "@party-stack/ontology-spec";
 import * as q from "@party-stack/ontology-spec/query/ir";
 import { eq, evaluateQuery, field } from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
@@ -48,15 +48,21 @@ const definition = (shape: Shape): OntologyIR => ({
             pluralDisplayName: "Items",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "ID", type: o.string({}) },
-                { name: "value", displayName: "Value", type: o.integer({}) },
+                { name: "id", displayName: "ID", type: IRType.string({}) },
+                { name: "value", displayName: "Value", type: IRType.integer({}) },
                 {
                     name: "label",
                     displayName: "Label",
-                    type: shape.label === "string" ? o.string({}) : o.integer({}),
+                    type: shape.label === "string" ? IRType.string({}) : IRType.integer({}),
                 },
                 ...(shape.note
-                    ? [{ name: "note", displayName: "Note", type: o.optional({ type: o.string({}) }) }]
+                    ? [
+                          {
+                              name: "note",
+                              displayName: "Note",
+                              type: IRType.optional({ type: IRType.string({}) }),
+                          },
+                      ]
                     : []),
             ],
         },
@@ -68,8 +74,8 @@ const definition = (shape: Shape): OntologyIR => ({
                       pluralDisplayName: "Tags",
                       primaryKey: "id",
                       properties: [
-                          { name: "id", displayName: "ID", type: o.string({}) },
-                          { name: "name", displayName: "Name", type: o.string({}) },
+                          { name: "id", displayName: "ID", type: IRType.string({}) },
+                          { name: "name", displayName: "Name", type: IRType.string({}) },
                       ],
                   },
               ]
@@ -79,7 +85,7 @@ const definition = (shape: Shape): OntologyIR => ({
         {
             name: "increment",
             displayName: "Increment",
-            parameters: [{ name: "id", displayName: "ID", type: o.string({}) }],
+            parameters: [{ name: "id", displayName: "ID", type: IRType.string({}) }],
             logic: [],
         },
     ],

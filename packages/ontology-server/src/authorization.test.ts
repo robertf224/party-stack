@@ -3,7 +3,7 @@ import { liveQuery, objectDocument } from "@party-stack/ontology-backend/query";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
-import { o, type OntologyIR } from "@party-stack/ontology-spec";
+import { Type, Expression, type OntologyIR } from "@party-stack/ontology-spec";
 import {
     context,
     contains,
@@ -30,7 +30,7 @@ test("action checks look up typed project references without exposing administra
         linkTypes: [],
         functions: [],
         context: {
-            type: o.struct({ fields: [{ name: "user", displayName: "User", type: o.string({}) }] }),
+            type: Type.struct({ fields: [{ name: "user", displayName: "User", type: Type.string({}) }] }),
         },
         objectTypes: [
             {
@@ -39,11 +39,11 @@ test("action checks look up typed project references without exposing administra
                 pluralDisplayName: "Projects",
                 primaryKey: "id",
                 properties: [
-                    { name: "id", displayName: "ID", type: o.string({}) },
+                    { name: "id", displayName: "ID", type: Type.string({}) },
                     {
                         name: "adminIds",
                         displayName: "Administrators",
-                        type: o.list({ elementType: o.string({}) }),
+                        type: Type.list({ elementType: Type.string({}) }),
                     },
                 ],
             },
@@ -56,7 +56,7 @@ test("action checks look up typed project references without exposing administra
                     {
                         name: "project",
                         displayName: "Project",
-                        type: o.objectReference({ objectType: "Project" }),
+                        type: Type.objectReference({ objectType: "Project" }),
                     },
                 ],
                 logic: [],
@@ -75,7 +75,7 @@ test("action checks look up typed project references without exposing administra
                 {
                     actionType: "createForm",
                     check: contains(
-                        o.Expression.getAt({ source: lookup(input("project")), path: ["adminIds"] }),
+                        Expression.getAt({ source: lookup(input("project")), path: ["adminIds"] }),
                         context("user")
                     ),
                 },
@@ -145,14 +145,14 @@ const watchIR: OntologyIR = {
     linkTypes: [],
     actionTypes: [],
     functions: [],
-    context: { type: o.struct({ fields: [] }) },
+    context: { type: Type.struct({ fields: [] }) },
     objectTypes: [
         {
             name: "Item",
             displayName: "Item",
             pluralDisplayName: "Items",
             primaryKey: "id",
-            properties: [{ name: "id", displayName: "ID", type: o.string({}) }],
+            properties: [{ name: "id", displayName: "ID", type: Type.string({}) }],
         },
     ],
     policy: {
@@ -276,11 +276,15 @@ test("attachment reads re-find the handle in an authorized source row and declar
                 pluralDisplayName: "Items",
                 primaryKey: "id",
                 properties: [
-                    { name: "id", displayName: "ID", type: o.string({}) },
-                    { name: "owner", displayName: "Owner", type: o.string({}) },
-                    { name: "files", displayName: "Files", type: o.list({ elementType: o.attachment({}) }) },
-                    { name: "private", displayName: "Private", type: o.attachment({}) },
-                    { name: "title", displayName: "Title", type: o.string({}) },
+                    { name: "id", displayName: "ID", type: Type.string({}) },
+                    { name: "owner", displayName: "Owner", type: Type.string({}) },
+                    {
+                        name: "files",
+                        displayName: "Files",
+                        type: Type.list({ elementType: Type.attachment({}) }),
+                    },
+                    { name: "private", displayName: "Private", type: Type.attachment({}) },
+                    { name: "title", displayName: "Title", type: Type.string({}) },
                 ],
             },
         ],
@@ -330,7 +334,9 @@ test("attachment reads re-find the handle in an authorized source row and declar
                 })
             ),
     });
-    ir.context = { type: o.struct({ fields: [{ name: "user", displayName: "User", type: o.string({}) }] }) };
+    ir.context = {
+        type: Type.struct({ fields: [{ name: "user", displayName: "User", type: Type.string({}) }] }),
+    };
     ir.policy = {
         objects: {
             select: [
@@ -414,8 +420,8 @@ test("projection filters rows before limits, blocks hidden-field probes, and own
                 displayName: "Save",
                 logic: [],
                 parameters: [
-                    { name: "id", displayName: "ID", type: o.string({}) },
-                    { name: "owner", displayName: "Owner", type: o.string({}) },
+                    { name: "id", displayName: "ID", type: Type.string({}) },
+                    { name: "owner", displayName: "Owner", type: Type.string({}) },
                 ],
             },
         ],
@@ -428,7 +434,7 @@ test("projection filters rows before limits, blocks hidden-field probes, and own
                 properties: ["id", "owner", "private"].map((name) => ({
                     name,
                     displayName: name,
-                    type: o.string({}),
+                    type: Type.string({}),
                 })),
             },
         ],
@@ -463,7 +469,9 @@ test("projection filters rows before limits, blocks hidden-field probes, and own
             }),
         executeFunction: () => Effect.succeed(undefined),
     });
-    ir.context = { type: o.struct({ fields: [{ name: "user", displayName: "User", type: o.string({}) }] }) };
+    ir.context = {
+        type: Type.struct({ fields: [{ name: "user", displayName: "User", type: Type.string({}) }] }),
+    };
     ir.policy = {
         objects: {
             select: [
@@ -527,7 +535,7 @@ test("parameter resolution uses projected defaults and authorized row/property r
                 properties: ["id", "owner", "private"].map((name) => ({
                     name,
                     displayName: name,
-                    type: o.string({}),
+                    type: Type.string({}),
                 })),
             },
         ],
@@ -537,15 +545,15 @@ test("parameter resolution uses projected defaults and authorized row/property r
                 displayName: "Edit",
                 logic: [],
                 parameters: [
-                    { name: "item", displayName: "Item", type: o.objectReference({ objectType: "Item" }) },
-                    { name: "owner", displayName: "Owner", type: o.string({}) },
+                    { name: "item", displayName: "Item", type: Type.objectReference({ objectType: "Item" }) },
+                    { name: "owner", displayName: "Owner", type: Type.string({}) },
                     {
                         name: "title",
                         displayName: "Title",
-                        type: o.string({}),
-                        defaultValue: o.Expression.getAt({
-                            source: o.Expression.lookup({
-                                reference: o.Expression.inputReference({ name: "item" }),
+                        type: Type.string({}),
+                        defaultValue: Expression.getAt({
+                            source: Expression.lookup({
+                                reference: Expression.inputReference({ name: "item" }),
                             }),
                             path: ["owner"],
                         }),
@@ -553,10 +561,10 @@ test("parameter resolution uses projected defaults and authorized row/property r
                     {
                         name: "privateCopy",
                         displayName: "Private",
-                        type: o.optional({ type: o.string({}) }),
-                        defaultValue: o.Expression.getAt({
-                            source: o.Expression.lookup({
-                                reference: o.Expression.inputReference({ name: "item" }),
+                        type: Type.optional({ type: Type.string({}) }),
+                        defaultValue: Expression.getAt({
+                            source: Expression.lookup({
+                                reference: Expression.inputReference({ name: "item" }),
                             }),
                             path: ["private"],
                         }),
@@ -564,8 +572,8 @@ test("parameter resolution uses projected defaults and authorized row/property r
                     {
                         name: "ownerCopy",
                         displayName: "Owner copy",
-                        type: o.string({}),
-                        defaultValue: o.Expression.inputReference({ name: "owner" }),
+                        type: Type.string({}),
+                        defaultValue: Expression.inputReference({ name: "owner" }),
                     },
                 ],
             },
@@ -648,14 +656,20 @@ test.each([
         types: [],
         linkTypes: [],
         functions: [],
-        context: { type: o.struct({ fields: [{ name: "user", displayName: "User", type: o.string({}) }] }) },
+        context: {
+            type: Type.struct({ fields: [{ name: "user", displayName: "User", type: Type.string({}) }] }),
+        },
         objectTypes: [
             {
                 name: "Item",
                 displayName: "Item",
                 pluralDisplayName: "Items",
                 primaryKey: "id",
-                properties: ["id", "owner"].map((name) => ({ name, displayName: name, type: o.string({}) })),
+                properties: ["id", "owner"].map((name) => ({
+                    name,
+                    displayName: name,
+                    type: Type.string({}),
+                })),
             },
         ],
         actionTypes: [{ name: "touch", displayName: "Touch", parameters: [], logic: [] }],
@@ -757,17 +771,23 @@ test.each([
 ])("receipt identity proof: $name", async ({ where, keys, reads, exposed }) => {
     const ir: OntologyIR = {
         ...watchIR,
-        context: { type: o.struct({ fields: [{ name: "user", displayName: "User", type: o.string({}) }] }) },
+        context: {
+            type: Type.struct({ fields: [{ name: "user", displayName: "User", type: Type.string({}) }] }),
+        },
         objectTypes: [
             {
                 ...watchIR.objectTypes[0]!,
-                properties: ["id", "owner"].map((name) => ({ name, displayName: name, type: o.string({}) })),
+                properties: ["id", "owner"].map((name) => ({
+                    name,
+                    displayName: name,
+                    type: Type.string({}),
+                })),
             },
         ],
         actionTypes: [
-            { name: "touch", displayName: "Touch", parameters: [], logic: [], returnType: o.string({}) },
+            { name: "touch", displayName: "Touch", parameters: [], logic: [], returnType: Type.string({}) },
         ],
-        functions: [{ name: "summary", displayName: "Summary", parameters: [], returnType: o.string({}) }],
+        functions: [{ name: "summary", displayName: "Summary", parameters: [], returnType: Type.string({}) }],
         policy: {
             objects: {
                 select: [
@@ -834,7 +854,7 @@ test("a projected backend keeps the read limits of its source", async () => {
                 displayName: "Task",
                 pluralDisplayName: "Tasks",
                 primaryKey: "id",
-                properties: [{ name: "id", displayName: "ID", type: o.string({}) }],
+                properties: [{ name: "id", displayName: "ID", type: Type.string({}) }],
             },
         ],
         policy: {
@@ -868,13 +888,13 @@ test("private store projection and live hooks never supply a public result or au
     Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
-                const field = (name: string) => ({ name, displayName: name, type: o.string({}) });
+                const field = (name: string) => ({ name, displayName: name, type: Type.string({}) });
                 const ir: OntologyIR = {
                     types: [],
                     functions: [],
                     actionTypes: [],
                     linkTypes: [],
-                    context: { type: o.struct({ fields: [field("user")] }) },
+                    context: { type: Type.struct({ fields: [field("user")] }) },
                     objectTypes: [
                         {
                             name: "Item",

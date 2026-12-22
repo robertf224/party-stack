@@ -1,4 +1,4 @@
-import { o } from "@party-stack/ontology";
+import { Type, Expression } from "@party-stack/ontology";
 import { objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { makeOntologyHttpBackend, makeOntologyHttpHandler } from "@party-stack/ontology-server/rpc/http";
@@ -113,7 +113,7 @@ it("delivers action 404 reference details through native apply and validation", 
                         {
                             name: "project",
                             displayName: "Project",
-                            type: o.objectReference({ objectType: "Project" }),
+                            type: Type.objectReference({ objectType: "Project" }),
                         },
                     ],
                 },
@@ -158,8 +158,8 @@ describe("Foundry action execution time overrides", () => {
                         {
                             name: "__now",
                             displayName: "Current time",
-                            type: o.timestamp({}),
-                            defaultValue: o.Expression.now({}),
+                            type: Type.timestamp({}),
+                            defaultValue: Expression.now({}),
                         },
                     ],
                     logic: [],
@@ -321,7 +321,7 @@ describe("Foundry live behavior", () => {
                     {
                         name: "id",
                         displayName: "ID",
-                        type: o.string({}),
+                        type: Type.string({}),
                     },
                 ],
             },
@@ -479,7 +479,7 @@ describe("Foundry live behavior", () => {
 });
 
 describe("Foundry attachments", () => {
-    const attachmentType = o.attachment({
+    const attachmentType = Type.attachment({
         meta: { foundry: { kind: "attachment" } },
     });
     const adapter = makeFoundryOntologyBackend({
@@ -524,7 +524,7 @@ describe("Foundry attachments", () => {
                         {
                             name: "files",
                             displayName: "Files",
-                            type: o.list({ elementType: attachmentType }),
+                            type: Type.list({ elementType: attachmentType }),
                         },
                     ],
                 },
@@ -656,11 +656,11 @@ describe("Foundry attachments", () => {
                             {
                                 name: "pages",
                                 displayName: "Pages",
-                                type: o.list({ elementType: attachmentType }),
+                                type: Type.list({ elementType: attachmentType }),
                             },
-                            { name: "prompt", displayName: "Prompt", type: o.string({}) },
+                            { name: "prompt", displayName: "Prompt", type: Type.string({}) },
                         ],
-                        returnType: o.string({}),
+                        returnType: Type.string({}),
                     },
                 ],
             },
@@ -794,7 +794,7 @@ describe("Foundry media attachments", () => {
             mediaSetViewItem: mediaId,
         },
     };
-    const mediaType = o.attachment({
+    const mediaType = Type.attachment({
         meta: { foundry: { kind: "media" } },
     });
     const mediaBackendOptions = {
@@ -819,7 +819,7 @@ describe("Foundry media attachments", () => {
                         {
                             name: "caption",
                             displayName: "Caption",
-                            type: o.optional({ type: o.string({}) }),
+                            type: Type.optional({ type: Type.string({}) }),
                         },
                     ],
                     logic: [],
@@ -1301,7 +1301,7 @@ describe("native Foundry failure boundaries", () => {
                                 {
                                     attachment: { id: "local" },
                                     blob: { type: "image/png", stream: Stream.never },
-                                    target: o.attachment({}).value,
+                                    target: Type.attachment({}).value,
                                 },
                             ],
                         })
@@ -1350,7 +1350,7 @@ describe("native Foundry failure boundaries", () => {
                         backend.attachments!.stage!(
                             { id: "ri.attachments.main.attachment.existing" },
                             new Blob(["bytes"]),
-                            { target: o.attachment({ meta: { foundry: { kind: "attachment" } } }).value }
+                            { target: Type.attachment({ meta: { foundry: { kind: "attachment" } } }).value }
                         )
                     );
                 })

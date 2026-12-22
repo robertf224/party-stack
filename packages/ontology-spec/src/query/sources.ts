@@ -1,4 +1,4 @@
-import { o } from "../ir/generated/builders.js";
+import { Expression as IRExpression } from "../ir/generated/builders.js";
 import { isRelatedFromForeignKeySource, resolveRelatedLink } from "../utils/links.js";
 import { equalValues } from "./operators.js";
 import type {
@@ -40,12 +40,12 @@ export function resolveQuerySource(
     if (!parent || !target) throw new Error("Unknown object type in related query source.");
     return {
         source: { ontology: owner.ontology, objectType: targetType },
-        correlation: o.Expression.eq({
-            left: o.Expression.getAt({
-                source: o.Expression.localReference({ name: binding }),
+        correlation: IRExpression.eq({
+            left: IRExpression.getAt({
+                source: IRExpression.localReference({ name: binding }),
                 path: forward ? [target.primaryKey] : link.foreignKey.split("."),
             }),
-            right: o.Expression.getAt({
+            right: IRExpression.getAt({
                 source: relation.source,
                 path: forward ? link.foreignKey.split(".") : [parent.primaryKey],
             }),
@@ -122,8 +122,6 @@ export function resolveQuerySources(
                 return { ...e, value: { ...e.value, query: query(e.value.query, scope) } };
             case "not":
             case "cast":
-            case "parse":
-            case "format":
             case "length":
                 return { ...e, value: { ...e.value, expression: visit(e.value.expression) } } as Expression;
             case "case":
@@ -244,7 +242,7 @@ export function resolveQuerySources(
                 ? {
                       where:
                           correlation && where
-                              ? o.Expression.and({ expressions: [correlation, where] })
+                              ? IRExpression.and({ expressions: [correlation, where] })
                               : (correlation ?? where),
                   }
                 : {}),

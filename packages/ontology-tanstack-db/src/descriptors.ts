@@ -31,7 +31,7 @@ export type OntologyLinkDefinitions<Definition extends OntologyDefinition> = Par
 type Descriptor<
     Definition extends OntologyDefinition,
     Name extends keyof Definition["objectTypes"],
-> = CollectionOptions<Definition["objectTypes"][Name], string | number>;
+> = CollectionOptions<Definition["objectTypes"][Name]["properties"], string | number>;
 type RowRef<S extends Source[string]> = RefsForContext<ContextFromSource<{ row: S }>>["row"];
 type LinkQuery<Definition extends OntologyDefinition, Link> = Link extends {
     objectType: infer Target extends keyof Definition["objectTypes"];
@@ -44,10 +44,10 @@ export type OntologyCollectionDescriptors<
     Links extends OntologyLinkDefinitions<Definition> = Record<never, never>,
 > = {
     readonly [Name in keyof Definition["objectTypes"]]: CollectionOptions<
-        Definition["objectTypes"][Name],
+        Definition["objectTypes"][Name]["properties"],
         string | number
     > & {
-        readonly primaryKey: Extract<keyof Definition["objectTypes"][Name], string>;
+        readonly primaryKey: Definition["objectTypes"][Name]["primaryKey"];
         readonly links: Name extends keyof Links
             ? {
                   readonly [Link in keyof Links[Name]]: (
@@ -66,10 +66,7 @@ export function ontologyCollections<
     const Links extends OntologyLinkDefinitions<Definition> = Record<never, never>,
 >(
     primaryKeys: {
-        readonly [Name in keyof Definition["objectTypes"]]: Extract<
-            keyof Definition["objectTypes"][Name],
-            string
-        >;
+        readonly [Name in keyof Definition["objectTypes"]]: Definition["objectTypes"][Name]["primaryKey"];
     },
     linkDefinitions?: Links
 ) {

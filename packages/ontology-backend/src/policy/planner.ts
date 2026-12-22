@@ -1,8 +1,8 @@
-import { o, type OntologyIR } from "@party-stack/ontology-spec";
+import { Expression as IRExpression, type OntologyIR } from "@party-stack/ontology-spec";
 import { resolveQuerySources, selectedProperty, exists, and } from "@party-stack/ontology-spec/query/ir";
 import { fieldValues, filterOperand, isComparison, rebindFilter } from "@party-stack/ontology-storage";
 import { Predicate } from "effect";
-import type { Expression, QueryDocument, QuerySelection } from "@party-stack/ontology-spec";
+import type { QueryDocument, QuerySelection } from "@party-stack/ontology-spec";
 import type { Filter, Query as Scan } from "@party-stack/ontology-storage";
 
 /** Physical scans order every value, whereas logical ordered comparisons require
@@ -26,7 +26,7 @@ function restriction(filter: Filter): { expression?: Filter; exact: boolean } {
     if (filter.kind === "not") {
         const child = restriction(filter.value.expression);
         return child.exact && child.expression
-            ? { expression: o.Expression.not({ expression: child.expression }), exact: true }
+            ? { expression: IRExpression.not({ expression: child.expression }), exact: true }
             : { exact: false };
     }
     if (isComparison(filter) && filter.kind !== "eq" && filter.kind !== "ne") {
@@ -226,7 +226,7 @@ export function authorizationPlans(
                                 select: local.length ? local : query.select,
                                 where: restricted
                                     ? query.where
-                                        ? o.Expression.and({
+                                        ? IRExpression.and({
                                               expressions: [
                                                   query.where,
                                                   rebindFilter(restricted, query.from.binding),
@@ -283,9 +283,9 @@ export function authorizationPlans(
         (scan.where && !restriction(scan.where).exact)
     )
         return plans;
-    const source = o.Expression.localReference({ name: query.from.binding });
+    const source = IRExpression.localReference({ name: query.from.binding });
     const orderBy = scan.orderBy?.map(({ field, direction, nulls }) => ({
-        expression: o.Expression.getAt({ source, path: [...field.path] }),
+        expression: IRExpression.getAt({ source, path: [...field.path] }),
         direction,
         nulls,
     }));

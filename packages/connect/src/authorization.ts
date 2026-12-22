@@ -1,5 +1,5 @@
 import { BackendError } from "@party-stack/ontology-backend";
-import { o, type OntologyIR } from "@party-stack/ontology-spec";
+import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import * as q from "@party-stack/ontology-spec/query/ir";
 import { Effect, Schema } from "effect";
 import { connectOntology } from "./spec/index.js";
@@ -35,11 +35,11 @@ export interface OAuthAuthorizationClient {
 export const oauthAuthorizationOntology: OntologyIR = {
     ...connectOntology,
     context: {
-        type: o.struct({
+        type: Type.struct({
             fields: [
-                { name: "applicationId", displayName: "Connector", type: o.string({}) },
-                { name: "principalId", displayName: "Principal", type: o.string({}) },
-                { name: "redirectUrl", displayName: "Redirect URL", type: o.string({}) },
+                { name: "applicationId", displayName: "Connector", type: Type.string({}) },
+                { name: "principalId", displayName: "Principal", type: Type.string({}) },
+                { name: "redirectUrl", displayName: "Redirect URL", type: Type.string({}) },
             ],
         }),
     },

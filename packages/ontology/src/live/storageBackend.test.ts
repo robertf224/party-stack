@@ -1,7 +1,9 @@
 import { createRequire } from "node:module";
 import {
     createOntologyReplica,
-    o,
+    Type,
+    ActionLogicStep,
+    Expression,
     type OntologyIR,
     type OntologyMutatorRegistry,
     type OntologyFunctionRegistry,
@@ -33,10 +35,10 @@ const ir: OntologyIR = {
         {
             name: "NoteMeta",
             description: "Note metadata",
-            type: o.struct({
+            type: Type.struct({
                 fields: [
-                    { name: "priority", displayName: "Priority", type: o.integer({}) },
-                    { name: "source", displayName: "Source", type: o.string({}) },
+                    { name: "priority", displayName: "Priority", type: Type.integer({}) },
+                    { name: "source", displayName: "Source", type: Type.string({}) },
                 ],
             }),
         },
@@ -48,8 +50,8 @@ const ir: OntologyIR = {
             pluralDisplayName: "Authors",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "ID", type: o.string({}) },
-                { name: "email", displayName: "Email", type: o.string({}) },
+                { name: "id", displayName: "ID", type: Type.string({}) },
+                { name: "email", displayName: "Email", type: Type.string({}) },
             ],
         },
         {
@@ -58,21 +60,21 @@ const ir: OntologyIR = {
             pluralDisplayName: "Notes",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "ID", type: o.string({}) },
-                { name: "title", displayName: "Title", type: o.string({}) },
-                { name: "ownerEmail", displayName: "Owner email", type: o.string({}) },
-                { name: "authorId", displayName: "Author ID", type: o.string({}) },
+                { name: "id", displayName: "ID", type: Type.string({}) },
+                { name: "title", displayName: "Title", type: Type.string({}) },
+                { name: "ownerEmail", displayName: "Owner email", type: Type.string({}) },
+                { name: "authorId", displayName: "Author ID", type: Type.string({}) },
                 {
                     name: "tags",
                     displayName: "Tags",
-                    type: o.list({ elementType: o.string({}) }),
+                    type: Type.list({ elementType: Type.string({}) }),
                 },
                 {
                     name: "meta",
                     displayName: "Meta",
-                    type: o.ref({ name: "NoteMeta" }),
+                    type: Type.ref({ name: "NoteMeta" }),
                 },
-                { name: "updatedAt", displayName: "Updated at", type: o.timestamp({}) },
+                { name: "updatedAt", displayName: "Updated at", type: Type.timestamp({}) },
             ],
         },
         {
@@ -81,9 +83,9 @@ const ir: OntologyIR = {
             pluralDisplayName: "Note attachments",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "ID", type: o.string({}) },
-                { name: "noteId", displayName: "Note ID", type: o.string({}) },
-                { name: "attachment", displayName: "Attachment", type: o.attachment({}) },
+                { name: "id", displayName: "ID", type: Type.string({}) },
+                { name: "noteId", displayName: "Note ID", type: Type.string({}) },
+                { name: "attachment", displayName: "Attachment", type: Type.attachment({}) },
             ],
         },
     ],
@@ -101,20 +103,20 @@ const ir: OntologyIR = {
             name: "createAuthor",
             displayName: "Create author",
             parameters: [
-                { name: "id", displayName: "ID", type: o.string({}) },
-                { name: "email", displayName: "Email", type: o.string({}) },
+                { name: "id", displayName: "ID", type: Type.string({}) },
+                { name: "email", displayName: "Email", type: Type.string({}) },
             ],
             logic: [
-                o.ActionLogicStep.createObject({
+                ActionLogicStep.createObject({
                     objectType: "Author",
                     values: [
                         {
                             property: ["id"],
-                            value: o.Expression.inputReference({ name: "id" }),
+                            value: Expression.inputReference({ name: "id" }),
                         },
                         {
                             property: ["email"],
-                            value: o.Expression.inputReference({ name: "email" }),
+                            value: Expression.inputReference({ name: "email" }),
                         },
                     ],
                 }),
@@ -124,64 +126,64 @@ const ir: OntologyIR = {
             name: "createNote",
             displayName: "Create note",
             parameters: [
-                { name: "id", displayName: "ID", type: o.string({}) },
-                { name: "title", displayName: "Title", type: o.string({}) },
+                { name: "id", displayName: "ID", type: Type.string({}) },
+                { name: "title", displayName: "Title", type: Type.string({}) },
                 {
                     name: "ownerEmail",
                     displayName: "Owner email",
-                    type: o.string({}),
-                    defaultValue: o.Expression.getAt({
-                        source: o.Expression.contextReference({ name: "user" }),
+                    type: Type.string({}),
+                    defaultValue: Expression.getAt({
+                        source: Expression.contextReference({ name: "user" }),
                         path: ["email"],
                     }),
                 },
                 {
                     name: "author",
                     displayName: "Author",
-                    type: o.objectReference({ objectType: "Author" }),
+                    type: Type.objectReference({ objectType: "Author" }),
                 },
                 {
                     name: "tags",
                     displayName: "Tags",
-                    type: o.list({ elementType: o.string({}) }),
+                    type: Type.list({ elementType: Type.string({}) }),
                 },
                 {
                     name: "meta",
                     displayName: "Meta",
-                    type: o.ref({ name: "NoteMeta" }),
+                    type: Type.ref({ name: "NoteMeta" }),
                 },
             ],
             logic: [
-                o.ActionLogicStep.createObject({
+                ActionLogicStep.createObject({
                     objectType: "Note",
                     values: [
                         {
                             property: ["id"],
-                            value: o.Expression.inputReference({ name: "id" }),
+                            value: Expression.inputReference({ name: "id" }),
                         },
                         {
                             property: ["title"],
-                            value: o.Expression.inputReference({ name: "title" }),
+                            value: Expression.inputReference({ name: "title" }),
                         },
                         {
                             property: ["ownerEmail"],
-                            value: o.Expression.inputReference({ name: "ownerEmail" }),
+                            value: Expression.inputReference({ name: "ownerEmail" }),
                         },
                         {
                             property: ["authorId"],
-                            value: o.Expression.inputReference({ name: "author" }),
+                            value: Expression.inputReference({ name: "author" }),
                         },
                         {
                             property: ["tags"],
-                            value: o.Expression.inputReference({ name: "tags" }),
+                            value: Expression.inputReference({ name: "tags" }),
                         },
                         {
                             property: ["meta"],
-                            value: o.Expression.inputReference({ name: "meta" }),
+                            value: Expression.inputReference({ name: "meta" }),
                         },
                         {
                             property: ["updatedAt"],
-                            value: o.Expression.now({}),
+                            value: Expression.now({}),
                         },
                     ],
                 }),
@@ -191,42 +193,42 @@ const ir: OntologyIR = {
             name: "createNoteAttachment",
             displayName: "Create note attachment",
             parameters: [
-                { name: "id", displayName: "ID", type: o.string({}) },
+                { name: "id", displayName: "ID", type: Type.string({}) },
                 {
                     name: "note",
                     displayName: "Note",
-                    type: o.objectReference({ objectType: "Note" }),
+                    type: Type.objectReference({ objectType: "Note" }),
                 },
                 {
                     name: "attachment",
                     displayName: "Attachment",
-                    type: o.attachment({}),
+                    type: Type.attachment({}),
                 },
             ],
             logic: [
-                o.ActionLogicStep.createObject({
+                ActionLogicStep.createObject({
                     objectType: "NoteAttachment",
                     values: [
                         {
                             property: ["id"],
-                            value: o.Expression.inputReference({ name: "id" }),
+                            value: Expression.inputReference({ name: "id" }),
                         },
                         {
                             property: ["noteId"],
-                            value: o.Expression.inputReference({ name: "note" }),
+                            value: Expression.inputReference({ name: "note" }),
                         },
                         {
                             property: ["attachment"],
-                            value: o.Expression.inputReference({ name: "attachment" }),
+                            value: Expression.inputReference({ name: "attachment" }),
                         },
                     ],
                 }),
-                o.ActionLogicStep.updateObject({
+                ActionLogicStep.updateObject({
                     object: { name: "note" },
                     values: [
                         {
                             property: ["updatedAt"],
-                            value: o.Expression.now({}),
+                            value: Expression.now({}),
                         },
                     ],
                 }),
@@ -239,14 +241,14 @@ const ir: OntologyIR = {
                 {
                     name: "note",
                     displayName: "Note",
-                    type: o.objectReference({
+                    type: Type.objectReference({
                         objectType: "Note",
                     }),
                 },
                 {
                     name: "title",
                     displayName: "Title",
-                    type: o.string({}),
+                    type: Type.string({}),
                 },
             ],
             logic: [],
@@ -260,12 +262,12 @@ const ir: OntologyIR = {
                 {
                     name: "note",
                     displayName: "Note",
-                    type: o.objectReference({
+                    type: Type.objectReference({
                         objectType: "Note",
                     }),
                 },
             ],
-            returnType: o.string({}),
+            returnType: Type.string({}),
         },
     ],
 };
@@ -308,9 +310,9 @@ describe("SQLite OntologyReplica MVP acceptance", () => {
 
     const query = queryBuilder<{
         objectTypes: {
-            Note: { id: string; tags: string[] };
-            Author: { id: string };
-            NoteAttachment: { id: string };
+            Note: { primaryKey: "id"; properties: { id: string; tags: string[] } };
+            Author: { primaryKey: "id"; properties: { id: string } };
+            NoteAttachment: { primaryKey: "id"; properties: { id: string } };
         };
         actionTypes: {};
         functions: {};

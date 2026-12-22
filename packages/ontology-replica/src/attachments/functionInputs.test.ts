@@ -1,6 +1,6 @@
 import { assert, it } from "@effect/vitest";
 import { BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
-import { o, type OntologyIR } from "@party-stack/ontology-spec";
+import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import { byteSource, collectByteBlob, makeBlobStorage } from "@party-stack/ontology-storage/blobs";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { MemoryBlobBytesStore } from "@party-stack/runtime";
@@ -9,10 +9,10 @@ import { makeReplica } from "../service.js";
 import { resolveActionUploads, resolveFunctionUploads } from "./index.js";
 import type { AttachmentUpload } from "@party-stack/ontology-backend";
 
-const image = o.attachment({
+const image = Type.attachment({
     constraint: { size: { min: 3 }, content: { kind: "image", value: { mediaTypes: ["image/jpeg"] } } },
 });
-const document = o.attachment({ constraint: { size: { max: 4 } } });
+const document = Type.attachment({ constraint: { size: { max: 4 } } });
 const ir: OntologyIR = {
     types: [],
     objectTypes: [],
@@ -33,13 +33,13 @@ const ir: OntologyIR = {
                 {
                     name: "bundle",
                     displayName: "Bundle",
-                    type: o.struct({
+                    type: Type.struct({
                         fields: [
-                            { name: "pages", displayName: "Pages", type: o.list({ elementType: image }) },
+                            { name: "pages", displayName: "Pages", type: Type.list({ elementType: image }) },
                             {
                                 name: "extra",
                                 displayName: "Extra",
-                                type: o.union({
+                                type: Type.union({
                                     variants: [
                                         { name: "photo", type: image },
                                         { name: "document", type: document },
@@ -50,7 +50,7 @@ const ir: OntologyIR = {
                     }),
                 },
             ],
-            returnType: o.string({}),
+            returnType: Type.string({}),
         },
     ],
 };

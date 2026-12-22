@@ -3,7 +3,7 @@ import { Effect, Stream, SubscriptionRef } from "effect";
 import { StrictMode, Suspense } from "react";
 import { createRoot } from "react-dom/client";
 import { BackendError } from "../../ontology-backend/lib/index.js";
-import { o } from "../../ontology-spec/lib/index.js";
+import { Type } from "../../ontology-spec/lib/index.js";
 import { OntologyProvider, useOntology } from "../src/index.js";
 import type { OntologyEndpoint, OntologyServerClient } from "@party-stack/ontology";
 
@@ -13,7 +13,7 @@ const objectType = (name: string) => ({
     displayName: name,
     pluralDisplayName: name,
     primaryKey: "id",
-    properties: [{ name: "id", displayName: "Id", type: o.string({}) }],
+    properties: [{ name: "id", displayName: "Id", type: Type.string({}) }],
 });
 const definitions = [
     { types: [], objectTypes: [objectType("Item")], linkTypes: [], actionTypes: [], functions: [] },

@@ -68,6 +68,22 @@
         },
         "./effect/values": {
             "types": "./lib/codecs/values.d.ts"
+        },
+        "./author": {
+            "types": "./lib/author.d.ts",
+            "default": "./lib/author.js"
+        },
+        "./program": {
+            "types": "./lib/program.d.ts",
+            "default": "./lib/program.js"
+        },
+        "./expression": {
+            "types": "./lib/expression.d.ts",
+            "default": "./lib/expression.js"
+        },
+        "./ir/types": {
+            "types": "./lib/ir/generated/types.d.ts",
+            "default": "./lib/ir/generated/types.js"
         }
     },
     "scripts": {

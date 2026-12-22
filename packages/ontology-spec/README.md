@@ -6,46 +6,67 @@ Use `schema` to build portable definitions. Each constructor carries its own val
 input types, so TypeScript can check a query without recursively inferring the entire IR.
 
 ```ts
-import { schema as s } from "@party-stack/ontology-spec";
-import { cast, formatDate, parseDate, queryBuilder } from "@party-stack/ontology-spec/query";
+import { cast, now } from "@party-stack/ontology/expression";
+import { updateObject } from "@party-stack/ontology/program";
+import { queryBuilder } from "@party-stack/ontology/query";
+import * as s from "@party-stack/ontology/schema";
+import type { ObjectOf, PrimaryKeyOf } from "@party-stack/ontology";
 
+const status = s.named("Status", s.enumOf(["open", "done"]));
 const definition = s.ontology({
-    objects: {
-        Task: s.objectType(
-            {
-                id: s.string(),
-                priority: s.field(s.string(), { id: "rank" }),
-                due: s.optional(s.string()),
+    objectTypes: {
+        Task: s.objectType({
+            primaryKey: "id",
+            properties: {
+                id: s.integer(),
+                status,
+                priority: s.property({ type: s.integer(), id: "rank" }),
+                updatedAt: s.timestamp(),
             },
-            { primaryKey: "id" }
-        ),
+        }),
     },
-    actions: { edit: s.action({ task: s.reference("Task"), priority: s.string() }) },
+    actionTypes: ({ objectReference }) => ({
+        edit: s.actionType({
+            parameters: {
+                task: objectReference("Task"),
+                text: s.string(),
+                at: s.parameter({ type: s.timestamp(), defaultValue: now() }),
+            },
+            program: ({ task, text, at }) => [
+                updateObject(task, { priority: cast(text, "integer"), updatedAt: at }),
+            ],
+        }),
+    }),
 });
 type App = typeof definition.Type;
+type Task = ObjectOf<App, "Task">;
+type TaskId = PrimaryKeyOf<App, "Task">; // number
 const query = queryBuilder<App>();
-const tasks = query.from({ t: "Task" }).select(({ t }) => ({
-    id: t.id,
-    priority: cast(t.priority, "integer"),
-    due: formatDate(parseDate(t.due, "dd/MM/yyyy"), "yyyy-MM-dd"),
-}));
+const tasks = query.from({ t: "Task" }).select(({ t }) => ({ id: t.id, status: t.status }));
 ```
 
-`definition` is ordinary `OntologyIR`. `Type` and `Keys` are available to TypeScript only.
-Use `s.reference("Task", "integer")` for an integer key. A reference is checked when
-the ontology is assembled. Reuse an `s.named` value to collect that type in the definition.
-Use `s.withDefault(type, expression)` for an optional action input with a declared default.
-Generate companion declarations for raw or pulled IR. `defineOntology` still preserves
-literal names for low-level tools. Generated constructors accept simple positional inputs
-such as `o.list(o.string())` as well as explicit records.
+Import individual constructors from `@party-stack/ontology/schema` or use a namespace.
+The underlying spec package exports them from `@party-stack/ontology-spec/author`.
+`definition` is ordinary ontology IR with a type-only `Type`. Each entry in
+`App["objectTypes"]` pairs the primary key name with its properties. Declare relationships
+in the top-level `linkTypes` array. The SDK groups the resulting link names by source type.
 
-`cast` accepts `string`, `boolean`, `integer`, `float`, `double`, `date` and `timestamp`
-targets. Dates and timestamps use ISO text. A timestamp requires an offset or `Z`.
-For a known display convention, use `parseDate` and `formatDate`, or
-`parseTimestamp` and `formatTimestamp` with `{ format, timeZone }`. Calendar formats
-use fixed-width `yyyy`, `MM`, `dd`, `HH`, `mm`, `ss` and `SSS` fields. An absent input
-propagates. Invalid text, integer overflow and ambiguous or nonexistent local times
-fail the evaluation. The same expressions work in migration projections.
+Reuse a named value directly. For example, using `status` twice records one named
+type and two references. An object reference carries the target object's primary key.
+The action callback infers its type from the object declaration. Elsewhere, specify
+`s.objectReference("Task", "integer")` for a numeric key. Schema assembly checks it.
+
+Programs compile once into portable action logic. The callback supplies `createObject`
+and `objectReference`. Import `updateObject` and `deleteObject` from the program entry.
+The owned backend can execute this logic directly. A replica can use the same steps
+for prediction. Use raw `logic` for low-level IR tools.
+
+Generated union constructors are named after their union. Use `Type.list(Type.string())`,
+`Type.ref("Status")`, `Type.objectReference("Task")` or `Expression.now()` from
+`@party-stack/ontology/ir`. The same names work in type positions.
+`cast` accepts `string`, `boolean`, `integer`, `float`, `double`, `date` and `timestamp`.
+Dates use ISO text and timestamps require an offset or `Z`. An absent input propagates.
+Invalid text or integer overflow fails evaluation, including during a migration.
 
 The main entry exports ontology types, builders, structural validation, lenses,
 `OntologyDefinition` and `OntologyObject`. Dates use `Temporal.PlainDate` and timestamps

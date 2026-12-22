@@ -1,4 +1,4 @@
-import { o } from "@party-stack/ontology";
+import { Type } from "@party-stack/ontology";
 import { describe, expect, it } from "vite-plus/test";
 import { createFoundryCodec } from "./foundryCodec.js";
 import { encodeFoundryMediaId } from "./foundryMediaId.js";
@@ -12,11 +12,11 @@ describe("createFoundryCodec", () => {
             actionTypes: [],
             functions: [],
         });
-        const optionalString = o.optional({ type: o.string({}) });
+        const optionalString = Type.optional({ type: Type.string({}) });
 
         expect(codec.encodeValue(optionalString, null)).toBeNull();
         expect(codec.encodeValue(optionalString, undefined)).toBeUndefined();
-        expect(() => codec.encodeValue(o.attachment({}), {})).toThrow(
+        expect(() => codec.encodeValue(Type.attachment({}), {})).toThrow(
             "expected an attachment with a string id"
         );
     });
@@ -31,12 +31,12 @@ describe("createFoundryCodec", () => {
                     pluralDisplayName: "Documents",
                     primaryKey: "id",
                     properties: [
-                        { name: "id", displayName: "ID", type: o.string({}) },
-                        { name: "file", displayName: "File", type: o.attachment({}) },
+                        { name: "id", displayName: "ID", type: Type.string({}) },
+                        { name: "file", displayName: "File", type: Type.attachment({}) },
                         {
                             name: "optionalFile",
                             displayName: "Optional file",
-                            type: o.optional({ type: o.attachment({}) }),
+                            type: Type.optional({ type: Type.attachment({}) }),
                         },
                     ],
                 },
@@ -46,7 +46,7 @@ describe("createFoundryCodec", () => {
             functions: [],
         });
 
-        expect(codec.encodeValue(o.attachment({}), { id: "ri.attachments.main.attachment.1" })).toBe(
+        expect(codec.encodeValue(Type.attachment({}), { id: "ri.attachments.main.attachment.1" })).toBe(
             "ri.attachments.main.attachment.1"
         );
         expect(
@@ -82,11 +82,11 @@ describe("createFoundryCodec", () => {
                     pluralDisplayName: "Documents",
                     primaryKey: "id",
                     properties: [
-                        { name: "id", displayName: "ID", type: o.string({}) },
+                        { name: "id", displayName: "ID", type: Type.string({}) },
                         {
                             name: "file",
                             displayName: "File",
-                            type: o.attachment({
+                            type: Type.attachment({
                                 meta: {
                                     foundry: {
                                         kind: "media",
@@ -97,8 +97,8 @@ describe("createFoundryCodec", () => {
                         {
                             name: "optionalMedia",
                             displayName: "Optional media",
-                            type: o.optional({
-                                type: o.attachment({
+                            type: Type.optional({
+                                type: Type.attachment({
                                     meta: {
                                         foundry: {
                                             kind: "media",
@@ -144,7 +144,7 @@ describe("createFoundryCodec", () => {
         });
         expect(
             codec.encodeValue(
-                o.attachment({
+                Type.attachment({
                     meta: {
                         foundry: {
                             kind: "media",

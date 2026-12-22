@@ -1,4 +1,4 @@
-import { o } from "../ir/generated/builders.js";
+import { TypeDef as Type } from "../ir/generated/builders.js";
 import schema from "../ir/schema.js";
 import metadata from "./ontology.js";
 import type { TypedOntology } from "../author.js";
@@ -9,12 +9,15 @@ import type { MetaOntology } from "./generated/types.js";
 export type PatchOntologyParameters = { readonly expectedVersion: string } & OntologyPatch;
 export type EditableMetadata = Omit<MetaOntology, "actionTypes" | "objectTypes"> & {
     objectTypes: Omit<MetaOntology["objectTypes"], "Ontology"> & {
-        Ontology: MetaOntology["objectTypes"]["Ontology"] & { version: string };
+        Ontology: {
+            primaryKey: MetaOntology["objectTypes"]["Ontology"]["primaryKey"];
+            properties: MetaOntology["objectTypes"]["Ontology"]["properties"] & { version: string };
+        };
     };
     actionTypes: { patchOntology: { parameters: PatchOntologyParameters; returnType: { version: string } } };
 };
 
-const text = (name: string): FieldDef => ({ name, displayName: name, type: o.string() });
+const text = (name: string): FieldDef => ({ name, displayName: name, type: Type.string() });
 const definitions = new Map(schema.types.map((def) => [def.name, def.type]));
 const fields = (name: string) => {
     const type = definitions.get(name);
@@ -38,18 +41,22 @@ const rows = (type: TypeDef): TypeDef => {
         ].includes(name)
     )
         return type;
-    return o.list(o.struct(fields(name).map((f) => ({ ...f, type: rows(f.type) }))));
+    return Type.list(Type.struct(fields(name).map((f) => ({ ...f, type: rows(f.type) }))));
 };
 const parameters = fields("OntologyIR").map((field) => {
     if (field.type.kind !== "list") return field;
     const definitions = rows(field.type);
     return {
         ...field,
-        type: o.optional(
-            o.struct([
-                { name: "create", displayName: "Create", type: o.optional(definitions) },
-                { name: "update", displayName: "Update", type: o.optional(definitions) },
-                { name: "remove", displayName: "Remove by ID", type: o.optional(o.list(o.string())) },
+        type: Type.optional(
+            Type.struct([
+                { name: "create", displayName: "Create", type: Type.optional(definitions) },
+                { name: "update", displayName: "Update", type: Type.optional(definitions) },
+                {
+                    name: "remove",
+                    displayName: "Remove by ID",
+                    type: Type.optional(Type.list(Type.string())),
+                },
             ])
         ),
     };
@@ -65,7 +72,7 @@ const editable: OntologyIR = {
             displayName: "Edit ontology definition",
             parameters: [text("expectedVersion"), ...parameters],
             logic: [],
-            returnType: o.struct([text("version")]),
+            returnType: Type.struct([text("version")]),
         },
     ],
 };

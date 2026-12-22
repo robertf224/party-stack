@@ -7,7 +7,7 @@
 import { deepStrictEqual, ok } from "node:assert/strict";
 import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
 import { seedOntology, syntheticOntology } from "@party-stack/ontology-seed";
-import { o, type QueryDocument } from "@party-stack/ontology-spec";
+import { Type, type QueryDocument } from "@party-stack/ontology-spec";
 import * as q from "@party-stack/ontology-spec/query/ir";
 import { Runtime, Runtimes } from "@party-stack/runtime";
 import { Effect } from "effect";
@@ -20,7 +20,7 @@ ok(storage === "memory" || storage === "sqlite");
 const ir = syntheticOntology({ scale, seed });
 const data = seedOntology(ir, { version: 1, seed, objects: { Type0: { count: 50 } } });
 const find: QueryDocument = {
-    inputs: [{ name: "id", displayName: "ID", type: o.string({}) }],
+    inputs: [{ name: "id", displayName: "ID", type: Type.string({}) }],
     select: [
         q.sub("items", {
             from: { source: { objectType: "Type0" }, binding: "item" },

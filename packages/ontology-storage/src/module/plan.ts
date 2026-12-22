@@ -155,8 +155,8 @@ export interface UpgradePlan {
     readonly module: ReleaseManifest;
     readonly from: OntologyRevision;
     readonly steps: readonly UpgradeStep[];
-    /** Translate an old row to the target. Only explicit object retirement returns undefined. */
-    readonly row: (objectType: string, value: Values) => { objectType: string; value: Values } | undefined;
+    /** Project one object through every migration, returning its new type name and properties. No data is written. Only explicit retirement returns undefined. */
+    readonly object: (objectType: string, value: Values) => { objectType: string; value: Values } | undefined;
     /** Old reads are available only on paths with a proved reverse projection. */
     readonly view: (objectType: string) => { objectType: string; read: (row: Values) => Values } | undefined;
     readonly action: (
@@ -226,7 +226,7 @@ export function planUpgrade(request: ReleaseManifest, installed: OntologyRevisio
         module,
         from,
         steps,
-        row(objectType, value) {
+        object(objectType, value) {
             const result = pathFor(objectType);
             if (!result) return;
             for (const row of result.path) value = row.forward(value);

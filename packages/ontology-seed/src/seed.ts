@@ -4,16 +4,18 @@ import { SeedDescription } from "./description.js";
 import { eligibleKeys, keyGenerator, type Key, type KeyPlan } from "./keys.js";
 import { invalid } from "./random.js";
 import { valueGenerator } from "./values.js";
-import type { TypedOntology, OntologyIR, TypeDef } from "@party-stack/ontology-spec";
+import type { TypedOntology, PrimaryKeyOf, OntologyIR, TypeDef } from "@party-stack/ontology-spec";
 
 type Row = Record<string, unknown>;
 type Name<T extends OntologyIR> = T extends TypedOntology
     ? keyof T["Type"]["objectTypes"] & string
     : T["objectTypes"][number]["name"];
 type Value<T extends OntologyIR, N extends Name<T>> = T extends TypedOntology
-    ? T["Type"]["objectTypes"][N]
+    ? T["Type"]["objectTypes"][N]["properties"]
     : Row;
-type Id<T extends OntologyIR, N extends Name<T>> = T extends TypedOntology ? T["Keys"][N] & Key : Key;
+type Id<T extends OntologyIR, N extends Name<T>> = T extends TypedOntology
+    ? PrimaryKeyOf<T["Type"], N> & Key
+    : Key;
 
 export interface SeedData<T extends OntologyIR = OntologyIR> {
     /** Types in the plan, including defaults. The order is independent of reference resolution. */

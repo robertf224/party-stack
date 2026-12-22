@@ -28,7 +28,7 @@ import { parseArgs } from "node:util";
 import { makeOntologyBackend } from "@party-stack/ontology-backend";
 import { compileObjectSubset, objectSubset } from "@party-stack/ontology-backend/subset";
 import { makeOntologyServer } from "@party-stack/ontology-server";
-import { o } from "@party-stack/ontology-spec";
+import { Type, Expression, ActionLogicStep } from "@party-stack/ontology-spec";
 import { count, like, or, queryBuilder } from "@party-stack/ontology-spec/query";
 import { evaluateQuery } from "@party-stack/ontology-storage";
 import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
@@ -92,35 +92,35 @@ type ParameterDef = OntologyIR["actionTypes"][number]["parameters"][number];
 
 /** A wide object type: mostly text, with numbers, flags, dates and timestamps, many optional. */
 const properties: PropertyDef[] = [
-    { name: "id", displayName: "ID", type: o.string({}) },
-    { name: "title", displayName: "Title", type: o.string({}) },
+    { name: "id", displayName: "ID", type: Type.string({}) },
+    { name: "title", displayName: "Title", type: Type.string({}) },
     ...Array.from({ length: propertyCount - 2 }, (_, index): PropertyDef => {
         const name = `field${index}`;
         const kind = index % 10;
         const type =
             kind < 4
-                ? o.optional({ type: o.string({}) })
+                ? Type.optional({ type: Type.string({}) })
                 : kind < 6
-                  ? o.string({})
+                  ? Type.string({})
                   : kind === 6
-                    ? o.optional({ type: o.double({}) })
+                    ? Type.optional({ type: Type.double({}) })
                     : kind === 7
-                      ? o.optional({ type: o.boolean({}) })
+                      ? Type.optional({ type: Type.boolean({}) })
                       : kind === 8
-                        ? o.optional({ type: o.timestamp({}) })
-                        : o.optional({ type: o.date({}) });
+                        ? Type.optional({ type: Type.timestamp({}) })
+                        : Type.optional({ type: Type.date({}) });
         return { name, displayName: `Field ${index}`, type };
     }),
 ];
 /** An edit form: the task, then one parameter per property, each defaulting to the task's value. */
 const parameters: ParameterDef[] = [
-    { name: "task", displayName: "Task", type: o.objectReference({ objectType: "Task" }) },
+    { name: "task", displayName: "Task", type: Type.objectReference({ objectType: "Task" }) },
     ...properties.slice(1).map((property): ParameterDef => ({
         name: property.name,
         displayName: property.displayName,
         type: property.type,
-        defaultValue: o.Expression.getAt({
-            source: o.Expression.lookup({ reference: o.Expression.inputReference({ name: "task" }) }),
+        defaultValue: Expression.getAt({
+            source: Expression.lookup({ reference: Expression.inputReference({ name: "task" }) }),
             path: [property.name],
         }),
     })),
@@ -144,11 +144,11 @@ const ir: OntologyIR = {
             displayName: "Edit task",
             parameters,
             logic: [
-                o.ActionLogicStep.updateObject({
+                ActionLogicStep.updateObject({
                     object: { name: "task" },
                     values: properties.slice(1).map((property) => ({
                         property: [property.name],
-                        value: o.Expression.inputReference({ name: property.name }),
+                        value: Expression.inputReference({ name: property.name }),
                     })),
                 }),
             ],
@@ -393,7 +393,9 @@ const view = await phase("open view", async () => {
     );
 });
 const tasks = queryBuilder<{
-    objectTypes: { Task: { id: string; title: string; field8?: typeof epoch } };
+    objectTypes: {
+        Task: { primaryKey: "id"; properties: { id: string; title: string; field8?: typeof epoch } };
+    };
     actionTypes: {};
     functions: {};
 }>().from({ task: "Task" });

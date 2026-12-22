@@ -136,10 +136,7 @@ export async function generateFiles(options: GenerateFilesOpts): Promise<void> {
         const typesOutput = generateTypeDefinitions(ontology, {
             valuesImportPath: options.valuesImportPath ?? resolveValuesImportPath(outDir),
         });
-        const buildersOutput = generateBuilders(ontology, {
-            exportName: "o",
-            promoted: "TypeDef",
-        });
+        const buildersOutput = generateBuilders(ontology);
         const constantsOutput = generateConstants(ontology);
 
         await Promise.all([

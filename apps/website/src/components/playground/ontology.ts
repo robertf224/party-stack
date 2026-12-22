@@ -1,6 +1,6 @@
-import { defineOntology, o } from "@party-stack/ontology-spec";
+import { defineOntology, Expression, Type, ActionLogicStep } from "@party-stack/ontology-spec";
 
-const input = (name: string) => o.Expression.inputReference({ name });
+const input = (name: string) => Expression.inputReference({ name });
 
 export const ir = defineOntology({
     types: [],
@@ -16,9 +16,9 @@ export const ir = defineOntology({
             icon: { name: "check" },
             color: "#a99bf7",
             properties: [
-                { name: "id", displayName: "ID", type: o.string({}) },
-                { name: "title", displayName: "Title", type: o.string({}) },
-                { name: "done", displayName: "Done", type: o.boolean({}) },
+                { name: "id", displayName: "ID", type: Type.string({}) },
+                { name: "title", displayName: "Title", type: Type.string({}) },
+                { name: "done", displayName: "Done", type: Type.boolean({}) },
             ],
         },
     ],
@@ -27,16 +27,16 @@ export const ir = defineOntology({
             name: "createTodo",
             displayName: "Create todo",
             parameters: [
-                { name: "id", displayName: "ID", type: o.string({}), defaultValue: o.Expression.uuid({}) },
-                { name: "title", displayName: "Title", type: o.string({}) },
+                { name: "id", displayName: "ID", type: Type.string({}), defaultValue: Expression.uuid({}) },
+                { name: "title", displayName: "Title", type: Type.string({}) },
             ],
             logic: [
-                o.ActionLogicStep.createObject({
+                ActionLogicStep.createObject({
                     objectType: "Todo",
                     values: [
                         { property: ["id"], value: input("id") },
                         { property: ["title"], value: input("title") },
-                        { property: ["done"], value: o.Expression.literal({ value: false }) },
+                        { property: ["done"], value: Expression.literal({ value: false }) },
                     ],
                 }),
             ],
@@ -45,11 +45,11 @@ export const ir = defineOntology({
             name: "setDone",
             displayName: "Set done",
             parameters: [
-                { name: "todo", displayName: "Todo", type: o.objectReference({ objectType: "Todo" }) },
-                { name: "done", displayName: "Done", type: o.boolean({}) },
+                { name: "todo", displayName: "Todo", type: Type.objectReference({ objectType: "Todo" }) },
+                { name: "done", displayName: "Done", type: Type.boolean({}) },
             ],
             logic: [
-                o.ActionLogicStep.updateObject({
+                ActionLogicStep.updateObject({
                     object: { name: "todo" },
                     values: [{ property: ["done"], value: input("done") }],
                 }),
@@ -59,9 +59,9 @@ export const ir = defineOntology({
             name: "deleteTodo",
             displayName: "Delete todo",
             parameters: [
-                { name: "todo", displayName: "Todo", type: o.objectReference({ objectType: "Todo" }) },
+                { name: "todo", displayName: "Todo", type: Type.objectReference({ objectType: "Todo" }) },
             ],
-            logic: [o.ActionLogicStep.deleteObject({ object: { name: "todo" } })],
+            logic: [ActionLogicStep.deleteObject({ object: { name: "todo" } })],
         },
     ],
 });

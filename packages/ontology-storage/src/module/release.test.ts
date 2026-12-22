@@ -1,14 +1,17 @@
-import { defineModule, o, schema as s } from "@party-stack/ontology-spec";
+import { defineModule, schema as s } from "@party-stack/ontology-spec";
+import { literal } from "@party-stack/ontology-spec/query";
 import { expect, test } from "vite-plus/test";
 import { contentAndPins } from "../testing/notes.js";
 import { buildModule, verifyRelease, encodeRelease, decodeRelease } from "./index.js";
 
 const ir = s.ontology({
-    objects: { Task: s.objectType({ id: s.string(), label: s.string() }, { primaryKey: "id" }) },
+    objectTypes: {
+        Task: s.objectType({ properties: { id: s.string(), label: s.string() }, primaryKey: "id" }),
+    },
     functions: {
-        upper: s.fn({ text: s.string() }, { returnType: s.string() }),
-        lower: s.fn({ text: s.string() }, { returnType: s.string() }),
-        search: s.fn({ q: s.string() }, { returnType: s.list(s.string()) }),
+        upper: s.functionType({ parameters: { text: s.string() }, returnType: s.string() }),
+        lower: s.functionType({ parameters: { text: s.string() }, returnType: s.string() }),
+        search: s.functionType({ parameters: { q: s.string() }, returnType: s.list(s.string()) }),
     },
 });
 const source = "export const upper=({text})=>text.toUpperCase(), lower=({text})=>text.toLowerCase();";
@@ -94,7 +97,12 @@ test("function signature changes follow referenced types but unrelated schema ed
         buildModule({
             ontology: s.ontology({
                 displayName: label,
-                functions: { color: s.fn({}, { returnType: s.named("Shade", s.enumeration(value)) }) },
+                functions: {
+                    color: s.functionType({
+                        parameters: {},
+                        returnType: s.named("Shade", s.enumOf([value])),
+                    }),
+                },
             }),
             functions: { color: { javascript: "export const color=()=> 'red';" } },
         });
@@ -110,14 +118,19 @@ test("a referenced key is part of the function's signature", () => {
     const version = (integer: boolean) =>
         buildModule({
             ontology: s.ontology({
-                objects: {
-                    Task: s.objectType({ id: integer ? s.integer() : s.string() }, { primaryKey: "id" }),
+                objectTypes: {
+                    Task: s.objectType({
+                        properties: { id: integer ? s.integer() : s.string() },
+                        primaryKey: "id",
+                    }),
                 },
                 functions: {
-                    lookup: s.fn(
-                        { id: integer ? s.reference("Task", "integer") : s.reference("Task") },
-                        { returnType: s.string() }
-                    ),
+                    lookup: s.functionType({
+                        parameters: {
+                            id: integer ? s.objectReference("Task", "integer") : s.objectReference("Task"),
+                        },
+                        returnType: s.string(),
+                    }),
                 },
             }),
             functions: { lookup: { javascript: "export const lookup=({id})=> String(id);" } },
@@ -131,12 +144,14 @@ test("changing mutable literal values cannot invalidate an authored module or it
     const labels = new Map([["first", names]]);
     const draft = defineModule({
         ontology: s.ontology({
-            actions: {
-                set: s.action({
-                    value: s.withDefault(
-                        s.unknown(),
-                        o.Expression.literal({ value: { date, names, labels } })
-                    ),
+            actionTypes: {
+                set: s.actionType({
+                    parameters: {
+                        value: s.parameter({
+                            type: s.unknown(),
+                            defaultValue: literal({ date, names, labels }),
+                        }),
+                    },
                 }),
             },
         }),

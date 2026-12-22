@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { NodeRuntime, NodeServices } from "@effect/platform-node";
 import { makeGenerateCommand, packageNamespace } from "@party-stack/ontology-spec/generate";
-import { buildModule, decodeRelease, encodeRelease } from "@party-stack/ontology-storage/module";
+import { decodeRelease, encodeRelease } from "@party-stack/ontology-storage/module";
 import { Console, Effect, Option } from "effect";
 import { CliError, Command, Flag } from "effect/cli";
 import { writeMigration } from "./migrate.js";
@@ -11,11 +11,9 @@ import {
     ONTOLOGY_PULL_CONFIG_PATH,
     ONTOLOGY_IR_PATH,
     discoverOntologyPullConfigPath,
-    loadDefault,
     loadTarget,
     writePulledOntology,
 } from "./pull.js";
-import type { OntologyModule } from "@party-stack/ontology-spec";
 
 const { version } = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8")) as {
     version: string;
@@ -65,8 +63,8 @@ const build = Command.make(
     },
     ({ module, out }) =>
         run(async () => {
-            // buildModule validates the complete authored module, including its expression IR.
-            const release = buildModule((await loadDefault(module)) as OntologyModule);
+            const { bundleModule } = await import("../bundle.js");
+            const release = await Effect.runPromise(bundleModule(module));
             const payload = encodeRelease(release);
             const path = resolve(Option.getOrElse(out, () => ".ontology/" + release.id + ".json"));
             mkdirSync(dirname(path), { recursive: true });

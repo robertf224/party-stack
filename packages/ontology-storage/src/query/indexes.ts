@@ -82,7 +82,7 @@ export function indexesForModule(ir: OntologyIR, indexes: readonly ModuleIndex[]
         if (!object || !index.name || names.has(index.name))
             throw new Error(`Unknown object or duplicate index "${index.name}".`);
         names.add(index.name);
-        if (!["ordered", "membership", "size"].includes(index.kind))
+        if (!["ordered", "membership", "length"].includes(index.kind))
             throw new Error(`Unsupported index kind for "${index.name}".`);
         const properties = index.kind === "ordered" ? index.properties : [index.property];
         if (!properties.length || new Set(properties).size !== properties.length)
@@ -92,14 +92,14 @@ export function indexesForModule(ir: OntologyIR, indexes: readonly ModuleIndex[]
                 ir,
                 { definition: object, name: object.name },
                 field(property),
-                index.kind === "membership" ? true : index.kind === "size" ? "size" : false
+                index.kind === "membership" ? true : index.kind === "length" ? "list" : false
             );
 
         const head = properties[0]!;
         if (index.kind === "ordered" && head === object.primaryKey) continue;
         const projection = queryIndex(
             field(head),
-            index.kind === "membership" ? "elements" : index.kind === "size" ? "size" : "scalar"
+            index.kind === "membership" ? "elements" : index.kind === "length" ? "size" : "scalar"
         );
         projections.set(JSON.stringify([object.name, projection.name]), {
             objectType: object.name,

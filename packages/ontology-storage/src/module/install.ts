@@ -118,7 +118,7 @@ export const copyPage = Effect.fnUntraced(function* (
     const converted = yield* checked(() =>
         rows.map(({ key, value }) => ({
             key,
-            value: prepared.plan.row(objectType, value)!.value,
+            value: prepared.plan.object(objectType, value)!.value,
         }))
     );
     yield* writeRows(tx, prepared, blobs, target, converted);
@@ -193,7 +193,7 @@ export const installIndexes = Effect.fnUntraced(function* (
             name: physical(index.name),
             field: field(property),
             ...(index.kind === "membership" && { multiEntry: true }),
-            ...(index.kind === "size" && { size: true }),
+            ...(index.kind === "length" && { size: true }),
         });
     }
 });

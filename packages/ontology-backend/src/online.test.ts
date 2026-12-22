@@ -1,5 +1,5 @@
 import { it } from "@effect/vitest";
-import { inputPath, o, recordExpression } from "@party-stack/ontology-spec";
+import { inputPath, Expression, Type, recordExpression } from "@party-stack/ontology-spec";
 import { make as memory } from "@party-stack/ontology-storage/memory/tables";
 import {
     installModule,
@@ -217,9 +217,9 @@ it.effect("a failed conversion rolls back a page and cannot misorder a partial v
                 ["10", "2", "oops"].map((content, i) => ({ id: String(i), content, pinned: false }))
             )
         );
-        const priority = o.Expression.cast({ target: "integer", expression: inputPath("content") });
+        const priority = Expression.cast({ target: "integer", expression: inputPath("content") });
         const module = {
-            ...notes("3", "priority", o.integer({})),
+            ...notes("3", "priority", Type.integer({})),
             migrations: [
                 {
                     id: "cast",
@@ -340,9 +340,9 @@ it.effect.prop(
 it.effect("staged and retired attachment owners are released separately from the active layout", () =>
     Effect.gen(function* () {
         const tables = yield* memory();
-        const before = notes("1", "photo", o.attachment({}));
+        const before = notes("1", "photo", Type.attachment({}));
         const after = {
-            ...notes("2", "image", o.attachment({})),
+            ...notes("2", "image", Type.attachment({})),
             migrations: [
                 {
                     id: "add-pin",
@@ -351,7 +351,7 @@ it.effect("staged and retired attachment owners are released separately from the
                         Note: recordExpression({
                             id: inputPath("id"),
                             image: inputPath("photo"),
-                            pinned: o.Expression.literal({ value: false }),
+                            pinned: Expression.literal({ value: false }),
                         }),
                     },
                 },

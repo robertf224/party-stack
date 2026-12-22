@@ -1,5 +1,5 @@
 import { cloneDefinition } from "./ir/clone.js";
-import { o } from "./ir/generated/builders.js";
+import { Expression as IRExpression } from "./ir/generated/builders.js";
 import { booleanValue, evaluateOperator } from "./query/operators.js";
 import { analyzeQueryDocument } from "./query/validate.js";
 import { getAtPath } from "./utils/paths.js";
@@ -12,14 +12,14 @@ type Compute = (input: Values) => unknown;
 
 /** Read a property or parameter, using the same expression syntax as an action. */
 export function inputPath(name: string, ...path: string[]): Expression {
-    const source = o.Expression.inputReference({ name });
-    return path.length ? o.Expression.getAt({ source, path }) : source;
+    const source = IRExpression.inputReference({ name });
+    return path.length ? IRExpression.getAt({ source, path }) : source;
 }
 
 /** A closed projection. Omitted fields disappear, renamed fields read their old path,
  * and new fields can use any supported deterministic expression. */
 export const recordExpression = (values: Record<string, Expression>): RecordExpression =>
-    o.Expression.struct({ fields: Object.entries(values).map(([name, value]) => ({ name, value })) });
+    IRExpression.struct({ fields: Object.entries(values).map(([name, value]) => ({ name, value })) });
 
 export function directInputPath(expression: Expression): string[] | undefined {
     const path: string[] = [];

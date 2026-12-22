@@ -1,6 +1,8 @@
 import {
     createOntologyReplica,
-    o,
+    Type,
+    Expression,
+    ActionLogicStep,
     type OntologyIR,
     type OntologyMutatorRegistry,
     type OntologyFunctionRegistry,
@@ -24,16 +26,16 @@ const conformanceIR: OntologyIR = {
             pluralDisplayName: "Notes",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "ID", type: o.string({}) },
+                { name: "id", displayName: "ID", type: Type.string({}) },
                 {
                     name: "title",
                     displayName: "Title",
-                    type: o.string({}),
+                    type: Type.string({}),
                 },
                 {
                     name: "owner",
                     displayName: "Owner",
-                    type: o.string({}),
+                    type: Type.string({}),
                 },
             ],
         },
@@ -43,11 +45,11 @@ const conformanceIR: OntologyIR = {
             pluralDisplayName: "Assets",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "ID", type: o.string({}) },
+                { name: "id", displayName: "ID", type: Type.string({}) },
                 {
                     name: "attachment",
                     displayName: "Attachment",
-                    type: o.attachment({}),
+                    type: Type.attachment({}),
                 },
             ],
         },
@@ -58,40 +60,40 @@ const conformanceIR: OntologyIR = {
             name: "createNote",
             displayName: "Create note",
             parameters: [
-                { name: "id", displayName: "ID", type: o.string({}) },
+                { name: "id", displayName: "ID", type: Type.string({}) },
                 {
                     name: "title",
                     displayName: "Title",
-                    type: o.string({}),
+                    type: Type.string({}),
                 },
                 {
                     name: "owner",
                     displayName: "Owner",
-                    type: o.string({}),
-                    defaultValue: o.Expression.contextReference({
+                    type: Type.string({}),
+                    defaultValue: Expression.contextReference({
                         name: "user",
                     }),
                 },
             ],
             logic: [
-                o.ActionLogicStep.createObject({
+                ActionLogicStep.createObject({
                     objectType: "Note",
                     values: [
                         {
                             property: ["id"],
-                            value: o.Expression.inputReference({
+                            value: Expression.inputReference({
                                 name: "id",
                             }),
                         },
                         {
                             property: ["title"],
-                            value: o.Expression.inputReference({
+                            value: Expression.inputReference({
                                 name: "title",
                             }),
                         },
                         {
                             property: ["owner"],
-                            value: o.Expression.inputReference({
+                            value: Expression.inputReference({
                                 name: "owner",
                             }),
                         },
@@ -106,12 +108,12 @@ const conformanceIR: OntologyIR = {
                 {
                     name: "note",
                     displayName: "Note",
-                    type: o.objectReference({ objectType: "Note" }),
+                    type: Type.objectReference({ objectType: "Note" }),
                 },
                 {
                     name: "title",
                     displayName: "Title",
-                    type: o.string({}),
+                    type: Type.string({}),
                 },
             ],
             logic: [],
@@ -120,26 +122,26 @@ const conformanceIR: OntologyIR = {
             name: "createAsset",
             displayName: "Create asset",
             parameters: [
-                { name: "id", displayName: "ID", type: o.string({}) },
+                { name: "id", displayName: "ID", type: Type.string({}) },
                 {
                     name: "attachment",
                     displayName: "Attachment",
-                    type: o.attachment({}),
+                    type: Type.attachment({}),
                 },
             ],
             logic: [
-                o.ActionLogicStep.createObject({
+                ActionLogicStep.createObject({
                     objectType: "Asset",
                     values: [
                         {
                             property: ["id"],
-                            value: o.Expression.inputReference({
+                            value: Expression.inputReference({
                                 name: "id",
                             }),
                         },
                         {
                             property: ["attachment"],
-                            value: o.Expression.inputReference({
+                            value: Expression.inputReference({
                                 name: "attachment",
                             }),
                         },
@@ -156,16 +158,16 @@ const conformanceIR: OntologyIR = {
                 {
                     name: "note",
                     displayName: "Note",
-                    type: o.objectReference({ objectType: "Note" }),
+                    type: Type.objectReference({ objectType: "Note" }),
                 },
             ],
-            returnType: o.string({}),
+            returnType: Type.string({}),
         },
         {
             name: "currentUser",
             displayName: "Current user",
             parameters: [],
-            returnType: o.string({}),
+            returnType: Type.string({}),
         },
     ],
 };
@@ -230,7 +232,9 @@ async function runActionsAndContext(database: SQLiteDatabase): Promise<void> {
             title: "Hello",
         });
         const query = queryBuilder<{
-            objectTypes: { Note: { id: string; title: string; owner: string } };
+            objectTypes: {
+                Note: { primaryKey: "id"; properties: { id: string; title: string; owner: string } };
+            };
             actionTypes: {};
             functions: {};
         }>();

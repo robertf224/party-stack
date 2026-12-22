@@ -34,9 +34,12 @@ describe("attachment metadata", () => {
         type TestOntology = {
             objectTypes: {
                 Document: {
-                    image: v.attachment<"image/png" | "image/jpeg">;
-                    images: Array<v.attachment<"image/png">>;
-                    title: string;
+                    primaryKey: "id";
+                    properties: {
+                        image: v.attachment<"image/png" | "image/jpeg">;
+                        images: Array<v.attachment<"image/png">>;
+                        title: string;
+                    };
                 };
             };
             actionTypes: {
@@ -84,11 +87,11 @@ describe("attachment metadata", () => {
     });
 
     it("keeps the MIME type of a function target and accepts files only in call inputs", () => {
-        const png = s.named("Page", s.image("image/png"));
+        const png = s.named("Page", s.image(["image/png"]));
         const ir = s.ontology({
             functions: {
-                scan: s.fn(
-                    {
+                scan: s.functionType({
+                    parameters: {
                         pages: s.list(png),
                         cover: s.optional(
                             s.struct({
@@ -97,8 +100,8 @@ describe("attachment metadata", () => {
                             })
                         ),
                     },
-                    { returnType: png }
-                ),
+                    returnType: png,
+                }),
             },
         });
         type Definition = typeof ir.Type;

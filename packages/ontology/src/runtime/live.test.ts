@@ -1,7 +1,7 @@
 import { queryHandler } from "@party-stack/ontology-backend";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
-import { o, type OntologyIR } from "@party-stack/ontology-spec";
+import { Type, ActionLogicStep, Expression, type OntologyIR } from "@party-stack/ontology-spec";
 import { queryBuilder } from "@party-stack/ontology-spec/query";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { MemoryBlobBytesStore } from "@party-stack/runtime";
@@ -33,8 +33,8 @@ const ir: OntologyIR = {
             pluralDisplayName: "Notes",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "Id", type: o.string({}) },
-                { name: "title", displayName: "Title", type: o.string({}) },
+                { name: "id", displayName: "Id", type: Type.string({}) },
+                { name: "title", displayName: "Title", type: Type.string({}) },
             ],
         },
     ],
@@ -43,13 +43,13 @@ const ir: OntologyIR = {
             name: "rename",
             displayName: "Rename",
             parameters: [
-                { name: "note", displayName: "Note", type: o.objectReference({ objectType: "Note" }) },
-                { name: "title", displayName: "Title", type: o.string({}) },
+                { name: "note", displayName: "Note", type: Type.objectReference({ objectType: "Note" }) },
+                { name: "title", displayName: "Title", type: Type.string({}) },
             ],
             logic: [
-                o.ActionLogicStep.updateObject({
+                ActionLogicStep.updateObject({
                     object: { name: "note" },
-                    values: [{ property: ["title"], value: o.Expression.inputReference({ name: "title" }) }],
+                    values: [{ property: ["title"], value: Expression.inputReference({ name: "title" }) }],
                 }),
             ],
         },
@@ -86,7 +86,7 @@ test.each([false, true])(
             writes: { defaultVisibility: "optimistic" },
         });
         const notes = queryBuilder<{
-            objectTypes: { Note: { id: string; title: string } };
+            objectTypes: { Note: { primaryKey: "id"; properties: { id: string; title: string } } };
             actionTypes: {};
             functions: {};
         }>()

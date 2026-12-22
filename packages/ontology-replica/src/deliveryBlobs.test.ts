@@ -1,5 +1,5 @@
 import { makeOntologyBackend } from "@party-stack/ontology-backend";
-import { o, type OntologyIR } from "@party-stack/ontology-spec";
+import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import { and, field, inArray, isUndefined, not, ne } from "@party-stack/ontology-storage";
 import { makeBlobStorage } from "@party-stack/ontology-storage/blobs";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
@@ -23,8 +23,8 @@ const ir: OntologyIR = {
             pluralDisplayName: "Documents",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "ID", type: o.string({}) },
-                { name: "file", displayName: "File", type: o.optional({ type: o.attachment({}) }) },
+                { name: "id", displayName: "ID", type: Type.string({}) },
+                { name: "file", displayName: "File", type: Type.optional({ type: Type.attachment({}) }) },
             ],
         },
     ],

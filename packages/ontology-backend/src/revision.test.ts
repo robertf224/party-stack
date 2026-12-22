@@ -1,5 +1,5 @@
 import { it } from "@effect/vitest";
-import { inputPath, o, recordExpression } from "@party-stack/ontology-spec";
+import { inputPath, Expression, Type, recordExpression } from "@party-stack/ontology-spec";
 import { make as memory } from "@party-stack/ontology-storage/memory/tables";
 import { readModuleState, retireLayouts } from "@party-stack/ontology-storage/module";
 import { field, gt } from "@party-stack/ontology-storage/tables";
@@ -129,11 +129,11 @@ it.effect(
             const old = { ...edit, parameters: { note: "a", content: "02" } };
             yield* from.applyAction({ ...create, parameters: { id: "a", content: "1" } });
             yield* from.applyAction(old);
-            const priority = o.Expression.cast({ target: "integer", expression: inputPath("content") });
+            const priority = Expression.cast({ target: "integer", expression: inputPath("content") });
             const third = yield* ownedFixture({
                 ...options,
                 module: {
-                    ...notes("3", "priority", o.integer({})),
+                    ...notes("3", "priority", Type.integer({})),
                     migrations: [
                         {
                             from: v2,

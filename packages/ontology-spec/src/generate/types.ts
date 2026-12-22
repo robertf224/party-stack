@@ -307,7 +307,12 @@ function addOntologyAggregateType(
                     : Writers.objectType({
                           properties: ir.objectTypes.map((objectType) => ({
                               name: renderPropertyName(objectType.name),
-                              type: names.objects.get(objectType.name)!,
+                              type: Writers.objectType({
+                                  properties: [
+                                      { name: "primaryKey", type: JSON.stringify(objectType.primaryKey) },
+                                      { name: "properties", type: names.objects.get(objectType.name)! },
+                                  ],
+                              }),
                           })),
                       }),
         },
@@ -315,7 +320,7 @@ function addOntologyAggregateType(
 
     const links = linksByObjectType(ir);
     properties.push({
-        name: "links",
+        name: "linkTypes",
         type:
             links.length === 0
                 ? "Record<never, never>"

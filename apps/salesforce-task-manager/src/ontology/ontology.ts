@@ -6903,8 +6903,4 @@ const ontology: OntologyIR = {
         },
     ],
 };
-type Keys = {
-    Task: Definition["objectTypes"]["Task"]["Id"];
-    User: Definition["objectTypes"]["User"]["Id"];
-};
-export default ontology as TypedOntology<Definition, Keys>;
+export default ontology as TypedOntology<Definition>;

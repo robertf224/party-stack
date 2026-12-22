@@ -3,7 +3,7 @@ import {
     makeOntologyBackend,
     type OntologyBackendService,
 } from "@party-stack/ontology-backend";
-import { o, type OntologyIR } from "@party-stack/ontology-spec";
+import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import { queryBuilder } from "@party-stack/ontology-spec/query";
 import { OntologyStorageError, ConfigurationError } from "@party-stack/ontology-storage";
 import { collectByteBlob } from "@party-stack/ontology-storage/blobs";
@@ -22,7 +22,7 @@ const ir: OntologyIR = {
     linkTypes: [],
     actionTypes: [{ name: "save", displayName: "Save", parameters: [], logic: [] }],
     functions: [
-        { name: "currentUser", displayName: "Current user", parameters: [], returnType: o.string({}) },
+        { name: "currentUser", displayName: "Current user", parameters: [], returnType: Type.string({}) },
     ],
 };
 const native = (
@@ -71,7 +71,7 @@ describe("native OntologyReplica construction", () => {
                     name: "upload",
                     displayName: "Upload",
                     logic: [],
-                    parameters: [{ name: "file", displayName: "File", type: o.attachment({}) }],
+                    parameters: [{ name: "file", displayName: "File", type: Type.attachment({}) }],
                 },
             ],
         };
@@ -131,7 +131,7 @@ describe("native OntologyReplica construction", () => {
                     properties: ["id", "title"].map((name) => ({
                         name,
                         displayName: name,
-                        type: o.string({}),
+                        type: Type.string({}),
                     })),
                 },
             ],
@@ -142,7 +142,7 @@ describe("native OntologyReplica construction", () => {
             runtime: asRuntimeLayer(() => platform()),
         });
         const notes = queryBuilder<{
-            objectTypes: { Note: { id: string; title: string } };
+            objectTypes: { Note: { primaryKey: "id"; properties: { id: string; title: string } } };
             actionTypes: {};
             functions: {};
         }>().from({ note: "Note" });
@@ -166,7 +166,7 @@ describe("native OntologyReplica construction", () => {
                 actionTypes: [
                     {
                         ...ir.actionTypes[0]!,
-                        parameters: [{ name: "at", displayName: "At", type: o.timestamp({}) }],
+                        parameters: [{ name: "at", displayName: "At", type: Type.timestamp({}) }],
                     },
                 ],
             },
@@ -214,7 +214,7 @@ describe("native OntologyReplica construction", () => {
         const live = await createOntologyReplica({
             ir: {
                 ...ir,
-                functions: [{ ...ir.functions[0]!, returnType: o.timestamp({}) }],
+                functions: [{ ...ir.functions[0]!, returnType: Type.timestamp({}) }],
             },
             runtime: asRuntimeLayer(() => platform()),
             backend: adapter(native({ executeFunction })),
@@ -231,7 +231,7 @@ describe("native OntologyReplica construction", () => {
     });
     it("decodes authoritative action results after confirmation", async () => {
         const live = await createOntologyReplica({
-            ir: { ...ir, actionTypes: [{ ...ir.actionTypes[0]!, returnType: o.timestamp({}) }] },
+            ir: { ...ir, actionTypes: [{ ...ir.actionTypes[0]!, returnType: Type.timestamp({}) }] },
             runtime: asRuntimeLayer(() => platform()),
             backend: adapter(
                 native({
@@ -262,7 +262,7 @@ describe("native OntologyReplica construction", () => {
                 actionTypes: [
                     {
                         ...ir.actionTypes[0]!,
-                        returnType: o.result({ okType: o.timestamp(), errType: o.string() }),
+                        returnType: Type.result({ okType: Type.timestamp(), errType: Type.string() }),
                     },
                 ],
             },

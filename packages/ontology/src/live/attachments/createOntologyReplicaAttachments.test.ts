@@ -1,5 +1,5 @@
 import { makeOntologyBackend } from "@party-stack/ontology-backend";
-import { o } from "@party-stack/ontology-spec";
+import { Type, AttachmentContentConstraint } from "@party-stack/ontology-spec";
 import { collectByteBlob } from "@party-stack/ontology-storage/blobs";
 import { MemoryBlobBytesStore } from "@party-stack/runtime";
 import { asRuntimeLayer } from "@party-stack/runtime/testing";
@@ -20,8 +20,8 @@ const ir: OntologyIR = {
             pluralDisplayName: "Documents",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "ID", type: o.string({}) },
-                { name: "file", displayName: "File", type: o.attachment({}) },
+                { name: "id", displayName: "ID", type: Type.string({}) },
+                { name: "file", displayName: "File", type: Type.attachment({}) },
             ],
         },
     ],
@@ -40,7 +40,7 @@ const actionIr: OntologyIR = {
                 {
                     name: "file",
                     displayName: "File",
-                    type: o.attachment({}),
+                    type: Type.attachment({}),
                 },
             ],
             logic: [],
@@ -103,9 +103,9 @@ describe("createOntologyReplicaAttachments", () => {
                         {
                             name: "file",
                             displayName: "File",
-                            type: o.attachment({
+                            type: Type.attachment({
                                 constraint: {
-                                    content: o.AttachmentContentConstraint.image({
+                                    content: AttachmentContentConstraint.image({
                                         mediaTypes: ["image/png", "image/jpeg"],
                                     }),
                                 },
@@ -144,10 +144,10 @@ describe("createOntologyReplicaAttachments", () => {
                         {
                             name: "file",
                             displayName: "File",
-                            type: o.attachment({
+                            type: Type.attachment({
                                 constraint: {
                                     size: { max: 10 },
-                                    content: o.AttachmentContentConstraint.image({
+                                    content: AttachmentContentConstraint.image({
                                         dimensions: {
                                             width: { max: 100 },
                                         },

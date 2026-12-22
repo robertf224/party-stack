@@ -1,6 +1,6 @@
 import { Temporal } from "temporal-polyfill";
 import { describe, expect, it } from "vitest";
-import { o } from "./ir/index.js";
+import { Type } from "./ir/index.js";
 import {
     projectFields,
     applyLensToObject,
@@ -16,16 +16,16 @@ const source: ObjectTypeDef = {
     pluralDisplayName: "Foundry users",
     primaryKey: "id",
     properties: [
-        { name: "id", displayName: "ID", type: o.string({}) },
-        { name: "givenName", displayName: "Given name", type: o.optional({ type: o.string({}) }) },
-        { name: "familyName", displayName: "Family name", type: o.optional({ type: o.string({}) }) },
-        { name: "email", displayName: "Email", type: o.optional({ type: o.string({}) }) },
+        { name: "id", displayName: "ID", type: Type.string({}) },
+        { name: "givenName", displayName: "Given name", type: Type.optional({ type: Type.string({}) }) },
+        { name: "familyName", displayName: "Family name", type: Type.optional({ type: Type.string({}) }) },
+        { name: "email", displayName: "Email", type: Type.optional({ type: Type.string({}) }) },
         {
             name: "profilePicture",
             displayName: "Profile picture",
-            type: o.optional({ type: o.attachment({}) }),
+            type: Type.optional({ type: Type.attachment({}) }),
         },
-        { name: "admin", displayName: "Admin", type: o.boolean({}) },
+        { name: "admin", displayName: "Admin", type: Type.boolean({}) },
     ],
 };
 
@@ -39,11 +39,19 @@ describe("ontology lenses", () => {
             pluralDisplayName: "Users",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "ID", type: o.string({}) },
-                { name: "givenName", displayName: "Given name", type: o.optional({ type: o.string({}) }) },
-                { name: "familyName", displayName: "Family name", type: o.optional({ type: o.string({}) }) },
-                { name: "email", displayName: "Email", type: o.optional({ type: o.string({}) }) },
-                { name: "avatar", displayName: "Avatar", type: o.optional({ type: o.attachment({}) }) },
+                { name: "id", displayName: "ID", type: Type.string({}) },
+                {
+                    name: "givenName",
+                    displayName: "Given name",
+                    type: Type.optional({ type: Type.string({}) }),
+                },
+                {
+                    name: "familyName",
+                    displayName: "Family name",
+                    type: Type.optional({ type: Type.string({}) }),
+                },
+                { name: "email", displayName: "Email", type: Type.optional({ type: Type.string({}) }) },
+                { name: "avatar", displayName: "Avatar", type: Type.optional({ type: Type.attachment({}) }) },
             ],
         });
     });

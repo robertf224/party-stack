@@ -1,75 +1,41 @@
-import { inputPath, o, schema as s } from "@party-stack/ontology-spec";
+import { schema as s } from "@party-stack/ontology-spec";
+import { updateObject } from "@party-stack/ontology-spec/program";
 import { cast, queryBuilder } from "@party-stack/ontology-spec/query";
 import { defineModule, buildModule, generateMigration, planUpgrade, previewMigration } from "../module.js";
-
-const field = (name: string) => ({ property: [name], value: inputPath(name) });
 export const original = s.ontology({
-    objects: { Task: s.objectType({ id: s.string(), priority: s.string() }, { primaryKey: "id" }) },
-    actions: {
-        create: s.action(
-            { id: s.string(), priority: s.string() },
-            {
-                logic: [
-                    {
-                        kind: "createObject",
-                        value: { objectType: "Task", values: [field("id"), field("priority")] },
-                    },
-                ],
-            }
-        ),
-        edit: s.action(
-            { task: s.reference("Task"), priority: s.string() },
-            {
-                logic: [
-                    {
-                        kind: "updateObject",
-                        value: { object: { name: "task" }, values: [field("priority")] },
-                    },
-                ],
-            }
-        ),
+    objectTypes: {
+        Task: s.objectType({ properties: { id: s.string(), priority: s.string() }, primaryKey: "id" }),
     },
+    actionTypes: ({ createObject, objectReference }) => ({
+        create: s.actionType({
+            parameters: { id: s.string(), priority: s.string() },
+            program: ({ id, priority }) => [createObject("Task", { id, priority })],
+        }),
+        edit: s.actionType({
+            parameters: { task: objectReference("Task"), priority: s.string() },
+            program: ({ task, priority }) => [updateObject(task, { priority })],
+        }),
+    }),
 });
 export const first = buildModule(defineModule({ ontology: original }));
 export const revised = s.ontology({
-    objects: {
-        Task: s.objectType(
-            { id: s.string(), priority: s.integer(), pinned: s.boolean() },
-            { primaryKey: "id" }
-        ),
+    objectTypes: {
+        Task: s.objectType({
+            properties: { id: s.string(), priority: s.integer(), pinned: s.boolean() },
+            primaryKey: "id",
+        }),
     },
-    actions: {
-        create: s.action(
-            { id: s.string(), priority: s.integer() },
-            {
-                logic: [
-                    {
-                        kind: "createObject",
-                        value: {
-                            objectType: "Task",
-                            values: [
-                                field("id"),
-                                field("priority"),
-                                { property: ["pinned"], value: o.Expression.literal({ value: false }) },
-                            ],
-                        },
-                    },
-                ],
-            }
-        ),
-        edit: s.action(
-            { task: s.reference("Task"), priority: s.integer() },
-            {
-                logic: [
-                    {
-                        kind: "updateObject",
-                        value: { object: { name: "task" }, values: [field("priority")] },
-                    },
-                ],
-            }
-        ),
-    },
-    functions: { label: s.fn({ priority: s.integer() }, { returnType: s.string() }) },
+    actionTypes: ({ createObject, objectReference }) => ({
+        create: s.actionType({
+            parameters: { id: s.string(), priority: s.integer() },
+            program: ({ id, priority }) => [createObject("Task", { id, priority, pinned: false })],
+        }),
+        edit: s.actionType({
+            parameters: { task: objectReference("Task"), priority: s.integer() },
+            program: ({ task, priority }) => [updateObject(task, { priority })],
+        }),
+    }),
+    functions: { label: s.functionType({ parameters: { priority: s.integer() }, returnType: s.string() }) },
 });
 
 const query = queryBuilder<typeof original.Type>();

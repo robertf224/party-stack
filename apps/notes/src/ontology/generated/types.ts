@@ -95,12 +95,24 @@ export type SealSecretReturn = v.Encrypted<string>;
 export type NotesOntology = {
     context: NotesOntologyContext;
     objectTypes: {
-        Preferences: Preferences;
-        Notebook: Notebook;
-        Note: Note;
-        NoteAttachment: NoteAttachment;
+        Preferences: {
+            primaryKey: "id";
+            properties: Preferences;
+        };
+        Notebook: {
+            primaryKey: "id";
+            properties: Notebook;
+        };
+        Note: {
+            primaryKey: "id";
+            properties: Note;
+        };
+        NoteAttachment: {
+            primaryKey: "id";
+            properties: NoteAttachment;
+        };
     };
-    links: {
+    linkTypes: {
         Note: {
             notebook: { objectType: "Notebook"; cardinality: "one" };
             attachments: { objectType: "NoteAttachment"; cardinality: "many" };

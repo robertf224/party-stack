@@ -1,11 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { o } from "./generated/builders.js";
+import { TypeDef as Type } from "./generated/builders.js";
 import { linkTypeId, withDefinitionIds, withoutDefaultIds, withoutDefinitionIds } from "./ids.js";
 import { validate } from "./validate.js";
 import type { OntologyIR } from "./generated/types.js";
 
 const definition: OntologyIR = {
-    types: [{ name: "Status", type: o.string({}) }],
+    types: [{ name: "Status", type: Type.string({}) }],
     objectTypes: [
         {
             id: "provider-task",
@@ -14,8 +14,8 @@ const definition: OntologyIR = {
             pluralDisplayName: "Tasks",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "ID", type: o.string({}) },
-                { name: "ownerId", displayName: "Owner", type: o.string({}) },
+                { name: "id", displayName: "ID", type: Type.string({}) },
+                { name: "ownerId", displayName: "Owner", type: Type.string({}) },
             ],
         },
     ],
@@ -32,8 +32,8 @@ const definition: OntologyIR = {
             name: "edit",
             displayName: "Edit",
             parameters: [
-                { name: "title", displayName: "Title", type: o.string({}) },
-                { id: "stable-owner", name: "owner", displayName: "Owner", type: o.string({}) },
+                { name: "title", displayName: "Title", type: Type.string({}) },
+                { id: "stable-owner", name: "owner", displayName: "Owner", type: Type.string({}) },
             ],
             logic: [],
         },

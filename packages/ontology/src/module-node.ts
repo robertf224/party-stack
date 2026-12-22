@@ -44,3 +44,5 @@ export function localTarget(
             ),
     };
 }
+
+export { bundleModule } from "./bundle.js";

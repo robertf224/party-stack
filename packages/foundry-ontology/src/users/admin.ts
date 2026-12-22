@@ -1,4 +1,4 @@
-import { defineOntology, o } from "@party-stack/ontology-spec";
+import { defineOntology, Type } from "@party-stack/ontology-spec";
 import { makeFoundryBackend } from "../backend.js";
 import { createFoundryUsersIntegration } from "./createFoundryUsersIntegration.js";
 import { foundryUserObjectType } from "./foundryUser.js";
@@ -10,12 +10,12 @@ export const foundryAdminOntology = defineOntology({
     actionTypes: [],
     functions: [],
     context: {
-        type: o.struct({
+        type: Type.struct({
             fields: [
                 {
                     name: "userId",
                     displayName: "User ID",
-                    type: o.objectReference({
+                    type: Type.objectReference({
                         objectType: "FoundryUser",
                     }),
                 },
