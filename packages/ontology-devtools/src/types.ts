@@ -20,3 +20,9 @@ export interface OntologyDevtoolsPluginOptions<
     name?: TanStackDevtoolsReactPlugin["name"];
     defaultOpen?: boolean;
 }
+
+/** Inspectors never invoke application-specific actions or functions. */
+export type InspectedReplica = Pick<
+    OntologyReplica,
+    "ir" | "replica" | "traces" | "diagnostics" | "system" | "pins" | "attachments" | "liveQuery" | "outbox"
+>;

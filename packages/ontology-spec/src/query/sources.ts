@@ -59,6 +59,8 @@ export function resolveQuerySource(
 export interface QuerySourceMapping {
     /** Preserve a named traversal when it still lowers to exactly the same join. */
     readonly target?: OntologyIR;
+    /** Bind closed projection inputs to a row when previewing a transformation. */
+    readonly input?: (name: string) => Expression;
     /** In entity mode field names are grants on source properties, not aliases. */
     readonly selection?: (name: string, mapped: Expression) => string;
     readonly source: (source: ObjectQuerySource) => ObjectQuerySource;
@@ -76,8 +78,9 @@ export function resolveQuerySources(
     function expression(e: Expression, scope: Scope): Expression {
         const visit = (value: Expression) => expression(value, scope);
         switch (e.kind) {
-            case "literal":
             case "inputReference":
+                return mapping?.input?.(e.value.name) ?? e;
+            case "literal":
             case "contextReference":
             case "localReference":
             case "uuid":
@@ -118,9 +121,11 @@ export function resolveQuerySources(
             case "exists":
                 return { ...e, value: { ...e.value, query: query(e.value.query, scope) } };
             case "not":
-            case "toInteger":
+            case "cast":
+            case "parse":
+            case "format":
             case "length":
-                return { ...e, value: { expression: visit(e.value.expression) } };
+                return { ...e, value: { ...e.value, expression: visit(e.value.expression) } } as Expression;
             case "case":
                 return {
                     ...e,

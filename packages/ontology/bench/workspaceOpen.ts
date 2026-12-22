@@ -10,7 +10,7 @@
  *
  * - a device replica over a snapshot backend (no change journal; a subset watch that stays quiet),
  *   on SQLite bridged like the Expo runtime (see `harness.ts`), served by an Ontology server;
- * - a UI view: a memory child of it through `localClient` and `makeOntologyReplica`;
+ * - a UI view: a memory child of it through `localClient` and `makeOntologyView`;
  * - a status subscriber on the view's system ontology (`system.liveQuery`), as a sync
  *   indicator has (`--monitor` also follows the full diagnostic status, as devtools do);
  * - a native live query sorted by title, limit 100, plus a count over the whole type;
@@ -42,7 +42,7 @@ import type { OntologyIR } from "@party-stack/ontology-spec";
 // This package's own modules run from its build; checks run before it, so take their types from
 // the sources and load the built modules by path.
 const built = <A>(path: string) => import(new URL(`../lib/${path}`, import.meta.url).href) as Promise<A>;
-const { makeOntologyReplica } =
+const { makeOntologyView } =
     await built<typeof import("../src/live/OntologyReplica.js")>("live/OntologyReplica.js");
 const { systemQuery } = await built<typeof import("../src/live/pins.js")>("live/pins.js");
 const { localClient } = await built<typeof import("../src/local.js")>("local.js");
@@ -386,7 +386,7 @@ const view = await phase("open view", async () => {
     return run(
         Effect.gen(function* () {
             const client = yield* localClient(server, { ontology: "host" });
-            return yield* makeOntologyReplica({ client, parent: { label: "Device" } }).pipe(
+            return yield* makeOntologyView({ client, parent: { label: "Device" } }).pipe(
                 Effect.provide(Runtimes.layer(MemoryRuntime.layer))
             );
         })

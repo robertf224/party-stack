@@ -66,6 +66,7 @@ import { ObjectTypeIcon } from "./OntologyIcons.js";
 import { PanelBoundary, usePanelPortal } from "./PanelBoundary.js";
 import { SchemaView } from "./SchemaView.js";
 import { typeDisplayName } from "./typeDisplayName.js";
+import type { InspectedReplica } from "./types.js";
 export { layoutSchema } from "./schemaLayout.js";
 export { typeDisplayName } from "./typeDisplayName.js";
 import { Pinned } from "./Pinned.js";
@@ -76,7 +77,6 @@ export { OntologyIcon } from "./OntologyIcons.js";
 import type { OntologyDevtoolsPanelProps } from "./types.js";
 import type {
     AttachmentMetadata,
-    OntologyReplica,
     OntologyDefinition,
     OntologyIR,
     OntologyOutbox,
@@ -576,7 +576,7 @@ function AttachmentPreview({
     ontology,
 }: {
     attachment: v.attachment;
-    ontology: OntologyReplica;
+    ontology: InspectedReplica;
 }) {
     const portal = usePanelPortal();
     const [preview, setPreview] = useState<{
@@ -653,7 +653,7 @@ const PropertyValuePreview = memo(function PropertyValuePreview({
     value,
 }: {
     ir: OntologyIR;
-    ontology: OntologyReplica;
+    ontology: InspectedReplica;
     type: TypeDef;
     value: unknown;
 }) {
@@ -757,7 +757,7 @@ function ObjectTable({
     pageSize,
 }: {
     objectType: ObjectTypeDef;
-    ontology: OntologyReplica;
+    ontology: InspectedReplica;
     pageSize: number;
 }) {
     const portal = usePanelPortal();
@@ -1158,7 +1158,7 @@ const ObjectsView = memo(function ObjectsView({
     ontology,
     pageSize = 50,
 }: {
-    ontology: OntologyReplica;
+    ontology: InspectedReplica;
     pageSize?: number;
 }) {
     const objectTypes = ontology.ir.objectTypes;

@@ -34,7 +34,9 @@ describe("generateOntology", () => {
                     id: "provider-action",
                     name: "complete",
                     displayName: "Complete",
-                    parameters: [],
+                    parameters: [
+                        { name: "id", id: "provider-parameter", displayName: "ID", type: o.string() },
+                    ],
                     logic: [],
                 },
             ],
@@ -137,7 +139,7 @@ describe("generateOntology", () => {
 
         const output = generateOntology(ontology);
         expect(output).toContain("context:");
-        expect(output).toContain("type: o.struct");
+        expect(output).toContain('kind: "struct"');
         expect(output).toContain('objectType: "Membership"');
     });
 
@@ -193,11 +195,37 @@ describe("generateOntology", () => {
         };
 
         const output = generateOntology(ontology);
-        expect(output).toContain("o.Expression.getAt");
+        expect(output).toContain('kind: "getAt"');
         expect(output).toContain('kind: "lookup"');
         expect(output).toContain('objectType: "Employee"');
         expect(output).toContain("meta: {");
         expect(output).toContain("provider: {");
         expect(output).toContain('kind: "remote"');
     });
+});
+
+it("does not silently emit empty objects for rich values in metadata", () => {
+    const ir = (meta: Record<string, unknown>): OntologyIR => ({
+        objectTypes: [],
+        linkTypes: [],
+        types: [],
+        functions: [],
+        actionTypes: [{ name: "add", displayName: "Add", parameters: [], logic: [], meta }],
+    });
+    const result = generateOntology(
+        ir({
+            counter: 3n,
+            when: new Date(23),
+            fields: new Map([["name", true]]),
+            tags: new Set(["X"]),
+            ["__proto__"]: 9,
+        })
+    );
+    expect(result).toContain("3n");
+    expect(result).toContain("new Date(23)");
+    expect(result).toContain("new Map");
+    expect(result).toContain("new Set");
+    expect(result).toContain('["__proto__"]: 9');
+    expect(() => generateOntology(ir({ bad: () => 0 }))).toThrow("Unsupported value");
+    expect(() => generateOntology(ir({ bad: /x/u }))).toThrow("Unsupported value");
 });

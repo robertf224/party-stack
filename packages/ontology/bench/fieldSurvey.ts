@@ -21,7 +21,7 @@ import { makePlatform, makeStallProbe, type StatementStats } from "./harness.ts"
 import type { attachment } from "@party-stack/ontology-spec/values";
 
 const built = <A>(path: string) => import(new URL(`../lib/${path}`, import.meta.url).href) as Promise<A>;
-const { makeOntologyReplica } =
+const { makeOntologyView } =
     await built<typeof import("../src/live/OntologyReplica.js")>("live/OntologyReplica.js");
 const { localClient } = await built<typeof import("../src/local.js")>("local.js");
 
@@ -291,7 +291,7 @@ const open = Effect.gen(function* () {
         },
     }).pipe(Effect.provideContext(context));
     const client = yield* localClient(server, { ontology: "parks" });
-    return yield* makeOntologyReplica({ client, parent: { label: "SQLite" } }).pipe(
+    return yield* makeOntologyView({ client, parent: { label: "SQLite" } }).pipe(
         Effect.provide(Runtimes.layer(MemoryRuntime.layer))
     );
 });

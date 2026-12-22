@@ -107,6 +107,7 @@ async function writeEffectFiles(
     await formatAndWrite(
         schemasPath,
         generateEffectSchemas(ontology, {
+            outputTypeName: outputTypeName ?? "",
             typesImportPath: maybeStripJsExtension("./effect-types.js", options.jsExtensions ?? true),
             encodedTypesImportPath: maybeStripJsExtension("./types.js", options.jsExtensions ?? true),
         })

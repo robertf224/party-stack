@@ -38,7 +38,7 @@ export const migrateNoteDocuments = Effect.fn("Notes.migrateDocuments")(
 export const notesModule = defineModule({
     revision: "preferences",
     ontology: notesOntology,
-    transitions: [
+    migrations: [
         {
             id: "addPreferences",
             from: {

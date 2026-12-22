@@ -14,9 +14,12 @@ function restriction(filter: Filter): { expression?: Filter; exact: boolean } {
         const children = filter.value.expressions.map(restriction);
         if (filter.kind === "or" && children.some((p) => !p.exact)) return { exact: false };
         return {
-            expression: o.Expression[filter.kind]({
-                expressions: children.flatMap((p) => (p.expression ? [p.expression] : [])),
-            }),
+            expression: {
+                kind: filter.kind,
+                value: {
+                    expressions: children.flatMap((p) => (p.expression ? [p.expression] : [])),
+                },
+            },
             exact: children.every((p) => p.exact),
         };
     }

@@ -36,7 +36,7 @@ import {
     type Query,
 } from "@party-stack/ontology-storage/tables";
 import { notesUpgradeFixture, runRenameContract } from "@party-stack/ontology-storage/testing";
-import { Effect } from "effect";
+import { Arbitrary, Effect, Schema } from "effect";
 import * as SqlClient from "effect/sql/SqlClient";
 import { test, expect } from "vitest";
 import { compileColumns, identifier, indexKeys } from "./columns.js";
@@ -329,7 +329,7 @@ const reconcile = (dialect: Dialect) =>
         const active = yield* installModule({ ...base, module: first });
         const table = compiledModel(active.model).stores.get(active.model.objects.Job!)!.table;
         yield* tables.putMany(table, rows);
-        const indexed = defineModule({ ...queue, transitions: [{ from: first, id: "add-indexes" }] });
+        const indexed = defineModule({ ...queue, migrations: [{ from: first, id: "add-indexes" }] });
         const installed = yield* installModule({ ...base, module: indexed });
         const current = compileColumns(prefix, columnLayouts(installed)[0]!, dialect);
         expect(table.name).toBe(current.spec.table);
@@ -340,7 +340,7 @@ const reconcile = (dialect: Dialect) =>
         const remove = defineModule({
             revision: "removed",
             ontology: queue.ontology,
-            transitions: [
+            migrations: [
                 { from: { revision: queue.revision, ontology: queue.ontology }, id: "remove-indexes" },
             ],
         });
@@ -358,7 +358,7 @@ const reconcile = (dialect: Dialect) =>
         const newer = defineModule({
             ...queue,
             revision: "again",
-            transitions: [{ from: { revision: "removed", ontology: queue.ontology }, id: "readd-indexes" }],
+            migrations: [{ from: { revision: "removed", ontology: queue.ontology }, id: "readd-indexes" }],
         });
         yield* installModule({ ...base, module: newer });
         expect(yield* tables.query(table, page)).toEqual(applyQuery(rows, page));
@@ -679,6 +679,162 @@ test.each(["sqlite", "pg"] as const)(
             dialect === "sqlite"
                 ? migrate.pipe(Effect.provide(SqliteClient.layer({ filename: ":memory:" })))
                 : migrate.pipe(Effect.provide(PgliteClient.layer()))
+        );
+    },
+    30000
+);
+
+test.each(["pg", "sqlite"] as const)(
+    "%s computes checked casts after the exact window and never bypasses grants",
+    async (dialect) => {
+        const verify = Effect.gen(function* () {
+            const tables = yield* make({ prefix: "casts" });
+            const owner = yield* ownedFixture({ namespace: "casts", tables, module: queue });
+            const text = [
+                "-2147483648",
+                "2147483647",
+                "-000",
+                "0",
+                "000000000000000001",
+                "0042",
+                undefined,
+                "123abc",
+                "2147483648",
+                "-2147483649",
+                "-",
+                "+1",
+                " 1",
+                "1.1",
+                "1e2",
+                "12\u00003",
+                "１２",
+                "123\n",
+                "",
+                "9".repeat(200),
+            ];
+            const values = text.map((value, n) => ({
+                ...rows[n]!.value,
+                id: "task-" + n,
+                group: n % 2 ? "true" : "false",
+                suffix: value,
+            }));
+            yield* owner.storage.transaction((tx) => tx.append("Job", values));
+            const column = (field: string) => q.field("j", field);
+            const request = (
+                offset: number,
+                limit: number,
+                additional: q.QuerySelection[] = [],
+                direction: "asc" | "desc" = "asc",
+                skip?: number
+            ): QueryDocument => ({
+                select: [
+                    q.sub("items", {
+                        from: { source: { objectType: "Job" }, binding: "j" },
+                        ...(skip !== undefined && { where: q.gt(column("n"), q.literal(skip)) }),
+                        orderBy: [{ expression: column("n"), direction }],
+                        page: { offset, limit },
+                        select: [
+                            q.selectField("key", column("id")),
+                            q.selectField("original", column("suffix")),
+                            q.selectField("amount", q.cast(column("suffix"), "integer")),
+                            q.selectField("nText", q.cast(column("n"), "string")),
+                            q.selectField("bText", q.cast(column("billable"), "string")),
+                            q.selectField("flag", q.cast(column("group"), "boolean")),
+                            q.selectField("value", q.cast(column("priority"), "double")),
+                            q.selectField("pinned", q.literal(false)),
+                            ...additional,
+                        ],
+                    }),
+                ],
+            });
+            let native = 0;
+            const evaluate = (
+                document: QueryDocument,
+                strategy: "planned" | "reference",
+                restricted = false
+            ) =>
+                owner.storage.read((tx) =>
+                    Effect.gen(function* () {
+                        const reader: QueryReader = {
+                            ir: queue.ontology,
+                            loadSubset: (type, scan, select) => tx.loadSubset(type, scan, select),
+                            projectRows: (...args) =>
+                                tx.projectRows!(...args).pipe(
+                                    Effect.tap((projected) =>
+                                        Effect.sync(() => {
+                                            if (projected) native++;
+                                        })
+                                    )
+                                ),
+                        };
+                        if (!restricted) return (yield* executeQuery(document, { strategy, reader })).value;
+                        // Even requesting the entire table must never run a conversion
+                        // on the malformed values hidden from this principal.
+                        const visible = q.sub("visible", {
+                            from: { source: { objectType: "Job" }, binding: "j" },
+                            where: q.lt(column("n"), q.literal(7)),
+                            select: queue.ontology.objectTypes[0]!.properties.map(({ name }) =>
+                                q.selectField(name, column(name))
+                            ),
+                        });
+                        const policy = yield* policyView(
+                            {
+                                ...reader,
+                                ir: { ...reader.ir, policy: { objects: { select: [visible] } } },
+                            },
+                            {}
+                        );
+                        return (yield* executeQuery(document, {
+                            strategy,
+                            reader: policy.reader,
+                            canReadProperty: policy.canReadProperty,
+                        })).value;
+                    })
+                );
+            const good = request(0, 7);
+            expect(yield* evaluate(good, "planned")).toEqual(yield* evaluate(good, "reference"));
+            expect(native).toBe(1);
+            const all = request(0, values.length);
+            expect(yield* evaluate(all, "planned", true)).toEqual(yield* evaluate(good, "reference"));
+            expect(native).toBe(1);
+            const mixed = request(1, 1, [q.selectField("list", column("tags"))]);
+            expect(yield* evaluate(mixed, "planned")).toEqual(yield* evaluate(mixed, "reference"));
+            expect(native).toBe(1);
+            expect(yield* owner.query(good)).toEqual(yield* evaluate(good, "reference"));
+            for (let offset = 7; offset < values.length; offset++) {
+                const page = request(offset, 1);
+                expect((yield* Effect.flip(evaluate(page, "reference"))).kind).toBe("InvalidRequest");
+                expect((yield* Effect.flip(evaluate(page, "planned"))).kind).toBe("InvalidRequest");
+            }
+            // Vary the page across the good/bad boundary in both directions.
+            // A native cast must fail exactly when the evaluator touches a bad row.
+            const position = Arbitrary.schema(
+                Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: values.length }))
+            );
+            const run = (page: QueryDocument, strategy: "planned" | "reference") =>
+                evaluate(page, strategy).pipe(
+                    Effect.match({
+                        onFailure: (error) => ({ error: error.kind }),
+                        onSuccess: (value) => ({ value }),
+                    })
+                );
+            const checked = yield* Arbitrary.checkEffect(
+                Arbitrary.all([position, position, position, Arbitrary.schema(Schema.Boolean)]),
+                ([offset, limit, skip, desc]) =>
+                    Effect.gen(function* () {
+                        const page = request(offset, limit, [], desc ? "desc" : "asc", skip - 1);
+                        const actual = yield* run(page, "planned");
+                        const expected = yield* run(page, "reference");
+                        expect(actual).toEqual(expected);
+                    }).pipe(Effect.as(true), Effect.catchDefect(Effect.fail)),
+                { runs: 60 }
+            );
+            expect(Arbitrary.formatCheckFailure(checked)).toBeUndefined();
+        });
+        await Effect.runPromise(
+            dialect === "sqlite"
+                ? Effect.scoped(verify).pipe(Effect.provide(SqliteClient.layer({ filename: ":memory:" })))
+                : Effect.scoped(verify).pipe(Effect.provide(PgliteClient.layer()))
         );
     },
     30000

@@ -6,7 +6,7 @@ import * as q from "@party-stack/ontology-spec/query/ir";
 import { evaluateQuery } from "@party-stack/ontology-storage";
 import { MemoryBlobBytesStore, Runtime } from "@party-stack/runtime";
 import { asRuntimeLayer, makeTestRuntime, memoryRuntimeFixture } from "@party-stack/runtime/testing";
-import { Deferred, Effect, Queue, Stream } from "effect";
+import { Deferred, Effect, Queue, Stream, Fiber } from "effect";
 import { expect, expectTypeOf, test, vi } from "vite-plus/test";
 import { replicaController } from "../../../ontology-replica/lib/internal.js";
 import { makeReplicaOntologyView } from "../runtime/view.js";
@@ -373,6 +373,28 @@ test("aborting a finite replica query releases dependencies still loading", asyn
         await expect.poll(() => [f.source.cancelled, f.watches.size]).toEqual([1, 0]);
     } finally {
         await f.live.cleanup();
+    }
+});
+
+test("interrupting an Effect read or closing its owner releases a blocked load", async () => {
+    for (const interrupt of ["reader", "owner"]) {
+        const f = await open([task("a", "p"), project("p", "West")]);
+        try {
+            f.source.load = ({ objectType }) => (objectType === "Project" ? Effect.never : Effect.void);
+            const reading = f.live.effect.query(tasks, { readFrom: "replica" });
+            expect(f.loads).toHaveLength(0);
+            const reader = Effect.runFork(reading);
+            await expect.poll(() => f.loads.length).toBe(2);
+            if (interrupt === "reader") await Effect.runPromise(Fiber.interrupt(reader));
+            else await f.live.cleanup();
+            expect((await Effect.runPromise(Fiber.await(reader)))._tag).toBe("Failure");
+            await expect.poll(() => [f.source.cancelled, f.watches.size]).toEqual([1, 0]);
+            await f.live.cleanup();
+            expect((await Effect.runPromiseExit(reading))._tag).toBe("Failure");
+            expect(f.loads).toHaveLength(2);
+        } finally {
+            await f.live.cleanup();
+        }
     }
 });
 
@@ -1524,4 +1546,51 @@ test("a list fragment widens the included query with its filter and only loads t
         stop();
         await f.live.cleanup();
     }
+});
+
+test("Effect streams and UI subscribers share one producer until the last consumer leaves", async () => {
+    const f = await open([task("a", "p"), project("p", "West")]);
+    try {
+        const ui = f.live.liveQuery(tasks);
+        const seen = record();
+        const stop = ui.subscribe(seen);
+        await expect.poll(() => seen.results.length).toBe(1);
+        const held = f.watches.size;
+        const reads = f.loads.length;
+        const values: unknown[] = [];
+        const stream = f.live.effect.liveQuery(tasks);
+        const fiber = Effect.runFork(
+            Stream.runForEach(stream, (rows) =>
+                Effect.sync(() => {
+                    values.push(rows);
+                })
+            )
+        );
+        await expect.poll(() => values.length).toBe(1);
+        expect(values[0]).toBe(seen.results[0]);
+        expect(f.watches.size).toBe(held);
+        expect(f.loads.length).toBe(reads);
+        stop();
+        f.change(task("a", "p", "edited"));
+        await expect.poll(() => values.at(-1)).toMatchObject([{ id: "a", title: "edited" }]);
+        expect(await Effect.runPromise(f.live.effect.query(tasks, { readFrom: "local" }))).toEqual(
+            values.at(-1)
+        );
+        await Effect.runPromise(Fiber.interrupt(fiber));
+        await expect.poll(() => f.watches.size).toBe(0);
+        expect(ui.getSnapshot().status).toBe("loading");
+    } finally {
+        await f.live.cleanup();
+    }
+});
+
+test("closing a view ends active and future Effect streams even outside its scope", async () => {
+    const f = await open([task("a", "p"), project("p", "West")]);
+    const stream = f.live.effect.liveQuery(tasks);
+    const reader = Effect.runPromise(Stream.runDrain(stream));
+    await expect.poll(() => f.watches.size).toBeGreaterThan(0);
+    await f.live.cleanup();
+    await reader;
+    expect(await Effect.runPromise(Stream.runCollect(stream))).toEqual([]);
+    expect(f.watches.size).toBe(0);
 });

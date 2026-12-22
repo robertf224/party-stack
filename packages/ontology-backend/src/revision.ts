@@ -60,7 +60,7 @@ export function revisionHistory(installation: Installation, custom: ReadonlySet<
     const plans = new Map<string, UpgradePlan>();
     const parameters = new Map<string, ReturnType<typeof compileEffectSchemas>["actionParameterSchemas"]>();
     const resolve = (revision: string) => {
-        const from = module.transitions?.find((t) => t.from.revision === revision)?.from;
+        const from = module.migrations?.find((t) => t.from.revision === revision)?.from;
         if (!from) throw new Error("This revision is no longer supported.");
         let plan = plans.get(revision);
         if (!plan) {

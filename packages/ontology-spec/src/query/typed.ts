@@ -1,6 +1,6 @@
 import { o } from "../ir/generated/builders.js";
 import { resolveQuerySource } from "./sources.js";
-import type { ConstTypeDef, InferType, MutableDeep } from "../infer.js";
+import type { Value } from "../author.js";
 import type {
     Expression,
     FieldDef,
@@ -14,6 +14,7 @@ import type {
 } from "../ir/generated/types.js";
 import type { OntologyDefinition } from "../model.js";
 import type { date, timestamp } from "../utils/values.js";
+import type { CastSource, CastTarget, Scalar } from "./conversions.js";
 import type { ObjectQuerySource } from "./ir.js";
 
 /**
@@ -157,7 +158,7 @@ const variadic =
     <const E extends readonly AnyOperand<boolean | Nullish>[]>(
         ...expressions: E
     ): Expr<boolean, ScopeOf<E[number]>, InputsOf<E[number]>> =>
-        expr(o.Expression[kind]({ expressions: expressions.map(lower) }), ...expressions);
+        expr({ kind, value: { expressions: expressions.map(lower) } }, ...expressions);
 
 /** Equality. A missing value is not equal to `null`: compare with `undefined` for presence. */
 export const eq = binary("eq");
@@ -228,6 +229,38 @@ export const coalesce = <
     ...fallbacks: E
 ): Expr<T, S | ScopeOf<E[number]>, I | InputsOf<E[number]>> =>
     expr(o.Expression.coalesce({ expressions: [irOf(value), ...fallbacks.map(lower)] }), value, ...fallbacks);
+type Converted<A, B> = B | (Extract<A, Nullish> extends never ? never : undefined);
+/** Standard scalar conversions are strict. Use parseDate/parseTimestamp for other formats. */
+export const cast = <
+    T extends CastTarget,
+    A extends CastSource<NoInfer<T>> | Nullish,
+    S extends ExprScope,
+    I,
+>(
+    value: Expr<A, S, I>,
+    target: T
+): Expr<Converted<A, Scalar[T]>, S, I> => expr(o.Expression.cast({ expression: irOf(value), target }), value);
+export const parseDate = <A extends string | Nullish, S extends ExprScope, I>(
+    value: Expr<A, S, I>,
+    format: string
+): Expr<Converted<A, date>, S, I> =>
+    expr(o.Expression.parse({ expression: irOf(value), type: "date", format }), value);
+export const formatDate = <A extends date | Nullish, S extends ExprScope, I>(
+    value: Expr<A, S, I>,
+    format: string
+): Expr<Converted<A, string>, S, I> =>
+    expr(o.Expression.format({ expression: irOf(value), type: "date", format }), value);
+type TimestampFormat = { readonly format: string; readonly timeZone: string };
+export const parseTimestamp = <A extends string | Nullish, S extends ExprScope, I>(
+    value: Expr<A, S, I>,
+    options: TimestampFormat
+): Expr<Converted<A, timestamp>, S, I> =>
+    expr(o.Expression.parse({ expression: irOf(value), type: "timestamp", ...options }), value);
+export const formatTimestamp = <A extends timestamp | Nullish, S extends ExprScope, I>(
+    value: Expr<A, S, I>,
+    options: TimestampFormat
+): Expr<Converted<A, string>, S, I> =>
+    expr(o.Expression.format({ expression: irOf(value), type: "timestamp", ...options }), value);
 /** Elements in a list or code units in a string. */
 export const length = <S extends ExprScope = never, I = never>(
     value: Expr<string | readonly unknown[] | Nullish, S, I>
@@ -290,16 +323,31 @@ export const literal = <const T>(value: T): Expr<T> => expr(o.Expression.literal
  * query stays the same document for every value, so it can be cached, pooled and compared. Its
  * type requires the value. Declared with `query({ inputs })`.
  */
-const input = <const Name extends string, const Type extends ConstTypeDef>(
-    name: Name,
-    type: Type
-): Expr<InferType<MutableDeep<Type>>, never, { readonly [K in Name]: InferType<MutableDeep<Type>> }> =>
+type InputSpec = Value | FieldDef["type"];
+const input = (name: string, spec: InputSpec): Expr<unknown> =>
     new TypedExpr(
-        o.Expression.inputReference({ name }),
-        new Map([[name, { name, displayName: name, type: type as FieldDef["type"] }]])
-    ) as never;
+        o.Expression.inputReference(name),
+        new Map([[name, { name, displayName: name, type: "ir" in spec ? spec.ir : spec }]])
+    );
 
-type InputValue<Type> = InferType<MutableDeep<Type>>;
+// Raw scalar inputs can still be declared by tag. For composite inputs
+// the schema builder carries the type, including nested named values.
+type ScalarValue<T> = T extends { kind: "string" }
+    ? string
+    : T extends { kind: "integer" | "float" | "double" }
+      ? number
+      : T extends { kind: "boolean" }
+        ? boolean
+        : T extends { kind: "date" }
+          ? date
+          : T extends { kind: "timestamp" }
+            ? timestamp
+            : unknown;
+type InputValue<T> = T extends Value
+    ? T["Type"]
+    : T extends { kind: "optional"; value: { type: infer U } }
+      ? ScalarValue<U> | undefined
+      : ScalarValue<T>;
 /** Declared inputs as references, readable in any query built from their `from`. */
 type InputRefs<Types> = {
     readonly [K in keyof Types & string]: Expr<
@@ -660,7 +708,7 @@ interface State {
     readonly afterRow?: () => Record<string, unknown>;
     readonly groupBy?: { readonly keys: Callback<Record<string, Expr<unknown, "row">>> };
     readonly approximate?: boolean;
-    readonly inputs: Readonly<Record<string, ConstTypeDef>>;
+    readonly inputs: Readonly<Record<string, InputSpec>>;
 }
 interface Compiled {
     readonly query: Query;
@@ -798,7 +846,10 @@ const compile = (
     };
 };
 /** A plain object in a selection is a struct of its values. */
-const struct = (value: Record<string, unknown>, inputs: Map<string, FieldDef>): Expression => {
+const struct = (
+    value: Record<string, unknown>,
+    inputs: Map<string, FieldDef>
+): import("../records.js").RecordExpression => {
     return o.Expression.struct({
         fields: Object.entries(value).map(([name, field]) => {
             if (field instanceof Builder)
@@ -812,6 +863,23 @@ const struct = (value: Record<string, unknown>, inputs: Map<string, FieldDef>): 
         }),
     });
 };
+/** Compile a query fragment against a closed record of named inputs.
+ * Properties are enumerable so a spread can carry unchanged fields. */
+export function projectRecord<Row>(
+    fields: readonly { readonly name: string }[],
+    select: (row: Ref<Row>) => Record<string, unknown>
+) {
+    const entries = fields.map(({ name }) => ({ name, value: o.Expression.inputReference({ name }) }));
+    const row = new TypedExpr(o.Expression.struct({ fields: entries }), new Map());
+    for (const { name, value } of entries)
+        Object.defineProperty(row, name, { value: refOf(value), enumerable: true });
+    const inputs = new Map<string, FieldDef>();
+    const selection = select(row as unknown as Ref<Row>);
+    if (isExpr(selection)) throw new Error("Select a record of fields.");
+    const projection = struct(selection, inputs);
+    if (inputs.size) throw new Error("A record projection cannot require external query inputs.");
+    return projection;
+}
 const selections = (
     selection: Record<string, unknown>,
     scope: Aliases,
@@ -1242,7 +1310,7 @@ export interface QueryBuilder<O extends OntologyDefinition> extends QueryStart<O
      * await ontology.query(tasks, { inputs: { projectId } });
      * ```
      */
-    <const Types extends Record<string, ConstTypeDef>>(options: {
+    <const Types extends Record<string, InputSpec>>(options: {
         readonly inputs: Types;
     }): QueryStart<O, DeclaredInputs<Types>, QueryEnv<O, Types>>;
 }

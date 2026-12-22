@@ -294,12 +294,27 @@ export function QueryExpression({
                     </div>
                 </div>
             );
-        case "toInteger":
+        case "cast":
+        case "parse":
+        case "format":
         case "length":
             return (
                 <span>
                     <span className="ps-query-keyword">{expression.kind}</span>(
-                    {child(expression.value.expression)})
+                    {child(expression.value.expression)}
+                    {expression.kind === "cast"
+                        ? ", " + expression.value.target
+                        : expression.kind === "length"
+                          ? null
+                          : ", " +
+                            [
+                                expression.value.type,
+                                JSON.stringify(expression.value.format),
+                                expression.value.timeZone,
+                            ]
+                                .filter(Boolean)
+                                .join(", ")}
+                    )
                 </span>
             );
         case "exists":

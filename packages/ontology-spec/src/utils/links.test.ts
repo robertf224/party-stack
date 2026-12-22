@@ -1,5 +1,5 @@
 import { describe, expect, expectTypeOf, it } from "vitest";
-import { defineOntology } from "../infer.js";
+import { defineOntology } from "../definition.js";
 import { o, type OntologyIR } from "../ir/index.js";
 import { isRelatedFromForeignKeySource, resolveRelatedLink } from "./links.js";
 import type { RelatedName, RelatedTargetObjectType } from "./links.js";

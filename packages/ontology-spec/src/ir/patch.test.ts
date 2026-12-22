@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import { o } from "./generated/builders.js";
 import { withDefinitionIds, withoutDefaultIds } from "./ids.js";
-import { patchOntology } from "./patch.js";
+import { applyOntologyPatch } from "./patch.js";
 import type { OntologyIR, ObjectTypeDef } from "./generated/types.js";
 
 const id = { name: "id", displayName: "ID", type: o.string({}) };
@@ -33,8 +33,8 @@ const base: OntologyIR = {
 it("applies related edits by stable ID before validating references, preserving order and untouched rows", () => {
     const renamed = { ...task, name: "Job" };
     const update = [renamed];
-    expect(() => patchOntology(base, { objectTypes: { update } })).toThrow(/linkTypes/);
-    const next = patchOntology(base, {
+    expect(() => applyOntologyPatch(base, { objectTypes: { update } })).toThrow(/linkTypes/);
+    const next = applyOntologyPatch(base, {
         description: null,
         objectTypes: { update, create: [{ ...note, name: "Memo", id: "memo-ID" }] },
         linkTypes: { remove: ["Task.parentTask"], create: [link("Job")] },
@@ -54,7 +54,7 @@ it("applies related edits by stable ID before validating references, preserving 
 
 it("uses the IDs supplied by metadata, including defaults", () => {
     const before = withDefinitionIds(base);
-    const result = patchOntology(before, {
+    const result = applyOntologyPatch(before, {
         types: { remove: ["Status"] },
         actionTypes: { remove: ["edit"] },
         displayName: "Revised",
@@ -65,36 +65,40 @@ it("uses the IDs supplied by metadata, including defaults", () => {
         actionTypes: [],
         displayName: "Revised",
     });
-    expect(patchOntology(base, {})).toEqual(base);
+    expect(applyOntologyPatch(base, {})).toEqual(base);
 });
 
 it("rejects stale, conflicting and ambiguous edits", () => {
-    expect(() => patchOntology(base, { objectTypes: { remove: ["Task"] } })).toThrow(/Unknown object type/);
-    expect(() => patchOntology(base, { objectTypes: { update: [{ ...note, id: "old" }] } })).toThrow(
+    expect(() => applyOntologyPatch(base, { objectTypes: { remove: ["Task"] } })).toThrow(
         /Unknown object type/
     );
-    expect(() => patchOntology(base, { objectTypes: { create: [task] } })).toThrow(/Existing object type/);
-    expect(() => patchOntology(base, { objectTypes: { update: [note], remove: ["note-ID"] } })).toThrow(
+    expect(() => applyOntologyPatch(base, { objectTypes: { update: [{ ...note, id: "old" }] } })).toThrow(
+        /Unknown object type/
+    );
+    expect(() => applyOntologyPatch(base, { objectTypes: { create: [task] } })).toThrow(
+        /Existing object type/
+    );
+    expect(() => applyOntologyPatch(base, { objectTypes: { update: [note], remove: ["note-ID"] } })).toThrow(
         /one edit/
     );
-    expect(() => patchOntology(base, { objectTypes: { remove: ["note-ID"], create: [note] } })).toThrow(
+    expect(() => applyOntologyPatch(base, { objectTypes: { remove: ["note-ID"], create: [note] } })).toThrow(
         /one edit/
     );
-    expect(() => patchOntology({ ...base, objectTypes: [task, task] }, {})).toThrow(
+    expect(() => applyOntologyPatch({ ...base, objectTypes: [task, task] }, {})).toThrow(
         /duplicate object type ID/
     );
     expect(() =>
-        patchOntology(base, {
+        applyOntologyPatch(base, {
             objectTypes: { update: [{ ...task, properties: [id, { ...id, id: "id", name: "other" }] }] },
         })
     ).toThrow(/duplicate Task property ID/);
     expect(() =>
-        patchOntology(base, {
+        applyOntologyPatch(base, {
             actionTypes: {
                 update: [{ ...base.actionTypes[0]!, parameters: [id, { ...id, id: "id", name: "other" }] }],
             },
         })
     ).toThrow(/duplicate edit parameter ID/);
-    expect(() => patchOntology(base, { objectTypes: { remove: ["task-ID"] } })).toThrow(/linkTypes/);
+    expect(() => applyOntologyPatch(base, { objectTypes: { remove: ["task-ID"] } })).toThrow(/linkTypes/);
     expect(base.objectTypes).toEqual([task, note]);
 });

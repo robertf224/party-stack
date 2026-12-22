@@ -3,6 +3,11 @@ export * from "./live/index.js";
 export * from "./OntologyPullConfig.js";
 export type { OntologyObject } from "@party-stack/ontology-spec";
 export * from "./meta/pull.js";
+export {
+    editableMetadataOntology,
+    type EditableMetadata,
+    type PatchOntologyParameters,
+} from "@party-stack/ontology-spec/meta";
 export type {
     MetaOntology,
     LinkType as MetaLinkType,
@@ -13,7 +18,7 @@ export type {
     Function as MetaFunction,
 } from "@party-stack/ontology-spec/meta";
 export { query as metaQuery } from "./meta/generated/query.js";
-export { createMetaOntologyReplica } from "./meta/generated/live.js";
+export { createMetaOntologyReplica, makeMetaOntologyReplica } from "./meta/generated/live.js";
 export * from "./runtime/index.js";
 export { createOntologyServerClient } from "./client.js";
 export type {

@@ -31,6 +31,7 @@ export interface StorageQuery {
     <A>(object: ObjectStore<A>, scan?: Query): Effect.Effect<Row<A>[], OntologyStorageError>;
 }
 export interface ReadStorageTransaction {
+    readonly projectRows?: QueryReader<OntologyStorageError>["projectRows"];
     readonly semijoin?: QueryReader<OntologyStorageError>["semijoin"];
     readonly get: <A, K extends Key>(
         object: ObjectStore<A, K>,
@@ -187,6 +188,26 @@ export function makeOntologyStorage(
                 : definition.table;
             return yield* tx.query(reader, query);
         });
+        const projectRows: NonNullable<ReadStorageTransaction["projectRows"]> = Effect.fnUntraced(
+            function* (name, scan, fields) {
+                const object = model.objects[name];
+                if (!object) return yield* queryError("query", "Unknown object type: " + name);
+                const definition = yield* store(object);
+                yield* checkQuery(() => {
+                    validateObjectQuery(compiled.ir, object, scan);
+                    for (const field of fields)
+                        if ("property" in field)
+                            validateField(
+                                compiled.ir,
+                                object,
+                                { _tag: "Field", path: [field.property] },
+                                "presence"
+                            );
+                });
+                yield* guard;
+                return yield* tx.projectRows!(definition.table, scan, fields);
+            }
+        );
         const semijoin: NonNullable<ReadStorageTransaction["semijoin"]> = Effect.fnUntraced(
             function* (name, scan, targets) {
                 yield* guard;
@@ -248,6 +269,7 @@ export function makeOntologyStorage(
                                     return yield* queryError("query", `Unknown object type: ${name}`);
                                 return yield* project(object, query ?? {}, columns);
                             }),
+                        ...(tx.projectRows && { projectRows }),
                         ...(tx.semijoin && { semijoin }),
                         ...(tx.aggregate && {
                             aggregateSubset: (name: string, group: AggregateQuery) => {
@@ -309,6 +331,7 @@ export function makeOntologyStorage(
             }),
             query,
             project,
+            ...(tx.projectRows && { projectRows }),
             ...(tx.semijoin && { semijoin }),
             ...(tx.aggregate && { aggregate }),
             ...(tx.queryGrouped

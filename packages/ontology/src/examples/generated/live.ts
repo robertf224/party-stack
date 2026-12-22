@@ -1,15 +1,26 @@
 // Auto-generated file - do not edit manually
 
-import { createOntologyReplica, type OntologyReplica } from "../../index.js";
+import {
+    createOntologyReplica,
+    makeOntologyReplica,
+    type ScopedOntologyReplicaOptions,
+    type OntologyReplicaFactoryOptions,
+    type OntologyReplica,
+} from "../../index.js";
 import ontology from "../blog.js";
-import type { OntologyReplicaFactoryOptions } from "../../index.js";
-import type { BlogOntology } from "./types.js";
+import type { BlogOntology, BlogOntologyContext } from "./types.js";
 
-export async function createBlogOntologyReplica<
-    Context extends Record<string, unknown> = Record<string, unknown>,
->(opts: OntologyReplicaFactoryOptions<Context>): Promise<OntologyReplica<BlogOntology>> {
-    return createOntologyReplica<BlogOntology, Context>({
+export async function createBlogOntologyReplica(
+    opts: OntologyReplicaFactoryOptions<BlogOntologyContext>
+): Promise<OntologyReplica<BlogOntology>> {
+    return createOntologyReplica<BlogOntology, BlogOntologyContext>({
         ...opts,
         ir: ontology,
     });
+}
+
+export function makeBlogOntologyReplica(
+    opts: ScopedOntologyReplicaOptions<BlogOntologyContext>
+): ReturnType<typeof makeOntologyReplica<BlogOntology, BlogOntologyContext>> {
+    return makeOntologyReplica<BlogOntology, BlogOntologyContext>({ ...opts, ir: ontology });
 }

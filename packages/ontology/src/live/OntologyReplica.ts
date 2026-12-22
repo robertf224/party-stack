@@ -12,6 +12,8 @@ export type { OntologyDefinition } from "@party-stack/ontology-spec";
 import { MemoryRuntime, Runtimes, type RuntimesLayer } from "@party-stack/runtime";
 import { Effect, Exit, Scope, Layer } from "effect";
 import { makeOntologyResource } from "../runtime/resource.js";
+import type { OntologyEffects, EffectOntologyReplica } from "./effects.js";
+export type { OntologyEffects, EffectOntologyReplica } from "./effects.js";
 import type { OntologyReplicaAction } from "./actions/createOntologyReplicaAction.js";
 import type { OntologyReplicaAttachments } from "./attachments/createOntologyReplicaAttachments.js";
 import type { OntologyMutatorRegistry } from "./mutators/types.js";
@@ -58,7 +60,7 @@ export type OntologyReplicaFunction<
     Return = unknown,
 > = (parameters: Parameters, options?: OntologyReplicaCallOptions) => Promise<Return>;
 
-type CallInputs<Call extends { parameters: Record<string, unknown> }> = Call extends {
+export type CallInputs<Call extends { parameters: Record<string, unknown> }> = Call extends {
     inputParameters: infer Input extends Record<string, unknown>;
 }
     ? Input
@@ -191,6 +193,7 @@ export interface OntologyReplica<Ontology extends OntologyDefinition = OntologyD
     traces?: TraceStore;
     diagnostics?: OntologyDiagnostics;
     readonly replica: ReplicaService;
+    readonly effect: OntologyEffects<Ontology>;
     actions: OntologyReplicaActions<Ontology["actionTypes"]>;
     functions: OntologyReplicaFunctions<Ontology["functions"]>;
     /**
@@ -309,25 +312,39 @@ export type CreateOntologyReplicaOpts<Context extends Record<string, unknown> = 
     OntologyReplicaOptions<Context> & { runtime?: RuntimesLayer };
 
 /** Generated factories supply their IR while preserving the backend/client choice. */
+export type ScopedOntologyReplicaOptions<Context extends Record<string, unknown> = Record<string, unknown>> =
+    | Omit<BackendOntologyOptions<Context>, "ir">
+    | Omit<ClientOntologyOptions<Context>, "ir">;
 export type OntologyReplicaFactoryOptions<Context extends Record<string, unknown> = Record<string, unknown>> =
-    (Omit<BackendOntologyOptions<Context>, "ir"> | Omit<ClientOntologyOptions<Context>, "ir">) & {
+    ScopedOntologyReplicaOptions<Context> & {
         runtime?: RuntimesLayer;
     };
 
 /** Open the typed SDK view for the lifetime of the current Effect scope. */
+export const makeOntologyView = Effect.fn("Ontology.view.open")(function* <
+    Ontology extends OntologyDefinition = OntologyDefinition,
+    Context extends Record<string, unknown> = Record<string, unknown>,
+>(opts: OntologyReplicaOptions<Context> & { ir?: { readonly Type?: Ontology } & OntologyIR }) {
+    const resource = yield* makeOntologyResource<Ontology, Context>(opts);
+    return yield* resource.view;
+});
+
+/** Effect operations and the Promise/React view share one scoped replica. */
 export const makeOntologyReplica = Effect.fn("Ontology.make")(function* <
     Ontology extends OntologyDefinition = OntologyDefinition,
     Context extends Record<string, unknown> = Record<string, unknown>,
->(opts: OntologyReplicaOptions<Context>) {
-    const resource = yield* makeOntologyResource<Ontology, Context>(opts);
-    return yield* resource.view;
+>(opts: OntologyReplicaOptions<Context> & { ir?: { readonly Type?: Ontology } & OntologyIR }) {
+    const view = yield* makeOntologyView<Ontology, Context>(opts);
+    return { ...view.effect, view } satisfies EffectOntologyReplica<Ontology>;
 });
 
 /** UI/SDK boundary; the native service above owns all implementation and cleanup. */
 export async function createOntologyReplica<
     Ontology extends OntologyDefinition = OntologyDefinition,
     Context extends Record<string, unknown> = Record<string, unknown>,
->(opts: CreateOntologyReplicaOpts<Context>): Promise<OntologyReplica<Ontology>> {
+>(
+    opts: CreateOntologyReplicaOpts<Context> & { ir?: { readonly Type?: Ontology } & OntologyIR }
+): Promise<OntologyReplica<Ontology>> {
     const scope = Effect.runSync(Scope.make());
     try {
         const context = await Effect.runPromise(
@@ -335,7 +352,7 @@ export async function createOntologyReplica<
         );
         const live = await Effect.runPromise(
             Scope.provide(
-                makeOntologyReplica<Ontology, Context>(opts).pipe(Effect.provideContext(context)),
+                makeOntologyView<Ontology, Context>(opts).pipe(Effect.provideContext(context)),
                 scope
             )
         );

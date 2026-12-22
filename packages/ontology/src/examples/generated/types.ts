@@ -45,6 +45,7 @@ export type Comment = {
     createdAt: v.timestamp;
 };
 
+export type BlogOntologyContext = Record<string, unknown>;
 export type CreatePostParameters = {
     postId?: string;
     author: string;
@@ -61,6 +62,7 @@ export type SearchPostsParameters = {
 /** Search blog posts by query text. */
 export type SearchPostsReturn = Array<string>;
 export type BlogOntology = {
+    context: BlogOntologyContext;
     objectTypes: {
         Author: Author;
         Post: Post;
@@ -83,6 +85,7 @@ export type BlogOntology = {
     actionTypes: {
         createPost: {
             parameters: CreatePostParameters;
+            returnType: void;
         };
     };
     functions: {

@@ -29,8 +29,7 @@ const withId = <A extends { readonly id?: string }>(node: A, id: string): A & { 
     ...node,
     id,
 });
-const withoutDefault = <A extends { readonly id?: string }>(node: A, id: string): A => {
-    if (node.id !== id) return node;
+const withoutId = <A extends { readonly id?: string }>(node: A): A => {
     const { id: _, ...rest } = node;
     return rest as A;
 };
@@ -60,4 +59,8 @@ export const withDefinitionIds = (ir: OntologyIR): OntologyIR =>
 
 /** Drop ids that equal their default, so a definition read back from meta rows matches the one it
  * was written from. Provider ids are kept. */
-export const withoutDefaultIds = (ir: OntologyIR): OntologyIR => mapIds(ir, withoutDefault);
+export const withoutDefaultIds = (ir: OntologyIR): OntologyIR =>
+    mapIds(ir, (node, fallback) => (node.id === fallback ? withoutId(node) : node));
+
+/** Remove provider identities from a definition before publishing a portable snapshot. */
+export const withoutDefinitionIds = (ir: OntologyIR): OntologyIR => mapIds(ir, withoutId);

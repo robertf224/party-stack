@@ -1,17 +1,16 @@
 import { defineModule, objectTypeId } from "@party-stack/ontology-spec";
 import { compileEffectSchemas } from "@party-stack/ontology-spec/effect";
 import { Effect, Schema } from "effect";
-import { digestBytesSync } from "../blobs/bytes.js";
 import { ontologyDefinitionSignature } from "../definition.js";
 import { configurationError, DefinitionMismatch, OntologyStorageError } from "../errors.js";
 import { Table } from "../model.js";
 import { compiledModel, makeStorageModel } from "../ontology/model.js";
-import { encodeValue } from "../storage/values.js";
+import { fingerprint, schemaRevision } from "./identity.js";
 import { planUpgrade } from "./plan.js";
 import type { StorageLayout, StorageModel } from "../ontology/model.js";
 import type { ReadTransaction, Transaction } from "../tables.js";
 import type { UpgradePlan } from "./plan.js";
-import type { ModuleIndex, OntologyIR, OntologyModule, OntologyRevision } from "@party-stack/ontology-spec";
+import type { ModuleIndex, OntologyIR, ReleaseManifest, OntologyRevision } from "@party-stack/ontology-spec";
 
 export interface ModuleState {
     readonly revision: string;
@@ -23,7 +22,7 @@ export interface ModuleState {
     /** Only explicit adoption can associate unversioned receipts with a contract. */
     readonly adoptedRevision?: string;
     readonly indexes: readonly ModuleIndex[];
-    readonly implementation?: OntologyModule["implementation"];
+    readonly implementation?: ReleaseManifest["implementation"];
 }
 
 export interface RevisionGuard {
@@ -39,7 +38,7 @@ export const revisionGuard = (state: ModuleState): RevisionGuard => ({
 
 export interface ModuleRequest {
     readonly namespace: string;
-    readonly module: OntologyModule;
+    readonly module: ReleaseManifest;
     /** Adopt just these unversioned layouts, matched by the complete legacy storage signature.
      * Ambiguous matches are rejected. A store with a module always uses its recorded revision. */
     readonly adopt?: readonly string[];
@@ -64,17 +63,17 @@ export interface Prepared extends Installation {
     readonly request: ModuleRequest;
 }
 
-export const fingerprint = (input: unknown) => digestBytesSync(new TextEncoder().encode(encodeValue(input)));
-/** Stable release IDs cover the stored definition, all supported transitions,
+export { fingerprint } from "./identity.js";
+/** Stable release IDs cover the stored definition, all supported migrations,
  * desired access paths and implementation bindings, independent of physical generation. */
-export function moduleIdentity(module: OntologyModule) {
-    const definition = fingerprint(ontologyDefinitionSignature(module.ontology));
+export function moduleIdentity(module: ReleaseManifest) {
+    const definition = schemaRevision(module.ontology);
     const release = fingerprint([
         definition,
         module.revision,
         module.implementation,
         module.indexes ?? [],
-        module.transitions ?? [],
+        module.migrations ?? [],
     ]);
     return { definition, release };
 }
@@ -112,10 +111,10 @@ const portableModel = Effect.fnUntraced(function* (
     return yield* makeStorageModel({ namespace, ir, schemas, layout });
 });
 
-export const revisionOf = (module: OntologyModule, revision: string): OntologyRevision | undefined =>
+export const revisionOf = (module: ReleaseManifest, revision: string): OntologyRevision | undefined =>
     module.revision === revision
         ? module
-        : module.transitions?.find((t) => t.from.revision === revision)?.from;
+        : module.migrations?.find((t) => t.from.revision === revision)?.from;
 
 /** Only a bijective, same-type field rename can cross this boundary without
  * rewriting the data. Even an explicit, invertible cast might change ordering.
@@ -359,7 +358,7 @@ export const reserveHistory = Effect.fnUntraced(function* (
     } = prepared;
     const history = lineage(namespace);
     const entries = new Map<string, string>();
-    const edges = plan.module.transitions ?? [];
+    const edges = plan.module.migrations ?? [];
     for (const [index, edge] of edges.entries()) {
         const next = edges[index + 1]?.from ?? plan.module;
         entries.set(

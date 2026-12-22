@@ -1,121 +1,154 @@
-# Reviewing a module release
+# Build, inspect and deploy a module
 
-A module supplies a definition, its supported history, physical index requests and optional
-implementation bindings. The author names a **revision** of the definition. Each successful
-installation of a changed release assigns a new **generation**, even if only the code or
-indexes changed. The caller chooses an **operation ID** for one deployment attempt and keeps
-it through restarts. Losing the reply must never turn the same deployment into a new attempt.
+The [Tasks example](../ontology/src/examples/module.ts) and its
+[end-to-end test](../ontology/src/module.test.ts) use the same projection for a query
+preview, a local deployment and an offline replica with a pending edit.
 
 ## Author a contract
 
-These are the complete authored types in
-[`@party-stack/ontology-spec`](../ontology-spec/src/module.ts), shown without readonly modifiers
-on individual properties. `defineModule` clones and freezes its input. It does no I/O.
+`schema.ontology` returns ordinary ontology IR with type-only `Type` and `Keys` fields.
+`defineModule` takes a snapshot of the definition, its supported migration history,
+desired indexes and function sources. A function can be trusted, bundled ESM or a
+versioned import that a host must satisfy. See the [authoring types](../ontology-spec/src/module.ts).
 
 ```ts
-interface OntologyRevision {
-    revision: string; // Stable, nonempty name or content ID
-    ontology: OntologyIR; // Full definition, including stable field and parameter IDs
-}
+import { schema as s } from "@party-stack/ontology";
+import {
+    buildModule,
+    defineModule,
+    generateMigration,
+    planUpgrade,
+    previewMigration,
+} from "@party-stack/ontology/module";
+import { cast, queryBuilder } from "@party-stack/ontology/query";
 
-type FieldTransforms = Readonly<Record<string, Expression>>;
+const original = s.ontology({
+    objects: { Task: s.objectType({ id: s.string(), priority: s.string() }, { primaryKey: "id" }) },
+});
+const first = buildModule({ ontology: original });
 
-interface OntologyTransition {
-    id: string; // Immutable transition identity
-    from: OntologyRevision; // Full earlier definition
-    rows?: Readonly<Record<string, FieldTransforms>>; // Target object → new field → expression over old row
-    dropObjects?: readonly string[]; // Explicit retirement of source data
-    dropProperties?: Readonly<Record<string, readonly string[]>>;
-    actions?: Readonly<Record<string, FieldTransforms | false>>; // Source action → new parameter expressions, or block
-}
-
-type ModuleIndex = { name: string; objectType: string } & (
-    | { kind: "ordered"; properties: readonly string[] }
-    | { kind: "membership" | "size"; property: string }
-);
-
-type FunctionBinding =
-    | { artifact: string; export: string; external?: never }
-    | { external: string; artifact?: never; export?: never };
-
-interface OntologyModule extends OntologyRevision {
-    transitions?: readonly OntologyTransition[]; // Oldest supported source first
-    indexes?: readonly ModuleIndex[]; // Desired access paths, independent of the physical database
-    implementation?: {
-        id: string; // Immutable identity for the implementation
-        functions?: Readonly<Record<string, FunctionBinding>>; // Locator for each declared function
-    };
-}
-
-declare function defineModule<const M extends OntologyModule>(module: M): M;
+const revised = s.ontology({
+    objects: {
+        Task: s.objectType(
+            { id: s.string(), priority: s.integer(), pinned: s.boolean() },
+            { primaryKey: "id" }
+        ),
+    },
+    functions: { label: s.fn({ priority: s.integer() }, { returnType: s.string() }) },
+});
+const query = queryBuilder<typeof original.Type>();
+const projection = query.fragment("Task", (t) => ({
+    id: t.id,
+    priority: cast(t.priority, "integer"),
+    pinned: false,
+}));
+const change = generateMigration(first.manifest, revised, { objects: { Task: projection } });
+const tasks = defineModule({
+    ontology: revised,
+    migrations: [change],
+    indexes: [{ name: "byPriority", kind: "ordered", objectType: "Task", properties: ["priority", "id"] }],
+    functions: { label: { javascript: 'export function label({priority}) { return "P" + priority; }' } },
+});
+const release = buildModule(tasks);
+const plan = planUpgrade(release.manifest, first.manifest);
+const preview = previewMigration(plan.steps[0]!, "Task", { limit: 10 });
 ```
 
-The next transition's source is the previous transition's target. The last target is the
-module itself. The deployment supplies these definitions on every restart. Storage records
-the active state and fingerprints of prior definitions, transitions and implementations.
-It cannot reconstruct old source code or omitted definitions from the fingerprints.
+Run `yield* oldReplica.query(preview)` against the source. A sample verifies the
+projection for those rows. Installation still validates every converted value.
+`plan.row("Task", { id: "a", priority: "002" })` returns a task with numeric priority
+`2` and `pinned: false`. Bad input aborts the step. There is no implicit truncation.
 
-Here is the [tested Notes example](../ontology-storage/src/testing/notes.ts). Both spellings of
-the text property share one stable ID, as do the corresponding edit parameters. V2 adds a
-boolean and its create action supplies the same default as the transition.
+Record projections specify **all** output fields. Omitting a source field in an explicit
+projection drops it. Omitting a whole projection asks the compiler to prove preservation
+by stable ID, which defaults to the name. Use `objects: { OldTask: false }` for retirement.
+Use `actions: { edit: (p) => ({ task: p.task, priority: cast(p.priority, "integer") }) }`
+to assert that an earlier edit still has the same meaning. Use `edit: false` to hold
+old edits for review. Unproved invocations stay blocked. An object conversion alone
+does not establish that an action is safe to replay.
+
+Keep migrations oldest first. Each points to the next source or the current definition.
+Generated steps pin the destination's definition digest. The release carries this history
+because the storage catalog retains fingerprints rather than enough information to recreate
+a missing definition or JavaScript file.
+
+## Build a release
+
+`buildModule` derives the identities. `encodeRelease` writes a portable bundle, and
+`decodeRelease(text, expectedId)` checks the expected identity and verifies the complete
+history, bindings and source bytes. A replica needs just `release.manifest`.
+
+| Value                        | When it changes                                                                                        | Who uses it                                                                        |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------- |
+| `manifest.revision`          | The definition changes. Authors may preserve an existing identifier.                                   | Old callers and the migration planner select a contract.                           |
+| `migration.id`               | The source or target revision changes.                                                                 | Storage rejects changes to a previously installed step, including its expressions. |
+| `binding.artifact`           | Bundled source bytes change.                                                                           | One copy of a file can supply several exports.                                     |
+| `binding.version`            | The JavaScript binding's signature, export or file changes. External imports supply their own version. | The host resolves the exact implementation.                                        |
+| `manifest.implementation.id` | The set of function bindings changes.                                                                  | A code-only release can keep the schema revision.                                  |
+| `release.id`                 | The contract, supported history, indexes or code bindings change.                                      | A host verifies the bundle and recognizes an installed release.                    |
+| `state.layout.generation`    | The active installation changes, including rollback to older code.                                     | The host fences stale handles and concurrent upgrades.                             |
 
 ```ts
-import { defineModule, o } from "@party-stack/ontology-spec";
-import { planUpgrade } from "@party-stack/ontology-storage/module";
-import { notesUpgradeFixture } from "@party-stack/ontology-storage/testing";
+import { deploy, revisionGuard } from "@party-stack/ontology/module";
+import { loadTrustedJavaScript } from "@party-stack/ontology/module/node";
+import { Effect } from "effect";
 
-const { v1, v2 } = notesUpgradeFixture;
-const notes = defineModule({
-    ...v2,
-    transitions: [
-        {
-            id: "content-and-pins",
-            from: v1,
-            rows: { Note: { pinned: o.Expression.literal({ value: false }) } },
-        },
-    ],
-    indexes: [{ name: "pins", objectType: "Note", kind: "ordered", properties: ["pinned", "id"] }],
+const upgrade = Effect.gen(function* () {
+    // Supply the authority's Runtime and a Scope. A new namespace starts empty.
+    const initial = yield* deploy(first, { expected: null });
+    const installed = yield* deploy(release, {
+        expected: revisionGuard(initial.state),
+        loadJavaScript: loadTrustedJavaScript,
+    });
+    const backend = yield* installed.open;
+    return yield* backend.executeFunction("label", { priority: 2 });
 });
-
-const plan = planUpgrade(notes, v1);
-plan.row("Note", { id: "a", body: "draft" });
-// { objectType: "Note", value: { id: "a", content: "draft", pinned: false } }
-plan.action("edit", { note: "a", body: "updated" });
-// { actionType: "edit", parameters: { note: "a", content: "updated" }, explicit: false }
 ```
 
-### Edit one definition
+`deploy` resolves all imports and exports before installation. By default it observes the
+current installation and checks it again when writing. Supply a guard captured during review
+to reject a race with a different deployment. `open` acquires the serving backend in a scope
+and checks the resulting generation again. Close the previous serving scope before registering
+another owner's maintenance jobs in the same namespace. A code rollback can reuse current
+data when the schema is compatible. Changing a schema back needs its own migration.
 
-Use [`patchOntology`](../ontology-spec/src/ir/patch.ts) for authoring. For example,
-add a property to Note and leave every unrelated definition intact. The patch
-contains just the changed metadata row. A replacement includes all its properties.
+The Node loader **executes code with the process's privileges**. Supply it only for trusted
+code. A digest checks integrity and cannot authenticate the publisher. Bundle dependencies
+ahead of time. The loader imports a single ESM file and calls each export with one parameters
+object. The host can supply a different loader, or use `{ external: "contacts.lookup", version: "3" }`
+and provide `imports: { "contacts.lookup": { version: "3", run: handler } }`. The handler receives
+a read transaction and parameters. Deploying a bundle with unresolved bindings fails.
+
+## Edit one definition
+
+`applyOntologyPatch(ir, edits)` is the pure editing helper. For example, this draft adds
+a field to Task without changing other objects or deploying code.
 
 ```ts
-import { patchOntology } from "@party-stack/ontology-spec";
+import { applyOntologyPatch, o } from "@party-stack/ontology-spec";
 
-const note = v2.ontology.objectTypes.find((type) => type.name === "Note")!;
-const summary = {
-    name: "summary",
-    displayName: "Summary",
-    type: o.optional({ type: o.string({}) }),
-};
-const draft = patchOntology(v2.ontology, {
-    objectTypes: { update: [{ ...note, properties: [...note.properties, summary] }] },
+const task = revised.objectTypes.find((t) => t.name === "Task")!;
+const draft = applyOntologyPatch(revised, {
+    objectTypes: {
+        update: [
+            {
+                ...task,
+                properties: [
+                    ...task.properties,
+                    {
+                        name: "summary",
+                        displayName: "Summary",
+                        type: o.optional(o.string()),
+                    },
+                ],
+            },
+        ],
+    },
 });
-
-const next = defineModule({
-    ...notes,
-    revision: "3",
-    ontology: draft,
-    transitions: [...notes.transitions, { id: "add-summary", from: v2 }],
-});
-planUpgrade(next, v2);
 ```
 
-The helper checks edits by ID and validates the resulting IR together. It performs
-no writes. Review the migration plan and stage the resulting release before activation.
-The [activation test](./src/metadataBackend.test.ts) edits an object type and two
-actions and adds a third action together.
+For shared edits use the [writable metadata backend](#administrative-metadata).
+Build the next release separately after reviewing the migration from the installed contract.
 
 ## Inspect the logical plan
 
@@ -126,7 +159,7 @@ conversion can still fail on a particular row. A request blocked by the plan req
 
 ```ts
 interface UpgradePlan {
-    module: OntologyModule;
+    module: ReleaseManifest;
     from: OntologyRevision;
     steps: readonly UpgradeStep[]; // Per-edge object and action plans, added, removed, rewrites
     row(type: string, value: Values): { objectType: string; value: Values } | undefined;
@@ -145,14 +178,14 @@ compatibility assertion. Replacing a primary key needs a separate identity and r
 
 ## Open the authority
 
-Supply a Runtime and Scope through Effect. The host resolves the locators to callable
-functions and starts its scheduler once the sources have been registered. These are the
+Supply a Runtime and Scope through Effect. Call `resolveRelease` to obtain the manifest and
+callable functions together. Start the shared scheduler after registering the sources. These are the
 [constructor options](src/owned.ts) flattened to show the module-specific additions. The
 unversioned form replaces module, expected, adopt and rewriteRenames with `ir: OntologyIR`.
 
 ```ts
 type OwnedModuleOptions = Omit<OwnedBackendOptions, "ir"> & {
-    module: OntologyModule;
+    module: ReleaseManifest;
     expected?: RevisionGuard | null; // null requires an empty store
     adopt?: readonly string[]; // Only for a known legacy store, matched by definition
     rewriteRenames?: boolean; // Copy aliases into current field spellings
@@ -190,14 +223,16 @@ interface RevisionBinding {
 }
 ```
 
-The result implements `OntologyBackendService`. It also provides `storage.read`,
+The [Notes example](../ontology-storage/README.md#planning-a-module-upgrade) uses a reversible
+rename. The result implements `OntologyBackendService`. It also provides `storage.read`,
 `storage.transaction`, `blobs`, `resolveActionParameters`, `collectGarbage`, an optional
 `installation` (plan, model, state, previous state and changed flag), and
 `atRevision(revision, current?)` returning an Effect of `RevisionBinding`.
 
 ```ts
 Effect.gen(function* () {
-    const owner = yield* makeOwnedBackend({ module: notes, namespace: "notes" });
+    // This example uses the reversible Notes rename from the storage guide.
+    const owner = yield* makeOwnedBackend({ module: notes.manifest, namespace: "notes" });
     const older = yield* owner.atRevision("1");
     const result = yield* older.backend.query(oldDocument);
 });
@@ -272,7 +307,7 @@ Effect.gen(function* () {
     const request = {
         namespace: "notes",
         expected: revisionGuard(state), // { revision, generation } from the reviewed installation
-        module: notes,
+        module: notes.manifest,
         operationId: "deploy-notes-2",
     };
     const preview = yield* planStorageChange({ ...request, tables });
@@ -286,7 +321,7 @@ worker invocations. Request `desired: "active"` until the returned phase is acti
 reopen with `expected: progress.to` from the completed operation. The host can discover
 the in-progress reservation with `readPendingUpgrade(tables, namespace)` and look up an
 individual result with `readUpgradeProgress(tables, namespace, operationId)`. Recover the
-original module from the deployment registry. Reopening checks the request identity.
+original bundle from the host's release store. Reopening checks the request identity.
 A reservation has no implicit timeout. To abandon a reversible operation keep advancing
 with `desired: "cancelled"` until cancellation completes. Drain old handles before
 `retireLayouts`. See [cutover and recovery](../ontology-storage/MIGRATIONS.md).
@@ -294,7 +329,7 @@ with `desired: "cancelled"` until cancellation completes. Drain old handles befo
 ### Drive the same upgrade from a runtime
 
 ```ts
-// Restore the approved request from the host's deployment registry on each cold start.
+// Restore the approved request from the host's release store on each cold start.
 Effect.gen(function* () {
     const deployment = yield* prepareOwnedUpgrade({
         ...request,
@@ -320,29 +355,47 @@ and [failure tests](./src/upgradeSchedule.test.ts).
 
 ## Administrative metadata
 
-Ordinary metadata has no schema mutation action. The optional `makeModuleMetadataBackend`
-adds a Module row and one action. It accepts a list of staged releases and authorizes
-reads and operations, including retries. An authorized caller reads the active row first.
+Ordinary metadata is read-only. `makeEditableMetadataBackend` hosts a **draft** in a
+dedicated namespace. It seeds the initial definition once, then reopens stored edits.
+Supply `authorize` to check every read, journal request and patch, including retries.
+Return the caller's stable authenticated partition on success and fail on denial.
+This backend grants access to the complete draft, so keep its endpoint administrative.
 
 ```ts
-Effect.gen(function* () {
-    yield* admin.applyAction({
-        name: "activateModule",
-        id: operationId, // Deduplicate a retry within the principal's receipt partition
-        parameters: { expectedVersion: active.version, targetRevision: "2" },
+import { makeOntologyReplica } from "@party-stack/ontology";
+import {
+    editableMetadataOntology,
+    loadDefinition,
+    makeEditableMetadataBackend,
+} from "@party-stack/ontology-backend/meta";
+
+const edit = Effect.gen(function* () {
+    const backend = yield* makeEditableMetadataBackend({
+        namespace: "task-draft",
+        initial: original,
+        authorize: authorizeEditor,
     });
+    const draft = yield* makeOntologyReplica({ ir: editableMetadataOntology, backend });
+    const info = queryBuilder<typeof editableMetadataOntology.Type>()
+        .from({ o: "Ontology" })
+        .select(({ o }) => ({ version: o.version }));
+    const [current] = yield* draft.query(info);
+    const receipt = yield* draft.actions.patchOntology(
+        { expectedVersion: current!.version, displayName: "Task board" },
+        { idempotencyKey: operationId }
+    );
+    const definition = yield* loadDefinition(backend);
+    return { version: receipt.result.version, definition };
 });
 ```
 
-Read `Module { id, revision, version }` first. The active revision is the author’s
-name for the schema. Copy the opaque version string into `expectedVersion`. Choose
-`targetRevision` from the reviewed releases. Even an index-only change can replace
-the installation while keeping the same schema revision. A stale token conflicts.
-An identical, authorized retry with the same action ID returns the first receipt.
-After a conflict, review the new state and use a new action ID for a new attempt.
+`expectedVersion` is an opaque string from the draft you read. It prevents overwriting
+a concurrent edit. `idempotencyKey` identifies a single invocation. Save the request and
+retry it unchanged if the reply is lost. A fresh edit uses the new version and a new key.
+The metadata rows, version, journal and receipt commit in one transaction. A conflicting
+write requires rereading the draft. A later read may already include another editor's changes.
 
-This endpoint performs a single-transaction install of a registered schema with the
-same implementation. For an authority with native change capture, pass its
-`store.capture` binding to the metadata backend. The target layout must remain covered
-by that log. A missing or incompatible binding aborts both the install and receipt. Use the host deployment path for large copies or code changes.
-Provider-specific metadata editing requires a separate binding with its own supported edits.
+A patch can create, replace and remove definitions together. Omission preserves unrelated
+definitions. Pass `null` to clear a top-level optional descriptor. Review the resulting IR
+before using it in a new module. A patch never migrates an application's data, installs
+JavaScript or deploys a release to an external provider.

@@ -87,7 +87,22 @@ export interface JoinTarget {
     readonly relatedKey: string;
     readonly where?: Query["where"];
 }
+export { castScalar } from "@party-stack/ontology-spec/query/ir";
+/** A lowered finite projection. Only direct scalar cells can be converted.
+ * Names and constants are result data, never SQL identifiers or fragments. */
+export type ScalarProjection = { readonly name: string } & (
+    | { readonly property: string; readonly cast?: import("@party-stack/ontology-spec/query/ir").CastTarget }
+    | { readonly literal: string | number | boolean | undefined | null }
+);
 export interface DriverTransaction {
+    /** Decline before reading if the window or any expression needs a residual. */
+    readonly projectRows?: (
+        table: ReadTable<unknown>,
+        indexes: readonly StoredIndex[],
+        scan: Query,
+        fields: readonly ScalarProjection[],
+        useIndex?: (name: string) => void
+    ) => Effect.Effect<readonly Row<Record<string, unknown>>[] | undefined, OntologyStorageError>;
     /** Both sides belong to this database and snapshot. A successful plan
      * applies the page only after every join and predicate. */
     readonly semijoin?: (

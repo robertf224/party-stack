@@ -1,4 +1,4 @@
-import { defineModule, inputPath, o } from "@party-stack/ontology-spec";
+import { defineModule, inputPath, o, recordExpression } from "@party-stack/ontology-spec";
 import type { OntologyIR, OntologyRevision, TypeDef } from "@party-stack/ontology-spec";
 
 const string = o.string({});
@@ -83,5 +83,17 @@ export const v1 = notes("1", "body");
 export const v2 = notes("2", "content");
 export const contentAndPins = defineModule({
     ...v2,
-    transitions: [{ from: v1, id: "content-and-pins", rows: { Note: { pinned: pin.value } } }],
+    migrations: [
+        {
+            from: v1,
+            id: "content-and-pins",
+            objects: {
+                Note: recordExpression({
+                    id: inputPath("id"),
+                    content: inputPath("body"),
+                    pinned: pin.value,
+                }),
+            },
+        },
+    ],
 });

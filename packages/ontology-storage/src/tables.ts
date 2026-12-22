@@ -45,6 +45,7 @@ import { CurrentTransactions, provideTransaction, TransactionIdentity } from "./
 import type {
     Driver,
     DriverQueryResult,
+    ScalarProjection,
     DriverTransaction,
     IndexUpdate,
     JoinTarget,
@@ -98,6 +99,11 @@ export interface ReadTransaction {
      * without a key field, such as replica overrides and tombstones. */
     readonly lastKey: <A>(table: ReadTable<A>) => Effect.Effect<Key | undefined, OntologyStorageError>;
     readonly query: TableQuery;
+    readonly projectRows?: (
+        table: ReadTable<unknown>,
+        scan: Query,
+        fields: readonly ScalarProjection[]
+    ) => Effect.Effect<readonly Row<Record<string, unknown>>[] | undefined, OntologyStorageError>;
     readonly semijoin?: <A>(
         table: ReadTable<A>,
         scan: Query,
@@ -518,6 +524,19 @@ function transaction(
             limit: options.limit,
         });
         return yield* attempt("key", () => encoded.map(decodeKey));
+    });
+    const projectRows = Effect.fnUntraced(function* (
+        table: ReadTable<unknown>,
+        query: Query,
+        fields: readonly ScalarProjection[]
+    ) {
+        yield* attempt("query", () => validateQuery(query));
+        const indexes = yield* definitions(table);
+        const observation = activity.observations(indexes);
+        const scan = table.keyField === undefined ? query : primaryKeyOrder(query, table.keyField);
+        const rows = yield* raw.projectRows!(table, indexes, scan, fields, observation?.use);
+        if (observation && rows) yield* observation.record(rows.length);
+        return rows;
     });
     const semijoin = Effect.fnUntraced(function* <A>(
         table: ReadTable<A>,
@@ -1395,6 +1414,9 @@ function transaction(
         lastKey: (table) => guarded(api.lastKey(table)),
         changeToken: (table) => guarded(api.changeToken!(table)),
         query: guardedQuery,
+        ...(raw.projectRows && {
+            projectRows: (table, query, fields) => guarded(projectRows(table, query, fields)),
+        }),
         ...(raw.semijoin && {
             semijoin: <A>(table: ReadTable<A>, query: Query, targets: readonly JoinTarget[]) =>
                 guarded(semijoin(table, query, targets)),

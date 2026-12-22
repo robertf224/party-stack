@@ -1,5 +1,5 @@
 import { it } from "@effect/vitest";
-import { inputPath, o } from "@party-stack/ontology-spec";
+import { inputPath, o, recordExpression } from "@party-stack/ontology-spec";
 import { make as memory } from "@party-stack/ontology-storage/memory/tables";
 import {
     installModule,
@@ -149,7 +149,7 @@ it.effect("a checked alias can activate immediately and still handles an earlier
         const module = {
             ...notes("1", "content"),
             revision: "rename",
-            transitions: [{ from: v1, id: "rename" }],
+            migrations: [{ from: v1, id: "rename" }],
         };
         const upgrade = yield* upgradeFixture({ ...options, operationId, expected, module });
         expect(yield* upgrade.status).toMatchObject({ phase: "ready", copiedRows: 0 });
@@ -171,7 +171,7 @@ it.effect("a host can discover a stranded copy, finish a physical rename and rep
         const module = {
             ...notes("1", "content"),
             revision: "rename",
-            transitions: [{ from: v1, id: "rename" }],
+            migrations: [{ from: v1, id: "rename" }],
         };
         const alias = yield* ownedFixture({ ...options, module });
         const state = alias.installation!.state;
@@ -217,10 +217,22 @@ it.effect("a failed conversion rolls back a page and cannot misorder a partial v
                 ["10", "2", "oops"].map((content, i) => ({ id: String(i), content, pinned: false }))
             )
         );
-        const priority = o.Expression.toInteger({ expression: inputPath("content") });
+        const priority = o.Expression.cast({ target: "integer", expression: inputPath("content") });
         const module = {
             ...notes("3", "priority", o.integer({})),
-            transitions: [{ id: "cast", from: v2, rows: { Note: { priority } } }],
+            migrations: [
+                {
+                    id: "cast",
+                    from: v2,
+                    objects: {
+                        Note: recordExpression({
+                            id: inputPath("id"),
+                            priority,
+                            pinned: inputPath("pinned"),
+                        }),
+                    },
+                },
+            ],
         };
         const target = { ...options, operationId, module, expected: { revision: "2", generation: 1 } };
         const upgrade = yield* upgradeFixture(target);
@@ -331,11 +343,17 @@ it.effect("staged and retired attachment owners are released separately from the
         const before = notes("1", "photo", o.attachment({}));
         const after = {
             ...notes("2", "image", o.attachment({})),
-            transitions: [
+            migrations: [
                 {
                     id: "add-pin",
                     from: before,
-                    rows: { Note: { pinned: o.Expression.literal({ value: false }) } },
+                    objects: {
+                        Note: recordExpression({
+                            id: inputPath("id"),
+                            image: inputPath("photo"),
+                            pinned: o.Expression.literal({ value: false }),
+                        }),
+                    },
                 },
             ],
         };

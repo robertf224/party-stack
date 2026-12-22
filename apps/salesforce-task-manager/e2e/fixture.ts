@@ -1,5 +1,5 @@
 // Test-only replacement for the app's authentication and transport module.
-import { makeOntologyReplica, type MetaOntology } from "@party-stack/ontology";
+import { makeOntologyView, type MetaOntology } from "@party-stack/ontology";
 import { makeMetadataBackend } from "@party-stack/ontology-backend/meta";
 import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
 import metaOntology from "@party-stack/ontology-spec/meta";
@@ -37,12 +37,12 @@ export function restoreSalesforceOntologies(): Promise<SalesforceOntologies> {
                                 for (const row of rows.rows(name)) yield* tx.put(name, row);
                         })
                     );
-                    const data = yield* makeOntologyReplica<SalesforceTaskManagerOntology>({
+                    const data = yield* makeOntologyView<SalesforceTaskManagerOntology>({
                         id: "board",
                         ir: ontology,
                         backend,
                     });
-                    const meta = yield* makeOntologyReplica<MetaOntology>({
+                    const meta = yield* makeOntologyView<MetaOntology>({
                         id: "meta",
                         ir: metaOntology,
                         backend: makeMetadataBackend(ontology),

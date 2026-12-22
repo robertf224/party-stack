@@ -1,492 +1,254 @@
-import { defineOntology, o, type Infer } from "@party-stack/ontology-spec";
+import { schema as s } from "@party-stack/ontology-spec";
+
+const status = s.string({
+    constraint: {
+        kind: "enum",
+        value: {
+            options: [
+                { value: "active", label: "Active" },
+                { value: "needs-auth", label: "Needs authentication" },
+                { value: "inactive", label: "Inactive" },
+            ],
+        },
+    },
+});
 
 /** Portable definitions. Applications may add properties/links before compiling them.
  * Connection and attempt instances are private to the credential authority.
  */
-export const connectOntology = defineOntology({
-    types: [],
-    objectTypes: [
-        {
-            name: "ServiceInstance",
-            pluralDisplayName: "Service instances",
-            displayName: "Service instance",
-            primaryKey: "id",
-            properties: [
-                { name: "id", displayName: "Id", type: o.string({}) },
-                { name: "title", displayName: "Title", type: o.string({}) },
-                { name: "service", displayName: "Service", type: o.string({}) },
-                { name: "instanceUrl", displayName: "Instance url", type: o.string({}) },
-            ],
-        },
-        {
-            name: "OAuthApplication",
-            pluralDisplayName: "OAuthApplications",
-            displayName: "OAuth application",
-            primaryKey: "id",
-            properties: [
-                { name: "id", displayName: "Id", type: o.string({}) },
-                { name: "title", displayName: "Title", type: o.string({}) },
-                {
-                    name: "serviceInstance",
-                    displayName: "Service instance",
-                    type: o.objectReference({ objectType: "ServiceInstance" }),
-                },
-                {
-                    name: "flow",
+export const connectOntology = s.ontology({
+    objects: {
+        ServiceInstance: s.objectType(
+            {
+                id: s.field(s.string(), { displayName: "Id" }),
+                title: s.field(s.string(), { displayName: "Title" }),
+                service: s.field(s.string(), { displayName: "Service" }),
+                instanceUrl: s.field(s.string(), { displayName: "Instance url" }),
+            },
+            { pluralDisplayName: "Service instances", displayName: "Service instance", primaryKey: "id" }
+        ),
+        OAuthApplication: s.objectType(
+            {
+                id: s.field(s.string(), { displayName: "Id" }),
+                title: s.field(s.string(), { displayName: "Title" }),
+                serviceInstance: s.field(s.reference("ServiceInstance"), { displayName: "Service instance" }),
+                flow: s.field(s.enumeration("authorization-code", "client-credentials"), {
                     displayName: "Flow",
-                    type: o.string({
-                        constraint: o.StringConstraint.enum({
-                            options: [
-                                { value: "authorization-code", label: "authorization-code" },
-                                { value: "client-credentials", label: "client-credentials" },
-                            ],
-                        }),
-                    }),
-                },
-                { name: "clientId", displayName: "Client id", type: o.string({}) },
-                {
-                    name: "scopes",
-                    displayName: "Requested scopes",
-                    type: o.optional({ type: o.list({ elementType: o.string({}) }) }),
-                },
-                {
-                    name: "redirectUrl",
-                    displayName: "Redirect URL",
-                    type: o.optional({ type: o.string({}) }),
-                },
-                {
-                    name: "clientSecret",
-                    displayName: "Client secret",
-                    type: o.optional({ type: o.encrypted({ type: o.string({}) }) }),
-                },
-                {
-                    name: "serviceAppId",
-                    displayName: "Service app id",
-                    type: o.optional({ type: o.string({}) }),
-                },
-                {
-                    name: "connection",
+                }),
+                clientId: s.field(s.string(), { displayName: "Client id" }),
+                scopes: s.field(s.optional(s.list(s.string())), { displayName: "Requested scopes" }),
+                redirectUrl: s.field(s.optional(s.string()), { displayName: "Redirect URL" }),
+                clientSecret: s.field(s.optional(s.encrypted(s.string())), { displayName: "Client secret" }),
+                serviceAppId: s.field(s.optional(s.string()), { displayName: "Service app id" }),
+                connection: s.field(s.optional(s.reference("OAuthConnection")), {
                     displayName: "Connection",
-                    type: o.optional({ type: o.objectReference({ objectType: "OAuthConnection" }) }),
-                },
-            ],
-        },
-        {
-            name: "OAuthConnection",
-            pluralDisplayName: "OAuthConnections",
-            displayName: "OAuth connection",
-            primaryKey: "id",
-            properties: [
-                { name: "id", displayName: "Id", type: o.string({}) },
-                { name: "title", displayName: "Title", type: o.string({}) },
-                {
-                    name: "application",
-                    displayName: "Application",
-                    type: o.objectReference({ objectType: "OAuthApplication" }),
-                },
-                {
-                    name: "userId",
-                    displayName: "User id",
-                    type: o.optional({ type: o.string({}) }),
-                },
-                {
-                    name: "status",
-                    displayName: "Status",
-                    type: o.string({
-                        constraint: o.StringConstraint.enum({
-                            options: [
-                                { value: "active", label: "active" },
-                                { value: "needs-auth", label: "needs-auth" },
-                                { value: "inactive", label: "inactive" },
-                            ],
-                        }),
-                    }),
-                },
-                {
-                    name: "statusReason",
+                }),
+            },
+            { pluralDisplayName: "OAuthApplications", displayName: "OAuth application", primaryKey: "id" }
+        ),
+        OAuthConnection: s.objectType(
+            {
+                id: s.field(s.string(), { displayName: "Id" }),
+                title: s.field(s.string(), { displayName: "Title" }),
+                application: s.field(s.reference("OAuthApplication"), { displayName: "Application" }),
+                userId: s.field(s.optional(s.string()), { displayName: "User id" }),
+                status: s.field(s.enumeration("active", "needs-auth", "inactive"), { displayName: "Status" }),
+                statusReason: s.field(s.optional(s.string()), {
                     displayName: "Status reason",
-                    // Never credentials or provider response bodies.
                     description: "Why the connection needs a sign-in, when known.",
-                    type: o.optional({ type: o.string({}) }),
-                },
-                {
-                    name: "accessToken",
-                    displayName: "Access token",
-                    type: o.optional({ type: o.encrypted({ type: o.string({}) }) }),
-                },
-                {
-                    name: "accessTokenExpiresAt",
+                }),
+                accessToken: s.field(s.optional(s.encrypted(s.string())), { displayName: "Access token" }),
+                accessTokenExpiresAt: s.field(s.optional(s.timestamp()), {
                     displayName: "Access token expires at",
-                    type: o.optional({ type: o.timestamp({}) }),
-                },
-                {
-                    name: "refreshToken",
-                    displayName: "Refresh token",
-                    type: o.optional({ type: o.encrypted({ type: o.string({}) }) }),
-                },
-                {
-                    name: "refreshTokenExpiresAt",
+                }),
+                refreshToken: s.field(s.optional(s.encrypted(s.string())), { displayName: "Refresh token" }),
+                refreshTokenExpiresAt: s.field(s.optional(s.timestamp()), {
                     displayName: "Refresh token expires at",
-                    type: o.optional({ type: o.timestamp({}) }),
-                },
-                {
-                    name: "grantedScopes",
-                    displayName: "Granted scopes",
-                    type: o.optional({ type: o.string({}) }),
-                },
-                {
-                    name: "operationId",
-                    displayName: "Operation id",
-                    type: o.optional({ type: o.string({}) }),
-                },
-                {
-                    name: "operationExpiresAt",
+                }),
+                grantedScopes: s.field(s.optional(s.string()), { displayName: "Granted scopes" }),
+                operationId: s.field(s.optional(s.string()), { displayName: "Operation id" }),
+                operationExpiresAt: s.field(s.optional(s.timestamp()), {
                     displayName: "Operation expires at",
-                    type: o.optional({ type: o.timestamp({}) }),
-                },
-            ],
-        },
-        {
-            name: "ApiKeyConnection",
-            pluralDisplayName: "API key connections",
-            displayName: "API key connection",
-            primaryKey: "id",
-            properties: [
-                { name: "id", displayName: "Id", type: o.string({}) },
-                { name: "title", displayName: "Title", type: o.string({}) },
-                {
-                    name: "serviceInstance",
-                    displayName: "Service instance",
-                    type: o.objectReference({ objectType: "ServiceInstance" }),
-                },
-                { name: "userId", displayName: "User id", type: o.string({}) },
-                {
-                    name: "status",
-                    displayName: "Status",
-                    type: o.string({
-                        constraint: o.StringConstraint.enum({
-                            options: [
-                                { value: "active", label: "Active" },
-                                { value: "needs-auth", label: "Needs authentication" },
-                                { value: "inactive", label: "Inactive" },
-                            ],
-                        }),
-                    }),
-                },
-                {
-                    name: "statusReason",
+                }),
+            },
+            { pluralDisplayName: "OAuthConnections", displayName: "OAuth connection", primaryKey: "id" }
+        ),
+        ApiKeyConnection: s.objectType(
+            {
+                id: s.field(s.string(), { displayName: "Id" }),
+                title: s.field(s.string(), { displayName: "Title" }),
+                serviceInstance: s.field(s.reference("ServiceInstance"), { displayName: "Service instance" }),
+                userId: s.field(s.string(), { displayName: "User id" }),
+                status: s.field(status, { displayName: "Status" }),
+                statusReason: s.field(s.optional(s.string()), {
                     displayName: "Status reason",
-                    // Never credentials or provider response bodies.
                     description: "Why the connection needs a sign-in, when known.",
-                    type: o.optional({ type: o.string({}) }),
-                },
-                {
-                    name: "apiKey",
-                    displayName: "API key",
-                    type: o.optional({ type: o.encrypted({ type: o.string({}) }) }),
-                },
-                { name: "expiresAt", displayName: "Expires at", type: o.optional({ type: o.timestamp({}) }) },
-            ],
-        },
-        {
-            name: "ExternalSessionConnection",
-            pluralDisplayName: "External session connections",
-            displayName: "External session connection",
-            primaryKey: "id",
-            properties: [
-                { name: "id", displayName: "Id", type: o.string({}) },
-                { name: "title", displayName: "Title", type: o.string({}) },
-                {
-                    name: "serviceInstance",
-                    displayName: "Service instance",
-                    type: o.objectReference({ objectType: "ServiceInstance" }),
-                },
-                { name: "userId", displayName: "User id", type: o.string({}) },
-                {
-                    name: "status",
-                    displayName: "Status",
-                    type: o.string({
-                        constraint: o.StringConstraint.enum({
-                            options: [
-                                { value: "active", label: "Active" },
-                                { value: "needs-auth", label: "Needs authentication" },
-                                { value: "inactive", label: "Inactive" },
-                            ],
-                        }),
-                    }),
-                },
-                {
-                    name: "statusReason",
+                }),
+                apiKey: s.field(s.optional(s.encrypted(s.string())), { displayName: "API key" }),
+                expiresAt: s.field(s.optional(s.timestamp()), { displayName: "Expires at" }),
+            },
+            { pluralDisplayName: "API key connections", displayName: "API key connection", primaryKey: "id" }
+        ),
+        ExternalSessionConnection: s.objectType(
+            {
+                id: s.field(s.string(), { displayName: "Id" }),
+                title: s.field(s.string(), { displayName: "Title" }),
+                serviceInstance: s.field(s.reference("ServiceInstance"), { displayName: "Service instance" }),
+                userId: s.field(s.string(), { displayName: "User id" }),
+                status: s.field(status, { displayName: "Status" }),
+                statusReason: s.field(s.optional(s.string()), {
                     displayName: "Status reason",
-                    // Never credentials or provider response bodies.
                     description: "Why the connection needs a sign-in, when known.",
-                    type: o.optional({ type: o.string({}) }),
-                },
-                // A selector, not a transferable credential. The service must verify its own session.
-                { name: "sessionId", displayName: "Session id", type: o.string({}) },
-                { name: "expiresAt", displayName: "Expires at", type: o.optional({ type: o.timestamp({}) }) },
-            ],
-        },
-        {
-            name: "OAuthAuthorizationAttempt",
-            pluralDisplayName: "OAuthAuthorizationAttempts",
-            displayName: "OAuth authorization attempt",
-            primaryKey: "id",
-            properties: [
-                { name: "id", displayName: "Id", type: o.string({}) },
-                {
-                    name: "application",
-                    displayName: "Application",
-                    type: o.objectReference({ objectType: "OAuthApplication" }),
-                },
-                {
-                    name: "principalId",
-                    displayName: "Principal id",
-                    type: o.optional({ type: o.string({}) }),
-                },
-                {
-                    name: "connectionId",
-                    displayName: "Connection id",
-                    type: o.string({}),
-                },
-                { name: "redirectUrl", displayName: "Redirect url", type: o.string({}) },
-                { name: "returnUrl", displayName: "Return url", type: o.optional({ type: o.string({}) }) },
-                {
-                    name: "codeVerifier",
-                    displayName: "Code verifier",
-                    type: o.encrypted({ type: o.string({}) }),
-                },
-                { name: "expiresAt", displayName: "Expires at", type: o.timestamp({}) },
-                {
-                    name: "status",
+                }),
+                sessionId: s.field(s.string(), { displayName: "Session id" }),
+                expiresAt: s.field(s.optional(s.timestamp()), { displayName: "Expires at" }),
+            },
+            {
+                pluralDisplayName: "External session connections",
+                displayName: "External session connection",
+                primaryKey: "id",
+            }
+        ),
+        OAuthAuthorizationAttempt: s.objectType(
+            {
+                id: s.field(s.string(), { displayName: "Id" }),
+                application: s.field(s.reference("OAuthApplication"), { displayName: "Application" }),
+                principalId: s.field(s.optional(s.string()), { displayName: "Principal id" }),
+                connectionId: s.field(s.string(), { displayName: "Connection id" }),
+                redirectUrl: s.field(s.string(), { displayName: "Redirect url" }),
+                returnUrl: s.field(s.optional(s.string()), { displayName: "Return url" }),
+                codeVerifier: s.field(s.encrypted(s.string()), { displayName: "Code verifier" }),
+                expiresAt: s.field(s.timestamp(), { displayName: "Expires at" }),
+                status: s.field(s.enumeration("pending", "exchanging", "completed", "failed"), {
                     displayName: "Status",
-                    type: o.string({
-                        constraint: o.StringConstraint.enum({
-                            options: [
-                                { value: "pending", label: "pending" },
-                                { value: "exchanging", label: "exchanging" },
-                                { value: "completed", label: "completed" },
-                                { value: "failed", label: "failed" },
-                            ],
-                        }),
+                }),
+            },
+            {
+                pluralDisplayName: "OAuthAuthorizationAttempts",
+                displayName: "OAuth authorization attempt",
+                primaryKey: "id",
+            }
+        ),
+    },
+    actions: {
+        beginAuthorization: s.action(
+            {
+                applicationId: s.field(s.reference("OAuthApplication"), { displayName: "Application" }),
+                principalId: s.field(s.optional(s.string()), { displayName: "Principal" }),
+                redirectUrl: s.field(s.string(), { displayName: "Redirect URL" }),
+                returnUrl: s.field(s.optional(s.string()), { displayName: "Return URL" }),
+                connectionId: s.field(s.optional(s.reference("OAuthConnection")), {
+                    displayName: "Connection",
+                }),
+            },
+            {
+                displayName: "Begin authorization",
+                returnType: s.struct({
+                    id: s.field(s.string(), { displayName: "Attempt" }),
+                    authorizationUrl: s.field(s.string(), { displayName: "Authorization URL" }),
+                }),
+            }
+        ),
+        completeAuthorization: s.action(
+            {
+                callbackUrl: s.field(s.string(), { displayName: "Callback URL" }),
+                principalId: s.field(s.optional(s.string()), { displayName: "Principal" }),
+            },
+            {
+                displayName: "Complete authorization",
+                returnType: s.struct({
+                    connectionId: s.field(s.reference("OAuthConnection"), { displayName: "Connection" }),
+                }),
+            }
+        ),
+        connectClientCredentials: s.action(
+            {
+                applicationId: s.field(s.reference("OAuthApplication"), { displayName: "Application" }),
+                connectionId: s.field(s.optional(s.reference("OAuthConnection")), {
+                    displayName: "Connection",
+                }),
+            },
+            {
+                displayName: "Connect client credentials",
+                returnType: s.struct({
+                    connectionId: s.field(s.reference("OAuthConnection"), { displayName: "Connection" }),
+                }),
+            }
+        ),
+        refreshConnection: s.action(
+            { connectionId: s.field(s.reference("OAuthConnection"), { displayName: "Connection" }) },
+            {
+                displayName: "Refresh connection",
+                returnType: s.struct({
+                    connectionId: s.field(s.reference("OAuthConnection"), { displayName: "Connection" }),
+                }),
+            }
+        ),
+        disconnectConnection: s.action(
+            { connectionId: s.field(s.reference("OAuthConnection"), { displayName: "Connection" }) },
+            { displayName: "Disconnect connection" }
+        ),
+        forgetConnection: s.action(
+            { connectionId: s.field(s.reference("OAuthConnection"), { displayName: "Connection" }) },
+            { displayName: "Forget connection" }
+        ),
+        connectApiKey: s.action(
+            {
+                serviceInstanceId: s.field(s.reference("ServiceInstance"), {
+                    displayName: "Service instance",
+                }),
+                apiKey: s.field(s.string(), { displayName: "API key" }),
+            },
+            {
+                displayName: "Connect API key",
+                returnType: s.struct({
+                    connectionId: s.field(s.reference("ApiKeyConnection"), { displayName: "Connection" }),
+                }),
+            }
+        ),
+        attachExternalSession: s.action(
+            {
+                serviceInstanceId: s.field(s.reference("ServiceInstance"), {
+                    displayName: "Service instance",
+                }),
+                sessionId: s.field(s.string(), { displayName: "Session id" }),
+            },
+            {
+                displayName: "Attach external session",
+                returnType: s.struct({
+                    connectionId: s.field(s.reference("ExternalSessionConnection"), {
+                        displayName: "Connection",
                     }),
-                },
-            ],
-        },
-    ],
-    linkTypes: [],
-    actionTypes: [
-        {
-            name: "beginAuthorization",
-            displayName: "Begin authorization",
-            logic: [],
-            parameters: [
-                {
-                    name: "applicationId",
-                    displayName: "Application",
-                    type: o.objectReference({ objectType: "OAuthApplication" }),
-                },
-                { name: "principalId", displayName: "Principal", type: o.optional({ type: o.string({}) }) },
-                { name: "redirectUrl", displayName: "Redirect URL", type: o.string({}) },
-                { name: "returnUrl", displayName: "Return URL", type: o.optional({ type: o.string({}) }) },
-                {
-                    name: "connectionId",
+                }),
+            }
+        ),
+        disconnectApiKey: s.action(
+            { connectionId: s.field(s.reference("ApiKeyConnection"), { displayName: "Connection" }) },
+            { displayName: "Disconnect API key" }
+        ),
+        forgetApiKey: s.action(
+            { connectionId: s.field(s.reference("ApiKeyConnection"), { displayName: "Connection" }) },
+            { displayName: "Forget API key" }
+        ),
+        disconnectExternalSession: s.action(
+            {
+                connectionId: s.field(s.reference("ExternalSessionConnection"), {
                     displayName: "Connection",
-                    type: o.optional({ type: o.objectReference({ objectType: "OAuthConnection" }) }),
-                },
-            ],
-            returnType: o.struct({
-                fields: [
-                    { name: "id", displayName: "Attempt", type: o.string({}) },
-                    { name: "authorizationUrl", displayName: "Authorization URL", type: o.string({}) },
-                ],
-            }),
-        },
-        {
-            name: "completeAuthorization",
-            displayName: "Complete authorization",
-            logic: [],
-            parameters: [
-                { name: "callbackUrl", displayName: "Callback URL", type: o.string({}) },
-                { name: "principalId", displayName: "Principal", type: o.optional({ type: o.string({}) }) },
-            ],
-            returnType: o.struct({
-                fields: [
-                    {
-                        name: "connectionId",
-                        displayName: "Connection",
-                        type: o.objectReference({ objectType: "OAuthConnection" }),
-                    },
-                ],
-            }),
-        },
-        {
-            name: "connectClientCredentials",
-            displayName: "Connect client credentials",
-            logic: [],
-            parameters: [
-                {
-                    name: "applicationId",
-                    displayName: "Application",
-                    type: o.objectReference({ objectType: "OAuthApplication" }),
-                },
-                {
-                    name: "connectionId",
+                }),
+            },
+            { displayName: "Disconnect external session" }
+        ),
+        forgetExternalSession: s.action(
+            {
+                connectionId: s.field(s.reference("ExternalSessionConnection"), {
                     displayName: "Connection",
-                    type: o.optional({ type: o.objectReference({ objectType: "OAuthConnection" }) }),
-                },
-            ],
-            returnType: o.struct({
-                fields: [
-                    {
-                        name: "connectionId",
-                        displayName: "Connection",
-                        type: o.objectReference({ objectType: "OAuthConnection" }),
-                    },
-                ],
-            }),
-        },
-        {
-            name: "refreshConnection",
-            displayName: "Refresh connection",
-            logic: [],
-            parameters: [
-                {
-                    name: "connectionId",
-                    displayName: "Connection",
-                    type: o.objectReference({ objectType: "OAuthConnection" }),
-                },
-            ],
-            returnType: o.struct({
-                fields: [
-                    {
-                        name: "connectionId",
-                        displayName: "Connection",
-                        type: o.objectReference({ objectType: "OAuthConnection" }),
-                    },
-                ],
-            }),
-        },
-        {
-            name: "disconnectConnection",
-            displayName: "Disconnect connection",
-            logic: [],
-            parameters: [
-                {
-                    name: "connectionId",
-                    displayName: "Connection",
-                    type: o.objectReference({ objectType: "OAuthConnection" }),
-                },
-            ],
-        },
-        {
-            name: "forgetConnection",
-            displayName: "Forget connection",
-            logic: [],
-            parameters: [
-                {
-                    name: "connectionId",
-                    displayName: "Connection",
-                    type: o.objectReference({ objectType: "OAuthConnection" }),
-                },
-            ],
-        },
-        {
-            name: "connectApiKey",
-            displayName: "Connect API key",
-            logic: [],
-            parameters: [
-                {
-                    name: "serviceInstanceId",
-                    displayName: "Service instance",
-                    type: o.objectReference({ objectType: "ServiceInstance" }),
-                },
-                { name: "apiKey", displayName: "API key", type: o.string({}) },
-            ],
-            returnType: o.struct({
-                fields: [
-                    {
-                        name: "connectionId",
-                        displayName: "Connection",
-                        type: o.objectReference({ objectType: "ApiKeyConnection" }),
-                    },
-                ],
-            }),
-        },
-        {
-            name: "attachExternalSession",
-            displayName: "Attach external session",
-            logic: [],
-            parameters: [
-                {
-                    name: "serviceInstanceId",
-                    displayName: "Service instance",
-                    type: o.objectReference({ objectType: "ServiceInstance" }),
-                },
-                { name: "sessionId", displayName: "Session id", type: o.string({}) },
-            ],
-            returnType: o.struct({
-                fields: [
-                    {
-                        name: "connectionId",
-                        displayName: "Connection",
-                        type: o.objectReference({ objectType: "ExternalSessionConnection" }),
-                    },
-                ],
-            }),
-        },
-        {
-            name: "disconnectApiKey",
-            displayName: "Disconnect API key",
-            logic: [],
-            parameters: [
-                {
-                    name: "connectionId",
-                    displayName: "Connection",
-                    type: o.objectReference({ objectType: "ApiKeyConnection" }),
-                },
-            ],
-        },
-        {
-            name: "forgetApiKey",
-            displayName: "Forget API key",
-            logic: [],
-            parameters: [
-                {
-                    name: "connectionId",
-                    displayName: "Connection",
-                    type: o.objectReference({ objectType: "ApiKeyConnection" }),
-                },
-            ],
-        },
-        {
-            name: "disconnectExternalSession",
-            displayName: "Disconnect external session",
-            logic: [],
-            parameters: [
-                {
-                    name: "connectionId",
-                    displayName: "Connection",
-                    type: o.objectReference({ objectType: "ExternalSessionConnection" }),
-                },
-            ],
-        },
-        {
-            name: "forgetExternalSession",
-            displayName: "Forget external session",
-            logic: [],
-            parameters: [
-                {
-                    name: "connectionId",
-                    displayName: "Connection",
-                    type: o.objectReference({ objectType: "ExternalSessionConnection" }),
-                },
-            ],
-        },
-    ],
-    functions: [],
+                }),
+            },
+            { displayName: "Forget external session" }
+        ),
+    },
 });
-export type ConnectOntology = Infer<typeof connectOntology>;
+export type ConnectOntology = typeof connectOntology.Type;
 export type ServiceInstanceRecord = ConnectOntology["objectTypes"]["ServiceInstance"];
 export type OAuthApplicationRecord = ConnectOntology["objectTypes"]["OAuthApplication"];
 export type OAuthConnectionRecord = ConnectOntology["objectTypes"]["OAuthConnection"];

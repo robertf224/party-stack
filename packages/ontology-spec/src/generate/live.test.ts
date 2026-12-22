@@ -21,8 +21,9 @@ describe("generateLive", () => {
         );
 
         expect(output).toContain(
-            'import { createOntologyReplica, type OntologyReplicaFactoryOptions, type OntologyReplica } from "@party-stack/ontology";'
+            'import { createOntologyReplica, makeOntologyReplica, type ScopedOntologyReplicaOptions, type OntologyReplicaFactoryOptions, type OntologyReplica } from "@party-stack/ontology";'
         );
+        expect(output).toContain("export function makeExampleOntologyReplica(");
         expect(output.match(/from "@party-stack\/ontology";/g)).toHaveLength(1);
     });
 });

@@ -65,7 +65,7 @@ await Effect.runPromise(
                 authentication: access.authentication,
                 backend,
             });
-            const tasks = yield* Effect.promise(() => live.query(recentTasks(5), { readFrom: "replica" }));
+            const tasks = yield* live.query(recentTasks(5), { readFrom: "replica" });
             console.log(`Runtime loaded ${tasks.length} Salesforce Task records.`);
         })
     ).pipe(Effect.provide(nodeRuntime()))

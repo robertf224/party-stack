@@ -73,7 +73,7 @@ function applyRows<A>(
  * and actions can change alongside their object types. This is an authoring
  * operation. Deployment must still guard the source version, check data and
  * invocation compatibility, authorize the edit and verify provider support. */
-export function patchOntology(base: OntologyIR, patch: OntologyPatch): OntologyIR {
+export function applyOntologyPatch(base: OntologyIR, patch: OntologyPatch): OntologyIR {
     const { objectTypes, actionTypes, linkTypes, types, functions, ...descriptor } = patch;
     const candidate: OntologyIR = {
         ...base,

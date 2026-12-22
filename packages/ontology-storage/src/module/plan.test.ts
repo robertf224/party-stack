@@ -1,12 +1,12 @@
-import { defineModule, inputPath, o } from "@party-stack/ontology-spec";
+import { defineModule, inputPath, o, recordExpression } from "@party-stack/ontology-spec";
 import { eq, field, selectField, sub, local } from "@party-stack/ontology-spec/query/ir";
 import { expect, test } from "vitest";
 import { contentAndPins, notes, v1, v2 } from "../testing/notes.js";
 import { planUpgrade } from "./plan.js";
-import type { OntologyModule } from "@party-stack/ontology-spec";
+import type { ReleaseManifest } from "@party-stack/ontology-spec";
 
 const old = { id: "n", body: "before" };
-const edge = contentAndPins.transitions[0];
+const edge = contentAndPins.migrations[0];
 test("stable identities map the read, write and existing rows without turning edits into unpins", () => {
     const plan = planUpgrade(contentAndPins, v1);
     expect(plan.steps[0]?.actions.get("create")?.kind).toBe("inferred");
@@ -30,7 +30,7 @@ test("stable identities map the read, write and existing rows without turning ed
 
 test("installing across a skipped release composes adjacent proofs in both directions", () => {
     const target = notes("3", "text");
-    const module = defineModule({ ...target, transitions: [edge, { id: "rename", from: v2 }] });
+    const module = defineModule({ ...target, migrations: [edge, { id: "rename", from: v2 }] });
     const plan = planUpgrade(module, v1);
     expect(plan.steps.map((s) => s.id)).toEqual(["content-and-pins", "rename"]);
     expect(plan.row("Note", old)?.value).toEqual({ id: "n", text: "before", pinned: false });
@@ -46,8 +46,8 @@ test("installing across a skipped release composes adjacent proofs in both direc
     expect(planUpgrade(module, target).steps).toHaveLength(0);
     expect(() => planUpgrade(module, notes("4", "body"))).toThrow("No upgrade path");
     expect(() => planUpgrade(module, notes("1", "unrelated"))).toThrow("drift");
-    expect(() => planUpgrade({ ...module, transitions: [edge, edge] }, v1)).toThrow("Duplicate revision");
-    expect(() => planUpgrade({ ...module, transitions: [edge, { id: edge.id, from: v2 }] }, v1)).toThrow(
+    expect(() => planUpgrade({ ...module, migrations: [edge, edge] }, v1)).toThrow("Duplicate revision");
+    expect(() => planUpgrade({ ...module, migrations: [edge, { id: edge.id, from: v2 }] }, v1)).toThrow(
         "unique"
     );
     target.ontology.objectTypes.length = 0;
@@ -57,12 +57,12 @@ test("installing across a skipped release composes adjacent proofs in both direc
 test("a changed action never blocks a compatible physical migration or silently drops inputs", () => {
     const target = notes("3", "content");
     target.ontology.actionTypes[1]!.parameters[1]!.id = "replacement";
-    const plan = planUpgrade({ ...target, transitions: [{ id: "new-effect", from: v2 }] }, v2);
+    const plan = planUpgrade({ ...target, migrations: [{ id: "new-effect", from: v2 }] }, v2);
     expect(plan.steps[0]!.rewrites).toEqual([]);
     expect(() => plan.action("edit", { note: "n", content: "value" })).toThrow("different identity");
     target.ontology.actionTypes[1]!.parameters[1]!.id = undefined;
     expect(() =>
-        planUpgrade({ ...target, transitions: [{ id: "missing", from: v2 }] }, v2).action("edit", {
+        planUpgrade({ ...target, migrations: [{ id: "missing", from: v2 }] }, v2).action("edit", {
             note: "n",
             content: "x",
         })
@@ -70,8 +70,11 @@ test("a changed action never blocks a compatible physical migration or silently 
     target.ontology.actionTypes[1]!.logic = [];
     target.ontology.actionTypes[1]!.parameters.pop();
     expect(() =>
-        planUpgrade({ ...target, transitions: [{ id: "missing", from: v2, actions: { edit: {} } }] }, v2)
-    ).toThrow("discarded");
+        planUpgrade(
+            { ...target, migrations: [{ id: "missing", from: v2, actions: { edit: recordExpression({}) } }] },
+            v2
+        )
+    ).toThrow("Missing value");
 });
 
 test("without evidence a rename needs an explicit row and argument mapping", () => {
@@ -81,11 +84,11 @@ test("without evidence a rename needs an explicit row and argument mapping", () 
         delete revision.ontology.objectTypes[0]!.properties[1]!.id;
         delete revision.ontology.actionTypes[1]!.parameters[1]!.id;
     }
-    const transition = { ...edge, from: before };
-    expect(() => planUpgrade({ ...after, transitions: [transition] }, before)).toThrow("Missing value");
-    const rows = { Note: { ...edge.rows.Note, content: inputPath("body") } };
-    const actions = { edit: { content: inputPath("body") } };
-    const plan = planUpgrade({ ...after, transitions: [{ ...transition, rows, actions }] }, before);
+    const transition = { id: edge.id, from: before };
+    expect(() => planUpgrade({ ...after, migrations: [transition] }, before)).toThrow("Missing value");
+    const objects = edge.objects;
+    const actions = { edit: recordExpression({ note: inputPath("note"), content: inputPath("body") }) };
+    const plan = planUpgrade({ ...after, migrations: [{ ...transition, objects, actions }] }, before);
     expect(plan.action("edit", { note: "n", body: "new" }).parameters).toEqual({ note: "n", content: "new" });
     expect(plan.view("Note")?.read({ id: "n", content: "before", pinned: true })).toEqual(old);
 });
@@ -93,12 +96,24 @@ test("without evidence a rename needs an explicit row and argument mapping", () 
 test("a conversion must be checked and cannot be used to prove order or inferred reverse reads", () => {
     const next = notes("3", "priority", o.integer({}));
     const transition = { id: "numeric", from: v2 };
-    const priority = o.Expression.toInteger({ expression: inputPath("content") });
-    expect(() => planUpgrade({ ...next, transitions: [transition] }, v2)).toThrow("explicit conversion");
+    const priority = o.Expression.cast({ target: "integer", expression: inputPath("content") });
+    expect(() => planUpgrade({ ...next, migrations: [transition] }, v2)).toThrow("explicit conversion");
     const plan = planUpgrade(
         {
             ...next,
-            transitions: [{ ...transition, rows: { Note: { priority } }, actions: { edit: { priority } } }],
+            migrations: [
+                {
+                    ...transition,
+                    objects: {
+                        Note: recordExpression({
+                            id: inputPath("id"),
+                            priority,
+                            pinned: inputPath("pinned"),
+                        }),
+                    },
+                    actions: { edit: recordExpression({ note: inputPath("note"), priority }) },
+                },
+            ],
         },
         v2
     );
@@ -116,7 +131,7 @@ test("additional writes, opaque implementations, drops and wrong object identiti
     const after = notes("2", "content");
     after.ontology.actionTypes[1]!.logic.push(...after.ontology.actionTypes[2]!.logic);
     const edit = () =>
-        planUpgrade({ ...after, transitions: [edge] }, v1).action("edit", { note: "n", body: "x" });
+        planUpgrade({ ...after, migrations: [edge] }, v1).action("edit", { note: "n", body: "x" });
     expect(edit).toThrow("explicit compatibility");
     after.ontology.actionTypes[1]!.logic = [];
     expect(edit).toThrow("explicit compatibility");
@@ -125,7 +140,7 @@ test("additional writes, opaque implementations, drops and wrong object identiti
 });
 
 test("index and implementation choices remain independent from the schema revision", () => {
-    const module: OntologyModule = {
+    const module: ReleaseManifest = {
         ...v2,
         indexes: [{ kind: "ordered", name: "list", objectType: "Note", properties: ["pinned", "id"] }],
         implementation: { id: "build-2" },
@@ -141,7 +156,10 @@ test("index and implementation choices remain independent from the schema revisi
         planUpgrade(
             {
                 ...module,
-                implementation: { id: "build-3", functions: { missing: { external: "unavailable" } } },
+                implementation: {
+                    id: "build-3",
+                    functions: { missing: { external: "unavailable", version: "1" } },
+                },
             },
             v2
         )
@@ -160,8 +178,8 @@ test("module requirements reject ambiguous code and unsupported physical index k
         ...revision,
         implementation: { id: "app", functions: { title: binding } },
     });
-    const external = { external: "host.title" };
-    const artifact = { artifact: "build-1", export: "title" };
+    const external = { external: "host.title", version: "1" };
+    const artifact = { artifact: "build-1", export: "title", version: "v1" };
     expect(planUpgrade(release(external), revision).steps).toEqual([]);
     expect(planUpgrade(release(artifact), revision).steps).toEqual([]);
     expect(() => planUpgrade({ ...revision, implementation: { id: "app" } }, revision)).toThrow(
@@ -196,12 +214,29 @@ test("invalid defaults, unknown inputs and a rekey fail at planning time even on
         [o.Expression.now({}), /Clock and random/],
     ] as const) {
         expect(() =>
-            planUpgrade({ ...v2, transitions: [{ ...edge, rows: { Note: { pinned: bad } } }] }, v1)
+            planUpgrade(
+                {
+                    ...v2,
+                    migrations: [
+                        {
+                            ...edge,
+                            objects: {
+                                Note: recordExpression({
+                                    id: inputPath("id"),
+                                    content: inputPath("body"),
+                                    pinned: bad,
+                                }),
+                            },
+                        },
+                    ],
+                },
+                v1
+            )
         ).toThrow(reason);
     }
     const target = notes("2", "content");
     target.ontology.objectTypes[0]!.primaryKey = "content";
-    expect(() => planUpgrade({ ...target, transitions: [edge] }, v1)).toThrow("primary key");
+    expect(() => planUpgrade({ ...target, migrations: [edge] }, v1)).toThrow("primary key");
 });
 
 test("rewrites nested entity demand lexically while preserving output aliases and page boundaries", () => {

@@ -99,6 +99,8 @@ export const concat = (...expressions: Expression[]): Expression => o.Expression
 export const coalesce = (...expressions: Expression[]): Expression => o.Expression.coalesce({ expressions });
 export const not = (expression: Expression): Expression => o.Expression.not({ expression });
 /** Elements in a list, or UTF-16 code units in a string; a missing value has length 0. */
+export const cast = (expression: Expression, target: import("./conversions.js").CastTarget): Expression =>
+    o.Expression.cast({ expression, target });
 export const length = (expression: Expression): Expression => o.Expression.length({ expression });
 export const caseExpression = (options: CaseExpression): Expression => o.Expression.case(options);
 export const lookup = (reference: Expression): Expression => o.Expression.lookup({ reference });
@@ -177,3 +179,5 @@ export { escapeLike, likePrefix, likeTokens, type LikeToken } from "./like.js";
 export { validatePolicy } from "./policy.js";
 
 export { resolveQuerySource, resolveQuerySources, type QuerySourceMapping } from "./sources.js";
+
+export { castScalar, supportsCast, type CastTarget } from "./conversions.js";

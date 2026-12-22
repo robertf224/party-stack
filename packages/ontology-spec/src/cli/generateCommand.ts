@@ -6,7 +6,7 @@ import { CliError, Command, Flag } from "effect/cli";
 import { generateFiles } from "./generate.js";
 import type { GenerateFilesOpts } from "./generate.js";
 
-function packageNamespace(cwd: string): string {
+export function packageNamespace(cwd: string): string {
     const path = resolve(cwd, "package.json");
     if (existsSync(path)) {
         try {

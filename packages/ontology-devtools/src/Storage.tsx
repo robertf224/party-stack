@@ -3,6 +3,7 @@ import { ChevronDown, RefreshCw } from "lucide-react";
 import { useState } from "react";
 import { diagnosticTargets, useReplicaUsage } from "./diagnostics.js";
 import type { Usage } from "./diagnostics.js";
+import type { InspectedReplica } from "./types.js";
 import type { OntologyReplica } from "@party-stack/ontology";
 
 const bytes = (value?: number) => {
@@ -26,7 +27,7 @@ const views = (status?: StorageStatus): readonly { value: StorageView; label: st
         : []),
 ];
 
-export function Storage({ ontology }: { ontology: OntologyReplica }) {
+export function Storage({ ontology }: { ontology: InspectedReplica }) {
     const targets = diagnosticTargets(ontology.diagnostics);
     const [index, setIndex] = useState(() => (ontology.diagnostics?.parent ? 1 : 0));
     const target = targets[index] ?? targets[0];

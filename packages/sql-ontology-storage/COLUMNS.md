@@ -90,6 +90,22 @@ its scalar columns. The owned constructor validates this before committing
 activation. Keep old physical tables until the application has drained users
 of the old generation, then call `retireLayouts`.
 
+## Checked scalar projections
+
+An exact root window can select individual columns, scalar literals and supported
+casts together. SQLite and PostgreSQL handle decimal text to integer, canonical
+boolean text to boolean, integer to double and integer or boolean to text.
+Numeric guards prevent a provider from accepting a malformed prefix or silently
+truncating an input. The portable checker enforces signed 32-bit range and
+handles uncommon inputs such as unusually long runs of leading zeros.
+A stored exception in the sparse remainder uses the same checker.
+
+The planner applies the exact filter, order and page before evaluating these
+conversions. A bad value outside the window cannot fail the result. Field grants,
+residual predicates, entity requests and unsupported expressions keep the
+portable path. This optimization accelerates eligible query previews. The
+migration installer still validates all source rows against the new definition.
+
 ## Reducing results in the database
 
 On both SQL engines, the planner can lower a positive correlated existence test

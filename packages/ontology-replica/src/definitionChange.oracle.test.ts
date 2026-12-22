@@ -590,7 +590,7 @@ it.effect.prop(
     { arbitrary: { runs: 100, size: 24, seed: "definition-churn-v1" }, timeout: 120_000 }
 );
 
-// An independent model for explicit transitions. The source, confirmed cache
+// An independent model for explicit migrations. The source, confirmed cache
 // and offline queue store text, never a field name. Each app release gives the
 // same field and action input a fresh name or swaps back to an earlier spelling.
 const Releases = Schema.Array(
@@ -616,7 +616,7 @@ const upgrades = (releases: typeof Releases.Type, scheduling?: "serial", timed =
                 const module = release
                     ? {
                           ...notesUpgradeFixture.notes(`v${i}`, field),
-                          transitions: [{ id: `move-${i}`, from: prior }],
+                          migrations: [{ id: `move-${i}`, from: prior }],
                       }
                     : prior;
                 prior = module;

@@ -1,4 +1,4 @@
-import { defineModule } from "@party-stack/ontology-spec";
+import { defineModule, type ModuleRelease } from "@party-stack/ontology-spec";
 import { compileEffectSchemas } from "@party-stack/ontology-spec/effect";
 import { contextPartition, setAtPath } from "@party-stack/ontology-spec/utils";
 import {
@@ -29,6 +29,8 @@ import { configurationError, compiledModel } from "@party-stack/ontology-storage
 import { makeEncryptedValues } from "@party-stack/ontology-storage/encrypted";
 import {
     installModuleIn,
+    readModuleState,
+    revisionGuard,
     type Installation,
     type ManagedChange,
     type ModuleRequest,
@@ -54,6 +56,7 @@ import { documentIndexes } from "./policy/indexes.js";
 import { boundedReader, queryHandler, liveQueryHandler, type QueryReader } from "./query.js";
 import { planQuery, type QueryAdapter, type DocumentQuery, type MaintainQuery } from "./query.js";
 import { queryPlanner, validateMaintenance } from "./queryPlanner.js";
+import { resolveRelease, type ModuleBindings } from "./resolveModule.js";
 import {
     revisionBinding,
     revisionHistory,
@@ -61,6 +64,7 @@ import {
     actionIdentity,
     type RevisionBinding,
 } from "./revision.js";
+export { resolveRelease, type ModuleBindings };
 import { openUpgrade } from "./upgradeSchedule.js";
 export type { RevisionBinding } from "./revision.js";
 import { actionReferenceIssues } from "./references.js";
@@ -91,6 +95,7 @@ import type { TablesService } from "@party-stack/ontology-storage/tables";
 import type { Scope } from "effect";
 
 export interface OwnedReadTransaction {
+    readonly projectRows?: QueryReader["projectRows"];
     readonly semijoin?: QueryReader["semijoin"];
     readonly aggregateSubset?: (
         objectType: string,
@@ -400,6 +405,7 @@ const makeOwnedCore = Effect.fnUntraced(function* (
                         : native.query(store, query)
                 )
             ),
+        ...(native.projectRows && { projectRows: (...args) => boundary(native.projectRows!(...args)) }),
         ...(native.semijoin && { semijoin: (...args) => boundary(native.semijoin!(...args)) }),
         ...(native.aggregate && {
             aggregateSubset: (name: string, query: AggregateQuery) =>
@@ -998,6 +1004,11 @@ const makeOwnedCore = Effect.fnUntraced(function* (
                 const tx: OwnedReadTransaction = {
                     get: (...args) => Effect.flatMap(bound, (read) => read.get(...args)),
                     loadSubset: (...args) => Effect.flatMap(bound, (read) => read.loadSubset(...args)),
+                    projectRows: (...args) =>
+                        Effect.flatMap(
+                            bound,
+                            (read) => read.projectRows?.(...args) ?? Effect.succeed(undefined)
+                        ),
                     semijoin: (...args) =>
                         Effect.flatMap(
                             bound,
@@ -1414,13 +1425,78 @@ export const prepareOwnedUpgrade = Effect.fn("OwnedBackend.prepareUpgrade")(func
     };
 });
 
+const installOwned = (
+    request: OwnedModuleOptions,
+    binding: Effect.Success<ReturnType<typeof ownedBinding>>
+) => {
+    const { namespace, blobs, tables, module, history: bindHistory } = binding;
+    return ownedBoundary(
+        tables.transaction((tx) =>
+            Effect.gen(function* () {
+                const installed = yield* installModuleIn(tx, {
+                    namespace,
+                    blobs,
+                    module: module!,
+                    adopt: request.adopt,
+                    expected: request.expected,
+                    rewriteRenames: request.rewriteRenames,
+                });
+                // A publication covering only the old physical tables cannot
+                // serve the new layout. Roll back activation if binding fails.
+                const history = yield* bindHistory(installed.model, installed.state.dataGeneration);
+                return { installed, history };
+            })
+        )
+    );
+};
+
+export interface DeployOptions extends Omit<OwnedModuleOptions, "module" | "functions">, ModuleBindings {}
+
+/** Install once under a write fence, independently of a serving scope. Opening
+ * later rechecks the installed generation and cannot reactivate superseded code. */
+export const deploy = Effect.fn("Module.deploy")(function* (
+    release: ModuleRelease,
+    options: DeployOptions = {}
+) {
+    const runtime = yield* Runtime;
+    const { imports, loadJavaScript, ...backend } = options;
+    const namespace = backend.namespace ?? runtime.namespace;
+    const previous = yield* ownedBoundary(readModuleState(runtime.tables, namespace));
+    const expected =
+        backend.expected !== undefined
+            ? backend.expected
+            : previous
+              ? revisionGuard(previous)
+              : backend.adopt?.length
+                ? undefined
+                : null;
+    const resolved = yield* resolveRelease(release, { imports, loadJavaScript });
+    const request = { ...backend, ...resolved, namespace, expected };
+    const binding = yield* ownedBinding(request);
+    yield* ownedBoundary(binding.blobs.recover);
+    const {
+        installed: { state, changed },
+    } = yield* installOwned(request, binding);
+    return {
+        id: state.release,
+        state,
+        changed,
+        open: makeOwnedBackend({
+            ...request,
+            blobs: binding.blobs,
+            expected: revisionGuard(state),
+            rewriteRenames: false,
+        }).pipe(Effect.provideService(Runtime, runtime)),
+    };
+});
+
 /** Acquire the authority in the host's scope. Start its shared scheduler after
  * installing all backends and other deadline sources. */
 export const makeOwnedBackend = Effect.fn("OwnedBackend.make")(function* (
     request: OwnedBackendOptions | OwnedModuleOptions
 ) {
+    const binding = yield* ownedBinding(request);
     const {
-        module,
         options,
         rowRetention,
         maxCommits,
@@ -1433,8 +1509,7 @@ export const makeOwnedBackend = Effect.fn("OwnedBackend.make")(function* (
         maintenancePolicy,
         interval,
         actionScope,
-        history: bindHistory,
-    } = yield* ownedBinding(request);
+    } = binding;
     yield* ownedBoundary(blobs.recover);
     const stage = Effect.fn("OwnedBackend.stageAttachment")(function* (
         blobStorage: BlobStorageService,
@@ -1530,27 +1605,7 @@ export const makeOwnedBackend = Effect.fn("OwnedBackend.make")(function* (
                 })
             ),
     });
-    const release =
-        "module" in request
-            ? yield* ownedBoundary(
-                  tables.transaction((tx) =>
-                      Effect.gen(function* () {
-                          const installed = yield* installModuleIn(tx, {
-                              namespace,
-                              blobs,
-                              module: module!,
-                              adopt: request.adopt,
-                              expected: request.expected,
-                              rewriteRenames: request.rewriteRenames,
-                          });
-                          // A publication covering only the old physical tables cannot
-                          // serve the new layout. Roll back activation if binding fails.
-                          const history = yield* bindHistory(installed.model, installed.state.dataGeneration);
-                          return { installed, history };
-                      })
-                  )
-              )
-            : undefined;
+    const release = "module" in request ? yield* installOwned(request, binding) : undefined;
     const installation = release?.installed;
     const customActions = new Set(Object.keys(options.mutators ?? {}));
     const revisions = installation && revisionHistory(installation, customActions);

@@ -327,7 +327,9 @@ counts and elapsed times, excluding one warm-up per case.
 ## Installing a versioned contract
 
 See the [complete module API and worked example](MODULES.md).
-Pass `module` to `makeOwnedBackend` for an authority with an explicit upgrade path.
+Use `deploy(release, bindings)` from `/owned` to resolve code and install an upgrade.
+For an already resolved release pass its manifest as `module` and its callable functions
+to `makeOwnedBackend`.
 `ir` still opens unversioned stores. See [planning a module upgrade](../ontology-storage/README.md#planning-a-module-upgrade)
 for the Notes release used here.
 
@@ -336,7 +338,7 @@ const current =
     yield *
     makeOwnedBackend({
         namespace: "notes",
-        module: notes,
+        module: notes.manifest,
         adopt: ["1"], // Only when upgrading an unversioned store whose layout is known.
     });
 const { ir, backend } = yield * current.atRevision("1");
@@ -373,18 +375,8 @@ replay values and attachment bytes stable on retry.
 
 ### Administrative changes
 
-Ordinary metadata is read-only. The `/meta` export also provides
-`makeModuleMetadataBackend` and `moduleMetadataOntology`. Supply this separate
-administrative endpoint with the namespace's tables, blob store, immutable staged
-releases, the owner's `store.capture` if using a native log and an `authorize` effect.
-Activation checks that log against the new physical layout before committing.
-The effect authenticates each read and activation,
-returning the principal's stable receipt partition. Read the active `Module` row,
-then apply `activateModule` with `expectedVersion: active.version` and `targetRevision`.
-The version is an opaque token for this installation. Read it again after any deployment. Each command needs a unique invocation ID. The change
-and its receipt commit together. Retry the original request after a lost reply.
-
-Activation can only select a staged schema with an unchanged implementation.
-Code deployment resolves function bindings, installs the release and opens the
-new service. Keep the old release in the registry until outstanding retries
-have drained. The endpoint makes no changes to external services.
+Use a dedicated [writable metadata backend](MODULES.md#administrative-metadata)
+to edit a draft with the `patchOntology` action. Static metadata stays read-only.
+The action requires the current draft's `expectedVersion`. Its invocation ID deduplicates
+retries within the authorized principal's partition. Read the new definition with
+`loadDefinition`, review its migration plan, then build and deploy a release separately.

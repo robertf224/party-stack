@@ -4,7 +4,7 @@ import { Effect } from "effect";
 import { Temporal } from "temporal-polyfill";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { createOntologyReplicaAction } from "./createOntologyReplicaAction.js";
-import type { OntologyActionRequest } from "../outbox/types.js";
+import type { OntologyEffects } from "../effects.js";
 
 const action: OntologyIR["actionTypes"][number] = {
     name: "resolveDefaults",
@@ -154,25 +154,23 @@ const ir: OntologyIR = {
     functions: [],
 };
 
-const liveAction = createOntologyReplicaAction({
-    action,
-    resolveParameters: (name, parameters) =>
-        Effect.runPromise(
-            resolveReadActionParameters({
-                ir,
-                name,
-                parameters,
-                context: { actor: "user-1" },
-                read: {
-                    get: () => Effect.succeed({ id: "user-1", profile: { name: "Ada" } }),
-                    loadSubset: () => Effect.succeed([]),
-                },
-            })
-        ),
-    submit: vi.fn(),
+const native: OntologyEffects["actions"][string] = Object.assign(vi.fn(), {
+    resolveParameters: (parameters: Record<string, unknown>) =>
+        resolveReadActionParameters({
+            ir,
+            name: action.name,
+            parameters,
+            context: { actor: "user-1" },
+            read: {
+                get: () => Effect.succeed({ id: "user-1", profile: { name: "Ada" } }),
+                loadSubset: () => Effect.succeed([]),
+            },
+        }),
     validate: vi.fn(),
     validateDraft: vi.fn(),
+    enqueue: vi.fn(),
 });
+const liveAction = createOntologyReplicaAction(native, Effect.runPromise);
 
 describe("OntologyReplicaAction.resolveParameters", () => {
     it("resolves defaults from partial parameters", async () => {
@@ -214,17 +212,16 @@ describe("OntologyReplicaAction.resolveParameters", () => {
 
 describe("OntologyReplicaAction submission", () => {
     it("submits provided parameters without resolving defaults", async () => {
-        const submit = vi.fn((request: OntologyActionRequest) => {
-            void request;
-            return Promise.resolve({});
-        });
-        const actionWithDefaults = createOntologyReplicaAction({
-            action,
-            resolveParameters: vi.fn(),
-            submit,
-            validate: vi.fn(),
-            validateDraft: vi.fn(),
-        });
+        const submit = vi.fn((_parameters: Record<string, unknown>) => Effect.succeed({}));
+        const actionWithDefaults = createOntologyReplicaAction(
+            Object.assign(submit, {
+                resolveParameters: vi.fn(),
+                validate: vi.fn(),
+                validateDraft: vi.fn(),
+                enqueue: vi.fn(),
+            }),
+            Effect.runPromise
+        );
         const provided = {
             entries: [{ code: "alpha" }],
             user: "user-1",
@@ -232,6 +229,6 @@ describe("OntologyReplicaAction submission", () => {
 
         await actionWithDefaults(provided);
 
-        expect(submit.mock.calls[0]?.[0].parameters).toEqual(provided);
+        expect(submit.mock.calls[0]?.[0]).toEqual(provided);
     });
 });

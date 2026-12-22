@@ -114,6 +114,14 @@ export function boundedReader(reader: QueryReader, limits?: ReadLimits): QueryRe
     const byType = new Map(reader.ir.objectTypes.map((type) => [type.name, type.primaryKey]));
     return {
         ...reader,
+        // Keep the ordinary bounded scan for unbounded projections. Its one
+        // extra row is only a sentinel and must not run conversion expressions.
+        ...(reader.projectRows && {
+            projectRows: (type, query, fields) =>
+                query.limit === undefined
+                    ? Effect.succeed(undefined)
+                    : reader.projectRows!(type, query, fields),
+        }),
         ...(reader.semijoin && {
             semijoin: (type, query, targets) => {
                 const pk = byType.get(type);

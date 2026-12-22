@@ -1,4 +1,5 @@
 import { Project, VariableDeclarationKind } from "ts-morph";
+import { checkTypeName } from "./utils/modelNames.js";
 import type { OntologyIR } from "../ir/generated/types.js";
 
 function isNamedStringEnum(type: OntologyIR["types"][number]): type is OntologyIR["types"][number] & {
@@ -23,7 +24,7 @@ export function generateConstants(schema: Pick<OntologyIR, "types">): string {
     const enumTypes = schema.types.filter(isNamedStringEnum);
 
     for (const type of enumTypes) {
-        const optionsName = `${type.name}Options`;
+        const optionsName = `${checkTypeName(type.name)}Options`;
         sourceFile.addVariableStatement({
             isExported: true,
             declarationKind: VariableDeclarationKind.Const,

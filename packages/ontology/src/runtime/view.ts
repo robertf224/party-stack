@@ -2,15 +2,12 @@ import { BackendError } from "@party-stack/ontology-backend";
 import { objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { makeReplicaMonitor } from "@party-stack/ontology-replica";
-import { compileEffectSchemas } from "@party-stack/ontology-spec/effect";
-import { compileQuery, isTypedQuery } from "@party-stack/ontology-spec/query";
 import { Runtime } from "@party-stack/runtime";
-import { Schema } from "effect";
 import { Effect, Scope, Fiber } from "effect";
 import { createOntologyReplicaAction } from "../live/actions/createOntologyReplicaAction.js";
+import { makeOperations, actionResult } from "../live/effects.js";
 import { makeLiveQuery, makeQueryHandle } from "../live/liveQuery.js";
 import { makeOntologyPins } from "../live/pins.js";
-import type { OntologyApplyActionResult } from "../live/actions/types.js";
 import type { OntologyReplicaAttachments } from "../live/attachments/createOntologyReplicaAttachments.js";
 import type {
     OntologyReplica,
@@ -19,7 +16,7 @@ import type {
     OntologyReplicaWrites,
 } from "../live/OntologyReplica.js";
 import type { OntologyOutbox, OntologyOutboxEntry, OntologyActionRequest } from "../live/outbox/types.js";
-import type { ActionRequest, ActionReceipt } from "@party-stack/ontology-backend";
+import type { ActionRequest } from "@party-stack/ontology-backend";
 import type { PendingAction, ReplicaService } from "@party-stack/ontology-replica";
 import type { OntologyIR, QueryDocument } from "@party-stack/ontology-spec";
 import type { AnyTypedQuery } from "@party-stack/ontology-spec/query";
@@ -63,11 +60,6 @@ const toEntry = (entry: PendingAction, forwarding = false): OntologyOutboxEntry 
               })
             : undefined,
 });
-const actionResult = (receipt: ActionReceipt): OntologyApplyActionResult => ({
-    receipt,
-    attachmentIdMappings: receipt.attachmentIdMappings ? [...receipt.attachmentIdMappings] : undefined,
-});
-
 export interface ReplicaViewOptions {
     readonly ir: OntologyIR;
     readonly context: Record<string, unknown>;
@@ -89,8 +81,6 @@ export const makeReplicaOntologyView = Effect.fn("Ontology.view")(function* (
     options: ReplicaViewOptions
 ): Effect.fn.Return<Omit<OntologyReplica, "cleanup" | "definition">, BackendError, Runtime | Scope.Scope> {
     const { ir, context, replica } = options;
-    const schemas = compileEffectSchemas(ir);
-    const actionReturns = schemas.actionReturnSchemas;
     const visiblePending = replica.outbox.entries;
     const plans = new WeakMap<object, import("../live/OntologyReplica.js").LiveQueryPlan>();
     const replicaMonitor = yield* makeReplicaMonitor(replica.status.changes);
@@ -187,56 +177,13 @@ export const makeReplicaOntologyView = Effect.fn("Ontology.view")(function* (
             await run(replica.outbox.edit(id, invocation));
         },
     };
+    const liveQuery = makeLiveQuery(Effect.succeed(replica), owner, captured, () => replica.ir, plans);
+    const effect = makeOperations(ir, replica, owner, liveQuery, options.writes);
+    const execute = Effect.runPromiseWith(captured);
     const actions = Object.fromEntries(
-        ir.actionTypes.map((action) => [
-            action.name,
-            createOntologyReplicaAction({
-                action,
-                resolveParameters: (name, parameters) =>
-                    run(replica.actions.resolveParameters(name, parameters)),
-                submit: async (request, settings) => {
-                    const visibility =
-                        settings?.visibility ?? options.writes?.defaultVisibility ?? "confirmed";
-                    const receipt = await run(
-                        replica.actions.apply(
-                            {
-                                id: request.idempotencyKey ?? crypto.randomUUID(),
-                                name: request.actionTypeName,
-                                parameters: request.parameters,
-                                replay: request.replay,
-                                timeoutMs: request.timeoutMs,
-                            },
-                            { optimistic: visibility === "optimistic" }
-                        )
-                    );
-                    const schema = actionReturns[action.name];
-                    const result = schema
-                        ? await run(
-                              Schema.decodeUnknownEffect(Schema.toCodecJson(schema))(receipt.result).pipe(
-                                  Effect.mapError(
-                                      (cause) =>
-                                          new BackendError({
-                                              operation: "applyAction.result",
-                                              kind: "InvalidResponse",
-                                              retryable: false,
-                                              message:
-                                                  "Committed action result does not match its definition.",
-                                              cause,
-                                          })
-                                  )
-                              )
-                          )
-                        : undefined;
-                    return { ...actionResult(receipt), result };
-                },
-                validate: (name, parameters) => run(replica.actions.validate(name, parameters)),
-                validateDraft: (name, parameters, settings) =>
-                    run(
-                        replica.actions.validate(name, parameters, {
-                            knownParameters: settings?.knownParameters ?? [],
-                        })
-                    ),
-            }),
+        Object.entries(effect.actions).map(([name, action]) => [
+            name,
+            createOntologyReplicaAction(action, execute),
         ])
     );
     const system = yield* makeOntologyPins({
@@ -249,31 +196,22 @@ export const makeReplicaOntologyView = Effect.fn("Ontology.view")(function* (
         outbox,
         pins: system.pins,
         system: system.system,
-        liveQuery: makeLiveQuery(Effect.succeed(replica), owner, captured, () => replica.ir, plans),
+        liveQuery,
+        effect,
         attachments: options.attachments,
-        decrypt: async (value, settings) =>
-            (await run(replica.decrypt(value, settings), settings?.signal)).value as never,
-        query: (async (
+        decrypt: (value, settings) => execute(effect.decrypt(value, settings), { signal: settings?.signal }),
+        query: ((
             query: QueryDocument | AnyTypedQuery | Record<string, AnyTypedQuery>,
             settings?: OntologyReplicaQueryOptions
         ) => {
-            const typed = isTypedQuery(query) ? compileQuery(query, { ir: replica.ir }) : undefined;
-            const result = await run(
-                replica.query(typed ? typed.document : (query as QueryDocument), {
-                    readFrom: settings?.readFrom,
-                    waitFor: settings?.waitFor,
-                    checkpoint: settings?.checkpoint,
-                    inputs: settings?.inputs,
-                }),
-                settings?.signal
-            );
-            return typed ? typed.unwrap(result) : result;
+            const { signal, ...options } = settings ?? {};
+            return execute(effect.query(query as QueryDocument, options), { signal });
         }) as OntologyReplica["query"],
         functions: Object.fromEntries(
-            ir.functions.map((query) => [
-                query.name,
+            Object.entries(effect.functions).map(([name, call]) => [
+                name,
                 (parameters: Record<string, unknown>, settings?: OntologyReplicaCallOptions) =>
-                    run(replica.executeFunction(query.name, parameters), settings?.signal),
+                    execute(call(parameters), { signal: settings?.signal }),
             ])
         ),
         traces: options.traces,

@@ -309,7 +309,7 @@ export const actionExpressions = (options: {
                     )
                         break;
                 }
-                const result = yield* scalar(() => evaluateOperator(e.kind, values));
+                const result = yield* scalar(() => evaluateOperator(e, values));
                 // All action inputs are concrete; uncertainty belongs to draft/query evaluation.
                 if (!result.certain) return yield* failure("Action expression depends on unavailable data.");
                 return result.value;

@@ -3,6 +3,8 @@
 import ontology from "@party-stack/ontology-spec/meta";
 import {
     createOntologyReplica,
+    makeOntologyReplica,
+    type ScopedOntologyReplicaOptions,
     type OntologyReplicaFactoryOptions,
     type OntologyReplica,
 } from "../../index.js";
@@ -15,4 +17,10 @@ export async function createMetaOntologyReplica(
         ...opts,
         ir: ontology,
     });
+}
+
+export function makeMetaOntologyReplica(
+    opts: ScopedOntologyReplicaOptions<MetaOntologyContext>
+): ReturnType<typeof makeOntologyReplica<MetaOntology, MetaOntologyContext>> {
+    return makeOntologyReplica<MetaOntology, MetaOntologyContext>({ ...opts, ir: ontology });
 }

@@ -9,24 +9,108 @@ from `@party-stack/ontology`, `/utils`, `/values`, and `/json` remain supported.
 Storage backends and tools that only need ontology descriptions can depend on
 `ontology-spec` directly without importing the live runtime.
 
-The `ontology` CLI still supports generation and pulling metadata from live
-installations. Build-time generators live under `@party-stack/ontology-spec/generate`;
-IR bootstrap and meta-model generation delegate to that package. Its standalone
-`ontology-spec generate --no-live` command emits model definitions without a live
-factory. See [ontology-spec](../ontology-spec/README.md) for the package boundary
-and generation commands.
+## Typed replicas
 
-`OntologyReplica<Definition>` is the typed SDK for a replica. Open one with
-`createOntologyReplica({ ir, backend })` or `makeOntologyReplica` in an Effect scope.
-For remote access, `createOntologyServerClient` owns a shared transport.
-`createOntologyReplica({ client, ontology: "documents/42" })` selects an
-`OntologyEndpoint` on that transport and opens a local replica. Close replicas
-with `await ontology.cleanup()` before closing the shared client.
+Start with a [typed schema](../ontology-spec/README.md#author-a-typed-definition) or
+a pulled definition. Pass `ir` and a backend to `makeOntologyReplica` in an Effect
+scope. Provide the application’s `Runtimes` layer around the scoped program.
+For example, `program.pipe(Effect.scoped, Effect.provide(nodeRuntime()))` keeps
+SQLite open until all replica finalizers have finished. Import `nodeRuntime`
+from `@party-stack/node-runtime` for this example.
 
-Use `ontology.query` for
-one result and `ontology.liveQuery` for a maintained snapshot. Both accept
-typed queries and raw query documents. The replica itself produces changes,
-so a consumer can maintain its own result without diffing arrays.
+```ts
+import { makeOntologyReplica } from "@party-stack/ontology";
+import { queryBuilder } from "@party-stack/ontology/query";
+import { Effect, Stream } from "effect";
+import ir from "./ontology.js";
+
+const tasks = queryBuilder<typeof ir.Type>().from({ t: "Task" });
+const program = Effect.gen(function* () {
+    const replica = yield* makeOntologyReplica({ ir, backend });
+    const initial = yield* replica.query(tasks, { readFrom: "replica" });
+    const id = yield* replica.actions.edit.enqueue(
+        { task: "a", priority: "7" },
+        { visibility: "optimistic" }
+    );
+    const pending = yield* replica.outbox.entries;
+    const snapshot = yield* Stream.runHead(replica.liveQuery(tasks, { readFrom: "local" }));
+    return { initial, id, pending, snapshot };
+});
+```
+
+`actions.edit(parameters)` waits for confirmation. `actions.edit.enqueue(parameters)`
+returns the local outbox ID once the intent is saved, including offline. Cancelling a
+caller stops waiting and leaves saved intent in the outbox. A supplied idempotency
+key should identify exactly one logical invocation. Read functions with
+`yield* replica.functions.label({ priority: 7 })` when the definition declares one.
+
+Use `replica.view` for the Promise and React API backed by that same replica.
+`createOntologyReplica({ ir, backend, runtime })` opens the Promise view directly.
+Its `.effect` property exposes Effect operations. Close it with `await view.cleanup()`.
+`makeOntologyView` acquires a Promise view inside an Effect scope. For remote access,
+`createOntologyServerClient` owns a shared transport. Select an `OntologyEndpoint` with
+`createOntologyReplica({ client, ontology: "documents/42" })` and close its replicas
+before closing the shared client.
+
+`query` reads one result. The default finite read goes upstream. Use `readFrom: "replica"`
+for local visibility with pull-through or `"local"` to read only available data. The
+Effect `liveQuery` stream shares the Promise view's producer and delivers the latest
+materialized snapshot. Slow consumers can skip intermediate snapshots. Use
+`replica.replica.liveQuery` at the service level for ordered change batches.
+
+## Pull, build and deploy
+
+`ontology pull` writes `src/ontology/ontology.ts` as IR and
+`src/ontology/generated/types.ts` as companion declarations. Use `--include-ids`
+when retaining provider IDs is appropriate for your repository and needed for
+future renames. Pull omits them by default. A pull-only configuration remains a
+valid default target. A named target in `src/ontology/config.ts` can provide
+`pull`, `deploy` or both. Project configuration and module authoring files are
+trusted local code.
+
+```ts
+import { localTarget } from "@party-stack/ontology/module/node";
+import type { OntologyConfig } from "@party-stack/ontology";
+
+export default {
+    targets: {
+        local: localTarget({ owner: "demo", namespace: "tasks", dataDirectory: "./data" }),
+    },
+} satisfies OntologyConfig;
+```
+
+Default-export a module from `src/ontology/module.ts`, for example
+`export default { ontology }` with the definition imported from `./ontology.js`.
+For a module with bundled JavaScript, the local target must opt in to a loader.
+Only use `loadTrustedJavaScript` for code you trust with all Node process privileges.
+
+```sh
+ontology build --out v1.json
+ontology deploy --release v1.json --target local
+# Edit the ontology, then generate an editable draft in a new directory.
+ontology migrate generate --from v1.json --outDir src/ontology/migrations/v2
+# Review index.ts and add its default export to the module's migrations array.
+ontology build --out v2.json
+ontology deploy --release v2.json --target local
+```
+
+Generated migrations retain both definitions. Replace every `review(...)` with
+an explicit decision before building. Existing directories and different releases
+are never overwritten. The default build path is `.ontology/<release-id>.json`.
+Pass `--expect <release-id>` to verify a bundle against a trusted ID before loading
+the target configuration. Local deployment updates a SQLite-backed namespace.
+The command exits after installation. Start serving separately.
+
+See the [module guide](../ontology-backend/MODULES.md) for projections, previews,
+host imports, guards and online upgrades. Pass the installed manifest as
+`onDefinitionChange: { migrate: release.manifest }` to upgrade an offline replica.
+The [Tasks test](src/module.test.ts) closes a SQLite replica while offline, migrates
+a pending edit, reconnects and checks the data again after reopening the file.
+
+Build-time generators live under `@party-stack/ontology-spec/generate`. The
+standalone `ontology-spec generate --no-live` command emits models without a live
+factory. After building the SDK, run `node bench/authoring.ts 500 25` from this
+package to check typed authoring and a generated definition with 500 object types.
 
 ### Transaction reads
 

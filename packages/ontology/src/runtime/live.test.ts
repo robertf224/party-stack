@@ -11,7 +11,7 @@ import { Effect, Exit, Scope, Layer, Deferred } from "effect";
 import { expect, test, vi, onTestFinished } from "vite-plus/test";
 import { replicaController } from "../../../ontology-replica/lib/internal.js";
 import { observe } from "../live/observe.test-support.js";
-import { createOntologyReplica, makeOntologyReplica } from "../live/OntologyReplica.js";
+import { createOntologyReplica, makeOntologyView } from "../live/OntologyReplica.js";
 import { makeReplicaHost } from "./host.js";
 import type { OntologyBackendService } from "@party-stack/ontology-backend";
 import type { OntologyDefinition } from "@party-stack/ontology-spec";
@@ -246,7 +246,7 @@ test("closing the owning Effect scope closes DbClient collections and replica fi
     );
     const ontology = await Effect.runPromise(
         Scope.provide(
-            makeOntologyReplica({
+            makeOntologyView({
                 ir,
                 backend: Effect.acquireRelease(Effect.succeed(backend), () => Effect.sync(cleanupBackend)),
             }).pipe(Effect.provideContext(services)),

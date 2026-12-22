@@ -1,6 +1,8 @@
 import { o } from "../ir/generated/builders.js";
+import { castTargets } from "../ir/query-schema.js";
 import { isRelatedFromForeignKeySource, resolveRelatedLink } from "../utils/links.js";
 import { bindLookupScope, resolveLookupReference, type LookupScope } from "../utils/lookup.js";
+import { supportsCast, calendarFormat } from "./conversions.js";
 import { resolveQuerySource } from "./sources.js";
 import type {
     Expression,
@@ -284,9 +286,31 @@ export function analyzeQueryDocument(
             case "not":
                 expect(child(e.value.expression, "expression"), "boolean", path);
                 return boolean;
-            case "toInteger":
-                expect(child(e.value.expression, "expression"), "string", path);
-                return o.integer({});
+            case "cast": {
+                const source = child(e.value.expression, "expression");
+                const target = e.value.target;
+                if (!castTargets.includes(target)) {
+                    issue("Unknown cast target.", path);
+                    return unknown;
+                }
+                const kind = identity(source).kind;
+                if (!supportsCast(kind, target)) issue("Cannot cast " + kind + " to " + target + ".", path);
+                const type = o[target]();
+                return source.kind === "optional" ? o.optional(type) : type;
+            }
+            case "parse":
+            case "format": {
+                const source = child(e.value.expression, "expression");
+                expect(source, e.kind === "parse" ? "string" : e.value.type, path);
+                try {
+                    calendarFormat(e.value);
+                } catch (error) {
+                    issue(error instanceof Error ? error.message : "Invalid calendar format.", path);
+                }
+                const type =
+                    e.kind === "format" ? o.string() : e.value.type === "date" ? o.date() : o.timestamp();
+                return source.kind === "optional" ? o.optional(type) : type;
+            }
             case "length": {
                 const value = resolve(child(e.value.expression, "expression"));
                 if (!["list", "string", "unknown"].includes(value.kind))

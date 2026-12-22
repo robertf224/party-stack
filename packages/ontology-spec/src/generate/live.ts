@@ -18,6 +18,8 @@ export function generateLive(ir: OntologyIR, opts: GenerateLiveOpts): string {
         moduleSpecifier: opts.ontologyRuntimeImportPath,
         namedImports: [
             { name: "createOntologyReplica" },
+            { name: "makeOntologyReplica" },
+            { name: "ScopedOntologyReplicaOptions", isTypeOnly: true },
             {
                 name: "OntologyReplicaFactoryOptions",
                 isTypeOnly: true,
@@ -54,5 +56,14 @@ export function generateLive(ir: OntologyIR, opts: GenerateLiveOpts): string {
         });`,
     });
 
+    const factory = "make" + opts.outputFactoryName.replace(/^create/, "");
+    const scoped = `makeOntologyReplica<${opts.ontologyTypeName}, ${opts.ontologyTypeName}Context>`;
+    sourceFile.addFunction({
+        name: factory,
+        isExported: true,
+        parameters: [{ name: "opts", type: `ScopedOntologyReplicaOptions<${opts.ontologyTypeName}Context>` }],
+        returnType: `ReturnType<typeof ${scoped}>`,
+        statements: `return ${scoped}({ ...opts, ir: ${ontologyImportName} });`,
+    });
     return sourceFile.getFullText().trim();
 }

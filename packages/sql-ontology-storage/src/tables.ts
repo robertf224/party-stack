@@ -1,5 +1,6 @@
 import {
     makeTables,
+    queryError,
     INDEX_BACKFILL_BATCH_SIZE,
     configurationError,
     storageError,
@@ -30,6 +31,7 @@ import {
     projectionKey,
 } from "./compiler.js";
 import * as Postgres from "./postgres.js";
+import { compileProjection } from "./projection.js";
 import { compileSemijoin } from "./semijoin.js";
 
 /** Bound parameters in one batched statement, unless `maxParameters` says the engine takes more.
@@ -425,6 +427,34 @@ export const make = Effect.fnUntraced(function* (
                                                     data: columns.data(table.name, row),
                                                 })),
                                             }))
+                                        );
+                                    })
+                                )
+                            ),
+                        projectRows: (table, indexes, query, fields, useIndex) =>
+                            check(
+                                coordinate(
+                                    coordination?.predicate(table.name),
+                                    Effect.suspend(() => {
+                                        const plan = compileProjection(
+                                            dialect,
+                                            columns.layouts.get(table.name),
+                                            indexes,
+                                            query,
+                                            fields,
+                                            BATCH_PARAMETERS,
+                                            useIndex
+                                        );
+                                        if (!plan) return Effect.succeed(undefined);
+                                        return run(
+                                            sql.unsafe<Record<string, unknown>>(plan.statement, plan.params)
+                                        ).pipe(
+                                            Effect.flatMap((rows) =>
+                                                Effect.try({
+                                                    try: () => plan.decode(rows),
+                                                    catch: (cause) => queryError("query", cause),
+                                                })
+                                            )
                                         );
                                     })
                                 )

@@ -273,6 +273,65 @@ describe("Effect schema generation", () => {
         );
     }, 30000);
 
+    it("keeps object, value, action and function names separate in models and codecs", async () => {
+        await checkGenerated(
+            {
+                ...empty,
+                types: [
+                    { name: "ScanParameters", type: o.string() },
+                    { name: "Record", type: o.integer() },
+                ],
+                objectTypes: [
+                    {
+                        name: "ScanParameters",
+                        displayName: "Scans",
+                        pluralDisplayName: "Scans",
+                        primaryKey: "id",
+                        properties: [field("id", o.ref("Record")), field("name", o.ref("ScanParameters"))],
+                    },
+                    {
+                        name: "scan-event",
+                        displayName: "Scan",
+                        pluralDisplayName: "Scans",
+                        primaryKey: "id",
+                        properties: [field("id", o.string())],
+                    },
+                ],
+                actionTypes: [
+                    {
+                        name: "scan",
+                        displayName: "Scan",
+                        parameters: [field("id", o.string())],
+                        logic: [],
+                        returnType: o.integer(),
+                    },
+                ],
+                functions: [
+                    {
+                        name: "scan",
+                        displayName: "Scan",
+                        parameters: [field("id", o.integer())],
+                        returnType: o.string(),
+                    },
+                ],
+            },
+            `
+            import assert from "node:assert/strict";
+            import * as Schema from "effect/Schema";
+            import * as s from "./effect.js";
+            import type {GeneratedOntology as O} from "./types.js";
+            const object: O["objectTypes"]["ScanParameters"] = {id:1, name:"test"};
+            assert.deepEqual(Schema.decodeUnknownSync(s.objectSchemas.ScanParameters)(object), object);
+            assert.equal(Schema.decodeUnknownSync(s.namedSchemas.ScanParameters)("test"),"test");
+            const action: O["actionTypes"]["scan"]["parameters"] = {id:"test"};
+            const fn: O["functions"]["scan"]["parameters"] = {id:1};
+            assert.deepEqual(Schema.decodeUnknownSync(s.actionParameterSchemas.scan)(action),action);
+            assert.deepEqual(Schema.decodeUnknownSync(s.functionParameterSchemas.scan)(fn),fn);
+            assert.throws(() => Schema.decodeUnknownSync(s.functionParameterSchemas.scan)(action));
+            assert.deepEqual(Schema.decodeUnknownSync(s.objectSchemas["scan-event"])({id:"ok"}),{id:"ok"});
+        `
+        );
+    });
     it("rejects unresolved references, invalid names, bad regexes, and generated name collisions", () => {
         expect(() =>
             generateEffectSchemas({ ...empty, types: [{ name: "Missing", type: o.ref({ name: "Nope" }) }] })

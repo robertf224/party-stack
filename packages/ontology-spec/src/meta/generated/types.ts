@@ -23,9 +23,26 @@ export type LengthExpression = {
     expression: Expression;
 };
 
-/** Converts decimal text to a signed 32-bit integer, rejecting invalid input. */
-export type ToIntegerExpression = {
+/** Convert a scalar in canonical form, rejecting invalid or out-of-range values. */
+export type CastExpression = {
     expression: Expression;
+    target: "string" | "integer" | "double" | "float" | "boolean" | "date" | "timestamp";
+};
+
+/** Interpret text using a numeric calendar format. */
+export type ParseExpression = {
+    expression: Expression;
+    type: "date" | "timestamp";
+    format: string;
+    timeZone?: string;
+};
+
+/** Render a calendar value using an explicit numeric format. */
+export type FormatExpression = {
+    expression: Expression;
+    type: "date" | "timestamp";
+    format: string;
+    timeZone?: string;
 };
 
 /** A condition and its scalar result; branches are tested in order. */
@@ -673,7 +690,9 @@ export type Expression = v.Union<{
     coalesce: VariadicExpression;
     not: NotExpression;
     length: LengthExpression;
-    toInteger: ToIntegerExpression;
+    cast: CastExpression;
+    parse: ParseExpression;
+    format: FormatExpression;
     case: CaseExpression;
     exists: ExistsExpression;
     count: CountExpression;

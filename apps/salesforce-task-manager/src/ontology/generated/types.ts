@@ -1,6 +1,6 @@
 // Auto-generated file - do not edit manually
 
-import * as v from "@party-stack/ontology-spec/values";
+import * as v from "@party-stack/ontology/values";
 
 export type Task = {
     Id: string;

@@ -8,7 +8,7 @@ import type {
     ActionLogicStep,
     ActionTypeDef,
     OntologyIR,
-    OntologyTransition,
+    OntologyMigration,
 } from "@party-stack/ontology-spec";
 
 export type ActionUpgrade =
@@ -104,8 +104,14 @@ function checkWrites(
     return true;
 }
 
+export function sameResult(before: OntologyIR, next: OntologyIR, old: ActionTypeDef, target: ActionTypeDef) {
+    return old.returnType && target.returnType
+        ? sameType(before, next, old.returnType, target.returnType)
+        : old.returnType === target.returnType;
+}
+
 export function planActions(
-    edge: OntologyTransition,
+    edge: OntologyMigration,
     next: OntologyIR,
     rows: ReadonlyMap<string, ObjectUpgrade>
 ) {
@@ -123,12 +129,7 @@ export function planActions(
             block("Action retired by the module.");
             continue;
         }
-        if (
-            !target ||
-            (old.returnType && target.returnType
-                ? !sameType(before, next, old.returnType, target.returnType)
-                : old.returnType !== target?.returnType)
-        ) {
+        if (!target || !sameResult(before, next, old, target)) {
             if (mapping)
                 throw new TypeError(
                     `Cannot translate ${old.name} across a changed action identity or result.`
@@ -144,7 +145,7 @@ export function planActions(
                 scope: old.name,
                 source: old.parameters,
                 target: target.parameters,
-                transforms: mapping,
+                projection: mapping,
             });
         } catch (error) {
             if (mapping || !(error instanceof TypeError)) throw error;

@@ -50,6 +50,14 @@
             "types": "./lib/http.d.ts",
             "default": "./lib/http.js"
         },
+        "./module": {
+            "types": "./lib/module.d.ts",
+            "default": "./lib/module.js"
+        },
+        "./module/node": {
+            "types": "./lib/module-node.d.ts",
+            "default": "./lib/module-node.js"
+        },
         "./local": {
             "types": "./lib/local.d.ts",
             "default": "./lib/local.js"

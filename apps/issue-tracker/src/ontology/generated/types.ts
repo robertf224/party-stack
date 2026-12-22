@@ -1,6 +1,6 @@
 // Auto-generated file - do not edit manually
 
-import * as v from "@party-stack/ontology-spec/values";
+import * as v from "@party-stack/ontology/values";
 
 /** A tracked unit of work that can optionally belong to a project and progress through a simple status lifecycle. */
 export type Issue = {

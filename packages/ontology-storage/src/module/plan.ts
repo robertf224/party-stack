@@ -11,15 +11,16 @@ import { mapFilterFields } from "../query/filter.js";
 import { indexesForModule } from "../query/indexes.js";
 import { planActions } from "./actions.js";
 import { compileFields, named, requireKeys } from "./fields.js";
+import { schemaRevision } from "./identity.js";
 import type { Query } from "../model.js";
 import type { ActionUpgrade } from "./actions.js";
 import type { FieldPlan, Values } from "./fields.js";
 import type {
     OntologyIR,
-    OntologyModule,
+    ReleaseManifest,
     OntologyRevision,
     QueryDocument,
-    OntologyTransition,
+    OntologyMigration,
     ObjectTypeDef,
 } from "@party-stack/ontology-spec";
 
@@ -55,7 +56,7 @@ function checkRevision(revision: OntologyRevision) {
     for (const object of ir.objectTypes) named(object.properties, object.name);
 }
 
-function checkRequirements(module: OntologyModule) {
+function checkRequirements(module: ReleaseManifest) {
     const { ontology: ir, implementation } = module;
     if (module.indexes) indexesForModule(ir, module.indexes);
     if (implementation) {
@@ -69,6 +70,7 @@ function checkRequirements(module: OntologyModule) {
             if (
                 !binding ||
                 typeof binding !== "object" ||
+                !specified(binding.version) ||
                 ("external" in binding
                     ? !specified(binding.external) || "artifact" in binding || "export" in binding
                     : !specified(binding.artifact) || !specified(binding.export))
@@ -79,23 +81,22 @@ function checkRequirements(module: OntologyModule) {
 }
 
 function objectUpgrade(
-    edge: OntologyTransition,
+    edge: OntologyMigration,
     after: OntologyIR,
     source: ObjectTypeDef,
     target: ObjectTypeDef
 ): ObjectUpgrade {
     const before = edge.from.ontology;
+    const projection =
+        edge.objects && Object.hasOwn(edge.objects, source.name) ? edge.objects[source.name] : undefined;
+    if (projection === false) throw new Error(`${source.name} is both preserved and retired.`);
     const fields = compileFields({
         before,
         after,
         source: source.properties,
         target: target.properties,
         scope: target.name,
-        transforms: edge.rows && Object.hasOwn(edge.rows, target.name) ? edge.rows[target.name] : undefined,
-        drop:
-            edge.dropProperties && Object.hasOwn(edge.dropProperties, source.name)
-                ? edge.dropProperties[source.name]
-                : undefined,
+        projection,
     });
     if (fields.paths.get(source.primaryKey) !== target.primaryKey)
         throw new Error(
@@ -117,16 +118,22 @@ function objectUpgrade(
     };
 }
 
-function compileStep(edge: OntologyTransition, to: OntologyRevision): UpgradeStep {
+function compileStep(edge: OntologyMigration, to: OntologyRevision): UpgradeStep {
+    if (edge.to !== undefined && edge.to !== schemaRevision(to.ontology))
+        throw new Error("Migration target definition drift for " + edge.id + ".");
     const before = edge.from.ontology,
         after = to.ontology;
     const source = named(before.objectTypes, "objects"),
         target = named(after.objectTypes, "objects");
-    const removed = new Set(edge.dropObjects ?? []);
+    const removed = new Set(
+        Object.entries(edge.objects ?? {})
+            .filter(([, v]) => v === false)
+            .map(([name]) => name)
+    );
     const objects = new Map<string, ObjectUpgrade>();
     const rewrites: string[] = [];
     const added: string[] = [];
-    requireKeys(source.names, [...removed], "retired object");
+    requireKeys(source.names, Object.keys(edge.objects ?? {}), "source object");
     for (const object of before.objectTypes) {
         const dest = target.ids.get(objectTypeId(object));
         if (!dest) {
@@ -134,25 +141,18 @@ function compileStep(edge: OntologyTransition, to: OntologyRevision): UpgradeSte
                 throw new Error(`${object.name} would be discarded. Retire it explicitly.`);
             continue;
         }
-        if (removed.has(object.name)) throw new Error(`${object.name} is both preserved and retired.`);
         const upgrade = objectUpgrade(edge, after, object, dest);
         objects.set(object.name, upgrade);
         if (object.name !== dest.name || upgrade.fields.rewrites) rewrites.push(object.name);
     }
     for (const object of after.objectTypes)
         if (!source.ids.has(objectTypeId(object))) added.push(object.name);
-    requireKeys(objects, Object.keys(edge.dropProperties ?? {}), "source object");
-    requireKeys(
-        new Map([...objects.values()].map((o) => [o.target.name, o])),
-        Object.keys(edge.rows ?? {}),
-        "target object"
-    );
     const actions = planActions(edge, after, objects);
     return { id: edge.id, from: edge.from, to, objects, actions, added, removed: [...removed], rewrites };
 }
 
 export interface UpgradePlan {
-    readonly module: OntologyModule;
+    readonly module: ReleaseManifest;
     readonly from: OntologyRevision;
     readonly steps: readonly UpgradeStep[];
     /** Translate an old row to the target. Only explicit object retirement returns undefined. */
@@ -180,9 +180,9 @@ export interface UpgradePlan {
 
 /** Dry-run the entire lineage. A revision name is insufficient evidence of ancestry.
  * The retained definition must agree, including identities omitted by a wire-only hash. */
-export function planUpgrade(request: OntologyModule, installed: OntologyRevision): UpgradePlan {
+export function planUpgrade(request: ReleaseManifest, installed: OntologyRevision): UpgradePlan {
     const module = defineModule(request);
-    const edges = module.transitions ?? [];
+    const edges = module.migrations ?? [];
     const revisions = [
         ...edges.map((edge) => edge.from),
         { revision: module.revision, ontology: module.ontology },
@@ -190,7 +190,7 @@ export function planUpgrade(request: OntologyModule, installed: OntologyRevision
     if (new Set(revisions.map((r) => r.revision)).size !== revisions.length)
         throw new Error("Duplicate revision in module history.");
     if (edges.some((e) => !e.id) || new Set(edges.map((e) => e.id)).size !== edges.length)
-        throw new Error("A transition must have a unique, non-empty operation ID.");
+        throw new Error("A migration must have a unique, non-empty operation ID.");
     const start = revisions.findIndex((r) => r.revision === installed.revision);
     if (start < 0) throw new Error(`No upgrade path from ${installed.revision}.`);
     const from = revisions[start]!;

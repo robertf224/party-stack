@@ -14,7 +14,7 @@ import { planRewrite, type RowReader, type RowRewrite } from "./rowRewrite.js";
 import type { PinState } from "./pins.js";
 import type { ActionRequest, OntologyBackendService, ActionReceipt } from "@party-stack/ontology-backend";
 import type { PendingAction } from "@party-stack/ontology-backend/protocol";
-import type { OntologyIR, OntologyModule } from "@party-stack/ontology-spec";
+import type { OntologyIR, ReleaseManifest } from "@party-stack/ontology-spec";
 import type { Encrypted } from "@party-stack/ontology-spec/values";
 import type { OntologyStorageError } from "@party-stack/ontology-storage";
 import type { BlobStorageService, BlobStorageError } from "@party-stack/ontology-storage/blobs";
@@ -22,7 +22,7 @@ import type { UpgradePlan } from "@party-stack/ontology-storage/module";
 import type { Overlay, Override } from "@party-stack/ontology-storage/overlay";
 import type { Key, Row, Transaction } from "@party-stack/ontology-storage/tables";
 
-export type DefinitionChange = "error" | "reset" | { readonly migrate: OntologyModule };
+export type DefinitionChange = "error" | "reset" | { readonly migrate: ReleaseManifest };
 export interface LocalAction extends PendingAction {
     readonly includedInBase?: true;
     /** A migration could not safely translate this input. Only explicit editing
@@ -46,14 +46,14 @@ const equal = (a: OntologyIR, b: OntologyIR) =>
     ontologyDefinitionSignature(withoutDefaultIds(a)) === ontologyDefinitionSignature(withoutDefaultIds(b));
 
 export function resolveUpgrade(
-    module: OntologyModule,
+    module: ReleaseManifest,
     ir: OntologyIR,
     stored?: { signature: string; revision?: string }
 ) {
     if (!equal(module.ontology, ir)) throw new Error("The module must target the active definition.");
     const previous = stored && Table.make<OntologyIR>({ name: "previous" }).decode(stored.signature);
     if (!previous || (!stored?.revision && equal(previous, ir))) return planUpgrade(module, module);
-    const candidates = [...(module.transitions?.map((t) => t.from) ?? []), module].filter(
+    const candidates = [...(module.migrations?.map((t) => t.from) ?? []), module].filter(
         (revision) =>
             (!stored?.revision || stored.revision === revision.revision) && equal(revision.ontology, previous)
     );

@@ -1,5 +1,5 @@
 import { it } from "@effect/vitest";
-import { defineOntology, o, validate, type OntologyIR, type TypeDef } from "@party-stack/ontology-spec";
+import { schema as s, o, validate, type OntologyIR, type TypeDef } from "@party-stack/ontology-spec";
 import { compileEffectSchemas } from "@party-stack/ontology-spec/effect";
 import { Effect, Schema } from "effect";
 import { expect, expectTypeOf, test } from "vitest";
@@ -11,65 +11,37 @@ const tags = (...labels: string[]) =>
     o.string({ constraint: o.StringConstraint.enum({ options: labels.map((value) => ({ value })) }) });
 const defaults = { version: 1, seed: 29, objects: {} } as const;
 
-const ir = defineOntology({
-    types: [
-        { name: "CategoryId", type: tags("road", "river", "hill") },
-        { name: "Code", type: pattern("^CASE-[A-Z]{2}\\d{5}$") },
-        {
-            name: "Extra",
-            type: o.struct({
-                fields: [
-                    field("code", pattern("^(red|green)-[a-z]{2,4}$")),
-                    field("hint", o.optional({ type: o.string({ suggestions: [{ value: "nearby" }] }) })),
-                    field("counts", o.map({ keyType: tags("yes", "no"), valueType: o.integer({}) })),
-                    field("point", o.geopoint({})),
-                ],
-            }),
-        },
-    ],
-    objectTypes: [
-        {
-            name: "Category",
-            displayName: "Category",
-            pluralDisplayName: "Categories",
-            primaryKey: "id",
-            properties: [
-                field("id", tags("road", "river", "hill")),
-                field("example", o.objectReference({ objectType: "Entry" })),
-            ],
-        },
-        {
-            name: "Entry",
-            displayName: "Entry",
-            pluralDisplayName: "Entries",
-            primaryKey: "id",
-            properties: [
-                field("id", o.ref({ name: "Code" })),
-                field("category", o.ref({ name: "CategoryId" })),
-                field("report", o.ref({ name: "Extra" })),
-                field(
-                    "status",
-                    o.union({
-                        variants: [
-                            { name: "staged", type: o.boolean({}) },
-                            { name: "sent", type: o.timestamp({}) },
-                        ],
-                    })
-                ),
-                field("tags", o.list({ elementType: tags("one", "two") })),
-                field("result", o.result({ okType: o.integer({}), errType: o.string({}) })),
-                field(
-                    "thumbnail",
-                    o.attachment({
-                        constraint: {
-                            content: o.AttachmentContentConstraint.image({ mediaTypes: ["image/webp"] }),
-                        },
-                    })
-                ),
-            ],
-        },
-    ],
-    linkTypes: [
+const category = s.named("CategoryId", s.enumeration("road", "river", "hill"));
+const code = s.named("Code", s.string({ constraint: o.StringConstraint.regex("^CASE-[A-Z]{2}\\d{5}$") }));
+const extra = s.named(
+    "Extra",
+    s.struct({
+        code: s.string({ constraint: o.StringConstraint.regex("^(red|green)-[a-z]{2,4}$") }),
+        hint: s.optional(s.string({ suggestions: [{ value: "nearby" }] })),
+        counts: s.map(s.integer(), s.enumeration("yes", "no")),
+        point: s.geopoint(),
+    })
+);
+const ir = s.ontology({
+    objects: {
+        Category: s.objectType(
+            { id: s.enumeration("road", "river", "hill"), example: s.reference("Entry") },
+            { primaryKey: "id", pluralDisplayName: "Categories" }
+        ),
+        Entry: s.objectType(
+            {
+                id: code,
+                category,
+                report: extra,
+                status: s.union({ staged: s.boolean(), sent: s.timestamp() }),
+                tags: s.list(s.enumeration("one", "two")),
+                result: s.result(s.integer(), s.string()),
+                thumbnail: s.image("image/webp"),
+            },
+            { primaryKey: "id", pluralDisplayName: "Entries" }
+        ),
+    },
+    links: [
         {
             source: { objectType: "Entry", name: "entries", displayName: "Entries" },
             target: { objectType: "Category", name: "category", displayName: "Category" },
@@ -77,8 +49,6 @@ const ir = defineOntology({
             cardinality: "many",
         },
     ],
-    functions: [],
-    actionTypes: [],
 });
 const description = {
     ...defaults,

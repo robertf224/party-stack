@@ -31,3 +31,7 @@ export {
     type ManagedProgress,
     type ManagedObservation,
 } from "./managed.js";
+export { generateMigration, previewMigration, revisionOf, type MigrationOptions } from "./migration.js";
+export { buildModule, verifyRelease, encodeRelease, decodeRelease } from "./release.js";
+
+export { suggestMigration } from "./suggest.js";

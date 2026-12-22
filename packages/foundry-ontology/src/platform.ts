@@ -3,39 +3,32 @@ import { toWebEgress } from "@party-stack/connect";
 import { createClient } from "@party-stack/foundry-client";
 import { BackendError, classifyBackendFailure, makeOntologyBackend } from "@party-stack/ontology-backend";
 import { compileObjectSubset, objectSubset } from "@party-stack/ontology-backend/subset";
-import { defineOntology, o } from "@party-stack/ontology-spec";
+import { schema as s } from "@party-stack/ontology-spec";
 import { Effect, Redacted, Schema } from "effect";
 import { foundryContext } from "./context.js";
 import type { ConnectionEgress } from "@party-stack/connect";
-import type { Infer } from "@party-stack/ontology-spec";
 import type { ObjectSubset } from "@party-stack/ontology-spec/query/ir";
 
 /** Account-visible inventory, separate from one selected ontology's type metadata. */
-export const foundryPlatformOntology = defineOntology({
-    types: [],
-    context: foundryContext,
-    objectTypes: [
-        {
-            name: "Ontology",
-            displayName: "Ontology",
-            pluralDisplayName: "Ontologies",
-            primaryKey: "id",
-            title: "displayName",
-            properties: [
-                { name: "id", displayName: "ID", type: o.string({}) },
-                { name: "rid", displayName: "RID", type: o.string({}) },
-                { name: "apiName", displayName: "API name", type: o.string({}) },
-                { name: "displayName", displayName: "Name", type: o.string({}) },
-                { name: "description", displayName: "Description", type: o.string({}) },
-            ],
-        },
-    ],
-    linkTypes: [],
-    actionTypes: [],
-    functions: [],
+export const foundryPlatformOntology = s.ontology({
+    context: {
+        type: s.struct({ userId: s.field(s.string(), { displayName: "User ID" }) }),
+        partition: foundryContext.partition,
+    },
+    objects: {
+        Ontology: s.objectType(
+            {
+                id: s.field(s.string(), { displayName: "ID" }),
+                rid: s.field(s.string(), { displayName: "RID" }),
+                apiName: s.field(s.string(), { displayName: "API name" }),
+                displayName: s.field(s.string(), { displayName: "Name" }),
+                description: s.field(s.string(), { displayName: "Description" }),
+            },
+            { primaryKey: "id", title: "displayName", pluralDisplayName: "Ontologies" }
+        ),
+    },
 });
-
-export type FoundryPlatformOntology = Infer<typeof foundryPlatformOntology>;
+export type FoundryPlatformOntology = typeof foundryPlatformOntology.Type;
 
 const inventory = Schema.Struct({
     data: Schema.Array(

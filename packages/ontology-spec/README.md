@@ -1,41 +1,59 @@
 # @party-stack/ontology-spec
 
-Typed queries come from `@party-stack/ontology-spec/query`:
-`query<Ontology>().from({ project: "Project" })`, with expressions such as `eq`, `count` and
-`related` as plain functions. The IR builders below are in `@party-stack/ontology-spec/query/ir`.
+## Author a typed definition
 
-Query sources follow declared links with `related(local("project"), "issues")`
-from `@party-stack/ontology-spec/query/ir`. `local(name)` constructs a
-`localReference` expression for a bound value, including query rows and map items;
-`field(name, property)` selects a property of that value. Related query sources
-currently require a local reference to an ancestor query binding.
-
-Relationship traversal uses `o.Expression.related({ source, link })`. Static
-validation derives an object for a to-one direction and an object list for a
-to-many direction; `map` bindings retain the target object type. Execution support
-is context-specific: the current action evaluator supports to-one traversal only.
-
-The complete descriptive model for Party Stack ontologies, shared by live clients,
-owned storage implementations, remote adapters, and tooling. Attachments, object
-references, links, actions, and functions remain first-class ontology types.
-This is an extraction of the existing ontology model, not another generic schema
-language below it.
+Use `schema` to build portable definitions. Each constructor carries its own value and
+input types, so TypeScript can check a query without recursively inferring the entire IR.
 
 ```ts
-import { defineOntology, o, type ObjectTypeDef } from "@party-stack/ontology-spec";
-import { encode, decode } from "@party-stack/ontology-spec/json";
+import { schema as s } from "@party-stack/ontology-spec";
+import { cast, formatDate, parseDate, queryBuilder } from "@party-stack/ontology-spec/query";
+
+const definition = s.ontology({
+    objects: {
+        Task: s.objectType(
+            {
+                id: s.string(),
+                priority: s.field(s.string(), { id: "rank" }),
+                due: s.optional(s.string()),
+            },
+            { primaryKey: "id" }
+        ),
+    },
+    actions: { edit: s.action({ task: s.reference("Task"), priority: s.string() }) },
+});
+type App = typeof definition.Type;
+const query = queryBuilder<App>();
+const tasks = query.from({ t: "Task" }).select(({ t }) => ({
+    id: t.id,
+    priority: cast(t.priority, "integer"),
+    due: formatDate(parseDate(t.due, "dd/MM/yyyy"), "yyyy-MM-dd"),
+}));
 ```
 
-The main entry exports IR types/builders, inference helpers, structural IR
-validation, lenses, `OntologyDefinition`, `OntologyObject`, and shared validation
-results. It does not import TanStack collections, live runtimes, Node APIs, or
-code generation. Dates remain `Temporal.PlainDate`; timestamps remain
-`Temporal.Instant`. `ObjectTypeDef` and related definitions retain their existing
-meaning; no new storage schema or migration API is introduced by the extraction.
+`definition` is ordinary `OntologyIR`. `Type` and `Keys` are available to TypeScript only.
+Use `s.reference("Task", "integer")` for an integer key. A reference is checked when
+the ontology is assembled. Reuse an `s.named` value to collect that type in the definition.
+Use `s.withDefault(type, expression)` for an optional action input with a declared default.
+Generate companion declarations for raw or pulled IR. `defineOntology` still preserves
+literal names for low-level tools. Generated constructors accept simple positional inputs
+such as `o.list(o.string())` as well as explicit records.
+
+`cast` accepts `string`, `boolean`, `integer`, `float`, `double`, `date` and `timestamp`
+targets. Dates and timestamps use ISO text. A timestamp requires an offset or `Z`.
+For a known display convention, use `parseDate` and `formatDate`, or
+`parseTimestamp` and `formatTimestamp` with `{ format, timeZone }`. Calendar formats
+use fixed-width `yyyy`, `MM`, `dd`, `HH`, `mm`, `ss` and `SSS` fields. An absent input
+propagates. Invalid text, integer overflow and ambiguous or nonexistent local times
+fail the evaluation. The same expressions work in migration projections.
+
+The main entry exports ontology types, builders, structural validation, lenses,
+`OntologyDefinition` and `OntologyObject`. Dates use `Temporal.PlainDate` and timestamps
+use `Temporal.Instant`. The main entry has no dependency on a live runtime.
 
 | Entry             | Contents                                                                       |
 | ----------------- | ------------------------------------------------------------------------------ |
-| `.`               | Ontology types/builders, inference, validation, and lenses                     |
+| `.`               | Typed authoring, IR constructors, module types, validation and lenses          |
 | `/values`         | Type-only value primitives, including Temporal and attachment handles          |
 | `/utils`          | Pure type/path/link/target helpers                                             |
 | `/query`          | Structural query types and pure low-level construction helpers                 |
@@ -61,7 +79,7 @@ permissions. The `/query` entry does not require Effect.
 
 ## Edit a definition
 
-`patchOntology(ir, edits)` returns an independent draft. Use `create`, `update` and
+`applyOntologyPatch(ir, edits)` returns an independent draft. Use `create`, `update` and
 `remove` on object types, actions, links, functions or named value types. Supply complete
 changed rows to `update` and IDs to `remove`. A rename needs a stable ID. Omitting a
 collection leaves it alone. Set a top-level descriptor such as `description` to `null`
@@ -69,7 +87,9 @@ to clear it. Unknown, duplicate and conflicting edits throw a `TypeError`. The h
 runs `validate` on the combined result so references can change in the same batch.
 
 See [the field addition and release example](../ontology-backend/MODULES.md#edit-one-definition).
-Publishing a draft separately checks storage compatibility, permissions and provider support.
+The [writable metadata backend](../ontology-backend/MODULES.md#administrative-metadata)
+exposes the same edits as the `patchOntology` action with an `expectedVersion` guard.
+Building and deploying a module are separate operations.
 
 ## Code generation and bootstrap
 
@@ -213,6 +233,7 @@ and ordinary spec entry points and codegen do not load the Effect runtime.
 exports through this package. Existing live installations, backends, actions,
 attachments, and generated live factories remain in `ontology`.
 
-Richer lenses/casts, migration history, and the future pull/action/receipt backend
-protocol can build on these definitions. This checkpoint does not change storage
-layouts, action transaction semantics, or the backend adapter contract.
+See the [module guide](../ontology-backend/MODULES.md) for the migration compiler,
+compatible reads and local deployment. A lens is a record projection for which the
+system can prove a reverse mapping. General expressions can still migrate values even
+when a reverse read is unavailable.

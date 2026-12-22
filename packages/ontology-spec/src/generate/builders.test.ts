@@ -52,4 +52,31 @@ describe("generateBuilders", () => {
             "export const o = { circle, square };"
         );
     });
+    it("uses model aliases, quotes provider variants and checks names before promotion", () => {
+        const schema: Pick<OntologyIR, "types"> = {
+            types: [
+                {
+                    name: "Record",
+                    type: {
+                        kind: "union",
+                        value: {
+                            variants: ["in-progress", "__proto__", "default"].map((name) => ({
+                                name,
+                                type: { kind: "string", value: {} },
+                            })),
+                        },
+                    },
+                },
+            ],
+        };
+        const builders = generateBuilders(schema, { exportName: "o" });
+        expect(builders).toContain("Extract<t.Record2,");
+        expect(builders).toContain('"in-progress":');
+        expect(builders).toContain('["__proto__"]:');
+        expect(() => generateBuilders(schema, { exportName: "o", promoted: "Record" })).toThrow(
+            "in-progress"
+        );
+        expect(() => generateBuilders(schema, { exportName: "Record" })).toThrow("Duplicate builder");
+        expect(() => generateBuilders(schema, { exportName: "switch" })).toThrow("Reserved export");
+    });
 });

@@ -69,14 +69,6 @@ const resolveCapture = Effect.fnUntraced(function* (
     return capture;
 });
 
-/** A metadata activation can change the physical layout without opening an
- * owner. Check any existing native binding before writing a success receipt.
- * The first owner still chooses the log for a previously unbound store. */
-export const checkInstalledCapture = Effect.fnUntraced(function* (options: HistoryBinding) {
-    const installed = yield* options.tables.get(heads(options.model.namespace), "head");
-    if (installed?.capture) yield* resolveCapture(options, installed, installed.source);
-});
-
 /** Run once inside the same transaction that checks the active model. Subsequent
  * calls join the caller's read or write transaction. One source, one atomically
  * published log, one position for receipts, snapshots and selected views. */

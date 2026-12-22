@@ -136,7 +136,7 @@ export function compileRecord(expression: RecordExpression) {
                             return v;
                         values.push(certain(v));
                     }
-                    const result = evaluateOperator(kind, values);
+                    const result = evaluateOperator(e, values);
                     if (!result.certain) throw new Error("A record expression must return a concrete value.");
                     return result.value;
                 };

@@ -154,7 +154,7 @@ export const makeOntologyResource = Effect.fn("Ontology.acquire")(function* <
                                     ...view,
                                     definition,
                                     cleanup: () => Effect.runPromise(close),
-                                }) as OntologyReplica<Ontology>
+                                }) as unknown as OntologyReplica<Ontology>
                         )
                     )
                 );

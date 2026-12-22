@@ -1,5 +1,5 @@
 import { it } from "@effect/vitest";
-import { inputPath, o } from "@party-stack/ontology-spec";
+import { inputPath, o, recordExpression } from "@party-stack/ontology-spec";
 import { Effect, Exit } from "effect";
 import { expect } from "vitest";
 import { configurationError } from "../errors.js";
@@ -74,10 +74,22 @@ it.effect("an invalid value after the first copy page leaves the prior layout an
                     });
             })
         );
-        const priority = o.Expression.toInteger({ expression: inputPath("content") });
+        const priority = o.Expression.cast({ target: "integer", expression: inputPath("content") });
         const module = {
             ...notes("3", "priority", o.integer({})),
-            transitions: [{ id: "convert", from: v2, rows: { Note: { priority } } }],
+            migrations: [
+                {
+                    id: "convert",
+                    from: v2,
+                    objects: {
+                        Note: recordExpression({
+                            id: inputPath("id"),
+                            priority,
+                            pinned: inputPath("pinned"),
+                        }),
+                    },
+                },
+            ],
         };
         expect(Exit.isFailure(yield* Effect.exit(installModule({ ...options, module })))).toBe(true);
         expect(yield* readModuleState(tables, namespace)).toEqual(first.state);
@@ -111,7 +123,7 @@ it.effect("existing unversioned data requires a precise adoption declaration", (
 );
 
 it.effect(
-    "code-only releases and rollback keep layout identities, while an edited transition is rejected",
+    "code-only releases and rollback keep layout identities, while an edited migration is rejected",
     () =>
         Effect.gen(function* () {
             const tables = yield* Memory.make();
@@ -126,10 +138,16 @@ it.effect(
             expect(rollback.state.layout.generation).toBe(3);
             const modified = {
                 ...contentAndPins,
-                transitions: [
+                migrations: [
                     {
-                        ...contentAndPins.transitions[0],
-                        rows: { Note: { pinned: o.Expression.literal({ value: true }) } },
+                        ...contentAndPins.migrations[0],
+                        objects: {
+                            Note: recordExpression({
+                                id: inputPath("id"),
+                                content: inputPath("body"),
+                                pinned: o.Expression.literal({ value: true }),
+                            }),
+                        },
                     },
                 ],
             };
@@ -148,7 +166,7 @@ it.effect("a new optional property cannot inherit a renamed field's bytes", () =
         yield* makeOntologyStorage(first.model, tables).put(first.model.objects.Note!, original);
         const renamed = { ...notes("1", "content"), revision: "rename" };
         const edge = { id: "move", from: v1 };
-        const next = yield* installModule({ ...config, module: { ...renamed, transitions: [edge] } });
+        const next = yield* installModule({ ...config, module: { ...renamed, migrations: [edge] } });
         expect(next.state.layout.objects.Note!.table).toBe(first.state.layout.objects.Note!.table);
         const current = yield* installModule({
             ...config,
@@ -169,7 +187,7 @@ it.effect("a new optional property cannot inherit a renamed field's bytes", () =
                         ],
                     })),
                 },
-                transitions: [edge, { id: "new-field", from: renamed }],
+                migrations: [edge, { id: "new-field", from: renamed }],
             },
         });
         expect(current.state.layout.objects.Note!.table).not.toBe(next.state.layout.objects.Note!.table);
@@ -199,7 +217,10 @@ it.effect(
                     module: {
                         revision: v1.revision,
                         ontology,
-                        implementation: { id, functions: { title: { artifact, export: "main" } } },
+                        implementation: {
+                            id,
+                            functions: { title: { artifact, export: "main", version: artifact } },
+                        },
                     },
                 });
             const initial = yield* install("a", "old");

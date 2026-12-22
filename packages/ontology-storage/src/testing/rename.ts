@@ -24,7 +24,7 @@ export const runRenameContract = Effect.fnUntraced(function* (tables: TablesServ
     const second = { ...notes("1", "content"), revision: "next" };
     const request = {
         ...base,
-        module: { ...second, indexes: index("content"), transitions: [{ id: "rename", from: v1 }] },
+        module: { ...second, indexes: index("content"), migrations: [{ id: "rename", from: v1 }] },
     };
     const changed = yield* installModule(request);
     if (changed.state.layout.objects.Note!.table !== original.name || changed.state.dataGeneration !== 2)
@@ -45,7 +45,7 @@ export const runRenameContract = Effect.fnUntraced(function* (tables: TablesServ
     const release = {
         ...notes("1", "value"),
         revision: "last",
-        transitions: [
+        migrations: [
             { id: "rename", from: v1 },
             { id: "move", from: second },
         ],

@@ -1,9 +1,9 @@
 import * as PgClient from "@effect/sql-pg/PgClient";
-import { makeModuleMetadataBackend } from "@party-stack/ontology-backend/meta";
 import { executeQuery } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
-import { ownedFixture, upgradeFixture } from "@party-stack/ontology-backend/testing";
-import { defineModule, o, type TypeDef, type OntologyIR } from "@party-stack/ontology-spec";
+import { deployFixture, ownedFixture, upgradeFixture } from "@party-stack/ontology-backend/testing";
+import { schema as s, defineModule, o, type TypeDef, type OntologyIR } from "@party-stack/ontology-spec";
+import { cast } from "@party-stack/ontology-spec/query";
 import * as q from "@party-stack/ontology-spec/query/ir";
 import {
     encodeValue,
@@ -13,6 +13,11 @@ import {
 } from "@party-stack/ontology-storage/driver";
 import {
     installModule,
+    buildModule,
+    generateMigration,
+    previewMigration,
+    planUpgrade,
+    revisionGuard,
     columnLayouts,
     planStorageChange,
     readModuleState,
@@ -751,17 +756,19 @@ test("pgoutput and the journal agree on replay, including a rollback after taggi
                     changes,
                 }));
             });
-            const journal = yield* record(false);
-            const native = yield* record("direct");
+            // Each trace owns its publication, logical slot and serving scope.
+            // Close them before opening the next driver against the same database.
+            const journal = yield* Effect.scoped(record(false));
+            const native = yield* Effect.scoped(record("direct"));
             expect(native).toEqual(journal);
-            expect(yield* record("shared")).toEqual(journal);
+            expect(yield* Effect.scoped(record("shared"))).toEqual(journal);
             expect(native[0]).toMatchObject({
                 operationId: "second",
                 changes: [{ kind: "put", value: { count: 2 } }],
             });
         })
     );
-});
+}, 30000);
 
 test("pgoutput declines when not provisioned, keeps the journal on reopen and releases resources on failure", async () => {
     await run(
@@ -892,19 +899,12 @@ test("a publication limited to the old physical table blocks activation without 
             expect((yield* Effect.flip(ownedFixture({ ...config, module: contentAndPins }))).kind).toBe(
                 "InvalidConfiguration"
             );
-            const admin = makeModuleMetadataBackend({
+            const activation = deployFixture(buildModule(contentAndPins), {
                 ...config,
-                releases: [v1, contentAndPins],
-                authorize: () => Effect.succeed("operator"),
-            });
-            const expectedVersion = yield* admin.check!({ select: [] })!.version;
-            const activation = admin.applyAction({
-                name: "activateModule",
-                id: "stage",
-                parameters: { expectedVersion, targetRevision: "2" },
+                expected: revisionGuard(schema.state),
             });
             expect((yield* Effect.flip(activation)).kind).toBe("InvalidConfiguration");
-            expect(yield* admin.check!({ select: [] })!.version).toBe(expectedVersion);
+            expect(yield* readModuleState(tables, namespace)).toEqual(schema.state);
             expect((yield* owner.query(objectSubset("Note"))).rows[0]?.value).toEqual(a);
             yield* owner.storage.transaction((tx) => tx.delete("Note", "a"));
             expect((yield* owner.changes!.pull({})).commits).toHaveLength(2);
@@ -2135,6 +2135,66 @@ test("two namespaces share a slot while only one changes its active module and p
                     { kind: "put", objectType: "Note", key: "a", value: { id: "a", body } },
                 ])
             );
+        })
+    );
+}, 30000);
+
+test("a checked projection previews only the selected page, rolls back a failed install, then agrees with the repaired deployment", async () => {
+    await run(
+        Effect.gen(function* () {
+            const tables = yield* make({ prefix: prefix() });
+            const namespace = "checked-cast";
+            const config = { namespace, tables };
+            const previous = s.ontology({
+                objects: { Task: s.objectType({ id: s.string(), rank: s.string() }, { primaryKey: "id" }) },
+            });
+            const next = s.ontology({
+                objects: {
+                    Task: s.objectType(
+                        { id: s.string(), rank: s.integer(), pinned: s.boolean() },
+                        { primaryKey: "id" }
+                    ),
+                },
+            });
+            const source = buildModule({ ontology: previous });
+            const target = buildModule({
+                ontology: next,
+                migrations: [
+                    generateMigration(previous, next, {
+                        objects: {
+                            Task: (t) => ({ id: t.id, rank: cast(t.rank, "integer"), pinned: false }),
+                        },
+                    }),
+                ],
+            });
+            const before = yield* deployFixture(source, config);
+            const owner = yield* before.open;
+            const add = (id: string, rank: string) =>
+                owner.storage.transaction((tx) => tx.put("Task", { id, rank }));
+            yield* add("a", "008");
+            yield* add("b", "9x");
+            const step = planUpgrade(target.manifest, source.manifest).steps[0]!;
+            expect(yield* owner.query(previewMigration(step, "Task", { limit: 1 }))).toEqual({
+                Task: [{ id: "a", rank: 8, pinned: false }],
+            });
+            const preview = previewMigration(step, "Task");
+            expect((yield* Effect.flip(owner.query(preview))).kind).toBe("InvalidRequest");
+            const install = deployFixture(target, { ...config, expected: revisionGuard(before.state) });
+            expect((yield* Effect.flip(install)).kind).toBe("InvalidConfiguration");
+            expect(yield* readModuleState(tables, namespace)).toEqual(before.state);
+            expect((yield* owner.query(objectSubset("Task"))).rows.map((r) => r.value)).toEqual([
+                { id: "a", rank: "008" },
+                { id: "b", rank: "9x" },
+            ]);
+            yield* add("b", "-0000000000009");
+            const expected = yield* owner.query(preview);
+            const after = yield* install;
+            const active = yield* after.open;
+            expect((yield* active.query(objectSubset("Task"))).rows.map((r) => r.value)).toEqual(
+                expected.Task
+            );
+            expect((yield* Effect.flip(before.open)).kind).toBe("SchemaMismatch");
+            expect((yield* Effect.flip(deployFixture(source, config))).kind).toBe("SchemaMismatch");
         })
     );
 }, 30000);

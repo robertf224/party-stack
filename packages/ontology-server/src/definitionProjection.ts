@@ -317,10 +317,14 @@ function projectExpression(opts: {
                 : undefined;
         }
         case "not":
-        case "toInteger":
+        case "cast":
+        case "parse":
+        case "format":
         case "length": {
             const expression = projectExpression({ ...opts, expression: opts.expression.value.expression });
-            return expression ? { kind: opts.expression.kind, value: { expression } } : undefined;
+            return expression
+                ? ({ ...opts.expression, value: { ...opts.expression.value, expression } } as Expression)
+                : undefined;
         }
         case "and":
         case "or":

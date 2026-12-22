@@ -1,0 +1,165 @@
+import { defineModule, o, schema as s } from "@party-stack/ontology-spec";
+import { expect, test } from "vite-plus/test";
+import { contentAndPins } from "../testing/notes.js";
+import { buildModule, verifyRelease, encodeRelease, decodeRelease } from "./index.js";
+
+const ir = s.ontology({
+    objects: { Task: s.objectType({ id: s.string(), label: s.string() }, { primaryKey: "id" }) },
+    functions: {
+        upper: s.fn({ text: s.string() }, { returnType: s.string() }),
+        lower: s.fn({ text: s.string() }, { returnType: s.string() }),
+        search: s.fn({ q: s.string() }, { returnType: s.list(s.string()) }),
+    },
+});
+const source = "export const upper=({text})=>text.toUpperCase(), lower=({text})=>text.toLowerCase();";
+const module = defineModule({
+    ontology: ir,
+    functions: {
+        upper: { javascript: source },
+        lower: { javascript: source },
+        search: { external: "search", version: "v3" },
+    },
+});
+const first = buildModule(module);
+const bindings = first.manifest.implementation.functions;
+const digest = bindings.upper!.artifact!;
+test("deduplicates artifacts, pins imports and gives each export an independent version", () => {
+    expect(buildModule(module)).toEqual(first);
+    expect(decodeRelease(encodeRelease(first), first.id)).toEqual(first);
+    expect(first.id).toMatch(/^[a-f0-9]{64}$/u);
+    expect(Object.keys(first.artifacts)).toEqual([digest]);
+    expect(JSON.stringify(first.manifest)).not.toContain(source);
+    expect(bindings.lower!.version).not.toBe(bindings.upper!.version);
+    expect(bindings.search).toEqual({ external: "search", version: "v3" });
+    expect(Object.isFrozen(first.manifest.ontology.functions[0])).toBe(true);
+    const next = buildModule({
+        ...module,
+        functions: { ...module.functions, lower: { javascript: "export const lower=()=> 'ok';" } },
+    });
+    expect(next.id).not.toBe(first.id);
+    expect(next.manifest.revision).toBe(first.manifest.revision);
+    expect(next.manifest.implementation.functions.upper).toEqual(bindings.upper);
+    expect(next.manifest.implementation.functions.lower!.version).not.toEqual(bindings.lower!.version);
+    const indexed = buildModule({
+        ...module,
+        indexes: [{ name: "byLabel", kind: "ordered", objectType: "Task", properties: ["label"] }],
+    });
+    expect(indexed.id).not.toBe(first.id);
+    expect(indexed.manifest.revision).toBe(first.manifest.revision);
+    expect(indexed.manifest.implementation).toEqual(first.manifest.implementation);
+});
+test("the bundle validates the full history, descriptors and reference closure", () => {
+    const manifest = first.manifest;
+    const replace = (upper: unknown) => ({
+        ...first,
+        manifest: {
+            ...manifest,
+            implementation: {
+                ...manifest.implementation,
+                functions: { ...bindings, upper },
+            },
+        },
+    });
+    expect(() => verifyRelease(first, "different")).toThrow("Unexpected release");
+    expect(() => verifyRelease({ ...first, id: "wrong" })).toThrow("Release digest");
+    expect(() => verifyRelease({ ...first, artifacts: {} })).toThrow("Missing artifact");
+    expect(() => verifyRelease({ ...first, artifacts: { [digest]: "throw 'tampered'" } })).toThrow(
+        "Artifact digest"
+    );
+    expect(() => verifyRelease({ ...first, artifacts: { ...first.artifacts, extra: source } })).toThrow(
+        "Unexpected artifact"
+    );
+    expect(() => verifyRelease(replace({ ...bindings.upper, version: "nope" }))).toThrow("Function version");
+    expect(() => verifyRelease(replace({ ...bindings.upper, external: "bad" }))).toThrow(/upper/);
+    expect(() => verifyRelease({ ...first, unexpected: "surprise" })).toThrow(/unexpected/i);
+    expect(() => buildModule({ ontology: ir })).toThrow("Missing function");
+    expect(() =>
+        buildModule({ ...module, functions: { ...module.functions, bad: { javascript: "x" } } })
+    ).toThrow("Unknown function");
+    expect(() =>
+        buildModule({ ...module, functions: { ...module.functions, upper: { javascript: "\ud800" } } })
+    ).toThrow("UTF-8");
+    const release = buildModule(contentAndPins);
+    expect(decodeRelease(encodeRelease(release))).toEqual(release);
+    const edge = contentAndPins.migrations[0]!;
+    expect(() =>
+        verifyRelease({
+            ...release,
+            manifest: { ...release.manifest, migrations: [{ ...edge, objects: { Note: false } }] },
+        })
+    ).toThrow("preserved");
+});
+test("function signature changes follow referenced types but unrelated schema edits leave the code pin alone", () => {
+    const make = (value: string, label: string) =>
+        buildModule({
+            ontology: s.ontology({
+                displayName: label,
+                functions: { color: s.fn({}, { returnType: s.named("Shade", s.enumeration(value)) }) },
+            }),
+            functions: { color: { javascript: "export const color=()=> 'red';" } },
+        });
+    const one = make("red", "Colors"),
+        two = make("blue", "Colors"),
+        three = make("red", "Palettes");
+    expect(two.manifest.implementation).not.toEqual(one.manifest.implementation);
+    expect(three.manifest.implementation).toEqual(one.manifest.implementation);
+    expect(three.id).not.toBe(one.id);
+});
+
+test("a referenced key is part of the function's signature", () => {
+    const version = (integer: boolean) =>
+        buildModule({
+            ontology: s.ontology({
+                objects: {
+                    Task: s.objectType({ id: integer ? s.integer() : s.string() }, { primaryKey: "id" }),
+                },
+                functions: {
+                    lookup: s.fn(
+                        { id: integer ? s.reference("Task", "integer") : s.reference("Task") },
+                        { returnType: s.string() }
+                    ),
+                },
+            }),
+            functions: { lookup: { javascript: "export const lookup=({id})=> String(id);" } },
+        }).manifest.implementation.functions.lookup!.version;
+    expect(version(false)).not.toBe(version(true));
+});
+
+test("changing mutable literal values cannot invalidate an authored module or its release", () => {
+    const date = new Date(100);
+    const names = new Set(["A"]);
+    const labels = new Map([["first", names]]);
+    const draft = defineModule({
+        ontology: s.ontology({
+            actions: {
+                set: s.action({
+                    value: s.withDefault(
+                        s.unknown(),
+                        o.Expression.literal({ value: { date, names, labels } })
+                    ),
+                }),
+            },
+        }),
+    });
+    const release = buildModule(draft);
+    const expected = encodeRelease(release);
+    date.setTime(200);
+    names.clear();
+    labels.clear();
+    for (const { ontology } of [draft, release.manifest]) {
+        const expr = ontology.actionTypes[0]!.parameters[0]!.defaultValue!;
+        if (expr.kind !== "literal") throw new Error("Expected a literal default.");
+        const value = expr.value.value as {
+            date: Date;
+            names: Set<string>;
+            labels: Map<string, Set<string>>;
+        };
+        value.date.setTime(500);
+        value.labels.get("first")!.clear();
+        value.labels.clear();
+        value.names.clear();
+    }
+    expect(encodeRelease(release)).toBe(expected);
+    expect(encodeRelease(buildModule(draft))).toBe(expected);
+    expect(encodeRelease(decodeRelease(expected))).toBe(expected);
+});

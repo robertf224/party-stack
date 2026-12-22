@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { o } from "./generated/builders.js";
-import { linkTypeId, withDefinitionIds, withoutDefaultIds } from "./ids.js";
+import { linkTypeId, withDefinitionIds, withoutDefaultIds, withoutDefinitionIds } from "./ids.js";
 import { validate } from "./validate.js";
 import type { OntologyIR } from "./generated/types.js";
 
@@ -63,6 +63,16 @@ describe("definition ids", () => {
             result.kind === "err" &&
                 result.value.some((issue) => issue.message.includes("duplicate action parameter id"))
         ).toBe(true);
+    });
+
+    it("removes all explicit definition IDs for portable output and keeps the input intact", () => {
+        const identified = withDefinitionIds(definition);
+        const portable = withoutDefinitionIds(identified);
+        expect(portable.objectTypes[0]).not.toHaveProperty("id");
+        expect(portable.actionTypes[0]!.parameters[1]).not.toHaveProperty("id");
+        expect(portable.linkTypes[0]).not.toHaveProperty("id");
+        expect(portable.objectTypes[0]?.primaryKey).toBe("id");
+        expect(identified.actionTypes[0]!.parameters[1]?.id).toBe("stable-owner");
     });
 
     it("round-trip: dropping defaults restores the definition and keeps provider ids", () => {

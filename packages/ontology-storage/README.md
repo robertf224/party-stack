@@ -208,68 +208,70 @@ they are not serialization failures.
 
 ## Planning a module upgrade
 
-A schema revision identifies one definition. A module pairs it with the adjacent
-transitions it accepts, desired access paths and optional immutable code bindings.
-Keep a property or parameter's `id` stable across a rename. The default ID is its
-name. If no stable ID survived, supply a mapping such as `content: inputPath("body")`.
+A revision names one ontology definition. A module also records supported migrations,
+desired indexes and function sources. `buildModule` derives a release. All storage APIs
+accept the portable `release.manifest` and never require JavaScript source bytes.
 
 ```ts
-import { defineModule, o } from "@party-stack/ontology-spec";
-import { planUpgrade } from "@party-stack/ontology-storage/module";
+import { defineModule, inputPath, recordExpression } from "@party-stack/ontology-spec";
+import { buildModule, planUpgrade, previewMigration } from "@party-stack/ontology-storage/module";
+import { notesUpgradeFixture } from "@party-stack/ontology-storage/testing";
 
-const previous = { revision: "1", ontology: v1 };
-const notes = defineModule({
-    revision: "2",
-    ontology: v2,
-    transitions: [
-        {
-            id: "content-and-pins",
-            from: previous,
-            rows: { Note: { pinned: o.Expression.literal({ value: false }) } },
-        },
-    ],
-    indexes: [{ name: "pinned", kind: "ordered", objectType: "Note", properties: ["pinned", "id"] }],
-});
-const plan = planUpgrade(notes, previous);
+const { v1, v2 } = notesUpgradeFixture;
+const notes = buildModule(
+    defineModule({
+        ...v2,
+        migrations: [
+            {
+                id: "content-and-pins",
+                from: v1,
+                objects: {
+                    Note: recordExpression({
+                        id: inputPath("id"),
+                        content: inputPath("body"),
+                        pinned: { kind: "literal", value: { value: false } },
+                    }),
+                },
+            },
+        ],
+        indexes: [{ name: "pinned", kind: "ordered", objectType: "Note", properties: ["pinned", "id"] }],
+    })
+);
+const plan = planUpgrade(notes.manifest, v1);
+const document = previewMigration(plan.steps[0]!, "Note", { limit: 10 });
 const edit = plan.action("edit", { note: "a", body: "revised" });
 ```
 
-`planUpgrade` does no I/O. Each transition targets the next source in the list,
-ending at the module's contract. The full installed definition must agree with
-the retained revision, including provider IDs. The plan reports added, rewritten
-and retired objects separately from action compatibility. A blocked action can
-remain in the queue for review. The compiler only infers simple declarative
-assignments with stable effects. Explicit `actions` mappings are a semantic
-assertion by the author and still have to preserve inputs and validate outputs.
-Use `false` to retire an action and `dropObjects` or `dropProperties` for intentional
-data loss. Rekeying requires a separate plan for references and collisions.
+The example shows the stored expressions. For typed authoring use
+[`generateMigration` with a query fragment](../ontology-backend/MODULES.md#author-a-contract).
+The preview is a query document for the earlier definition. Installation uses the same
+expressions and validates all rows. For example, a checked integer conversion rejects
+a fractional value even if the provider's native cast would round it.
 
-In this example `pinned` defaults to false for stored v1 rows. An edit mapping
-changes the name of its body input without adding a pin argument. A compatibility
-read is available only when the plan can recover the old fields from disjoint
-direct paths. Conversions such as `o.Expression.toInteger` do not preserve string
-order, so the planner cannot translate the old cursor through that conversion.
+`planUpgrade` does no I/O. Each migration targets the next source in the list, ending
+at the module's definition. Keep the same property or parameter `id` across a rename.
+Without an explicit projection the compiler matches by stable ID, defaulting to the
+name. Explicit projections produce a complete replacement record. Dropping a field
+requires omitting it from that output. Use `objects: { OldNote: false }` to retire a type.
+
+The plan checks action replay separately. The edit parameter in this example follows
+its stable ID from `body` to `content`. The compiler can prove simple assignments with
+stable effects. A custom `actions` projection asserts semantic compatibility and must
+still validate. Use `actions: { edit: false }` to block old invocations for review.
+Rekeying requires a separate strategy for references and collisions.
+
+A compatibility read requires recoverable fields. For example, a rename can preserve
+the old comparison order. Converting decimal text to an integer changes the sort order
+and prevents translating an old cursor through the conversion.
 
 ### Pinning code
 
-When supplying an `implementation`, name it independently from the schema revision.
-Each function in that release has exactly one binding. For example, one can come from
-a specific artifact and another can be an explicit requirement on the host.
-
-```ts
-const implementation = {
-    id: "notes-build-7",
-    functions: {
-        summarize: { artifact: "notes-tools-build-7", export: "summarize" },
-        lookupContact: { external: "contacts.lookup" },
-    },
-};
-```
-
-The host resolves these names, verifies that the code supports the declared signatures
-and keeps the artifacts available while a caller can use them. Storage records the
-binding with the generation. It refuses to bind the same implementation ID to
-different exports. A code rollback with a compatible schema keeps intervening writes.
+An authored function uses `{ javascript: source, export: "run" }` or
+`{ external: "contacts.lookup", version: "3" }`. The release pins each JavaScript export by
+its file's digest and function signature. Hosts resolve versioned requirements and verify
+artifacts before installation. Storage records the implementation with the generation and
+rejects different bindings under an existing implementation ID. A code rollback with a
+compatible schema preserves intervening writes. See [building a release](../ontology-backend/MODULES.md#build-a-release).
 
 ### Installing and retiring layouts
 

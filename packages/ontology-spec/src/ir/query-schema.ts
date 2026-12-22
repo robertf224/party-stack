@@ -41,7 +41,9 @@ export const queryExpressionVariants = [
     ...["and", "or", "concat", "coalesce"].map((name) => ({ name, type: ref("VariadicExpression") })),
     { name: "not", type: ref("NotExpression") },
     { name: "length", type: ref("LengthExpression") },
-    { name: "toInteger", type: ref("ToIntegerExpression") },
+    { name: "cast", type: ref("CastExpression") },
+    { name: "parse", type: ref("ParseExpression") },
+    { name: "format", type: ref("FormatExpression") },
     { name: "case", type: ref("CaseExpression") },
     { name: "exists", type: ref("ExistsExpression") },
     { name: "count", type: ref("CountExpression") },
@@ -66,6 +68,7 @@ export const timeBucketUnits = [
 ] as const;
 
 /** Portable grammar. Interpreters validate capabilities, types and binding scopes. */
+export const castTargets = ["string", "integer", "double", "float", "boolean", "date", "timestamp"] as const;
 export const queryTypes: NamedTypeDef[] = [
     struct("BinaryExpression", "Two operands for a top-level binary expression variant.", [
         field("left", ref("Expression")),
@@ -83,9 +86,23 @@ export const queryTypes: NamedTypeDef[] = [
         [field("expression", ref("Expression"))]
     ),
     struct(
-        "ToIntegerExpression",
-        "Converts decimal text to a signed 32-bit integer, rejecting invalid input.",
-        [field("expression", ref("Expression"))]
+        "CastExpression",
+        "Convert a scalar in canonical form, rejecting invalid or out-of-range values.",
+        [field("expression", ref("Expression")), field("target", options(...castTargets))]
+    ),
+    ...["Parse", "Format"].map((name) =>
+        struct(
+            name + "Expression",
+            name === "Parse"
+                ? "Interpret text using a numeric calendar format."
+                : "Render a calendar value using an explicit numeric format.",
+            [
+                field("expression", ref("Expression")),
+                field("type", options("date", "timestamp")),
+                field("format", o.string()),
+                field("timeZone", optional(o.string())),
+            ]
+        )
     ),
     struct("CaseBranch", "A condition and its scalar result; branches are tested in order.", [
         field("condition", ref("Expression")),

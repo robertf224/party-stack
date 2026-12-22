@@ -254,6 +254,43 @@ describe("native OntologyReplica construction", () => {
             await live.cleanup();
         }
     });
+    it("returns the same portable nested results through both SDKs", async () => {
+        const wire = { kind: "ok", value: "2026-11-03T12:00:00Z" };
+        const live = await createOntologyReplica({
+            ir: {
+                ...ir,
+                actionTypes: [
+                    {
+                        ...ir.actionTypes[0]!,
+                        returnType: o.result({ okType: o.timestamp(), errType: o.string() }),
+                    },
+                ],
+            },
+            runtime: asRuntimeLayer(() => platform()),
+            backend: adapter(
+                native({
+                    applyAction: ({ id }) =>
+                        Effect.succeed({
+                            operationId: id,
+                            outcome: "committed",
+                            affected: [],
+                            result: wire,
+                        }),
+                })
+            ),
+        });
+        try {
+            const expected = { kind: "ok", value: Temporal.Instant.from(wire.value) };
+            const promise = await live.actions.save!({});
+            const scoped = await Effect.runPromise(live.effect.actions.save!({}));
+            expect(promise.result).toEqual(expected);
+            expect(scoped.result).toEqual(expected);
+            expect(scoped.receipt?.result).toEqual(wire);
+        } finally {
+            await live.cleanup();
+        }
+    });
+
     it("keeps action.resolveParameters on the native backend path without submitting", async () => {
         const resolve = vi.fn((name: string, parameters: Record<string, unknown>) =>
             Effect.succeed({ ...parameters, title: `prefill-${name}` })

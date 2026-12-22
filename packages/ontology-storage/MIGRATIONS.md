@@ -9,8 +9,12 @@ identifies a particular installation, including its code and indexes.
 
 ## Running a deployment
 
+Build the [release](../ontology-backend/MODULES.md#build-a-release) and keep the
+verified bundle available across restarts. The example uses a release called
+`notesWithPins`. Host imports and JavaScript require the same bindings on every worker.
+
 ```ts
-import { prepareOwnedUpgrade, makeOwnedBackend } from "@party-stack/ontology-backend/owned";
+import { prepareOwnedUpgrade, makeOwnedBackend, resolveRelease } from "@party-stack/ontology-backend/owned";
 import {
     readModuleState,
     revisionGuard,
@@ -25,11 +29,12 @@ Effect.gen(function* () {
 
     // Use the same Runtime, blob store and change capture as the serving authority.
     // Persist this request once. Retries use the same source, operation ID and target.
+    const resolved = yield* resolveRelease(notesWithPins, bindings);
     const request = {
         namespace: "notes",
         operationId: "deploy-2",
         expected: revisionGuard(installed),
-        module: notesWithPins,
+        ...resolved,
     };
 
     // One worker invocation, with the Runtime supplied by the host.
@@ -45,7 +50,7 @@ Effect.gen(function* () {
         // Reacquire in the serving scope. Guard against a later deployment winning.
         const current = yield* makeOwnedBackend({
             namespace: "notes",
-            module: notesWithPins,
+            ...resolved,
             expected: next.to,
         });
         const earlier = yield* current.atRevision("1");
@@ -200,7 +205,7 @@ gated and automatic operations, lost replies and competing commands.
 
 ## Opening an offline replica
 
-Pass `onDefinitionChange: { migrate: module }` to a replica. The same `planUpgrade`
+Pass `onDefinitionChange: { migrate: release.manifest }` to a replica. The same `planUpgrade`
 that checks the source definition for an owned installation also translates a
 replica's queued inputs and saved selections. This runs locally, without an
 old server or a network connection. The replica stores the definition and

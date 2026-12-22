@@ -1,4 +1,4 @@
-import { defineOntology, o, type Infer, type OntologyIR } from "@party-stack/ontology-spec";
+import { schema as s, type OntologyIR } from "@party-stack/ontology-spec";
 import { Effect, Exit, Scope } from "effect";
 import { afterEach, describe, expect, expectTypeOf, it, vi } from "vite-plus/test";
 import { makeReplicaAttachments } from "../../../../ontology-replica/lib/attachments/service.js";
@@ -84,53 +84,24 @@ describe("attachment metadata", () => {
     });
 
     it("keeps the MIME type of a function target and accepts files only in call inputs", () => {
-        const png = o.attachment({
-            constraint: { content: o.AttachmentContentConstraint.image({ mediaTypes: ["image/png"] }) },
+        const png = s.named("Page", s.image("image/png"));
+        const ir = s.ontology({
+            functions: {
+                scan: s.fn(
+                    {
+                        pages: s.list(png),
+                        cover: s.optional(
+                            s.struct({
+                                id: s.string(),
+                                child: s.optional(s.struct({ id: s.string(), page: png })),
+                            })
+                        ),
+                    },
+                    { returnType: png }
+                ),
+            },
         });
-        const ir = defineOntology({
-            types: [{ name: "Page", type: png }],
-            objectTypes: [],
-            linkTypes: [],
-            actionTypes: [],
-            functions: [
-                {
-                    name: "scan",
-                    displayName: "Scan",
-                    parameters: [
-                        {
-                            name: "pages",
-                            displayName: "Pages",
-                            type: o.list({ elementType: o.ref({ name: "Page" }) }),
-                        },
-                        {
-                            name: "cover",
-                            displayName: "Cover",
-                            type: o.optional({
-                                type: o.struct({
-                                    fields: [
-                                        { name: "id", displayName: "ID", type: o.string({}) },
-                                        {
-                                            name: "child",
-                                            displayName: "Child",
-                                            type: o.optional({
-                                                type: o.struct({
-                                                    fields: [
-                                                        { name: "id", displayName: "ID", type: o.string({}) },
-                                                        { name: "page", displayName: "Page", type: png },
-                                                    ],
-                                                }),
-                                            }),
-                                        },
-                                    ],
-                                }),
-                            }),
-                        },
-                    ],
-                    returnType: png,
-                },
-            ],
-        });
-        type Definition = Infer<typeof ir>;
+        type Definition = typeof ir.Type;
         type Page = v.attachment<"image/png">;
         expectTypeOf<Definition["functions"]["scan"]["parameters"]["pages"]>().toEqualTypeOf<Page[]>();
         const check = async (live: OntologyReplica<Definition>, file: File, blob: Blob) => {

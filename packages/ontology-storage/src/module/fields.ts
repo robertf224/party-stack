@@ -11,7 +11,7 @@ import { encodeValue } from "../storage/values.js";
 import type {
     ActionParameterDef,
     Expression,
-    FieldTransforms,
+    RecordExpression,
     OntologyIR,
     PropertyDef,
     TypeDef,
@@ -40,7 +40,7 @@ export function requireKeys(map: ReadonlyMap<string, unknown>, keys: readonly st
 
 /** Named references have meaning in a particular definition. Avoid auto-carrying
  * an unchanged spelling through a changed referenced value or object identity. */
-function typeIdentity(ir: OntologyIR, value: TypeDef, seen = new Set<string>()): unknown {
+export function typeIdentity(ir: OntologyIR, value: TypeDef, seen = new Set<string>()): unknown {
     const visit = (type: TypeDef) => typeIdentity(ir, type, seen);
     switch (value.kind) {
         case "ref": {
@@ -49,13 +49,23 @@ function typeIdentity(ir: OntologyIR, value: TypeDef, seen = new Set<string>()):
             const id = named.id ?? named.name;
             return {
                 ref: id,
-                ...(!seen.has(id) && { type: typeIdentity(ir, named.type, new Set([...seen, id])) }),
+                ...(!seen.has("type:" + id) && {
+                    type: typeIdentity(ir, named.type, new Set([...seen, "type:" + id])),
+                }),
             };
         }
         case "objectReference": {
             const object = ir.objectTypes.find((t) => t.name === value.value.objectType);
             if (!object) throw new TypeError("Unresolved object reference.");
-            return { object: object.id ?? object.name };
+            const id = object.id ?? object.name;
+            const key = object.properties.find((p) => p.name === object.primaryKey);
+            if (!key) throw new TypeError("Unresolved primary key.");
+            return {
+                object: id,
+                ...(!seen.has("object:" + id) && {
+                    key: typeIdentity(ir, key.type, new Set([...seen, "object:" + id])),
+                }),
+            };
         }
         case "struct":
             return {
@@ -98,33 +108,36 @@ export function compileFields(options: {
     scope: string;
     source: readonly Field[];
     target: readonly Field[];
-    transforms?: FieldTransforms;
-    drop?: readonly string[];
+    projection?: RecordExpression;
 }): FieldPlan {
-    const { before, after, scope, source, target, transforms = {}, drop = [] } = options;
+    const { before, after, scope, source, target, projection: explicit } = options;
     const old = named(source, scope),
         next = named(target, scope);
-    requireKeys(next.names, Object.keys(transforms), `field of ${scope}`);
-    requireKeys(old.names, drop, `retired field of ${scope}`);
     const expressions = new Map<string, Expression>();
+    if (explicit !== undefined) {
+        if (explicit.kind !== "struct") throw new TypeError("Expected a record projection.");
+        for (const { name, value } of explicit.value.fields) {
+            if (expressions.has(name)) throw new TypeError("Duplicate field " + scope + "." + name);
+            expressions.set(name, value);
+        }
+        requireKeys(next.names, [...expressions.keys()], "field of " + scope);
+    }
     const paths = new Map<string, string>();
-
     const ambiguous = new Set<string>();
-    let rewrites = drop.length > 0;
+    let rewrites = false;
     for (const field of target) {
         const previous = old.ids.get(field.id ?? field.name);
-        let expr: Expression;
-        if (Object.hasOwn(transforms, field.name)) {
-            expr = transforms[field.name]!;
-        } else if (previous) {
+        let expr = expressions.get(field.name);
+        if (!explicit && previous) {
             if (!sameType(before, after, previous.type, field.type))
-                throw new TypeError(`${scope}.${field.name} needs an explicit conversion.`);
+                throw new TypeError(scope + "." + field.name + " needs an explicit conversion.");
             expr = inputPath(previous.name);
-        } else {
-            if (old.names.has(field.name) && !drop.includes(field.name))
-                throw new TypeError(`${scope}.${field.name} has a different identity.`);
+        }
+        if (!expr) {
+            if (!explicit && old.names.has(field.name))
+                throw new TypeError(scope + "." + field.name + " has a different identity.");
             if (field.type.kind === "optional" || ("defaultValue" in field && field.defaultValue)) continue;
-            throw new TypeError(`Missing value for ${scope}.${field.name}.`);
+            throw new TypeError("Missing value for " + scope + "." + field.name + ".");
         }
         expressions.set(field.name, expr);
         const path = directInputPath(expr);
@@ -138,36 +151,35 @@ export function compileFields(options: {
     const projection = recordExpression(Object.fromEntries(expressions));
     const { issues, types } = analyzeRecord(before, source, projection);
     if (issues.length) throw new TypeError(`${scope}: ${issues[0]!.message}`);
-    for (const name of Object.keys(transforms)) {
-        const field = next.names.get(name)!;
-        const expr = expressions.get(name)!;
-        if (expr.kind === "literal") {
-            // Reject impossible defaults even for an empty store.
-            const schema = compileEffectSchemas(after).struct([field]);
-            Schema.decodeUnknownSync(Schema.toEncoded(schema))({ [name]: expr.value.value });
-            continue;
+    if (explicit)
+        for (const name of expressions.keys()) {
+            const field = next.names.get(name)!;
+            const expr = expressions.get(name)!;
+            if (expr.kind === "literal") {
+                // Reject impossible defaults even for an empty store.
+                const schema = compileEffectSchemas(after).struct([field]);
+                Schema.decodeUnknownSync(Schema.toEncoded(schema))({ [name]: expr.value.value });
+                continue;
+            }
+            const inferred = types.get(name);
+            const unwrap = (type: TypeDef) => (type.kind === "optional" ? type.value.type.kind : type.kind);
+            if (
+                inferred &&
+                !sameType(before, after, inferred, field.type) &&
+                ![unwrap(inferred), unwrap(field.type)].some((kind) =>
+                    ["unknown", "ref", "objectReference"].includes(kind)
+                ) &&
+                unwrap(inferred) !== unwrap(field.type)
+            )
+                throw new TypeError(`Incompatible conversion for ${scope}.${name}.`);
         }
-        const inferred = types.get(name);
-        const unwrap = (type: TypeDef) => (type.kind === "optional" ? type.value.type.kind : type.kind);
-        if (
-            inferred &&
-            !sameType(before, after, inferred, field.type) &&
-            ![unwrap(inferred), unwrap(field.type)].some((kind) =>
-                ["unknown", "ref", "objectReference"].includes(kind)
-            ) &&
-            unwrap(inferred) !== unwrap(field.type)
-        )
-            throw new TypeError(`Incompatible conversion for ${scope}.${name}.`);
-    }
     const forward = compileRecord(projection);
     const consumed = forward.inputs;
     for (const f of source) {
-        if (!consumed.has(f.name) && !drop.includes(f.name))
-            throw new TypeError(
-                `${scope}.${f.name} would be discarded. Supply a mapping or explicitly retire it.`
-            );
-        if (consumed.has(f.name) && drop.includes(f.name))
-            throw new TypeError(`${scope}.${f.name} is both mapped and retired.`);
+        if (consumed.has(f.name)) continue;
+        if (!explicit)
+            throw new TypeError(scope + "." + f.name + " would be discarded. Supply an explicit projection.");
+        rewrites = true;
     }
     for (const key of ambiguous) paths.delete(key);
     const backward =

@@ -2,6 +2,8 @@
 
 import {
     createOntologyReplica,
+    makeOntologyReplica,
+    type ScopedOntologyReplicaOptions,
     type OntologyReplicaFactoryOptions,
     type OntologyReplica,
 } from "@party-stack/ontology";
@@ -15,4 +17,10 @@ export async function createIssueTrackerOntologyReplica(
         ...opts,
         ir: ontology,
     });
+}
+
+export function makeIssueTrackerOntologyReplica(
+    opts: ScopedOntologyReplicaOptions<IssueTrackerOntologyContext>
+): ReturnType<typeof makeOntologyReplica<IssueTrackerOntology, IssueTrackerOntologyContext>> {
+    return makeOntologyReplica<IssueTrackerOntology, IssueTrackerOntologyContext>({ ...opts, ir: ontology });
 }

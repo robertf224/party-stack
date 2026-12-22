@@ -302,13 +302,13 @@ export function pull(
 export const loadDefinition = (backend: { readonly query: import("./query.js").DocumentQuery }) =>
     pull(backend);
 
+export { makeMetadataBackend, type MetadataBackendOptions } from "./metadataBackend.js";
+export { makeEditableMetadataBackend, type EditableMetadataOptions } from "./editableMetadata.js";
 export {
-    makeMetadataBackend,
-    makeModuleMetadataBackend,
-    moduleMetadataOntology,
-    type MetadataBackendOptions,
-    type ModuleMetadataOptions,
-} from "./metadataBackend.js";
+    editableMetadataOntology,
+    type EditableMetadata,
+    type PatchOntologyParameters,
+} from "@party-stack/ontology-spec/meta";
 
 export interface OntologyPullConfig<R = never> extends Omit<PullOptions, "functionNames"> {
     readonly functionNames?: string[];

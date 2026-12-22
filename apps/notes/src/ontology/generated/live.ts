@@ -2,6 +2,8 @@
 
 import {
     createOntologyReplica,
+    makeOntologyReplica,
+    type ScopedOntologyReplicaOptions,
     type OntologyReplicaFactoryOptions,
     type OntologyReplica,
 } from "@party-stack/ontology";
@@ -15,4 +17,10 @@ export async function createNotesOntologyReplica(
         ...opts,
         ir: ontology,
     });
+}
+
+export function makeNotesOntologyReplica(
+    opts: ScopedOntologyReplicaOptions<NotesOntologyContext>
+): ReturnType<typeof makeOntologyReplica<NotesOntology, NotesOntologyContext>> {
+    return makeOntologyReplica<NotesOntology, NotesOntologyContext>({ ...opts, ir: ontology });
 }

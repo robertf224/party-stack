@@ -24,6 +24,7 @@ import { batchCorrelation, correlationBatchSize } from "./batch.js";
 import { QuerySchema } from "./codec.js";
 import { compareScalar, readField, scalarKey } from "./evaluate.js";
 import { readRelationships, relationships, type Target } from "./relationships.js";
+import type { ScalarProjection } from "../driver/index.js";
 import type {
     Order,
     AggregateQuery,
@@ -60,6 +61,13 @@ export interface QueryReader<E> {
          * A ceiling for estimating work, never a license to truncate candidates. */
         requestedRows?: number
     ) => Effect.Effect<readonly Row<Record<string, unknown>>[], E>;
+    /** Exact post-window values for a finite scalar projection. Never expose
+     * this on a filtered reader unless it implements that same visibility. */
+    readonly projectRows?: (
+        objectType: string,
+        scan: Scan,
+        fields: readonly ScalarProjection[]
+    ) => Effect.Effect<readonly Row<Record<string, unknown>>[] | undefined, E>;
     /** Expected matching rows before a window. Advisory, cheap and local to
      * the reader. Estimates choose probes and cannot substitute for them. */
     readonly estimateRows?: (objectType: string, scan: Scan) => number | undefined;
@@ -449,7 +457,7 @@ export function queryExecutor<E>(options: QueryExecutionOptions<E>) {
                         break;
                     if (e.kind === "coalesce" && (!v.certain || v.value != null)) break;
                 }
-                return yield* attempt(() => evaluateOperator(e.kind, values));
+                return yield* attempt(() => evaluateOperator(e, values));
             }
         }
     });
@@ -975,7 +983,9 @@ export function queryExecutor<E>(options: QueryExecutionOptions<E>) {
                     e.value.branches.forEach((b) => (visit(b.condition), visit(b.result)));
                     return visit(e.value.else);
                 case "not":
-                case "toInteger":
+                case "cast":
+                case "parse":
+                case "format":
                 case "length":
                 case "timeBucket":
                     return visit(e.value.expression);
@@ -1182,11 +1192,64 @@ export function queryExecutor<E>(options: QueryExecutionOptions<E>) {
         return q.accuracy === "approximate" ? { rows: values, approximate, truncated } : values;
     });
     type SubSelection = Extract<QuerySelection, { kind: "sub" }>;
+    // Lower plain column reads around a cast together. Literals (for example a
+    // new field's default) need no SQL. Compute dynamic or nested projections
+    // normally. The driver may only consume a window it can prove exact.
+    const projectRows = Effect.fnUntraced(function* (q: Query, parent: Scope) {
+        const reader = yield* attempt(() => source(q.from.source));
+        if (!reader.projectRows) return;
+        const fields: ScalarProjection[] = [];
+        for (const field of q.select) {
+            if (field.kind !== "field") return;
+            const { name, expression: e } = field.value;
+            if (e.kind === "literal") {
+                const literal = e.value.value;
+                if (
+                    literal != null &&
+                    typeof literal !== "number" &&
+                    typeof literal !== "boolean" &&
+                    typeof literal !== "string"
+                )
+                    return;
+                fields.push({ name, literal });
+                continue;
+            }
+            const path = selectedProperty(e.kind === "cast" ? e.value.expression : e);
+            if (!path || path.binding !== q.from.binding) return;
+            fields.push({
+                name,
+                property: path.property,
+                ...(e.kind === "cast" && { cast: e.value.target }),
+            });
+        }
+        const { scan, pushedPage } = yield* scanPlan(q, parent);
+        if (!pushedPage) return;
+        return yield* reader.projectRows(objectType(q.from.source), scan, fields);
+    });
     const selectSub = Effect.fnUntraced(function* (
         item: SubSelection,
         scope: Scope
     ): Effect.fn.Return<unknown, E> {
         if (item.value.query.groupBy) return yield* selectGrouped(item, scope);
+        if (
+            item.value.cardinality === "many" &&
+            !scope.size &&
+            !item.value.query.from.source.related &&
+            options.mode !== "entity" &&
+            !options.canReadProperty &&
+            options.strategy !== "reference" &&
+            item.value.query.select.some((s) => s.kind === "field" && s.value.expression.kind === "cast")
+        ) {
+            const projected = yield* projectRows(item.value.query, scope);
+            if (projected) {
+                const values = projected.map((row) => row.value);
+                options.onRows?.(
+                    values,
+                    projected.map((row) => row.key)
+                );
+                return values;
+            }
+        }
         const { rows } = yield* queryRows(item.value.query, scope);
         if (item.value.cardinality === "one" && rows.length > 1)
             return yield* fail("A singular subquery returned multiple rows.");

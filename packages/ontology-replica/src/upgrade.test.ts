@@ -2,7 +2,7 @@ import { it } from "@effect/vitest";
 import { executeAction } from "@party-stack/ontology-backend/actions";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
-import { inputPath, o } from "@party-stack/ontology-spec";
+import { inputPath, o, recordExpression } from "@party-stack/ontology-spec";
 import * as q from "@party-stack/ontology-spec/query/ir";
 import { transactionError } from "@party-stack/ontology-storage/driver";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
@@ -17,7 +17,7 @@ import { makeReplica, replicaStateSource } from "./testing.js";
 import type { ReplicaOptions } from "./testing.js";
 import type { OntologyBackendService } from "@party-stack/ontology-backend";
 import type { PendingAction } from "@party-stack/ontology-backend/protocol";
-import type { OntologyModule } from "@party-stack/ontology-spec";
+import type { ReleaseManifest } from "@party-stack/ontology-spec";
 
 const { notes, v1, v2, contentAndPins } = notesUpgradeFixture;
 const oldRequest = { id: "offline", name: "edit", parameters: { note: "a", body: "offline edit" } };
@@ -36,7 +36,7 @@ const setup = Effect.fnUntraced(function* (customActions?: ReadonlySet<string>) 
     const tables = yield* Memory.make();
     const open = (
         backend: OntologyBackendService,
-        module?: OntologyModule,
+        module?: ReleaseManifest,
         settings?: Partial<ReplicaOptions>
     ) => {
         const ir = (module ?? v1).ontology;
@@ -178,7 +178,7 @@ it.effect("retired requests cannot be retried by name or disappear on a second r
         const { open, remote } = yield* setup();
         const module = {
             ...contentAndPins,
-            transitions: [{ ...contentAndPins.transitions![0]!, actions: { edit: false as const } }],
+            migrations: [{ ...contentAndPins.migrations![0]!, actions: { edit: false as const } }],
         };
         const second = yield* ownedFixture({ ...remote, module });
         yield* Effect.scoped(open(second, module));
@@ -201,15 +201,21 @@ it.effect(
         Effect.gen(function* () {
             const { open, first, tables } = yield* setup();
             const integer = notes("3", "priority", o.integer({}));
-            const priority = o.Expression.toInteger({ expression: inputPath("body") });
+            const priority = o.Expression.cast({ target: "integer", expression: inputPath("body") });
             const module = {
                 ...integer,
-                transitions: [
+                migrations: [
                     {
                         id: "checked",
                         from: v1,
-                        rows: { Note: { priority, pinned: o.Expression.literal({ value: false }) } },
-                        actions: { edit: { priority } },
+                        objects: {
+                            Note: recordExpression({
+                                id: inputPath("id"),
+                                priority,
+                                pinned: o.Expression.literal({ value: false }),
+                            }),
+                        },
+                        actions: { edit: recordExpression({ note: inputPath("note"), priority }) },
                     },
                 ],
             };
@@ -304,10 +310,22 @@ it.effect("a saved predicate over a cast stays inspectable and unbound, even aft
                 yield* local.demand.pins.set(before);
             })
         );
-        const priority = o.Expression.toInteger({ expression: inputPath("content") });
+        const priority = o.Expression.cast({ target: "integer", expression: inputPath("content") });
         const module = {
             ...notes("3", "priority", o.integer({})),
-            transitions: [{ id: "cast", from: v2, rows: { Note: { priority } } }],
+            migrations: [
+                {
+                    id: "cast",
+                    from: v2,
+                    objects: {
+                        Note: recordExpression({
+                            id: inputPath("id"),
+                            priority,
+                            pinned: inputPath("pinned"),
+                        }),
+                    },
+                },
+            ],
         };
         const second = yield* ownedFixture({ ...remote, module });
         for (let restart = 0; restart < 2; restart++) {
@@ -340,7 +358,7 @@ it.effect("a child carries an accepted prediction across a release without repla
         const childTables = yield* Memory.make();
         const open = Effect.fnUntraced(function* (
             backend: OntologyBackendService,
-            module: OntologyModule,
+            module: ReleaseManifest,
             after = false
         ) {
             const ir = module.ontology;
@@ -408,7 +426,7 @@ it.effect(
                 })),
             });
             const from = { revision: "first", ontology: shape(false) };
-            const module = { revision: "next", ontology: shape(true), transitions: [{ id: "swap", from }] };
+            const module = { revision: "next", ontology: shape(true), migrations: [{ id: "swap", from }] };
             const remote = { namespace: "data", tables: yield* Memory.make() };
             const backend = yield* ownedFixture({ ...remote, module: from });
             const tables = yield* Memory.make();
@@ -456,10 +474,15 @@ for (const explicit of [true, false])
             const module = explicit
                 ? {
                       ...contentAndPins,
-                      transitions: [
+                      migrations: [
                           {
-                              ...contentAndPins.transitions![0]!,
-                              actions: { edit: { content: inputPath("body") } },
+                              ...contentAndPins.migrations![0]!,
+                              actions: {
+                                  edit: recordExpression({
+                                      note: inputPath("note"),
+                                      content: inputPath("body"),
+                                  }),
+                              },
                           },
                       ],
                   }
@@ -502,7 +525,7 @@ const offlineRows = Effect.fnUntraced(function* () {
     yield* first.storage.transaction((tx) => tx.append("Note", inputs));
     const open = (
         backend: OntologyBackendService,
-        module: OntologyModule,
+        module: ReleaseManifest,
         store = tables,
         live = false,
         registered = true
@@ -636,7 +659,7 @@ it.effect("a later release drains the prior rewrite before using its source code
         expect(yield* count).toBe(345);
         const third = {
             ...notes("3", "message"),
-            transitions: [...contentAndPins.transitions, { id: "message", from: v2 }],
+            migrations: [...contentAndPins.migrations, { id: "message", from: v2 }],
         };
         const backend = yield* ownedFixture({ ...remote, module: third });
         const current = yield* open(backend, third);
