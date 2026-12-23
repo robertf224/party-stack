@@ -42,8 +42,12 @@ const checked = (base: OntologyIR, patch: OntologyPatch) =>
         try: () => withDefinitionIds(validate(applyOntologyPatch(base, patch))),
         catch: invalid,
     });
-const describe = ({ displayName, description, context, policy }: OntologyIR, version: string) => ({
+const describe = (
+    { id: ontologyId, displayName, description, context, policy }: OntologyIR,
+    version: string
+) => ({
     id: "ontology",
+    ontologyId,
     version,
     displayName,
     description,
@@ -67,9 +71,14 @@ const patch = Effect.fn("Metadata.patchOntology")(function* (
             (items) => [collection, items.map((item) => item.value)] as const
         )
     );
-    const { id: _id, version: _version, ...properties } = descriptor;
+    const { id: _id, version: _version, ontologyId, ...properties } = descriptor;
     const base = yield* Effect.try({
-        try: () => validate({ ...properties, ...Object.fromEntries(rows) }),
+        try: () =>
+            validate({
+                ...properties,
+                ...(ontologyId === undefined ? {} : { id: ontologyId }),
+                ...Object.fromEntries(rows),
+            }),
         catch: invalid,
     });
     const updated = yield* checked(withoutDefaultIds(base), edits);

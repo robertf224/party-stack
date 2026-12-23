@@ -107,6 +107,7 @@ describe("native metadata CLI", () => {
 
     it("round trips typed IR, preserves provider IDs on request and omits them by default", async () => {
         const original = s.ontology({
+            id: "example.tasks",
             objectTypes: {
                 Task: s.objectType({
                     properties: {
@@ -134,12 +135,12 @@ describe("native metadata CLI", () => {
         const reduced = await destination();
         await writePulledOntology(config, reduced, context);
         expect(await readFile(reduced, "utf8")).not.toContain("source-");
+        expect(await loadDefault(reduced)).toMatchObject({ id: "example.tasks" });
         const path = await destination();
         await writePulledOntology(config, path, context, { includeIds: true, namespace: "Tasks" });
         const source = await readFile(path, "utf8");
         expect(source).toContain("source-parameter");
-        expect(source).toContain("TasksOntology as Definition");
-        expect(source).toContain("TypedOntology<Definition>");
+        expect(source).toContain("TypedOntology<Models.TasksOntology,");
         const loaded = (await loadDefault(path)) as OntologyIR;
         expect(loaded).toEqual(original);
         expect(revisionOf(loaded).revision).toEqual(revisionOf(original).revision);

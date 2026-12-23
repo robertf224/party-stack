@@ -196,6 +196,7 @@ const pullDefinitions = Effect.fn("Metadata.pull")(function* (
         linkTypes,
         actionTypes,
         functions,
+        ...(descriptor?.ontologyId === undefined ? {} : { id: descriptor.ontologyId }),
         ...(descriptor?.displayName === undefined ? {} : { displayName: descriptor.displayName }),
         ...(descriptor?.description === undefined ? {} : { description: descriptor.description }),
         ...(descriptor?.context === undefined ? {} : { context: descriptor.context }),

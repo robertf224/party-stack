@@ -186,6 +186,12 @@ export function compileUpgradePlan(request: ReleaseManifest, installed: Ontology
         ...edges.map((edge) => edge.from),
         { revision: module.revision, ontology: module.ontology },
     ];
+    // An anonymous definition can acquire an identity once, including on upgrade.
+    for (const [i, { ontology }] of revisions.entries()) {
+        const previousId = revisions[i - 1]?.ontology.id;
+        if (previousId !== undefined && previousId !== ontology.id)
+            throw new Error("An upgrade cannot change or remove the ontology ID.");
+    }
     if (new Set(revisions.map((r) => r.revision)).size !== revisions.length)
         throw new Error("Duplicate revision in module history.");
     if (edges.some((e) => !e.id) || new Set(edges.map((e) => e.id)).size !== edges.length)

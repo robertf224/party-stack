@@ -691,6 +691,13 @@ export const INCOMPATIBLE_ASSIGNMENT = "IncompatibleAssignment";
 export function validate(ontology: OntologyIR): ValidationResult {
     const errors: ValidationIssue[] = nestedEncryptedIssues(ontology);
 
+    if (ontology.id !== undefined && (!ontology.id || ontology.id.trim() !== ontology.id)) {
+        errors.push({
+            message: "Ontology ID must be non-empty with no surrounding whitespace.",
+            path: ["id"],
+        });
+    }
+
     // Collect value type names for ref resolution
     const valueTypeNames = new Set<string>();
     for (let i = 0; i < ontology.types.length; i++) {

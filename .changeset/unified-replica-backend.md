@@ -112,3 +112,5 @@ Single-tag membership windows seek directly to the cursor. Built-in IndexedDB an
 Use `prepareOwnedUpgrade` to deploy a versioned authority in resumable steps. A stable property rename can reuse the existing row encoding. Other changes can copy to a new layout while the old contract keeps serving. The host explicitly requests activation or cancellation. Supply `schedule` to drive bounded steps from the runtime scheduler, or call `advance` manually.
 
 A store can supply `store.migrations` to own a physical upgrade. The `@party-stack/sql-ontology-storage/postgres-migrations` entry supports concurrent PostgreSQL index builds over existing columns and verifies the resulting indexes before activation.
+
+Use the optional ontology `id` for stable contract identity across installations. It participates in contract checks and survives metadata pulls. Access named values on authored and pulled definitions with `typeof app.Types.UserId`.

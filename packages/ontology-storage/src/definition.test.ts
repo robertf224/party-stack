@@ -19,6 +19,16 @@ const definition: OntologyIR = {
     types: [],
 };
 
+test("contract and revision signatures distinguish identical schemas from different ontologies", () => {
+    const a = { ...definition, id: "example.a" };
+    const b = { ...definition, id: "example.b" };
+    for (const signature of [ontologyDefinitionSignature, ontologyDefinitionContractSignature]) {
+        expect(signature(a)).not.toBe(signature(b));
+        expect(signature(a)).not.toBe(signature(definition));
+        expect(signature({ ...definition, id: undefined })).toBe(signature(definition));
+    }
+});
+
 test("definition identity survives wire decoding and reordered object keys", () => {
     const decoded = Schema.decodeUnknownSync(OntologyIRSchema)(definition);
     const reordered = Object.fromEntries(Object.entries(decoded).reverse()) as OntologyIR;

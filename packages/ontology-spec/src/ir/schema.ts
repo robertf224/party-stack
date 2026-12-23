@@ -1331,6 +1331,13 @@ export default {
             type: IRType.struct({
                 fields: [
                     {
+                        name: "id",
+                        displayName: "Ontology ID",
+                        type: IRType.optional({ type: IRType.string({}) }),
+                        description:
+                            "Stable identity of this logical ontology across revisions and deployments.",
+                    },
+                    {
                         name: "types",
                         displayName: "Named types",
                         type: IRType.list({ elementType: IRType.reference({ name: "NamedTypeDef" }) }),

@@ -245,6 +245,8 @@ export function ontologyDefinitionSignatures(ir: OntologyIR) {
 function contractSignature(definition: OntologyIR): string {
     return encodeValue({
         ...contractNode(definition),
+        // The root ID names the logical contract. Nested provider IDs may vary by deployment.
+        ...(definition.id === undefined ? {} : { id: definition.id }),
         types: definition.types.map((type) => ({ ...contractNode(type), type: contractType(type.type) })),
         objectTypes: definition.objectTypes.map((object) => ({
             ...contractNode(object),

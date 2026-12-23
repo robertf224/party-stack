@@ -731,6 +731,7 @@ export type FunctionParameterDef = {
 /** Singleton descriptive and execution-contract metadata for one ontology view. */
 export type Ontology = {
     id: string;
+    ontologyId?: string;
     displayName?: string;
     description?: string;
     context?: ContextDef;

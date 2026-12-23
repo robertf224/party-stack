@@ -278,7 +278,7 @@ type Links<L extends readonly LinkTypeDef[], K> = {
 export type TypedOntology<O = OntologyDefinition, Named = unknown> = OntologyIR & {
     /** Type-only witness for clients. The emitted object is plain, portable IR. */
     readonly Type: O;
-    readonly NamedTypes: Named;
+    readonly Types: Named;
 };
 function bindings<B extends Objects, T extends Types>(objects: B, types: NamedTypeDef[], declarations: T) {
     return {
@@ -330,6 +330,8 @@ export function ontology<
     const L extends readonly LinkTypeDef[] = [],
     C extends Record<string, unknown> = Record<string, unknown>,
 >(options: {
+    /** Stable identity of this logical ontology across revisions and deployments. */
+    id?: string;
     types?: T;
     objectTypes?: B | ((scope: ReturnType<typeof typeBindings<T>>) => B);
     actionTypes?: A | ((scope: ReturnType<typeof bindings<B, T>>) => A);

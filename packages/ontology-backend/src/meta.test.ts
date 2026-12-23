@@ -144,13 +144,14 @@ test("pull accepts a legitimate empty selection", async () => {
 
 test("native pull needs no replica and includes transitive context and action result types", async () => {
     const result = await Effect.runPromise(
-        pull(makeMetadataBackend(ir), {
+        pull(makeMetadataBackend({ ...ir, id: "sample.items" }), {
             objectTypeNames: [],
             actionTypeNames: ["begin"],
             functionNames: [],
         })
     );
     expect(result.context).toEqual(ir.context);
+    expect(result.id).toBe("sample.items");
     expect(result.displayName).toBe(ir.displayName);
     expect(result.actionTypes[0]?.returnType).toEqual(ir.actionTypes[0]?.returnType);
     expect(new Set(result.types.map((type) => type.name))).toEqual(new Set(["Identity", "Return", "Leaf"]));

@@ -52,6 +52,8 @@ export const policyTypes: NamedTypeDef[] = [
         "Singleton descriptive and execution-contract metadata for one ontology view.",
         [
             field("id", Type.string({})),
+            // The singleton key is always "ontology", including for anonymous definitions.
+            field("ontologyId", optional(Type.string({}))),
             field("displayName", optional(Type.string({}))),
             field("description", optional(Type.string({}))),
             field("context", optional(ref("ContextDef"))),

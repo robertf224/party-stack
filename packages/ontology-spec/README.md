@@ -14,6 +14,7 @@ import type { ObjectOf, PrimaryKeyOf } from "@party-stack/ontology";
 
 const status = s.enumOf(["open", "done"]);
 const definition = s.ontology({
+    id: "example.board",
     types: { Status: status },
     objectTypes: ({ reference }) => ({
         Task: s.objectType({
@@ -40,6 +41,7 @@ const definition = s.ontology({
     }),
 });
 type App = typeof definition.Type;
+type Status = typeof definition.Types.Status; // "open" | "done"
 type Task = ObjectOf<App, "Task">;
 type TaskId = PrimaryKeyOf<App, "Task">; // number
 const query = queryBuilder<App>();
@@ -48,7 +50,13 @@ const tasks = query.from({ t: "Task" }).select(({ t }) => ({ id: t.id, status: t
 
 Import individual constructors from `@party-stack/ontology/schema` or use a namespace.
 The underlying spec package exports them from `@party-stack/ontology-spec/author`.
-`definition` is ordinary ontology IR with a type-only `Type`. Each entry in
+Use `id` for a stable public contract name. Two installations of `example.board` can
+use different provider IDs, revisions, local aliases and data. An anonymous schema can
+adopt an ID on upgrade. Once assigned, the ID survives patches and migrations. A
+pull retains the contract ID even when it omits provider IDs. Avoid secrets in IDs.
+
+`definition` is ordinary ontology IR. Both authored and generated definitions carry
+type-only `Type` (the application model) and `Types` (named values). Each entry in
 `App["objectTypes"]` pairs the primary key name with its properties. Declare relationships
 in the top-level `linkTypes` array. The SDK groups the resulting link names by source type.
 

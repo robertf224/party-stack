@@ -1,7 +1,7 @@
 import { Temporal } from "temporal-polyfill";
 import { CodeBlockWriter, type WriterFunction } from "ts-morph";
 import { withoutDefinitionIds } from "../ir/ids.js";
-import { checkTypeName, renderPropertyName } from "./utils/modelNames.js";
+import { modelNames, renderPropertyName } from "./utils/modelNames.js";
 import type { OntologyIR } from "../ir/generated/types.js";
 
 export interface GenerateOntologyOpts {
@@ -157,17 +157,15 @@ export function generateOntology(ir: OntologyIR, opts: GenerateOntologyOpts = {}
     // A wide annotation keeps large definitions out of declaration files. The
     // companion types come from generateTypes, without instantiating IR generics.
     const declarations = opts.declarations;
-    if (declarations) checkTypeName(declarations.typeName);
+    // Match the generator's collision-safe aliases, retaining the ontology's original keys.
+    const named = declarations && modelNames(ir, declarations.typeName).types;
+    const values =
+        named &&
+        [...named]
+            .map(([name, alias]) => "readonly " + renderPropertyName(name) + ": Models." + alias)
+            .join("; ");
     return [
-        ...(declarations
-            ? [
-                  "import type { " +
-                      declarations.typeName +
-                      " as Definition } from " +
-                      JSON.stringify(declarations.path) +
-                      ";",
-              ]
-            : []),
+        ...(declarations ? ["import type * as Models from " + JSON.stringify(declarations.path) + ";"] : []),
         "import type { OntologyIR" +
             (declarations ? ", TypedOntology" : "") +
             " } from " +
@@ -176,7 +174,13 @@ export function generateOntology(ir: OntologyIR, opts: GenerateOntologyOpts = {}
         ...(temporal ? ['import { Temporal } from "temporal-polyfill";'] : []),
         "const ontology: OntologyIR = " + value + ";",
         ...(declarations
-            ? ["export default ontology as TypedOntology<Definition>;"]
+            ? [
+                  "export default ontology as TypedOntology<Models." +
+                      declarations.typeName +
+                      ", { " +
+                      values +
+                      " }>;",
+              ]
             : ["export default ontology;"]),
     ].join("\n");
 }

@@ -27,11 +27,11 @@ const edit = (expectedVersion: unknown) => ({
         actionTypes: { update: actionTypes.slice(0, 2), create: [actionTypes[2]!] },
     },
 });
-const draft = Effect.fnUntraced(function* () {
+const draft = Effect.fnUntraced(function* (initial = v1.ontology) {
     const runtime = yield* makeTestRuntime(memoryRuntimeFixture("admin", "editor"));
     let principal = "one";
     const open = makeEditableMetadataBackend({
-        initial: v1.ontology,
+        initial,
         namespace: "draft",
         authorize: () => Effect.succeed(principal),
     }).pipe(Effect.provideService(Runtime, runtime));
@@ -43,6 +43,21 @@ const draft = Effect.fnUntraced(function* () {
         tables: runtime.tables,
     };
 });
+
+it.effect("a draft retains its ontology identity through edits, restart and metadata pull", () =>
+    Effect.gen(function* () {
+        const id = "example.notes";
+        const { open } = yield* draft({ ...v1.ontology, id });
+        yield* Effect.scoped(
+            Effect.gen(function* () {
+                const meta = yield* open;
+                const version = yield* meta.check!({ select: [] })!.version;
+                yield* meta.applyAction(edit(version));
+            })
+        );
+        expect(yield* loadDefinition(yield* open)).toEqual({ ...contentAndPins.ontology, id });
+    })
+);
 
 it.effect(
     "a patch edits meta rows in one ordinary commit, recovers a retry and leaves the running ontology alone",
@@ -128,6 +143,7 @@ it.effect(
             const version = yield* meta.check!({ select: [] })!.version;
             const request = edit(version);
             for (const parameters of [
+                { ...request.parameters, id: "somewhere.else" },
                 { ...request.parameters, implementation: { id: "x" } },
                 { ...request.parameters, expectedVersion: true },
                 { expectedVersion: version, objectTypes: { remove: ["Note"] } },

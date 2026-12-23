@@ -33,6 +33,7 @@ export function makeMetadataBackend(
                         Ontology: [
                             {
                                 id: "ontology",
+                                ontologyId: ir.id,
                                 displayName: ir.displayName,
                                 description: ir.description,
                                 context: ir.context,

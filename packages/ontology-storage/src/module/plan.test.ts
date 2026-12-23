@@ -7,6 +7,19 @@ import type { ReleaseManifest } from "@party-stack/ontology-spec";
 
 const old = { id: "n", body: "before" };
 const edge = contentAndPins.migrations[0];
+test("an anonymous ontology can acquire an ID but upgrades cannot drop or replace it", () => {
+    const id = "example.notes";
+    const target = { ...contentAndPins, ontology: { ...contentAndPins.ontology, id } };
+    expect(compileUpgradePlan(target, v1).module.ontology.id).toBe(id);
+    const from = { ...v1, ontology: { ...v1.ontology, id } };
+    const migrations = [{ ...edge, from }];
+    expect(compileUpgradePlan({ ...target, migrations }, from).module.ontology.id).toBe(id);
+    for (const other of [undefined, "other.notes"]) {
+        const ontology = { ...target.ontology, id: other };
+        expect(() => compileUpgradePlan({ ...target, migrations, ontology }, from)).toThrow("ontology ID");
+    }
+});
+
 test("stable identities map the read, write and existing rows without turning edits into unpins", () => {
     const plan = compileUpgradePlan(contentAndPins, v1);
     expect(plan.steps[0]?.actions.get("create")?.kind).toBe("inferred");

@@ -5,6 +5,7 @@ import { updateObject, deleteObject } from "../program.js";
 const address = s.struct({ city: s.string(), extra: s.optional(s.string()) });
 const image = s.image(["image/png", "image/jpeg"]);
 export const board = s.ontology({
+    id: "example.board",
     types: {
         Address: address,
         UserId: s.namedType(s.string({ constraint: StringConstraint.regex("^user-[0-9]+$") }), {

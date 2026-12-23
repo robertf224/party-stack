@@ -25,7 +25,7 @@ type Collections = "objectTypes" | "actionTypes" | "linkTypes" | "functions" | "
 export type OntologyPatch = {
     readonly [K in Collections]?: RowEdits<OntologyIR[K][number]>;
 } & {
-    readonly [K in Exclude<keyof OntologyIR, Collections>]?: OntologyIR[K] | null;
+    readonly [K in Exclude<keyof OntologyIR, Collections | "id">]?: OntologyIR[K] | null;
 };
 
 function byId<A>(name: string, rows: readonly A[], identify: (row: A) => string) {
@@ -74,6 +74,7 @@ function applyRows<A>(
  * operation. Deployment must still guard the source version, check data and
  * invocation compatibility, authorize the edit and verify provider support. */
 export function applyOntologyPatch(base: OntologyIR, patch: OntologyPatch): OntologyIR {
+    if (Object.hasOwn(patch, "id")) throw new TypeError("A patch cannot change the ontology ID.");
     const { objectTypes, actionTypes, linkTypes, types, functions, ...descriptor } = patch;
     const candidate: OntologyIR = {
         ...base,

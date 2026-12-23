@@ -232,6 +232,15 @@ it("compiles typed action programs with numeric named keys and literal lists", a
     void invalidPrograms;
 });
 
+it("carries a logical ontology ID independently of local names", () => {
+    const app = s.ontology({ id: "example.board", types: { Status: s.enumOf(["open", "done"]) } });
+    expect(app.id).toBe("example.board");
+    expect(app.types[0]?.name).toBe("Status");
+    expectTypeOf<typeof app.Types.Status>().toEqualTypeOf<"open" | "done">();
+    expect(app).not.toHaveProperty("Types");
+    for (const id of ["", " ", " example.board"]) expect(() => s.ontology({ id })).toThrow("Ontology ID");
+});
+
 it("checks before branding and rejects accidental mixing of named IDs", async () => {
     const { checkNamed } = await import("./codecs/index.js");
     const id = s.string({ constraint: StringConstraint.regex("^id-[0-9]+$") });
@@ -245,9 +254,9 @@ it("checks before branding and rejects accidental mixing of named IDs", async ()
     const user = checkNamed(app, "User", "id-123");
     expect(user).toBe("id-123");
     expect(() => checkNamed(app, "Team", "invalid")).toThrow();
-    expectTypeOf(user).not.toExtend<typeof app.NamedTypes.Team>();
+    expectTypeOf(user).not.toExtend<typeof app.Types.Team>();
     expectTypeOf<string>().not.toExtend<typeof user>();
-    expectTypeOf<typeof app.NamedTypes.Alias>().toEqualTypeOf<string>();
+    expectTypeOf<typeof app.Types.Alias>().toEqualTypeOf<string>();
 });
 
 it("requires the matching named key for a branded foreign key in a separate fragment", () => {

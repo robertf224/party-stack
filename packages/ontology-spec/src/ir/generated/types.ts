@@ -209,6 +209,7 @@ export type PolicyDef = {
 /** Singleton descriptive and execution-contract metadata for one ontology view. */
 export type OntologyDescriptor = {
     id: string;
+    ontologyId?: string;
     displayName?: string;
     description?: string;
     context?: ContextDef;
@@ -832,6 +833,8 @@ export type FunctionDef = {
 
 /** The root ontology definition containing all type definitions. */
 export type OntologyIR = {
+    /** Stable identity of this logical ontology across revisions and deployments. */
+    id?: string;
     /** Named, reusable value types. */
     types: Array<NamedTypeDef>;
     /** Object type definitions. */

@@ -13,6 +13,7 @@ import {
     Expression,
 } from "../ir/generated/builders.js";
 import selfSchema from "../ir/schema.js";
+import { generateOntology } from "./ontology.js";
 import { generateEffectSchemas } from "./schemas.js";
 import { generateTypes } from "./types.js";
 import type { OntologyIR, TypeDef } from "../ir/generated/types.js";
@@ -40,6 +41,9 @@ async function checkGenerated(ir: OntologyIR, script: string) {
     directories.push(cwd);
     for (const [name, source] of Object.entries({
         "types.ts": generateTypes(ir),
+        "definition.ts": generateOntology(ir, {
+            declarations: { path: "./types.js", typeName: "GeneratedOntology" },
+        }),
         "effect.ts": generateEffectSchemas(ir),
         "effect-types.ts": generateTypes(ir, {
             valuesImportPath: "@party-stack/ontology-spec/effect/values",
@@ -388,6 +392,8 @@ it("generates the author's complete model in both directions, including links an
         board,
         `
         import type { board } from "../../lib/generate/parityFixture.js";
+        import pulled from "./definition.js";
+        import { checkNamed } from "@party-stack/ontology-spec/effect";
         import type { GeneratedOntology as Pulled } from "./types.js";
         import { Schema } from "effect";
         import { namedSchemas } from "./effect.js";
@@ -405,6 +411,12 @@ it("generates the author's complete model in both directions, including links an
         type Assert<T extends true> = T;
         type SameKeys<A, B> = [keyof A, keyof B] extends [keyof B, keyof A] ? true : false;
         type Check<A extends B, B> = A;
+        assert.equal(pulled.id, "example.board");
+        const checked: typeof board.Types.UserId = checkNamed(pulled, "UserId", "user-12");
+        assert.equal(checked, user);
+        type ValuesToGenerated = Check<typeof board.Types, typeof pulled.Types>;
+        type ValuesToAuthored = Check<typeof pulled.Types, typeof board.Types>;
+        type ValueKeys = Assert<SameKeys<typeof pulled.Types, typeof board.Types>>;
         type ToGenerated = Check<Authored, Pulled>;
         type ToAuthored = Check<Pulled, Authored>;
         type Links = Assert<SameKeys<Authored["linkTypes"],Pulled["linkTypes"]>>;

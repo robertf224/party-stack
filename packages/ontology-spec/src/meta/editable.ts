@@ -43,24 +43,26 @@ const rows = (type: TypeDef): TypeDef => {
         return type;
     return Type.list(Type.struct(fields(name).map((f) => ({ ...f, type: rows(f.type) }))));
 };
-const parameters = fields("OntologyIR").map((field) => {
-    if (field.type.kind !== "list") return field;
-    const definitions = rows(field.type);
-    return {
-        ...field,
-        type: Type.optional(
-            Type.struct([
-                { name: "create", displayName: "Create", type: Type.optional(definitions) },
-                { name: "update", displayName: "Update", type: Type.optional(definitions) },
-                {
-                    name: "remove",
-                    displayName: "Remove by ID",
-                    type: Type.optional(Type.list(Type.string())),
-                },
-            ])
-        ),
-    };
-});
+const parameters = fields("OntologyIR")
+    .filter((field) => field.name !== "id")
+    .map((field) => {
+        if (field.type.kind !== "list") return field;
+        const definitions = rows(field.type);
+        return {
+            ...field,
+            type: Type.optional(
+                Type.struct([
+                    { name: "create", displayName: "Create", type: Type.optional(definitions) },
+                    { name: "update", displayName: "Update", type: Type.optional(definitions) },
+                    {
+                        name: "remove",
+                        displayName: "Remove by ID",
+                        type: Type.optional(Type.list(Type.string())),
+                    },
+                ])
+            ),
+        };
+    });
 const editable: OntologyIR = {
     ...metadata,
     objectTypes: metadata.objectTypes.map((obj) =>
