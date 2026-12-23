@@ -78,7 +78,7 @@ export function analyzeQueryDocument(
     const boolean = Type.boolean({});
     const resolve = (type: TypeDef, seen = new Set<string>()): TypeDef => {
         if (type.kind === "optional") return resolve(type.value.type, seen);
-        if (type.kind !== "ref") return type;
+        if (type.kind !== "reference") return type;
         if (seen.has(type.value.name)) return unknown;
         const found = types.get(type.value.name);
         return found ? resolve(found, new Set([...seen, type.value.name])) : unknown;
@@ -90,7 +90,7 @@ export function analyzeQueryDocument(
     const entities = new WeakMap<object, { object: ObjectTypeDef; ir: OntologyIR }>();
     const objectValue = (object: ObjectTypeDef, source = ir): TypeDef => {
         const expand = (t: TypeDef, seen = new Set<string>()): TypeDef => {
-            if (t.kind === "ref") {
+            if (t.kind === "reference") {
                 if (seen.has(t.value.name)) return unknown;
                 const found = source.types.find((d) => d.name === t.value.name);
                 return found ? expand(found.type, new Set([...seen, t.value.name])) : unknown;

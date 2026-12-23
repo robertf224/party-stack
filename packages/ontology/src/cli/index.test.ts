@@ -91,7 +91,7 @@ describe("ontology CLI", () => {
                     members +
                     '},primaryKey: "id"}) } });',
             ].join("\n");
-        await write("src/ontology/ontology.ts", schema('priority:s.property({type:s.string(),id:"rank"})'));
+        await write("src/ontology/ontology.ts", schema('priority:{type:s.string(),id:"rank"}'));
         await write(
             "src/ontology/module.ts",
             'import ontology from "./ontology.js"; export default { ontology };'
@@ -103,10 +103,7 @@ describe("ontology CLI", () => {
         ).rejects.toThrow("Unexpected release ID");
         const deploy = (release: string) => command("deploy", "--release", release, "--target", "local");
         expect((await deploy("before.json")).stdout).toContain("Deployed " + previous.id);
-        await write(
-            "src/ontology/ontology.ts",
-            schema('importance:s.property({type:s.integer(),id:"rank"})')
-        );
+        await write("src/ontology/ontology.ts", schema('importance:{type:s.integer(),id:"rank"}'));
         const generate = () => command("migrate", "generate", "--from", "before.json", "--outDir", "upgrade");
         await generate();
         const output = await read("upgrade/index.ts");

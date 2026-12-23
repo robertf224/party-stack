@@ -14,7 +14,7 @@ export {
 export {
     generateMigration,
     revisionOf,
-    planUpgrade,
+    compileUpgradePlan,
     previewMigration,
     buildModule,
     verifyRelease,

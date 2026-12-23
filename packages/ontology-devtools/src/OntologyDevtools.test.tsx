@@ -230,7 +230,7 @@ describe("property presentation", () => {
                 },
             })
         ).toBe("List of Attachment (optional)");
-        expect(typeDisplayName({ kind: "ref", value: { name: "EventTime" } })).toBe("EventTime");
+        expect(typeDisplayName({ kind: "reference", value: { name: "EventTime" } })).toBe("EventTime");
     });
 
     it("formats timestamps for display while retaining the exact value", () => {

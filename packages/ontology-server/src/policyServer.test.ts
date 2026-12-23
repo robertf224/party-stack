@@ -154,7 +154,7 @@ test.each(["inline", "named"] as const)(
                     const resultType = Type.struct({ fields: [property("message")] });
                     if (kind === "named") ir.types.push({ name: "SaveResult", type: resultType });
                     ir.actionTypes[0]!.returnType =
-                        kind === "named" ? Type.ref({ name: "SaveResult" }) : resultType;
+                        kind === "named" ? Type.reference({ name: "SaveResult" }) : resultType;
                     const result = { message: "saved" };
                     const backend = yield* ownedFixture({
                         ir,

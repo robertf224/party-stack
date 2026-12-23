@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import * as Pg from "@effect/sql-pg/PgClient";
 import * as SQLite from "@effect/sql-sqlite-node/SqliteClient";
-import { defineModule, o } from "@party-stack/ontology-spec";
+import { defineModule, Type, inputPath } from "@party-stack/ontology-spec";
 import { compiledModel } from "@party-stack/ontology-storage/driver";
 import { columnLayouts, installModule } from "@party-stack/ontology-storage/module";
 import { applyQuery, cursorOf, eq, field } from "@party-stack/ontology-storage/tables";
@@ -22,7 +22,7 @@ const prefix = "window_bench";
 const url = process.env.PARTY_STACK_TEST_POSTGRES_URL;
 if (dialect === "pg" && !url) throw new Error("Supply an isolated PARTY_STACK_TEST_POSTGRES_URL.");
 const property = (name, type) => ({ name, displayName: name, type });
-const string = o.string({});
+const string = Type.string({});
 const contract = defineModule({
     revision: "1",
     ontology: {
@@ -35,12 +35,12 @@ const contract = defineModule({
                 properties: [
                     property("id", string),
                     property("owner", string),
-                    property("rank", o.integer({})),
+                    property("rank", Type.integer({})),
                     property("title", string),
                     property("body", string),
-                    property("done", o.boolean({})),
-                    property("labels", o.list({ elementType: string })),
-                    property("assets", o.list({ elementType: string })),
+                    property("done", Type.boolean({})),
+                    property("labels", Type.list({ elementType: string })),
+                    property("assets", Type.list({ elementType: string })),
                 ],
             },
         ],
@@ -49,7 +49,14 @@ const contract = defineModule({
         actionTypes: [],
         functions: [],
     },
-    indexes: [{ kind: "ordered", name: "queue", objectType: "Task", properties: ["owner", "rank"] }],
+    indexes: [
+        {
+            kind: "ordered",
+            name: "queue",
+            objectType: "Task",
+            expressions: [inputPath("owner"), inputPath("rank")],
+        },
+    ],
 });
 const owner = field("owner"),
     rank = field("rank");

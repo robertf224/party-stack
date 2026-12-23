@@ -7,7 +7,7 @@ import { named, requireKeys, typeIdentity } from "./fields.js";
 import { fingerprint } from "./identity.js";
 import { moduleIdentity } from "./layout.js";
 import { revisionOf } from "./migration.js";
-import { planUpgrade } from "./plan.js";
+import { compileUpgradePlan } from "./plan.js";
 import type {
     FunctionBinding,
     FunctionDef,
@@ -50,13 +50,13 @@ const common = {
                     name: text,
                     objectType: text,
                     kind: Schema.Literal("ordered"),
-                    properties: Schema.Array(text),
+                    expressions: Schema.Array(ExpressionSchema),
                 }),
                 Schema.Struct({
                     name: text,
                     objectType: text,
-                    kind: Schema.Literals(["length", "membership"]),
-                    property: text,
+                    kind: Schema.Literal("membership"),
+                    expression: ExpressionSchema,
                 }),
             ])
         )
@@ -129,7 +129,7 @@ export function buildModule<IR extends OntologyIR>(input: OntologyModule<IR>): M
         ...(indexes?.length && { indexes }),
         implementation: { id: fingerprint(functions), functions },
     } as ReleaseManifest;
-    const plan = planUpgrade(manifest, manifest);
+    const plan = compileUpgradePlan(manifest, manifest);
     return immutableDefinition({
         id: moduleIdentity(plan.module).release,
         manifest: plan.module as ModuleRelease<IR>["manifest"],
@@ -162,7 +162,7 @@ export function verifyRelease(value: unknown, expectedId?: string): ModuleReleas
         throw new TypeError("Implementation digest mismatch.");
     // The schema checks the expression union. The plan requires a record root and
     // verifies references, target types, determinism, identities and history.
-    const checked = planUpgrade(manifest as ReleaseManifest, manifest);
+    const checked = compileUpgradePlan(manifest as ReleaseManifest, manifest);
     if (moduleIdentity(checked.module).release !== id) throw new TypeError("Release digest mismatch.");
     return immutableDefinition({ id, manifest: checked.module as ModuleRelease["manifest"], artifacts });
 }

@@ -1,7 +1,13 @@
 import { schema as s } from "@party-stack/ontology-spec";
 import { updateObject } from "@party-stack/ontology-spec/program";
 import { cast, queryBuilder } from "@party-stack/ontology-spec/query";
-import { defineModule, buildModule, generateMigration, planUpgrade, previewMigration } from "../module.js";
+import {
+    defineModule,
+    buildModule,
+    generateMigration,
+    compileUpgradePlan,
+    previewMigration,
+} from "../module.js";
 export const original = s.ontology({
     objectTypes: {
         Task: s.objectType({ properties: { id: s.string(), priority: s.string() }, primaryKey: "id" }),
@@ -35,7 +41,9 @@ export const revised = s.ontology({
             program: ({ task, priority }) => [updateObject(task, { priority })],
         }),
     }),
-    functions: { label: s.functionType({ parameters: { priority: s.integer() }, returnType: s.string() }) },
+    functions: {
+        label: s.functionSignature({ parameters: { priority: s.integer() }, returnType: s.string() }),
+    },
 });
 
 const query = queryBuilder<typeof original.Type>();
@@ -56,11 +64,15 @@ export const tasks = defineModule({
     ontology: revised,
     migrations: [migration],
     functions: { label: { javascript: 'export function label({priority}) { return "P" + priority; }' } },
-    indexes: [{ name: "byPriority", kind: "ordered", objectType: "Task", properties: ["priority", "id"] }],
+    indexes: ({ ordered }) => ({ byPriority: ordered("Task", (t) => [t.priority, t.id]) }),
 });
 export const second = buildModule(tasks);
-export const preview = previewMigration(planUpgrade(second.manifest, first.manifest).steps[0]!, "Task", {
-    limit: 10,
-});
+export const preview = previewMigration(
+    compileUpgradePlan(second.manifest, first.manifest).steps[0]!,
+    "Task",
+    {
+        limit: 10,
+    }
+);
 export const oldTasks = query.from({ t: "Task" });
 export const newTasks = queryBuilder<typeof revised.Type>().from({ t: "Task" });

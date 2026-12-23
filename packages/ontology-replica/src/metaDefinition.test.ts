@@ -267,7 +267,11 @@ test("an edit whose metadata arrives in parts reopens the replica once, under al
                     Effect.forkScoped
                 );
                 // Item gains a property of a new named value type, whose row reloads later.
-                const status = { name: "status", displayName: "Status", type: Type.ref({ name: "Status" }) };
+                const status = {
+                    name: "status",
+                    displayName: "Status",
+                    type: Type.reference({ name: "Status" }),
+                };
                 yield* metadata.edit({
                     ...v1,
                     types: [{ name: "Status", type: Type.string({}) }],

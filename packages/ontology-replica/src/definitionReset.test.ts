@@ -16,7 +16,7 @@ const objectType = (name: string, properties: OntologyIR["objectTypes"][number][
     properties: [{ name: "id", displayName: "Id", type: Type.string({}) }, ...properties],
 });
 const task = objectType("Task", [
-    { name: "status", displayName: "Status", type: Type.ref({ name: "Status" }) },
+    { name: "status", displayName: "Status", type: Type.reference({ name: "Status" }) },
 ]);
 const note = objectType("Note", [{ name: "body", displayName: "Body", type: Type.string({}) }]);
 const definition = (parts: Partial<OntologyIR>): OntologyIR => ({

@@ -41,7 +41,10 @@ const ir: ReplicaService["ir"] = {
                 {
                     name: "rank",
                     displayName: "Rank",
-                    type: { kind: "optional", value: { type: { kind: "ref", value: { name: "Rank" } } } },
+                    type: {
+                        kind: "optional",
+                        value: { type: { kind: "reference", value: { name: "Rank" } } },
+                    },
                 },
                 {
                     name: "nested",

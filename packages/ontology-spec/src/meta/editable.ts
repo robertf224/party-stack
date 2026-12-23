@@ -27,7 +27,7 @@ const fields = (name: string) => {
 // Editable inputs have the original optional IDs. Read rows always have IDs.
 // Inline only the definition nodes lifted to rows and their identified children.
 const rows = (type: TypeDef): TypeDef => {
-    if (type.kind !== "list" || type.value.elementType.kind !== "ref") return type;
+    if (type.kind !== "list" || type.value.elementType.kind !== "reference") return type;
     const name = type.value.elementType.value.name;
     if (
         ![

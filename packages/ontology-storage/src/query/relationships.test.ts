@@ -111,7 +111,7 @@ const typed: OntologyIR = {
         pluralDisplayName: name + "s",
         primaryKey: "id",
         properties: [
-            { name: "id", displayName: "ID", type: Type.ref({ name: "Id" }) },
+            { name: "id", displayName: "ID", type: Type.reference({ name: "Id" }) },
             { name: "rank", displayName: "Rank", type: Type.integer({}) },
             ...(name === "Task"
                 ? [

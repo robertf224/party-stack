@@ -9,7 +9,7 @@ import type { ConnectionEgress } from "@party-stack/connect";
 
 const ir = s.ontology({
     functions: {
-        readPages: s.functionType({
+        readPages: s.functionSignature({
             parameters: { pages: s.list(s.attachment()), request: s.string() },
             displayName: "Read pages",
             returnType: s.string(),

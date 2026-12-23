@@ -414,14 +414,14 @@ const CONTINENTS = [
 ];
 
 function resolvedType(ir: OntologyIR, type: TypeDef): TypeDef {
-    if (type.kind !== "ref") return type;
+    if (type.kind !== "reference") return type;
     const referenced = ir.types.find((candidate) => candidate.name === type.value.name)?.type;
     return referenced ? resolvedType(ir, referenced) : type;
 }
 
 function typeIcon(type: TypeDef): ComponentType<{ "aria-hidden"?: boolean; className?: string }> {
     switch (type.kind) {
-        case "ref":
+        case "reference":
             return LinkIcon;
         case "optional":
             return typeIcon(type.value.type);

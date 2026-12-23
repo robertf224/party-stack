@@ -10,7 +10,7 @@ export function* inputAttachmentTypes(
         case "attachment":
             yield type;
             return;
-        case "ref": {
+        case "reference": {
             const { name } = type.value;
             if (seen.has(name)) return;
             seen.add(name);

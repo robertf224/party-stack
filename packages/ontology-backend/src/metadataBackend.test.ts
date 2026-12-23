@@ -1,5 +1,5 @@
 import { it } from "@effect/vitest";
-import { validate } from "@party-stack/ontology-spec";
+import { inputPath, validate } from "@party-stack/ontology-spec";
 import { make as memory } from "@party-stack/ontology-storage/memory/tables";
 import { buildModule, readModuleState, revisionGuard } from "@party-stack/ontology-storage/module";
 import { notesUpgradeFixture } from "@party-stack/ontology-storage/testing";
@@ -180,7 +180,9 @@ it.effect("only one writer wins at a version and a stale deployment cannot repla
         const indexed = yield* deployFixture(
             buildModule({
                 ...v1,
-                indexes: [{ name: "text", kind: "ordered", properties: ["body"], objectType: "Note" }],
+                indexes: [
+                    { name: "text", kind: "ordered", expressions: [inputPath("body")], objectType: "Note" },
+                ],
             }),
             setup
         );

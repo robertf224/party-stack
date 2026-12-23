@@ -2,7 +2,7 @@ import type { TypeDef } from "@party-stack/ontology";
 
 export function typeDisplayName(type: TypeDef): string {
     switch (type.kind) {
-        case "ref":
+        case "reference":
             return type.value.name;
         case "optional":
             return `${typeDisplayName(type.value.type)} (optional)`;

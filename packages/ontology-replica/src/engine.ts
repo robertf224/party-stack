@@ -1766,7 +1766,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                 try: () =>
                     JSON.stringify(
                         (JSON.parse(current.changeScope!) as string[])
-                            .map((t) => upgrade!.selection(t)?.objectType)
+                            .map((t) => upgrade!.translateSubset(t)?.objectType)
                             .sort()
                     ),
                 catch: () => fault("SourceMismatch", "The replica's journal scope changed."),

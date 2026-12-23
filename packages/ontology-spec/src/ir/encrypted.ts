@@ -61,7 +61,7 @@ export function nestedEncryptedIssues(ir: OntologyIR, fields?: readonly FieldDef
                     });
                 else visit(type.value.type, [...path, "value", "type"], true, refs);
                 break;
-            case "ref": {
+            case "reference": {
                 const name = type.value.name;
                 const value = definitions.get(name);
                 if (value && !refs.has(name)) visit(value, path, encrypted, new Set([...refs, name]));

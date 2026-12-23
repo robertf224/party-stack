@@ -8,7 +8,9 @@ import { loadTrustedJavaScript } from "./module-node.js";
 import { defineModule, resolveRelease } from "./module.js";
 
 const tasks = s.ontology({
-    functions: { label: s.functionType({ parameters: { priority: s.integer() }, returnType: s.string() }) },
+    functions: {
+        label: s.functionSignature({ parameters: { priority: s.integer() }, returnType: s.string() }),
+    },
 });
 test("module implementations receive the ontology's types", () => {
     const module = defineModule({
@@ -38,7 +40,7 @@ test("the source build bundles just the code each handler reaches and rejects dy
                     'const { privateValue } = { privateValue: "dynamic" };',
                     kind + ' suffix = "!";',
                     "function format(n: number) {return prefix + n + suffix}",
-                    "const signature = s.functionType({parameters:{priority:s.integer()},returnType:s.string()});",
+                    "const signature = s.functionSignature({parameters:{priority:s.integer()},returnType:s.string()});",
                     "const ontology=s.ontology({functions:{label:signature,other:signature}});",
                     "export default defineModule({ontology, functions:{label:" + handler + ", other}});",
                 ].join("\n")

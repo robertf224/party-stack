@@ -14,7 +14,7 @@ export function objectTypesWithAttachments(ir: OntologyIR): ReadonlySet<string> 
             switch (type.kind) {
                 case "attachment":
                     return true;
-                case "ref": {
+                case "reference": {
                     const name = type.value.name;
                     if (visited.has(name)) break;
                     visited.add(name);

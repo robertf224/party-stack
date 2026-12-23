@@ -43,7 +43,7 @@ export function requireKeys(map: ReadonlyMap<string, unknown>, keys: readonly st
 export function typeIdentity(ir: OntologyIR, value: TypeDef, seen = new Set<string>()): unknown {
     const visit = (type: TypeDef) => typeIdentity(ir, type, seen);
     switch (value.kind) {
-        case "ref": {
+        case "reference": {
             const named = ir.types.find((t) => t.name === value.value.name);
             if (!named) throw new TypeError(`Unresolved type ${value.value.name}.`);
             const id = named.id ?? named.name;
@@ -167,7 +167,7 @@ export function compileFields(options: {
                 inferred &&
                 !sameType(before, after, inferred, field.type) &&
                 ![unwrap(inferred), unwrap(field.type)].some((kind) =>
-                    ["unknown", "ref", "objectReference"].includes(kind)
+                    ["unknown", "reference", "objectReference"].includes(kind)
                 ) &&
                 unwrap(inferred) !== unwrap(field.type)
             )

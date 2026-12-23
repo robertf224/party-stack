@@ -10,9 +10,19 @@ Effect.gen(function* () {
         revision: "2026-12",
         ontology: tasksIR,
         indexes: [
-            { name: "queue", objectType: "Task", kind: "ordered", properties: ["owner", "rank"] },
-            { name: "label", objectType: "Task", kind: "membership", property: "labels" },
-            { name: "length", objectType: "Task", kind: "length", property: "labels" },
+            {
+                name: "queue",
+                objectType: "Task",
+                kind: "ordered",
+                expressions: [inputPath("owner"), inputPath("rank")],
+            },
+            { name: "label", objectType: "Task", kind: "membership", expression: inputPath("labels") },
+            {
+                name: "length",
+                objectType: "Task",
+                kind: "ordered",
+                expressions: [Expression.length({ expression: inputPath("labels") })],
+            },
         ],
     });
 

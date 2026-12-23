@@ -17,7 +17,7 @@ import {
     buildModule,
     defineModule,
     generateMigration,
-    planUpgrade,
+    compileUpgradePlan,
     previewMigration,
 } from "@party-stack/ontology/module";
 import { cast, queryBuilder } from "@party-stack/ontology/query";
@@ -36,7 +36,9 @@ const revised = s.ontology({
             primaryKey: "id",
         }),
     },
-    functions: { label: s.functionType({ parameters: { priority: s.integer() }, returnType: s.string() }) },
+    functions: {
+        label: s.functionSignature({ parameters: { priority: s.integer() }, returnType: s.string() }),
+    },
 });
 const query = queryBuilder<typeof original.Type>();
 const projection = query.fragment("Task", (t) => ({
@@ -48,17 +50,17 @@ const change = generateMigration(first.manifest, revised, { objects: { Task: pro
 const tasks = defineModule({
     ontology: revised,
     migrations: [change],
-    indexes: [{ name: "byPriority", kind: "ordered", objectType: "Task", properties: ["priority", "id"] }],
+    indexes: ({ ordered }) => ({ byPriority: ordered("Task", (t) => [t.priority, t.id]) }),
     functions: { label: { javascript: 'export function label({priority}) { return "P" + priority; }' } },
 });
 const release = buildModule(tasks);
-const plan = planUpgrade(release.manifest, first.manifest);
+const plan = compileUpgradePlan(release.manifest, first.manifest);
 const preview = previewMigration(plan.steps[0]!, "Task", { limit: 10 });
 ```
 
 Run `yield* oldReplica.query(preview)` against the source. A sample verifies the
 projection for those rows. Installation still validates every converted value.
-`plan.object("Task", { id: "a", priority: "002" })` returns a task with numeric priority
+`plan.migrateObject("Task", { id: "a", priority: "002" })` returns a task with numeric priority
 `2` and `pinned: false`. This call only projects the object in memory. It returns the destination type and value, or `undefined` for an explicitly retired type. Bad input aborts the step. There is no implicit truncation.
 
 Record projections specify **all** output fields. Omitting a source field in an explicit
@@ -101,9 +103,29 @@ captures and dynamic imports in an inline body are unsupported. Type-check the s
 with the project compiler. The bundler transpiles TypeScript and the host calls the
 result with validated parameters, accepting a plain result or a Promise.
 
-An `ordered` index describes one or more properties. A `membership` index on a scalar
-list supports `contains`. A `length` index supports filtering by list length. Each of
-these last two takes a single `property` name.
+## Declare indexes
+
+Use the typed callback on a module with a typed ontology. The callback runs once
+during authoring. Only the resulting expressions are stored in the release.
+
+```ts
+import { length } from "@party-stack/ontology/expression";
+
+const board = defineModule({
+    ontology: tasksWithTags,
+    indexes: ({ ordered, membership }) => ({
+        byPriority: ordered("Task", (t) => [t.priority, t.id]),
+        byCount: ordered("Task", (t) => [length(t.tags)]),
+        byTag: membership("Task", (t) => t.tags),
+    }),
+});
+```
+
+An ordered index projects one tuple per object. A membership index projects each
+distinct scalar list element. Ordered keys may be direct scalar properties or the
+length of a list property. Membership requires a direct scalar list. The release
+builder rejects unsupported expressions. SQL can use all keys of a compound index.
+Replicas can use its first key and sort the rest locally.
 
 ## Build a release
 
@@ -185,7 +207,7 @@ Build the next release separately after reviewing the migration from the install
 
 ## Inspect the logical plan
 
-[`planUpgrade(module, installed)`](../ontology-storage/src/module/plan.ts) is synchronous. It
+[`compileUpgradePlan(module, installed)`](../ontology-storage/src/module/plan.ts) is synchronous. It
 rejects divergent definitions and unsafe structural changes before touching storage. A value
 conversion can still fail on a particular row. A request blocked by the plan requires review.
 `Values` below means `Record<string, unknown>`.
@@ -195,18 +217,21 @@ interface UpgradePlan {
     module: ReleaseManifest;
     from: OntologyRevision;
     steps: readonly UpgradeStep[]; // Per-edge object and action plans, added, removed, rewrites
-    object(type: string, value: Values): { objectType: string; value: Values } | undefined;
-    view(type: string): { objectType: string; read(row: Values): Values } | undefined;
-    action(name: string, args: Values): { actionType: string; parameters: Values; explicit: boolean };
-    property(type: string, path: readonly string[]): { objectType: string; path: string[] } | undefined;
-    selection(type: string, query?: Query): { objectType: string; query: Query } | undefined;
-    demand(document: QueryDocument, mode?: "projection" | "entity"): QueryDocument;
+    migrateObject(type: string, value: Values): { objectType: string; value: Values } | undefined;
+    previousView(type: string): { objectType: string; read(row: Values): Values } | undefined;
+    migrateAction(name: string, args: Values): { actionType: string; parameters: Values; explicit: boolean };
+    translateProperty(
+        type: string,
+        path: readonly string[]
+    ): { objectType: string; path: string[] } | undefined;
+    translateSubset(type: string, query?: Query): { objectType: string; query: Query } | undefined;
+    translateQuery(document: QueryDocument, mode?: "projection" | "entity"): QueryDocument;
 }
 ```
 
-`view` requires a reverse projection. `property`, `selection` and `demand` require equivalent
+`previousView` requires a reverse projection. `translateProperty`, `translateSubset` and `translateQuery` require equivalent
 paths and comparison semantics. For example, converting strings to integers can support
-`object` while changing which rows fall in a sorted page. A custom action needs an explicit
+`migrateObject` while changing which rows fall in a sorted page. A custom action needs an explicit
 compatibility assertion. Replacing a primary key needs a separate identity and reference plan.
 
 ## Open the authority

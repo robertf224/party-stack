@@ -1,9 +1,10 @@
 import { Effect } from "effect";
 import { compiledModel } from "../ontology/model.js";
+import { indexKeys } from "../query/indexes.js";
 import { checked } from "./layout.js";
 import type { Transaction } from "../tables.js";
 import type { Installation, Prepared } from "./layout.js";
-import type { ModuleIndex, OntologyIR, TypeDef } from "@party-stack/ontology-spec";
+import type { OntologyIR, TypeDef } from "@party-stack/ontology-spec";
 
 type Scalar = "string" | "integer" | "double" | "boolean" | "date" | "timestamp";
 interface ValueDomain {
@@ -32,7 +33,11 @@ export interface ColumnLayout {
         /** The portable remainder can still carry the original property name. */
         readonly storedAs?: string;
     })[];
-    readonly indexes: readonly ModuleIndex[];
+    readonly indexes: readonly {
+        readonly name: string;
+        readonly kind: "membership" | "ordered";
+        readonly keys: readonly { readonly property: string; readonly size: boolean }[];
+    }[];
 }
 
 function columnType(ir: OntologyIR, input: TypeDef, allowList = true): ColumnType {
@@ -45,7 +50,7 @@ function columnType(ir: OntologyIR, input: TypeDef, allowList = true): ColumnTyp
         seen.add(type);
         const current = type;
         switch (current.kind) {
-            case "ref": {
+            case "reference": {
                 const named = ir.types.find((t) => t.name === current.value.name)!;
                 domain ??= { id: named.id ?? named.name, name: named.name };
                 type = named.type;
@@ -113,7 +118,9 @@ export function columnLayouts({
             }),
             ...columnType(ir, p.type),
         })),
-        indexes: state.indexes.filter((i) => i.objectType === object.name),
+        indexes: state.indexes
+            .filter((i) => i.objectType === object.name)
+            .map((i) => ({ name: i.name, kind: i.kind, keys: indexKeys(i) })),
     }));
 }
 

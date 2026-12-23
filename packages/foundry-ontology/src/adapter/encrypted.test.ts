@@ -129,7 +129,7 @@ describe("Foundry encrypted properties", () => {
             sharedPropertyTypeMapping: {},
         } as unknown as Parameters<typeof convertFoundryMetaObjectType>[0]);
         expect(converted.properties[0]?.type).toEqual(
-            Type.optional({ type: Type.encrypted({ type: Type.ref({ name: "Ssn" }) }) })
+            Type.optional({ type: Type.encrypted({ type: Type.reference({ name: "Ssn" }) }) })
         );
     });
 

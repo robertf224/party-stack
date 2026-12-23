@@ -4,7 +4,7 @@ import { withoutDefaultIds } from "@party-stack/ontology-spec";
 import { compileEffectSchemas } from "@party-stack/ontology-spec/effect";
 import { resolveType } from "@party-stack/ontology-spec/utils";
 import { ontologyDefinitionSignature } from "@party-stack/ontology-storage";
-import { planUpgrade } from "@party-stack/ontology-storage/module";
+import { compileUpgradePlan } from "@party-stack/ontology-storage/module";
 import { overlay } from "@party-stack/ontology-storage/overlay";
 import { Table } from "@party-stack/ontology-storage/tables";
 import { Clock, Effect, Schema } from "effect";
@@ -52,14 +52,14 @@ export function resolveUpgrade(
 ) {
     if (!equal(module.ontology, ir)) throw new Error("The module must target the active definition.");
     const previous = stored && Table.make<OntologyIR>({ name: "previous" }).decode(stored.signature);
-    if (!previous || (!stored?.revision && equal(previous, ir))) return planUpgrade(module, module);
+    if (!previous || (!stored?.revision && equal(previous, ir))) return compileUpgradePlan(module, module);
     const candidates = [...(module.migrations?.map((t) => t.from) ?? []), module].filter(
         (revision) =>
             (!stored?.revision || stored.revision === revision.revision) && equal(revision.ontology, previous)
     );
     if (candidates.length !== 1)
         throw new Error("The installed definition does not identify one supported revision.");
-    return planUpgrade(module, candidates[0]!);
+    return compileUpgradePlan(module, candidates[0]!);
 }
 
 /** The same codecs back the live engine and a prior revision during startup.
@@ -122,7 +122,7 @@ const receiptFor = (plan: UpgradePlan, receipt: ActionReceipt) => {
     return {
         ...evidence,
         affected: affected.flatMap((target) => {
-            const next = plan.selection(target.objectType);
+            const next = plan.translateSubset(target.objectType);
             return next ? [{ ...target, objectType: next.objectType }] : [];
         }),
     };
@@ -146,7 +146,7 @@ function migrateAction(
     const ambiguous = entry.state === "sending" || entry.failureOutcome === "unknown";
     const receipt = entry.receipt && receiptFor(plan, entry.receipt);
     const translate = (request: ActionRequest) => {
-        const translated = plan.action(request.name, request.parameters);
+        const translated = plan.migrateAction(request.name, request.parameters);
         if (!translated.explicit && (priorCustom || custom.has(translated.actionType)))
             throw new Error("A custom action needs explicit compatibility.");
         if (active && ambiguous) {
@@ -279,7 +279,7 @@ const migratePins = Effect.fnUntraced(function* (tx: Transaction, options: Upgra
                 const mapped = yield* checked("Invalid offline pin.", () =>
                     rows.flatMap(({ value }) => {
                         if (value.owners) return [];
-                        const next = plan.selection(value.objectType);
+                        const next = plan.translateSubset(value.objectType);
                         return next
                             ? [
                                   {
@@ -306,7 +306,7 @@ const migratePins = Effect.fnUntraced(function* (tx: Transaction, options: Upgra
         });
         const translate = Effect.fnUntraced(function* (query: PinState["desired"]) {
             const document = yield* checked("The saved query cannot be translated.", () =>
-                plan.demand(query.query, "entity")
+                plan.translateQuery(query.query, "entity")
             );
             yield* executeQuery(document, {
                 reader: { ir: plan.module.ontology, loadSubset: () => Effect.succeed([]) },
@@ -365,7 +365,7 @@ const migratePins = Effect.fnUntraced(function* (tx: Transaction, options: Upgra
             Effect.gen(function* () {
                 const members = yield* checked("Invalid stored pin members.", () =>
                     rows.flatMap(({ value }) => {
-                        const next = plan.selection(value.objectType);
+                        const next = plan.translateSubset(value.objectType);
                         if (!next) return [];
                         return [
                             {
@@ -442,7 +442,7 @@ export const upgradeReplica = Effect.fn("Replica.upgrade")(function* (
     const started = yield* Clock.currentTimeMillis;
     for (const type of keep ? from.objectTypes : []) {
         const source = type.name;
-        const dest = plan.selection(source)?.objectType;
+        const dest = plan.translateSubset(source)?.objectType;
         if (!dest) continue;
         const renamed = dest !== source;
         if (!renamed) keepBase.add(source);
@@ -466,12 +466,12 @@ export const upgradeReplica = Effect.fn("Replica.upgrade")(function* (
         const previous = cacheView(from, type, schemas, name, parent);
         const old = previous.view;
         const convert = (row: Value) => {
-            const value = plan.object(source, row)!.value;
+            const value = plan.migrateObject(source, row)!.value;
             for (const property of previous.encrypted) {
                 const before = row[property] as Encrypted | undefined;
                 const copy = before && cachedCopy(before);
                 if (!copy) continue;
-                const path = plan.property(source, [property]);
+                const path = plan.translateProperty(source, [property]);
                 if (!path) continue;
                 const current = path.path[0]!;
                 const after = value[current] as Encrypted | undefined;

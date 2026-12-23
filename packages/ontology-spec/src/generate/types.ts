@@ -147,7 +147,7 @@ export function generateForTypeDef(type: TypeDef, ctx: GenerateTypeContext = {})
         case "encrypted":
             return `v.Encrypted<${generateForTypeDef(type.value.type, { ...ctx, attachmentInputs: false })}>`;
 
-        case "ref": {
+        case "reference": {
             const raw = type.value.name;
             const name = ctx.names?.types.get(raw) ?? ctx.names?.objects.get(raw) ?? checkTypeName(raw);
             if (ctx.attachmentInputs && ctx.inputAliases) return ctx.inputAliases.get(raw) ?? name;

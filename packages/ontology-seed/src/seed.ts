@@ -39,7 +39,7 @@ export function seedOntology(ir: OntologyIR, description: SeedDescription): Seed
     const types = new Map(ir.types.map((type) => [type.name, type.type]));
     const resolve = (input: TypeDef, path: string) => {
         let value = input;
-        for (let depth = 0; value.kind === "ref"; depth++) {
+        for (let depth = 0; value.kind === "reference"; depth++) {
             const name = value.value.name;
             if (depth > types.size) return invalid(path, "cyclic type alias " + name);
             if (!types.has(name)) {

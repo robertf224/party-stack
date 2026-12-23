@@ -4,7 +4,7 @@ import { getTargetValueType, hasAttachments, resolveType, unwrapValueType } from
 import type { OntologyIR, TypeDef } from "../ir/generated/types.js";
 
 it("detects attachments through recursive named types without following cycles forever", () => {
-    const node = Type.ref({ name: "Node" });
+    const node = Type.reference({ name: "Node" });
     const children = { name: "children", displayName: "Children", type: Type.list({ elementType: node }) };
     const file = { name: "file", displayName: "File", type: Type.optional({ type: Type.attachment({}) }) };
     expect(hasAttachments(node, new Map([["Node", Type.struct({ fields: [children] })]]))).toBe(false);
@@ -51,7 +51,7 @@ describe("unwrapValueType", () => {
             functions: [],
         };
 
-        expect(unwrapValueType(ir, Type.ref({ name: "AttachmentList" }))).toEqual(Type.attachment({}));
+        expect(unwrapValueType(ir, Type.reference({ name: "AttachmentList" }))).toEqual(Type.attachment({}));
     });
 
     it("throws when a ref cannot be resolved", () => {
@@ -63,7 +63,7 @@ describe("unwrapValueType", () => {
             functions: [],
         };
 
-        expect(() => unwrapValueType(ir, Type.ref({ name: "MissingType" }))).toThrow(
+        expect(() => unwrapValueType(ir, Type.reference({ name: "MissingType" }))).toThrow(
             'Unknown type reference "MissingType".'
         );
     });
@@ -73,7 +73,7 @@ describe("resolveType", () => {
     it("resolves refs recursively", () => {
         const ir: OntologyIR = {
             types: [
-                { name: "AttachmentAlias", type: Type.ref({ name: "AttachmentType" }) },
+                { name: "AttachmentAlias", type: Type.reference({ name: "AttachmentType" }) },
                 { name: "AttachmentType", type: Type.attachment({}) },
             ],
             objectTypes: [],
@@ -82,7 +82,7 @@ describe("resolveType", () => {
             functions: [],
         };
 
-        expect(resolveType(ir, Type.ref({ name: "AttachmentAlias" }))).toEqual(Type.attachment({}));
+        expect(resolveType(ir, Type.reference({ name: "AttachmentAlias" }))).toEqual(Type.attachment({}));
     });
 
     it("throws when a ref cannot be resolved", () => {
@@ -94,7 +94,7 @@ describe("resolveType", () => {
             functions: [],
         };
 
-        expect(() => resolveType(ir, Type.ref({ name: "MissingType" }))).toThrow(
+        expect(() => resolveType(ir, Type.reference({ name: "MissingType" }))).toThrow(
             'Unknown type reference "MissingType".'
         );
     });
@@ -104,7 +104,7 @@ describe("getTargetValueType", () => {
     const png = Type.attachment({
         constraint: { content: AttachmentContentConstraint.image({ mediaTypes: ["image/png"] }) },
     });
-    const page = Type.ref({ name: "Page" });
+    const page = Type.reference({ name: "Page" });
     const targetType = (type: TypeDef) =>
         getTargetValueType(
             {
@@ -180,7 +180,7 @@ describe("getTargetValueType", () => {
                         {
                             name: "attachments",
                             displayName: "Attachments",
-                            type: Type.ref({ name: "AttachmentList" }),
+                            type: Type.reference({ name: "AttachmentList" }),
                         },
                     ],
                 },

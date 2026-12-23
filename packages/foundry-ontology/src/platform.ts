@@ -12,17 +12,17 @@ import type { ObjectSubset } from "@party-stack/ontology-spec/query/ir";
 /** Account-visible inventory, separate from one selected ontology's type metadata. */
 export const foundryPlatformOntology = s.ontology({
     context: {
-        type: s.struct({ userId: s.property({ type: s.string(), displayName: "User ID" }) }),
+        type: s.struct({ userId: { type: s.string(), displayName: "User ID" } }),
         partition: foundryContext.partition,
     },
     objectTypes: {
         Ontology: s.objectType({
             properties: {
-                id: s.property({ type: s.string(), displayName: "ID" }),
-                rid: s.property({ type: s.string(), displayName: "RID" }),
-                apiName: s.property({ type: s.string(), displayName: "API name" }),
-                displayName: s.property({ type: s.string(), displayName: "Name" }),
-                description: s.property({ type: s.string(), displayName: "Description" }),
+                id: { type: s.string(), displayName: "ID" },
+                rid: { type: s.string(), displayName: "RID" },
+                apiName: { type: s.string(), displayName: "API name" },
+                displayName: { type: s.string(), displayName: "Name" },
+                description: { type: s.string(), displayName: "Description" },
             },
             primaryKey: "id",
             title: "displayName",

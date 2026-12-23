@@ -411,7 +411,7 @@ describe("convertFoundryMetaActionType parameter validation", () => {
         );
 
         expect(result.parameters[0]?.type).toEqual({
-            kind: "ref",
+            kind: "reference",
             value: { name: "PostalCode" },
         });
     });

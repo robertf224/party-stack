@@ -4,7 +4,7 @@ import type { OntologyIR, TypeDef } from "@party-stack/ontology-spec";
 
 const text: TypeDef = { kind: "string", value: {} };
 const attachment: TypeDef = { kind: "attachment", value: {} };
-const ref = (name: string): TypeDef => ({ kind: "ref", value: { name } });
+const ref = (name: string): TypeDef => ({ kind: "reference", value: { name } });
 function ir(objects: Record<string, TypeDef>, definitions: Record<string, TypeDef> = {}): OntologyIR {
     return {
         types: Object.entries(definitions).map(([name, type]) => ({ name, type })),

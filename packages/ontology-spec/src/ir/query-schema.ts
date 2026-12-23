@@ -2,7 +2,7 @@ import { TypeDef as Type, StringConstraint } from "./generated/builders.js";
 import type { FieldDef, NamedTypeDef, TypeDef } from "./generated/types.js";
 
 const field = (name: string, type: TypeDef): FieldDef => ({ name, displayName: name, type });
-const ref = (name: string) => Type.ref({ name });
+const ref = (name: string) => Type.reference({ name });
 const list = (name: string) => Type.list({ elementType: ref(name) });
 const optional = (type: TypeDef) => Type.optional({ type });
 const options = (...values: string[]) =>

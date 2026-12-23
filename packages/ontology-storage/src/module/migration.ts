@@ -7,7 +7,7 @@ import {
     validateQueryDocument,
 } from "@party-stack/ontology-spec/query/ir";
 import { fingerprint, schemaRevision } from "./identity.js";
-import { planUpgrade } from "./plan.js";
+import { compileUpgradePlan } from "./plan.js";
 import type { UpgradeStep } from "./plan.js";
 import type {
     OntologyIR,
@@ -99,7 +99,7 @@ export function generateMigration<Before extends OntologyIR, After extends Ontol
         }),
     };
     // Use the installation compiler for validation, including the key and action proofs.
-    const plan = planUpgrade({ ...dest, migrations: [migration] }, from);
+    const plan = compileUpgradePlan({ ...dest, migrations: [migration] }, from);
     return plan.module.migrations![0]!;
 }
 

@@ -225,7 +225,7 @@ export function queryExecutor<E>(options: QueryExecutionOptions<E>) {
     });
     const resolve = (type: TypeDef | undefined, seen = new Set<string>()): TypeDef | undefined => {
         if (type?.kind === "optional") return resolve(type.value.type, seen);
-        if (type?.kind !== "ref") return type;
+        if (type?.kind !== "reference") return type;
         if (seen.has(type.value.name)) return undefined;
         return resolve(
             ir.types.find((t) => t.name === type.value.name)?.type,
@@ -251,7 +251,7 @@ export function queryExecutor<E>(options: QueryExecutionOptions<E>) {
                         ? shape.value.fields.find((f) => f.name === e.value.name)?.type
                         : undefined;
                 const seen = new Set<string>();
-                while (type?.kind === "ref" && !seen.has(type.value.name)) {
+                while (type?.kind === "reference" && !seen.has(type.value.name)) {
                     const name = type.value.name;
                     seen.add(name);
                     type = ir.types.find((t) => t.name === name)?.type;

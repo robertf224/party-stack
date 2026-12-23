@@ -22,7 +22,7 @@ function originalNestedEncryptedIssues(ir: OntologyIR): ValidationIssue[] {
                     });
                 else visit(type.value.type, [...path, "value", "type"], true, refs);
                 break;
-            case "ref": {
+            case "reference": {
                 const name = type.value.name;
                 const value = definitions.get(name);
                 if (value && !refs.has(name)) visit(value, path, encrypted, new Set([...refs, name]));
@@ -188,7 +188,7 @@ test("the self-describing IR contains no actual encrypted wrappers", () => {
 test("unencrypted named reference graphs do not expand any references", () => {
     let expansions = 0;
     const ref = (name: string): TypeDef => ({
-        kind: "ref",
+        kind: "reference",
         value: {
             get name() {
                 expansions++;
@@ -218,19 +218,19 @@ test("cyclic references retain encryption context and repeated issue paths", () 
     const ir: OntologyIR = {
         ...empty(),
         types: [
-            { name: "A", type: IRType.encrypted({ type: IRType.ref({ name: "B" }) }) },
+            { name: "A", type: IRType.encrypted({ type: IRType.reference({ name: "B" }) }) },
             {
                 name: "B",
                 type: IRType.struct({
                     fields: [
-                        field("loop", IRType.ref({ name: "A" })),
+                        field("loop", IRType.reference({ name: "A" })),
                         field("left", IRType.encrypted({ type: IRType.string({}) })),
                         field("right", IRType.encrypted({ type: IRType.string({}) })),
                     ],
                 }),
             },
         ],
-        context: { type: IRType.ref({ name: "A" }) },
+        context: { type: IRType.reference({ name: "A" }) },
     };
     const expected = originalNestedEncryptedIssues(ir);
     expect(expected.length).toBeGreaterThan(4);
@@ -251,8 +251,8 @@ const generator = Arbitrary.schema(
     })
 );
 function fromSeed(seed: Seed): TypeDef {
-    const left = seed.left === 6 ? nested() : IRType.ref({ name: `T${seed.left}` });
-    const right = seed.right === 6 ? nested() : IRType.ref({ name: `T${seed.right}` });
+    const left = seed.left === 6 ? nested() : IRType.reference({ name: `T${seed.left}` });
+    const right = seed.right === 6 ? nested() : IRType.reference({ name: `T${seed.right}` });
     switch (seed.kind) {
         case 0:
             return IRType.string({});

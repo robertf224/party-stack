@@ -4,7 +4,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import * as Pg from "@effect/sql-pg/PgClient";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
-import { o } from "@party-stack/ontology-spec";
+import { Type } from "@party-stack/ontology-spec";
 import { Effect, Redacted } from "effect";
 import * as SqlClient from "effect/sql/SqlClient";
 import { make } from "../lib/tables.js";
@@ -29,8 +29,8 @@ const ir = {
             pluralDisplayName: "Counters",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "ID", type: o.string({}) },
-                { name: "count", displayName: "Count", type: o.integer({}) },
+                { name: "id", displayName: "ID", type: Type.string({}) },
+                { name: "count", displayName: "Count", type: Type.integer({}) },
             ],
         },
     ],
@@ -39,7 +39,7 @@ const ir = {
             name: "increment",
             displayName: "Increment",
             logic: [],
-            parameters: [{ name: "id", displayName: "ID", type: o.string({}) }],
+            parameters: [{ name: "id", displayName: "ID", type: Type.string({}) }],
         },
     ],
 };

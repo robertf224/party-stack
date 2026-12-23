@@ -116,14 +116,15 @@ function primaryKeySchema(ir: OntologyIR, type: TypeDef, seen = new Set<string>(
     if (type.kind === "float" || type.kind === "double") return Schema.Finite;
     let target: TypeDef | undefined;
     const name =
-        type.kind === "ref"
+        type.kind === "reference"
             ? `type:${type.value.name}`
             : type.kind === "objectReference"
               ? `object:${type.value.objectType}`
               : undefined;
     if (name === undefined || seen.has(name))
         throw new TypeError("Ontology primary keys must resolve to required strings or numbers.");
-    if (type.kind === "ref") target = ir.types.find((candidate) => candidate.name === type.value.name)?.type;
+    if (type.kind === "reference")
+        target = ir.types.find((candidate) => candidate.name === type.value.name)?.type;
     if (type.kind === "objectReference") {
         const object = ir.objectTypes.find((candidate) => candidate.name === type.value.objectType);
         target = object?.properties.find((property) => property.name === object.primaryKey)?.type;

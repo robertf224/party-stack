@@ -296,10 +296,10 @@ test("input/context reference paths use the same lookup target in actions and qu
             }),
         },
     ];
-    ir.actionTypes[0]!.parameters.push(p("selection", Type.ref({ name: "Selection" })));
+    ir.actionTypes[0]!.parameters.push(p("selection", Type.reference({ name: "Selection" })));
     ir.context = {
         type: Type.struct({
-            fields: [p("selection", Type.optional({ type: Type.ref({ name: "Selection" }) }))],
+            fields: [p("selection", Type.optional({ type: Type.reference({ name: "Selection" }) }))],
         }),
     };
     const row = { id: "p1", title: "Project 1" };

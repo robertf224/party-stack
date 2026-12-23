@@ -168,7 +168,7 @@ function validateTypeDef(
                 ...validateTypeDef(type.value.errType, [...path, "errType"], valueTypeNames, objectTypeNames),
             ];
 
-        case "ref":
+        case "reference":
             return valueTypeNames.has(type.value.name)
                 ? []
                 : [
@@ -265,7 +265,7 @@ function resolveType(
     valueTypes: ReadonlyMap<string, TypeDef>,
     seen = new Set<string>()
 ): TypeDef | undefined {
-    if (type.kind !== "ref") {
+    if (type.kind !== "reference") {
         return type;
     }
 
@@ -503,7 +503,7 @@ function describeType(type: TypeDef): string {
                 return noun(type.value.type);
             case "list":
                 return `list of ${noun(type.value.elementType)} values`;
-            case "ref":
+            case "reference":
                 return type.value.name;
             case "objectReference":
                 return `${type.value.objectType} reference`;

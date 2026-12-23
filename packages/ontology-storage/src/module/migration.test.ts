@@ -6,7 +6,13 @@ import { expect, test } from "vite-plus/test";
 import { applyQuery } from "../query/evaluate.js";
 import { executeQuery } from "../query/execute.js";
 import { decodeValue, encodeValue } from "../storage/values.js";
-import { generateMigration, planUpgrade, previewMigration, revisionOf, suggestMigration } from "./index.js";
+import {
+    generateMigration,
+    compileUpgradePlan,
+    previewMigration,
+    revisionOf,
+    suggestMigration,
+} from "./index.js";
 import type { OntologyMigration } from "@party-stack/ontology-spec";
 
 const before = s.ontology({
@@ -45,7 +51,7 @@ const make = () =>
         actions: { edit: (a) => ({ ...a, rank: cast(a.rank, "integer") }) },
     });
 const plan = (migration: OntologyMigration) =>
-    planUpgrade({ ...revisionOf(after), migrations: [migration] }, revisionOf(before));
+    compileUpgradePlan({ ...revisionOf(after), migrations: [migration] }, revisionOf(before));
 
 it.effect(
     "query preview reads the source definition and agrees with the installed projection after serialization",
@@ -55,9 +61,9 @@ it.effect(
             expect(make()).toEqual(edge);
             const upgrade = plan(decodeValue(encodeValue(edge)) as OntologyMigration);
             expect(upgrade.steps[0]!.removed).toEqual(["Old"]);
-            expect(upgrade.object("Old", { id: "trash" })).toBeUndefined();
-            expect(upgrade.view("Task")).toBeUndefined();
-            expect(upgrade.action("edit", { id: "a", rank: "23" })).toEqual({
+            expect(upgrade.migrateObject("Old", { id: "trash" })).toBeUndefined();
+            expect(upgrade.previousView("Task")).toBeUndefined();
+            expect(upgrade.migrateAction("edit", { id: "a", rank: "23" })).toEqual({
                 actionType: "edit",
                 parameters: { id: "a", rank: 23 },
                 explicit: true,
@@ -71,7 +77,7 @@ it.effect(
                 reader: { ir: before, loadSubset: (_, scan = {}) => Effect.succeed(applyQuery(rows, scan)) },
                 error: (failure) => new Error(failure.message),
             });
-            const stored = upgrade.object("Task", rows[0]!.value)!.value;
+            const stored = upgrade.migrateObject("Task", rows[0]!.value)!.value;
             expect(stored).toMatchObject({ id: "a", rank: 23, pinned: false });
             expect(stored).not.toHaveProperty("temporary");
             expect(result.value).toEqual({ Task: [stored] });
@@ -82,7 +88,10 @@ it.effect(
 test("definition drift, implicit deletion, captures, and impossible outputs fail before data moves", () => {
     const edge = make();
     expect(() =>
-        planUpgrade({ ...revisionOf({ ...after, displayName: "Edited" }), migrations: [edge] }, edge.from)
+        compileUpgradePlan(
+            { ...revisionOf({ ...after, displayName: "Edited" }), migrations: [edge] },
+            edge.from
+        )
     ).toThrow("drift");
     expect(() => generateMigration(before, after, { objects: { Task: project } })).toThrow("discarded");
     const query = queryBuilder<typeof before.Type>()({ inputs: { n: s.integer() } });
@@ -116,7 +125,7 @@ test("stable IDs need no explicit projections and cannot infer a drop", () => {
     const a = s.ontology({
         objectTypes: {
             Task: s.objectType({
-                properties: { id: s.string(), name: s.property({ type: s.string(), id: "label" }) },
+                properties: { id: s.string(), name: { type: s.string(), id: "label" } },
                 primaryKey: "id",
             }),
         },
@@ -124,7 +133,7 @@ test("stable IDs need no explicit projections and cannot infer a drop", () => {
     const b = s.ontology({
         objectTypes: {
             Task: s.objectType({
-                properties: { id: s.string(), title: s.property({ type: s.string(), id: "label" }) },
+                properties: { id: s.string(), title: { type: s.string(), id: "label" } },
                 primaryKey: "id",
             }),
         },
@@ -134,14 +143,17 @@ test("stable IDs need no explicit projections and cannot infer a drop", () => {
     });
     const migration = generateMigration(a, b);
     expect(migration.objects).toBeUndefined();
-    const upgrade = planUpgrade({ ...revisionOf(b), migrations: [migration] }, migration.from);
-    expect(upgrade.view("Task")!.read({ id: "a", title: "Hello" })).toEqual({ id: "a", name: "Hello" });
+    const upgrade = compileUpgradePlan({ ...revisionOf(b), migrations: [migration] }, migration.from);
+    expect(upgrade.previousView("Task")!.read({ id: "a", title: "Hello" })).toEqual({
+        id: "a",
+        name: "Hello",
+    });
     expect(() => generateMigration(b, c)).toThrow("discarded");
     const trim = generateMigration(b, c, { objects: { Task: (t) => ({ id: t.id }) } });
-    const trimmed = planUpgrade({ ...revisionOf(c), migrations: [trim] }, trim.from);
+    const trimmed = compileUpgradePlan({ ...revisionOf(c), migrations: [trim] }, trim.from);
     expect(trimmed.steps[0]!.rewrites).toEqual(["Task"]);
-    expect(trimmed.object("Task", { id: "a", title: "Hello" })?.value).toEqual({ id: "a" });
-    expect(trimmed.view("Task")).toBeUndefined();
+    expect(trimmed.migrateObject("Task", { id: "a", title: "Hello" })?.value).toEqual({ id: "a" });
+    expect(trimmed.previousView("Task")).toBeUndefined();
 });
 
 test("migration drafts distinguish plain renames from casts, loss, new required fields and action reviews", () => {
@@ -190,7 +202,7 @@ test("migration drafts distinguish plain renames from casts, loss, new required 
     const renamed = s.ontology({
         objectTypes: {
             Task: s.objectType({
-                properties: { id: s.string(), title: s.property({ type: s.string(), id: "text" }) },
+                properties: { id: s.string(), title: { type: s.string(), id: "text" } },
                 primaryKey: "id",
             }),
         },

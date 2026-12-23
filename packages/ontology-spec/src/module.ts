@@ -1,6 +1,7 @@
 import { cloneDefinition } from "./ir/clone.js";
+import { inputReferences, exprIr, type Expr, type Ref } from "./query/typed.js";
 import type { TypedOntology } from "./author.js";
-import type { OntologyIR } from "./ir/index.js";
+import type { OntologyIR, Expression } from "./ir/index.js";
 import type { OntologyDefinition } from "./model.js";
 import type { RecordExpression } from "./records.js";
 
@@ -24,10 +25,49 @@ export interface OntologyMigration {
 }
 
 /** Desired access paths. Providers choose the physical names, layout and build strategy. */
-export type ModuleIndex = { readonly name: string; readonly objectType: string } & (
-    | { readonly kind: "ordered"; readonly properties: readonly string[] }
-    | { readonly kind: "membership" | "length"; readonly property: string }
+type AccessPath = { readonly objectType: string } & (
+    | { readonly kind: "ordered"; readonly expressions: readonly Expression[] }
+    | { readonly kind: "membership"; readonly expression: Expression }
 );
+export type ModuleIndex = { readonly name: string } & AccessPath;
+type IndexScope<O extends OntologyDefinition> = {
+    ordered<N extends keyof O["objectTypes"] & string>(
+        objectType: N,
+        keys: (
+            row: Ref<O["objectTypes"][NoInfer<N>]["properties"]>
+        ) => readonly [Expr<unknown, "row">, ...Expr<unknown, "row">[]]
+    ): AccessPath;
+    membership<N extends keyof O["objectTypes"] & string>(
+        objectType: N,
+        elements: (
+            row: Ref<O["objectTypes"][NoInfer<N>]["properties"]>
+        ) => Expr<readonly unknown[] | undefined, "row">
+    ): AccessPath;
+};
+type IndexFactory<IR> =
+    IR extends TypedOntology<infer O extends OntologyDefinition>
+        ? (scope: IndexScope<O>) => Record<string, AccessPath>
+        : never;
+
+function indexScope<O extends OntologyDefinition>(ir: OntologyIR): IndexScope<O> {
+    function row<N extends keyof O["objectTypes"] & string>(name: N) {
+        const object = ir.objectTypes.find((t) => t.name === name);
+        if (!object) throw new TypeError("Unknown index object type " + name);
+        return inputReferences<O["objectTypes"][N]["properties"]>(object.properties.map((p) => p.name));
+    }
+    return {
+        ordered: (objectType, keys) => ({
+            objectType,
+            kind: "ordered",
+            expressions: keys(row(objectType)).map((e) => e[exprIr]),
+        }),
+        membership: (objectType, elements) => ({
+            objectType,
+            kind: "membership",
+            expression: elements(row(objectType))[exprIr],
+        }),
+    };
+}
 
 /** Implementation sources provided by the author. JavaScript is one bundled
  * ECMAScript module. A host import is always pinned to a provider version. */
@@ -104,15 +144,25 @@ type Sources<IR extends OntologyIR> =
         : Readonly<Record<string, FunctionSource>>;
 
 /** Functions may be authored inline in a source module. Only compiled sources can enter a release. */
-export type ModuleInput<IR extends OntologyIR> = Omit<OntologyModule<IR>, "functions"> & {
+export type ModuleInput<IR extends OntologyIR> = Omit<OntologyModule<IR>, "functions" | "indexes"> & {
+    readonly indexes?: readonly ModuleIndex[] | IndexFactory<IR>;
     readonly functions?: Sources<IR>;
 };
 
+type DefinedModule<M> = { [K in keyof M]: K extends "indexes" ? readonly ModuleIndex[] : M[K] };
 /** Snapshot authored data before signatures, compatibility proofs or storage can depend on it. */
 export function defineModule<const IR extends OntologyIR, const M extends ModuleInput<NoInfer<IR>>>(
     module: { readonly ontology: IR } & M
-): M & { readonly ontology: IR } {
-    return immutableDefinition(module);
+): DefinedModule<M> & { readonly ontology: IR } {
+    const { indexes, ...rest } = module;
+    const normalized =
+        typeof indexes === "function"
+            ? Object.entries(indexes(indexScope(module.ontology))).map(([name, path]) => ({ ...path, name }))
+            : indexes;
+    return immutableDefinition({
+        ...rest,
+        ...(normalized && { indexes: normalized }),
+    }) as DefinedModule<M> & { readonly ontology: IR };
 }
 
 export function immutableDefinition<M>(module: M): M {

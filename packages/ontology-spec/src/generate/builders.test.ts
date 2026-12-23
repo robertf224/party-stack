@@ -12,8 +12,8 @@ describe("generateBuilders", () => {
                         kind: "union",
                         value: {
                             variants: [
-                                { name: "circle", type: { kind: "ref", value: { name: "CircleDef" } } },
-                                { name: "square", type: { kind: "ref", value: { name: "SquareDef" } } },
+                                { name: "circle", type: { kind: "reference", value: { name: "CircleDef" } } },
+                                { name: "square", type: { kind: "reference", value: { name: "SquareDef" } } },
                             ],
                         },
                     },

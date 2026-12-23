@@ -449,7 +449,7 @@ describe("secured ontology projection", () => {
                             {
                                 name: "secret",
                                 displayName: "Secret",
-                                type: Type.ref({ name: "SecretStruct" }),
+                                type: Type.reference({ name: "SecretStruct" }),
                             },
                         ],
                     },

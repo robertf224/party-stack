@@ -71,7 +71,7 @@ export default {
                 {
                     name: "address",
                     displayName: "Address",
-                    type: Type.optional({ type: Type.ref({ name: "Address" }) }),
+                    type: Type.optional({ type: Type.reference({ name: "Address" }) }),
                 },
                 {
                     name: "createdAt",

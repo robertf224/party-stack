@@ -245,7 +245,7 @@ const decorated = (label: string): OntologyIR => ({
             icon: { name: label === "Old" ? "document" : "folder" },
             properties: [
                 { name: "id", displayName: label, description: label, type: Type.string({}) },
-                { name: "details", displayName: label, type: Type.ref({ name: "Details" }) },
+                { name: "details", displayName: label, type: Type.reference({ name: "Details" }) },
             ],
         },
     ],

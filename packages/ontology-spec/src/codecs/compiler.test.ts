@@ -22,7 +22,7 @@ const definition = (): OntologyIR => ({
             type: Type.struct({
                 fields: [
                     field("label", Type.string({})),
-                    field("children", Type.list({ elementType: Type.ref({ name: "Node" }) })),
+                    field("children", Type.list({ elementType: Type.reference({ name: "Node" }) })),
                 ],
             }),
         },
@@ -34,9 +34,9 @@ const definition = (): OntologyIR => ({
             pluralDisplayName: "Entries",
             primaryKey: "id",
             properties: [
-                field("id", Type.ref({ name: "Identifier" })),
+                field("id", Type.reference({ name: "Identifier" })),
                 field("parent", Type.optional({ type: Type.objectReference({ objectType: "Entry" }) })),
-                field("tree", Type.ref({ name: "Node" })),
+                field("tree", Type.reference({ name: "Node" })),
                 field("outcome", Type.result({ okType: Type.date({}), errType: Type.timestamp({}) })),
                 field("dates", Type.map({ keyType: Type.string({}), valueType: Type.timestamp({}) })),
                 field("note", Type.optional({ type: Type.string({}) })),
@@ -59,7 +59,7 @@ const definition = (): OntologyIR => ({
             name: "search",
             displayName: "Search",
             parameters: [field("at", Type.optional({ type: Type.timestamp({}) }))],
-            returnType: Type.list({ elementType: Type.ref({ name: "Entry" }) }),
+            returnType: Type.list({ elementType: Type.reference({ name: "Entry" }) }),
         },
     ],
 });
@@ -131,7 +131,7 @@ describe("runtime Effect schemas", () => {
 
     it("rejects broken references, duplicate names, invalid regexes, and circular reference keys at setup", () => {
         for (const type of [
-            Type.ref({ name: "Missing" }),
+            Type.reference({ name: "Missing" }),
             Type.objectReference({ objectType: "Missing" }),
             Type.string({ constraint: StringConstraint.regex({ regex: "[" }) }),
         ])
@@ -150,7 +150,7 @@ describe("runtime Effect schemas", () => {
 it("rejects nested encrypted wrappers through containers and named references", () => {
     for (const type of [
         Type.encrypted({ type: Type.encrypted({ type: Type.string({}) }) }),
-        Type.encrypted({ type: Type.list({ elementType: Type.ref({ name: "Secret" }) }) }),
+        Type.encrypted({ type: Type.list({ elementType: Type.reference({ name: "Secret" }) }) }),
     ]) {
         const ir: OntologyIR = {
             ...empty,
@@ -194,25 +194,25 @@ it("compiles independent query inputs against existing references without weaken
     expect(Schema.is(id)({ id: 2 })).toBe(true);
     expect(Schema.is(title)({ id: "2" })).toBe(true);
     expect(Schema.is(id)({ id: "2" })).toBe(false);
-    expect(() => schemas.struct([field("f", Type.ref({ name: "Missing" }))])).toThrow(
+    expect(() => schemas.struct([field("f", Type.reference({ name: "Missing" }))])).toThrow(
         /Unknown ontology type/
     );
     expect(() =>
-        schemas.struct([field("f", Type.encrypted({ type: Type.ref({ name: "Secret" }) }))])
+        schemas.struct([field("f", Type.encrypted({ type: Type.reference({ name: "Secret" }) }))])
     ).toThrow(/encrypted wrapper/);
 });
 
 it("a focused record follows recursive types, keys and whole-object references in either order", () => {
     const ir = definition();
     const key = field("key", Type.objectReference({ objectType: "Entry" }));
-    const node = field("tree", Type.ref({ name: "Node" }));
+    const node = field("tree", Type.reference({ name: "Node" }));
     const tree = { label: "root", children: [{ label: "leaf", children: [] }] };
     const fields = [key, node];
     const valid = Schema.is(compileEffectStruct(ir, fields));
     expect(valid({ key: 1, tree })).toBe(true);
     expect(valid({ key: "1", tree })).toBe(false);
     expect(valid({ key: 1, tree: { label: "root", children: [{ label: 2 }] } })).toBe(false);
-    const whole = field("row", Type.ref({ name: "Entry" }));
+    const whole = field("row", Type.reference({ name: "Entry" }));
     const record = compileEffectStruct(ir, [key, whole]);
     const reversed = compileEffectStruct(ir, [whole, key]);
     const expected = Schema.is(compileEffectSchemas(ir).struct([whole, key]));
@@ -255,11 +255,11 @@ it("a cold focused schema can validate a key without touching unrelated actions 
 it("cold input compilation enforces missing references, nested encryption and circular keys", () => {
     const ir = definition();
     ir.types.push({ name: "Secret", type: Type.encrypted({ type: Type.string({}) }) });
-    expect(() => compileEffectStruct(ir, [field("bad", Type.ref({ name: "Missing" }))])).toThrow(
+    expect(() => compileEffectStruct(ir, [field("bad", Type.reference({ name: "Missing" }))])).toThrow(
         /Unknown ontology type/
     );
     expect(() =>
-        compileEffectStruct(ir, [field("bad", Type.encrypted({ type: Type.ref({ name: "Secret" }) }))])
+        compileEffectStruct(ir, [field("bad", Type.encrypted({ type: Type.reference({ name: "Secret" }) }))])
     ).toThrow(/encrypted wrapper/);
     const loop = definition();
     const self = Type.objectReference({ objectType: "Entry" });

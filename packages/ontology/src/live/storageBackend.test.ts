@@ -72,7 +72,7 @@ const ir: OntologyIR = {
                 {
                     name: "meta",
                     displayName: "Meta",
-                    type: Type.ref({ name: "NoteMeta" }),
+                    type: Type.reference({ name: "NoteMeta" }),
                 },
                 { name: "updatedAt", displayName: "Updated at", type: Type.timestamp({}) },
             ],
@@ -150,7 +150,7 @@ const ir: OntologyIR = {
                 {
                     name: "meta",
                     displayName: "Meta",
-                    type: Type.ref({ name: "NoteMeta" }),
+                    type: Type.reference({ name: "NoteMeta" }),
                 },
             ],
             logic: [

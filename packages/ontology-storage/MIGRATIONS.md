@@ -205,7 +205,7 @@ gated and automatic operations, lost replies and competing commands.
 
 ## Opening an offline replica
 
-Pass `onDefinitionChange: { migrate: release.manifest }` to a replica. The same `planUpgrade`
+Pass `onDefinitionChange: { migrate: release.manifest }` to a replica. The same `compileUpgradePlan`
 that checks the source definition for an owned installation also translates a
 replica's queued inputs and saved selections. This runs locally, without an
 old server or a network connection. The replica stores the definition and

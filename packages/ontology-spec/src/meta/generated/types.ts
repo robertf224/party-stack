@@ -454,7 +454,7 @@ export type EncryptedTypeDef = {
 };
 
 /** A reference to a named type. */
-export type TypeRef = {
+export type ReferenceTypeDef = {
     /** The name of the referenced type. */
     name: string;
 };
@@ -476,7 +476,7 @@ export type TypeDef = v.Union<{
     optional: OptionalTypeDef;
     result: ResultTypeDef;
     encrypted: EncryptedTypeDef;
-    ref: TypeRef;
+    reference: ReferenceTypeDef;
     attachment: AttachmentTypeDef;
     objectReference: ObjectReferenceTypeDef;
     unknown: UnknownTypeDef;

@@ -96,7 +96,7 @@ export function generateEffectSchemas(ir: OntologyIR, opts: GenerateEffectSchema
                 return `__Values.Encrypted(${render(type.value.type, references)})`;
             case "optional":
                 return `__Schema.UndefinedOr(${render(type.value.type, references)})`;
-            case "ref":
+            case "reference":
                 if (!named.has(type.value.name))
                     throw new Error(`Unknown ontology type ${literal(type.value.name)}.`);
                 return schemaName(

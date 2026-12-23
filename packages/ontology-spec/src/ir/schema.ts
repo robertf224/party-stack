@@ -25,7 +25,7 @@ export default {
                     {
                         name: "name",
                         displayName: "Name",
-                        type: IRType.ref({ name: "IconName" }),
+                        type: IRType.reference({ name: "IconName" }),
                         description: "Renderer-independent icon name.",
                     },
                     {
@@ -81,7 +81,7 @@ export default {
                         name: "options",
                         displayName: "Options",
                         type: IRType.list({
-                            elementType: IRType.ref({ name: "StringSuggestion" }),
+                            elementType: IRType.reference({ name: "StringSuggestion" }),
                         }),
                     },
                 ],
@@ -105,8 +105,8 @@ export default {
             description: "A constraint that can be applied to a string type.",
             type: IRType.union({
                 variants: [
-                    { name: "enum", type: IRType.ref({ name: "StringEnumConstraint" }) },
-                    { name: "regex", type: IRType.ref({ name: "StringRegexConstraint" }) },
+                    { name: "enum", type: IRType.reference({ name: "StringEnumConstraint" }) },
+                    { name: "regex", type: IRType.reference({ name: "StringRegexConstraint" }) },
                 ],
             }),
         },
@@ -118,14 +118,14 @@ export default {
                     {
                         name: "constraint",
                         displayName: "Constraint",
-                        type: IRType.optional({ type: IRType.ref({ name: "StringConstraint" }) }),
+                        type: IRType.optional({ type: IRType.reference({ name: "StringConstraint" }) }),
                     },
                     {
                         name: "suggestions",
                         displayName: "Suggestions",
                         type: IRType.optional({
                             type: IRType.list({
-                                elementType: IRType.ref({ name: "StringSuggestion" }),
+                                elementType: IRType.reference({ name: "StringSuggestion" }),
                             }),
                         }),
                     },
@@ -181,7 +181,7 @@ export default {
                     {
                         name: "elementType",
                         displayName: "Element Type",
-                        type: IRType.ref({ name: "TypeDef" }),
+                        type: IRType.reference({ name: "TypeDef" }),
                         description: "The type of elements in the list.",
                     },
                 ],
@@ -195,13 +195,13 @@ export default {
                     {
                         name: "keyType",
                         displayName: "Key Type",
-                        type: IRType.ref({ name: "TypeDef" }),
+                        type: IRType.reference({ name: "TypeDef" }),
                         description: "The type of keys (must be string right now).",
                     },
                     {
                         name: "valueType",
                         displayName: "Value Type",
-                        type: IRType.ref({ name: "TypeDef" }),
+                        type: IRType.reference({ name: "TypeDef" }),
                         description: "The type of values.",
                     },
                 ],
@@ -227,7 +227,7 @@ export default {
                     {
                         name: "type",
                         displayName: "Type",
-                        type: IRType.ref({ name: "TypeDef" }),
+                        type: IRType.reference({ name: "TypeDef" }),
                         description: "The field's type.",
                     },
                     {
@@ -239,7 +239,7 @@ export default {
                     {
                         name: "deprecated",
                         displayName: "Deprecated?",
-                        type: IRType.optional({ type: IRType.ref({ name: "Deprecation" }) }),
+                        type: IRType.optional({ type: IRType.reference({ name: "Deprecation" }) }),
                     },
                 ],
             }),
@@ -252,7 +252,7 @@ export default {
                     {
                         name: "fields",
                         displayName: "Fields",
-                        type: IRType.list({ elementType: IRType.ref({ name: "FieldDef" }) }),
+                        type: IRType.list({ elementType: IRType.reference({ name: "FieldDef" }) }),
                     },
                 ],
             }),
@@ -271,7 +271,7 @@ export default {
                     {
                         name: "type",
                         displayName: "Type",
-                        type: IRType.ref({ name: "TypeDef" }),
+                        type: IRType.reference({ name: "TypeDef" }),
                         description: "The variant's payload type.",
                     },
                 ],
@@ -285,7 +285,7 @@ export default {
                     {
                         name: "variants",
                         displayName: "Variants",
-                        type: IRType.list({ elementType: IRType.ref({ name: "VariantDef" }) }),
+                        type: IRType.list({ elementType: IRType.reference({ name: "VariantDef" }) }),
                     },
                 ],
             }),
@@ -298,7 +298,7 @@ export default {
                     {
                         name: "type",
                         displayName: "Type",
-                        type: IRType.ref({ name: "TypeDef" }),
+                        type: IRType.reference({ name: "TypeDef" }),
                         description: "The wrapped type.",
                     },
                 ],
@@ -312,13 +312,13 @@ export default {
                     {
                         name: "okType",
                         displayName: "Ok Type",
-                        type: IRType.ref({ name: "TypeDef" }),
+                        type: IRType.reference({ name: "TypeDef" }),
                         description: "The type of the success value.",
                     },
                     {
                         name: "errType",
                         displayName: "Error Type",
-                        type: IRType.ref({ name: "TypeDef" }),
+                        type: IRType.reference({ name: "TypeDef" }),
                         description: "The type of the error value.",
                     },
                 ],
@@ -333,14 +333,14 @@ export default {
                     {
                         name: "type",
                         displayName: "Plaintext Type",
-                        type: IRType.ref({ name: "TypeDef" }),
+                        type: IRType.reference({ name: "TypeDef" }),
                         description: "The type returned by an authorized decrypt operation.",
                     },
                 ],
             }),
         },
         {
-            name: "TypeRef",
+            name: "ReferenceTypeDef",
             description: "A reference to a named type.",
             type: IRType.struct({
                 fields: [
@@ -359,25 +359,25 @@ export default {
                 "A type definition. Can be a primitive, collection, struct, union, optional, result, or reference.",
             type: IRType.union({
                 variants: [
-                    { name: "string", type: IRType.ref({ name: "StringTypeDef" }) },
-                    { name: "boolean", type: IRType.ref({ name: "BooleanTypeDef" }) },
-                    { name: "integer", type: IRType.ref({ name: "IntegerTypeDef" }) },
-                    { name: "float", type: IRType.ref({ name: "FloatTypeDef" }) },
-                    { name: "double", type: IRType.ref({ name: "DoubleTypeDef" }) },
-                    { name: "date", type: IRType.ref({ name: "DateTypeDef" }) },
-                    { name: "timestamp", type: IRType.ref({ name: "TimestampTypeDef" }) },
-                    { name: "geopoint", type: IRType.ref({ name: "GeopointTypeDef" }) },
-                    { name: "list", type: IRType.ref({ name: "ListTypeDef" }) },
-                    { name: "map", type: IRType.ref({ name: "MapTypeDef" }) },
-                    { name: "struct", type: IRType.ref({ name: "StructTypeDef" }) },
-                    { name: "union", type: IRType.ref({ name: "UnionTypeDef" }) },
-                    { name: "optional", type: IRType.ref({ name: "OptionalTypeDef" }) },
-                    { name: "result", type: IRType.ref({ name: "ResultTypeDef" }) },
-                    { name: "encrypted", type: IRType.ref({ name: "EncryptedTypeDef" }) },
-                    { name: "ref", type: IRType.ref({ name: "TypeRef" }) },
-                    { name: "attachment", type: IRType.ref({ name: "AttachmentTypeDef" }) },
-                    { name: "objectReference", type: IRType.ref({ name: "ObjectReferenceTypeDef" }) },
-                    { name: "unknown", type: IRType.ref({ name: "UnknownTypeDef" }) },
+                    { name: "string", type: IRType.reference({ name: "StringTypeDef" }) },
+                    { name: "boolean", type: IRType.reference({ name: "BooleanTypeDef" }) },
+                    { name: "integer", type: IRType.reference({ name: "IntegerTypeDef" }) },
+                    { name: "float", type: IRType.reference({ name: "FloatTypeDef" }) },
+                    { name: "double", type: IRType.reference({ name: "DoubleTypeDef" }) },
+                    { name: "date", type: IRType.reference({ name: "DateTypeDef" }) },
+                    { name: "timestamp", type: IRType.reference({ name: "TimestampTypeDef" }) },
+                    { name: "geopoint", type: IRType.reference({ name: "GeopointTypeDef" }) },
+                    { name: "list", type: IRType.reference({ name: "ListTypeDef" }) },
+                    { name: "map", type: IRType.reference({ name: "MapTypeDef" }) },
+                    { name: "struct", type: IRType.reference({ name: "StructTypeDef" }) },
+                    { name: "union", type: IRType.reference({ name: "UnionTypeDef" }) },
+                    { name: "optional", type: IRType.reference({ name: "OptionalTypeDef" }) },
+                    { name: "result", type: IRType.reference({ name: "ResultTypeDef" }) },
+                    { name: "encrypted", type: IRType.reference({ name: "EncryptedTypeDef" }) },
+                    { name: "reference", type: IRType.reference({ name: "ReferenceTypeDef" }) },
+                    { name: "attachment", type: IRType.reference({ name: "AttachmentTypeDef" }) },
+                    { name: "objectReference", type: IRType.reference({ name: "ObjectReferenceTypeDef" }) },
+                    { name: "unknown", type: IRType.reference({ name: "UnknownTypeDef" }) },
                 ],
             }),
         },
@@ -408,12 +408,12 @@ export default {
                     {
                         name: "deprecated",
                         displayName: "Deprecated?",
-                        type: IRType.optional({ type: IRType.ref({ name: "Deprecation" }) }),
+                        type: IRType.optional({ type: IRType.reference({ name: "Deprecation" }) }),
                     },
                     {
                         name: "type",
                         displayName: "Type",
-                        type: IRType.ref({ name: "TypeDef" }),
+                        type: IRType.reference({ name: "TypeDef" }),
                         description: "The type definition.",
                     },
                 ],
@@ -495,14 +495,14 @@ export default {
                         name: "mediaTypes",
                         displayName: "Media types",
                         type: IRType.optional({
-                            type: IRType.list({ elementType: IRType.ref({ name: "ImageMediaType" }) }),
+                            type: IRType.list({ elementType: IRType.reference({ name: "ImageMediaType" }) }),
                         }),
                     },
                     {
                         name: "dimensions",
                         displayName: "Dimensions",
                         type: IRType.optional({
-                            type: IRType.ref({ name: "DimensionsConstraint" }),
+                            type: IRType.reference({ name: "DimensionsConstraint" }),
                         }),
                     },
                 ],
@@ -515,7 +515,7 @@ export default {
                 variants: [
                     {
                         name: "image",
-                        type: IRType.ref({ name: "ImageAttachmentConstraint" }),
+                        type: IRType.reference({ name: "ImageAttachmentConstraint" }),
                     },
                 ],
             }),
@@ -549,7 +549,7 @@ export default {
                         name: "content",
                         displayName: "Content",
                         type: IRType.optional({
-                            type: IRType.ref({ name: "AttachmentContentConstraint" }),
+                            type: IRType.reference({ name: "AttachmentContentConstraint" }),
                         }),
                     },
                 ],
@@ -563,7 +563,7 @@ export default {
                     {
                         name: "constraint",
                         displayName: "Constraint",
-                        type: IRType.optional({ type: IRType.ref({ name: "AttachmentConstraint" }) }),
+                        type: IRType.optional({ type: IRType.reference({ name: "AttachmentConstraint" }) }),
                     },
                     {
                         name: "meta",
@@ -616,7 +616,7 @@ export default {
                     {
                         name: "type",
                         displayName: "Type",
-                        type: IRType.ref({ name: "TypeDef" }),
+                        type: IRType.reference({ name: "TypeDef" }),
                         description: "The property's type.",
                     },
                     {
@@ -628,7 +628,7 @@ export default {
                     {
                         name: "deprecated",
                         displayName: "Deprecated?",
-                        type: IRType.optional({ type: IRType.ref({ name: "Deprecation" }) }),
+                        type: IRType.optional({ type: IRType.reference({ name: "Deprecation" }) }),
                     },
                 ],
             }),
@@ -678,7 +678,7 @@ export default {
                     {
                         name: "icon",
                         displayName: "Icon",
-                        type: IRType.optional({ type: IRType.ref({ name: "IconDescriptor" }) }),
+                        type: IRType.optional({ type: IRType.reference({ name: "IconDescriptor" }) }),
                         description: "Optional portable icon descriptor.",
                     },
                     {
@@ -690,7 +690,7 @@ export default {
                     {
                         name: "properties",
                         displayName: "Properties",
-                        type: IRType.list({ elementType: IRType.ref({ name: "PropertyDef" }) }),
+                        type: IRType.list({ elementType: IRType.reference({ name: "PropertyDef" }) }),
                         description: "The object type's propertieo.",
                     },
                     {
@@ -702,7 +702,7 @@ export default {
                     {
                         name: "deprecated",
                         displayName: "Deprecated?",
-                        type: IRType.optional({ type: IRType.ref({ name: "Deprecation" }) }),
+                        type: IRType.optional({ type: IRType.reference({ name: "Deprecation" }) }),
                     },
                 ],
             }),
@@ -756,12 +756,12 @@ export default {
                     {
                         name: "source",
                         displayName: "Source",
-                        type: IRType.ref({ name: "LinkTypeSideDef" }),
+                        type: IRType.reference({ name: "LinkTypeSideDef" }),
                     },
                     {
                         name: "target",
                         displayName: "Target",
-                        type: IRType.ref({ name: "LinkTypeSideDef" }),
+                        type: IRType.reference({ name: "LinkTypeSideDef" }),
                     },
                     {
                         name: "foreignKey",
@@ -812,7 +812,7 @@ export default {
                     {
                         name: "type",
                         displayName: "Type",
-                        type: IRType.ref({ name: "TypeDef" }),
+                        type: IRType.reference({ name: "TypeDef" }),
                         description: "The parameter's type.",
                     },
                     {
@@ -824,12 +824,12 @@ export default {
                     {
                         name: "deprecated",
                         displayName: "Deprecated?",
-                        type: IRType.optional({ type: IRType.ref({ name: "Deprecation" }) }),
+                        type: IRType.optional({ type: IRType.reference({ name: "Deprecation" }) }),
                     },
                     {
                         name: "defaultValue",
                         displayName: "Default value",
-                        type: IRType.optional({ type: IRType.ref({ name: "Expression" }) }),
+                        type: IRType.optional({ type: IRType.reference({ name: "Expression" }) }),
                         description: "The expression used when the caller does not provide a value.",
                     },
                 ],
@@ -882,7 +882,7 @@ export default {
                     {
                         name: "source",
                         displayName: "Source",
-                        type: IRType.ref({ name: "Expression" }),
+                        type: IRType.reference({ name: "Expression" }),
                     },
                     {
                         name: "path",
@@ -900,7 +900,7 @@ export default {
                     {
                         name: "reference",
                         displayName: "Reference",
-                        type: IRType.ref({ name: "Expression" }),
+                        type: IRType.reference({ name: "Expression" }),
                     },
                 ],
             }),
@@ -914,7 +914,7 @@ export default {
                     {
                         name: "source",
                         displayName: "Source",
-                        type: IRType.ref({ name: "Expression" }),
+                        type: IRType.reference({ name: "Expression" }),
                     },
                     {
                         name: "link",
@@ -937,7 +937,7 @@ export default {
                     {
                         name: "value",
                         displayName: "Value",
-                        type: IRType.ref({ name: "Expression" }),
+                        type: IRType.reference({ name: "Expression" }),
                     },
                 ],
             }),
@@ -951,7 +951,7 @@ export default {
                         name: "fields",
                         displayName: "Fields",
                         type: IRType.list({
-                            elementType: IRType.ref({
+                            elementType: IRType.reference({
                                 name: "StructExpressionField",
                             }),
                         }),
@@ -967,7 +967,7 @@ export default {
                     {
                         name: "source",
                         displayName: "Source",
-                        type: IRType.ref({ name: "Expression" }),
+                        type: IRType.reference({ name: "Expression" }),
                     },
                     {
                         name: "binding",
@@ -977,7 +977,7 @@ export default {
                     {
                         name: "body",
                         displayName: "Body",
-                        type: IRType.ref({ name: "Expression" }),
+                        type: IRType.reference({ name: "Expression" }),
                     },
                 ],
             }),
@@ -1017,47 +1017,47 @@ export default {
                 variants: [
                     {
                         name: "inputReference",
-                        type: IRType.ref({ name: "InputReferenceExpression" }),
+                        type: IRType.reference({ name: "InputReferenceExpression" }),
                     },
                     {
                         name: "contextReference",
-                        type: IRType.ref({ name: "ContextReferenceExpression" }),
+                        type: IRType.reference({ name: "ContextReferenceExpression" }),
                     },
                     {
                         name: "localReference",
-                        type: IRType.ref({ name: "LocalReferenceExpression" }),
+                        type: IRType.reference({ name: "LocalReferenceExpression" }),
                     },
                     {
                         name: "getAt",
-                        type: IRType.ref({ name: "GetAtExpression" }),
+                        type: IRType.reference({ name: "GetAtExpression" }),
                     },
                     {
                         name: "lookup",
-                        type: IRType.ref({ name: "LookupExpression" }),
+                        type: IRType.reference({ name: "LookupExpression" }),
                     },
                     {
                         name: "related",
-                        type: IRType.ref({ name: "RelatedExpression" }),
+                        type: IRType.reference({ name: "RelatedExpression" }),
                     },
                     {
                         name: "struct",
-                        type: IRType.ref({ name: "StructExpression" }),
+                        type: IRType.reference({ name: "StructExpression" }),
                     },
                     {
                         name: "map",
-                        type: IRType.ref({ name: "MapExpression" }),
+                        type: IRType.reference({ name: "MapExpression" }),
                     },
                     {
                         name: "uuid",
-                        type: IRType.ref({ name: "UuidExpression" }),
+                        type: IRType.reference({ name: "UuidExpression" }),
                     },
                     {
                         name: "now",
-                        type: IRType.ref({ name: "NowExpression" }),
+                        type: IRType.reference({ name: "NowExpression" }),
                     },
                     {
                         name: "literal",
-                        type: IRType.ref({ name: "LiteralExpression" }),
+                        type: IRType.reference({ name: "LiteralExpression" }),
                     },
                     ...queryExpressionVariants,
                 ],
@@ -1076,7 +1076,7 @@ export default {
                     {
                         name: "value",
                         displayName: "Value",
-                        type: IRType.ref({ name: "Expression" }),
+                        type: IRType.reference({ name: "Expression" }),
                     },
                 ],
             }),
@@ -1094,7 +1094,7 @@ export default {
                     {
                         name: "values",
                         displayName: "Values",
-                        type: IRType.list({ elementType: IRType.ref({ name: "PropertyAssignment" }) }),
+                        type: IRType.list({ elementType: IRType.reference({ name: "PropertyAssignment" }) }),
                     },
                 ],
             }),
@@ -1107,12 +1107,12 @@ export default {
                     {
                         name: "object",
                         displayName: "Object",
-                        type: IRType.ref({ name: "InputReferenceExpression" }),
+                        type: IRType.reference({ name: "InputReferenceExpression" }),
                     },
                     {
                         name: "values",
                         displayName: "Values",
-                        type: IRType.list({ elementType: IRType.ref({ name: "PropertyAssignment" }) }),
+                        type: IRType.list({ elementType: IRType.reference({ name: "PropertyAssignment" }) }),
                     },
                 ],
             }),
@@ -1125,7 +1125,7 @@ export default {
                     {
                         name: "object",
                         displayName: "Object",
-                        type: IRType.ref({ name: "InputReferenceExpression" }),
+                        type: IRType.reference({ name: "InputReferenceExpression" }),
                     },
                 ],
             }),
@@ -1137,15 +1137,15 @@ export default {
                 variants: [
                     {
                         name: "createObject",
-                        type: IRType.ref({ name: "CreateObjectActionLogicStep" }),
+                        type: IRType.reference({ name: "CreateObjectActionLogicStep" }),
                     },
                     {
                         name: "updateObject",
-                        type: IRType.ref({ name: "UpdateObjectActionLogicStep" }),
+                        type: IRType.reference({ name: "UpdateObjectActionLogicStep" }),
                     },
                     {
                         name: "deleteObject",
-                        type: IRType.ref({ name: "DeleteObjectActionLogicStep" }),
+                        type: IRType.reference({ name: "DeleteObjectActionLogicStep" }),
                     },
                 ],
             }),
@@ -1188,7 +1188,7 @@ export default {
                     {
                         name: "icon",
                         displayName: "Icon",
-                        type: IRType.optional({ type: IRType.ref({ name: "IconDescriptor" }) }),
+                        type: IRType.optional({ type: IRType.reference({ name: "IconDescriptor" }) }),
                         description: "Optional portable icon descriptor.",
                     },
                     {
@@ -1200,20 +1200,20 @@ export default {
                     {
                         name: "parameters",
                         displayName: "Parameters",
-                        type: IRType.list({ elementType: IRType.ref({ name: "ActionParameterDef" }) }),
+                        type: IRType.list({ elementType: IRType.reference({ name: "ActionParameterDef" }) }),
                         description: "The action type's parametero.",
                     },
                     {
                         name: "returnType",
                         displayName: "Return type",
-                        type: IRType.optional({ type: IRType.ref({ name: "TypeDef" }) }),
+                        type: IRType.optional({ type: IRType.reference({ name: "TypeDef" }) }),
                         description:
                             "Authoritative action result. Omission means void; optimistic execution has no result.",
                     },
                     {
                         name: "logic",
                         displayName: "Logic",
-                        type: IRType.list({ elementType: IRType.ref({ name: "ActionLogicStep" }) }),
+                        type: IRType.list({ elementType: IRType.reference({ name: "ActionLogicStep" }) }),
                         description: "The action type's local logic stepo.",
                     },
                     {
@@ -1225,7 +1225,7 @@ export default {
                     {
                         name: "deprecated",
                         displayName: "Deprecated?",
-                        type: IRType.optional({ type: IRType.ref({ name: "Deprecation" }) }),
+                        type: IRType.optional({ type: IRType.reference({ name: "Deprecation" }) }),
                     },
                 ],
             }),
@@ -1250,7 +1250,7 @@ export default {
                     {
                         name: "type",
                         displayName: "Type",
-                        type: IRType.ref({ name: "TypeDef" }),
+                        type: IRType.reference({ name: "TypeDef" }),
                     },
                     {
                         name: "description",
@@ -1261,7 +1261,7 @@ export default {
                     {
                         name: "deprecated",
                         displayName: "Deprecated?",
-                        type: IRType.optional({ type: IRType.ref({ name: "Deprecation" }) }),
+                        type: IRType.optional({ type: IRType.reference({ name: "Deprecation" }) }),
                     },
                 ],
             }),
@@ -1293,13 +1293,15 @@ export default {
                     {
                         name: "parameters",
                         displayName: "Parameters",
-                        type: IRType.list({ elementType: IRType.ref({ name: "FunctionParameterDef" }) }),
+                        type: IRType.list({
+                            elementType: IRType.reference({ name: "FunctionParameterDef" }),
+                        }),
                         description: "The function's parameters.",
                     },
                     {
                         name: "returnType",
                         displayName: "Return type",
-                        type: IRType.ref({ name: "TypeDef" }),
+                        type: IRType.reference({ name: "TypeDef" }),
                         description: "The function's return type.",
                     },
                     {
@@ -1311,7 +1313,7 @@ export default {
                     {
                         name: "deprecated",
                         displayName: "Deprecated?",
-                        type: IRType.optional({ type: IRType.ref({ name: "Deprecation" }) }),
+                        type: IRType.optional({ type: IRType.reference({ name: "Deprecation" }) }),
                     },
                 ],
             }),
@@ -1324,31 +1326,31 @@ export default {
                     {
                         name: "types",
                         displayName: "Named types",
-                        type: IRType.list({ elementType: IRType.ref({ name: "NamedTypeDef" }) }),
+                        type: IRType.list({ elementType: IRType.reference({ name: "NamedTypeDef" }) }),
                         description: "Named, reusable value types.",
                     },
                     {
                         name: "objectTypes",
                         displayName: "Object types",
-                        type: IRType.list({ elementType: IRType.ref({ name: "ObjectTypeDef" }) }),
+                        type: IRType.list({ elementType: IRType.reference({ name: "ObjectTypeDef" }) }),
                         description: "Object type definitions.",
                     },
                     {
                         name: "linkTypes",
                         displayName: "Link types",
-                        type: IRType.list({ elementType: IRType.ref({ name: "LinkTypeDef" }) }),
+                        type: IRType.list({ elementType: IRType.reference({ name: "LinkTypeDef" }) }),
                         description: "Relationship definitions between object types.",
                     },
                     {
                         name: "actionTypes",
                         displayName: "Action types",
-                        type: IRType.list({ elementType: IRType.ref({ name: "ActionTypeDef" }) }),
+                        type: IRType.list({ elementType: IRType.reference({ name: "ActionTypeDef" }) }),
                         description: "Action type definitions.",
                     },
                     {
                         name: "functions",
                         displayName: "Functions",
-                        type: IRType.list({ elementType: IRType.ref({ name: "FunctionDef" }) }),
+                        type: IRType.list({ elementType: IRType.reference({ name: "FunctionDef" }) }),
                         description: "Function definitions.",
                     },
                     {
@@ -1364,12 +1366,12 @@ export default {
                     {
                         name: "policy",
                         displayName: "Policy",
-                        type: IRType.optional({ type: IRType.ref({ name: "PolicyDef" }) }),
+                        type: IRType.optional({ type: IRType.reference({ name: "PolicyDef" }) }),
                     },
                     {
                         name: "context",
                         displayName: "Context",
-                        type: IRType.optional({ type: IRType.ref({ name: "ContextDef" }) }),
+                        type: IRType.optional({ type: IRType.reference({ name: "ContextDef" }) }),
                         description: "Trusted context definition and data partitioning.",
                     },
                 ],

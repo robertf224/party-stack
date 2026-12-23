@@ -628,7 +628,7 @@ function typeLabel(type: TypeDef): string {
             return "union";
         case "result":
             return "result";
-        case "ref":
+        case "reference":
             return type.value.name;
         case "objectReference":
             return `reference<${type.value.objectType}>`;

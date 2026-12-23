@@ -6,7 +6,7 @@ import { objectDocument } from "@party-stack/ontology-backend/query";
 import { materializeQuery } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
-import { o } from "@party-stack/ontology-spec";
+import { Type } from "@party-stack/ontology-spec";
 import { make as memoryTables } from "@party-stack/ontology-storage/memory/tables";
 import { Table, field, like } from "@party-stack/ontology-storage/tables";
 import { Effect, Stream } from "effect";
@@ -29,7 +29,7 @@ const ir = {
             properties: ["id", "description", "notes"].map((name) => ({
                 name,
                 displayName: name,
-                type: o.string({}),
+                type: Type.string({}),
             })),
         },
     ],

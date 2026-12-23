@@ -3,7 +3,7 @@ import { cast, supportsCast, type CastTarget } from "@party-stack/ontology-spec/
 import { sameResult } from "./actions.js";
 import { compileFields, named, sameType } from "./fields.js";
 import { revisionOf } from "./migration.js";
-import { planUpgrade } from "./plan.js";
+import { compileUpgradePlan } from "./plan.js";
 import type {
     ActionParameterDef,
     Expression,
@@ -97,8 +97,8 @@ export function suggestMigration(from: OntologyRevision, target: OntologyIR) {
     // action even when its inputs and output have identical spelling.
     let inferred;
     if (!missing.length && from.revision !== to.revision) {
-        inferred = planUpgrade({ ...to, migrations: [{ id: "preview", from, objects }] }, from).steps[0]
-            ?.actions;
+        inferred = compileUpgradePlan({ ...to, migrations: [{ id: "preview", from, objects }] }, from)
+            .steps[0]?.actions;
     }
     for (const action of before.actionTypes) {
         const dest = targetActions.get(action.id ?? action.name);

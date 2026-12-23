@@ -214,7 +214,7 @@ accept the portable `release.manifest` and never require JavaScript source bytes
 
 ```ts
 import { defineModule, inputPath, recordExpression } from "@party-stack/ontology-spec";
-import { buildModule, planUpgrade, previewMigration } from "@party-stack/ontology-storage/module";
+import { buildModule, compileUpgradePlan, previewMigration } from "@party-stack/ontology-storage/module";
 import { notesUpgradeFixture } from "@party-stack/ontology-storage/testing";
 
 const { v1, v2 } = notesUpgradeFixture;
@@ -234,12 +234,19 @@ const notes = buildModule(
                 },
             },
         ],
-        indexes: [{ name: "pinned", kind: "ordered", objectType: "Note", properties: ["pinned", "id"] }],
+        indexes: [
+            {
+                name: "pinned",
+                kind: "ordered",
+                objectType: "Note",
+                expressions: [inputPath("pinned"), inputPath("id")],
+            },
+        ],
     })
 );
-const plan = planUpgrade(notes.manifest, v1);
+const plan = compileUpgradePlan(notes.manifest, v1);
 const document = previewMigration(plan.steps[0]!, "Note", { limit: 10 });
-const edit = plan.action("edit", { note: "a", body: "revised" });
+const edit = plan.migrateAction("edit", { note: "a", body: "revised" });
 ```
 
 The example shows the stored expressions. For typed authoring use
@@ -248,7 +255,7 @@ The preview is a query document for the earlier definition. Installation uses th
 expressions and validates all rows. For example, a checked integer conversion rejects
 a fractional value even if the provider's native cast would round it.
 
-`planUpgrade` does no I/O. Each migration targets the next source in the list, ending
+`compileUpgradePlan` does no I/O. Each migration targets the next source in the list, ending
 at the module's definition. Keep the same property or parameter `id` across a rename.
 Without an explicit projection the compiler matches by stable ID, defaulting to the
 name. Explicit projections produce a complete replacement record. Dropping a field

@@ -12,13 +12,13 @@ import { objectSubset } from "./subset.js";
 
 const ir: OntologyIR = {
     displayName: "Native metadata",
-    context: { type: Type.ref({ name: "Identity" }), partition: [["tenant"]] },
+    context: { type: Type.reference({ name: "Identity" }), partition: [["tenant"]] },
     types: [
         {
             name: "Identity",
             type: Type.struct({ fields: [{ name: "tenant", displayName: "Tenant", type: Type.string({}) }] }),
         },
-        { name: "Return", type: Type.ref({ name: "Leaf" }) },
+        { name: "Return", type: Type.reference({ name: "Leaf" }) },
         { name: "Leaf", type: Type.string({}) },
     ],
     objectTypes: [],
@@ -30,7 +30,7 @@ const ir: OntologyIR = {
             displayName: "Begin",
             parameters: [],
             logic: [],
-            returnType: Type.ref({ name: "Return" }),
+            returnType: Type.reference({ name: "Return" }),
         },
     ],
 };

@@ -32,7 +32,7 @@ function getValueTypes(type: TypeDef): string[] {
             return type.value.fields.flatMap((field) => getValueTypes(field.type));
         case "union":
             return type.value.variants.flatMap((variant) => getValueTypes(variant.type));
-        case "ref":
+        case "reference":
             return [type.value.name];
         default:
             return [];

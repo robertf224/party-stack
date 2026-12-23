@@ -20,7 +20,7 @@ describe("generateTypes", () => {
                 {
                     name: "scan",
                     displayName: "Scan",
-                    parameters: [{ name: "page", displayName: "Page", type: Type.ref({ name }) }],
+                    parameters: [{ name: "page", displayName: "Page", type: Type.reference({ name }) }],
                     returnType: Type.string({}),
                 },
             ],
@@ -41,7 +41,7 @@ describe("generateTypes", () => {
                     name: "scan",
                     displayName: "Scan",
                     parameters: [
-                        { name: "bundle", displayName: "Bundle", type: Type.ref({ name: "Bundle" }) },
+                        { name: "bundle", displayName: "Bundle", type: Type.reference({ name: "Bundle" }) },
                         {
                             name: "cover",
                             displayName: "Cover",
@@ -78,7 +78,7 @@ describe("generateTypes", () => {
                     displayName: "Upload",
                     logic: [],
                     parameters: [
-                        { name: "bundle", displayName: "Bundle", type: Type.ref({ name: "Bundle" }) },
+                        { name: "bundle", displayName: "Bundle", type: Type.reference({ name: "Bundle" }) },
                         {
                             name: "encrypted",
                             displayName: "Encrypted",
@@ -204,7 +204,7 @@ describe("generateTypes", () => {
                             {
                                 name: "status",
                                 displayName: "Status",
-                                type: Type.ref({ name: "Status" }),
+                                type: Type.reference({ name: "Status" }),
                             },
                         ],
                     }),

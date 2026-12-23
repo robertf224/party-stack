@@ -24,7 +24,7 @@ export function createSalesforceCodec(ir: OntologyIR): SalesforceCodec {
     const namedTypes = new Map(ir.types.map((type) => [type.name, type.type]));
 
     const resolveType = (type: TypeDef, seen = new Set<string>()): TypeDef => {
-        if (type.kind !== "ref") {
+        if (type.kind !== "reference") {
             return type;
         }
 
@@ -113,7 +113,7 @@ export function createSalesforceCodec(ir: OntologyIR): SalesforceCodec {
             case "result":
             case "unknown":
                 return value;
-            case "ref":
+            case "reference":
                 return decodeValue(resolveType(resolvedType), value);
         }
     };
@@ -182,7 +182,7 @@ export function createSalesforceCodec(ir: OntologyIR): SalesforceCodec {
             case "union":
             case "result":
                 return value;
-            case "ref":
+            case "reference":
                 return encodeValue(resolveType(resolvedType), value);
         }
     };

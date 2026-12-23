@@ -12,15 +12,16 @@ import { queryBuilder } from "@party-stack/ontology/query";
 import * as s from "@party-stack/ontology/schema";
 import type { ObjectOf, PrimaryKeyOf } from "@party-stack/ontology";
 
-const status = s.named("Status", s.enumOf(["open", "done"]));
+const status = s.namedType("Status", s.enumOf(["open", "done"]));
 const definition = s.ontology({
+    types: [status],
     objectTypes: {
         Task: s.objectType({
             primaryKey: "id",
             properties: {
                 id: s.integer(),
-                status,
-                priority: s.property({ type: s.integer(), id: "rank" }),
+                status: s.reference(status),
+                priority: { type: s.integer(), id: "rank" },
                 updatedAt: s.timestamp(),
             },
         }),
@@ -30,7 +31,7 @@ const definition = s.ontology({
             parameters: {
                 task: objectReference("Task"),
                 text: s.string(),
-                at: s.parameter({ type: s.timestamp(), defaultValue: now() }),
+                at: { type: s.timestamp(), defaultValue: now() },
             },
             program: ({ task, text, at }) => [
                 updateObject(task, { priority: cast(text, "integer"), updatedAt: at }),
@@ -51,8 +52,11 @@ The underlying spec package exports them from `@party-stack/ontology-spec/author
 `App["objectTypes"]` pairs the primary key name with its properties. Declare relationships
 in the top-level `linkTypes` array. The SDK groups the resulting link names by source type.
 
-Reuse a named value directly. For example, using `status` twice records one named
-type and two references. An object reference carries the target object's primary key.
+Register a `namedType` in `types`, then use `reference(status)` wherever that type occurs.
+Registration is explicit even for unused declarations and nested references. A bare type
+is sufficient for a property or parameter. Add metadata with `{ type, displayName, id }`.
+Only action parameters accept a `defaultValue`. A `functionSignature` declares the parameters
+and return type that a module implements. An object reference carries the target object's primary key.
 The action callback infers its type from the object declaration. Elsewhere, specify
 `s.objectReference("Task", "integer")` for a numeric key. Schema assembly checks it.
 
@@ -62,7 +66,7 @@ The owned backend can execute this logic directly. A replica can use the same st
 for prediction. Use raw `logic` for low-level IR tools.
 
 Generated union constructors are named after their union. Use `Type.list(Type.string())`,
-`Type.ref("Status")`, `Type.objectReference("Task")` or `Expression.now()` from
+`Type.reference("Status")`, `Type.objectReference("Task")` or `Expression.now()` from
 `@party-stack/ontology/ir`. The same names work in type positions.
 `cast` accepts `string`, `boolean`, `integer`, `float`, `double`, `date` and `timestamp`.
 Dates use ISO text and timestamps require an offset or `Z`. An absent input propagates.

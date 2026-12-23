@@ -27,7 +27,7 @@ export function validateField(
         seen: ReadonlySet<string> = new Set(),
         list = multiEntry
     ): boolean => {
-        if (type.kind === "ref") {
+        if (type.kind === "reference") {
             if (seen.has(type.value.name)) throw new TypeError("Circular scalar type reference.");
             const target = ir.types.find((candidate) => candidate.name === type.value.name);
             if (!target) throw new TypeError(`Unknown ontology type ${type.value.name}.`);

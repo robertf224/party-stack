@@ -99,7 +99,7 @@ function compile(source: OntologyIR): CompiledEffectSchemas {
     };
     const keyType = (type: TypeDef, seen: ReadonlySet<string>): ValueCodec => {
         if (type.kind === "objectReference") return primaryKey(type.value.objectType, seen);
-        if (type.kind === "ref") {
+        if (type.kind === "reference") {
             const name = type.value.name;
             const definition = definitions.get(name);
             if (!definition) throw new TypeError(`Unknown ontology type ${JSON.stringify(name)}.`);
@@ -150,7 +150,7 @@ function compile(source: OntologyIR): CompiledEffectSchemas {
                 return Encrypted(render(type.value.type));
             case "optional":
                 return Schema.UndefinedOr(render(type.value.type));
-            case "ref": {
+            case "reference": {
                 const schema = schemas.get(type.value.name);
                 if (!schema) throw new TypeError(`Unknown ontology type ${JSON.stringify(type.value.name)}.`);
                 return schema;

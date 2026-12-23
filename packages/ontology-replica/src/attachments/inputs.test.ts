@@ -46,7 +46,7 @@ const ir: OntologyIR = {
                     displayName: "File",
                     type: Type.attachment({ constraint: { size: { max: 8 } } }),
                 },
-                { name: "bundle", displayName: "Bundle", type: Type.ref({ name: "Bundle" }) },
+                { name: "bundle", displayName: "Bundle", type: Type.reference({ name: "Bundle" }) },
                 {
                     name: "choice",
                     displayName: "Choice",

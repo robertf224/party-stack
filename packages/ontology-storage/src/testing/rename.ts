@@ -1,3 +1,4 @@
+import { inputPath } from "@party-stack/ontology-spec";
 import { Effect, Exit } from "effect";
 import { field } from "../model.js";
 import { installModule, retireLayouts } from "../module/install.js";
@@ -12,7 +13,12 @@ import type { TablesService } from "../tables.js";
 export const runRenameContract = Effect.fnUntraced(function* (tables: TablesService) {
     const base = { namespace: "rename", tables };
     const index = (column: string) => [
-        { name: "byText", kind: "ordered" as const, objectType: "Note", properties: [column, "id"] },
+        {
+            name: "byText",
+            kind: "ordered" as const,
+            objectType: "Note",
+            expressions: [inputPath(column), inputPath("id")],
+        },
     ];
     const first = yield* installModule({ ...base, module: { ...v1, indexes: index("body") } });
     const original = compiledModel(first.model).stores.get(first.model.objects.Note!)!.table;

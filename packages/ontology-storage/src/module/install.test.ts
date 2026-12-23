@@ -15,7 +15,12 @@ it.effect("logical field names reuse the original encoding", () =>
 );
 const namespace = "notes";
 const original = { id: "a", body: "2" };
-const index = { name: "byPin", kind: "ordered" as const, objectType: "Note", properties: ["pinned", "id"] };
+const index = {
+    name: "byPin",
+    kind: "ordered" as const,
+    objectType: "Note",
+    expressions: [inputPath("pinned"), inputPath("id")],
+};
 
 it.effect("activation, rollback, index installation, reader fencing and retirement are independent", () =>
     Effect.gen(function* () {

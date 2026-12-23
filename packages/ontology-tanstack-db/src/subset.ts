@@ -52,7 +52,7 @@ export function analyzeOntologySubset(subset: LoadSubsetOptions, ir?: OntologyIR
         if (!type || seen.has(type)) return undefined;
         const next = new Set([...seen, type]);
         if (type.kind === "optional") return resolve(type.value.type, path, true, next);
-        if (type.kind === "ref") return resolve(named.get(type.value.name), path, optional, next);
+        if (type.kind === "reference") return resolve(named.get(type.value.name), path, optional, next);
         if (type.kind === "objectReference") {
             const object = objects.get(type.value.objectType);
             return resolve(
@@ -96,7 +96,7 @@ export function analyzeOntologySubset(subset: LoadSubsetOptions, ir?: OntologyIR
         if (!type || seen.has(type)) return false;
         const next = new Set([...seen, type]);
         if (type.kind === "optional") return declared(type.value.type, path, next);
-        if (type.kind === "ref") return declared(named.get(type.value.name), path, next);
+        if (type.kind === "reference") return declared(named.get(type.value.name), path, next);
         if (!path.length) return true;
         return (
             type.kind === "struct" &&

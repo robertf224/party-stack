@@ -4,21 +4,26 @@ import { schema as s, Type as IRType, StringConstraint, validate } from "./index
 import type { attachment, timestamp } from "./utils/values.js";
 
 describe("schema authoring", () => {
-    const address = s.named("Address", s.struct({ city: s.string(), line2: s.optional(s.string()) }));
+    const address = s.namedType("Address", s.struct({ city: s.string(), line2: s.optional(s.string()) }));
     const photo = s.image(["image/png", "image/jpeg"]);
     const ontology = s.ontology({
+        types: [address],
         objectTypes: {
             User: s.objectType({
                 properties: {
-                    id: s.property({ type: s.string(), id: "key" }),
+                    id: { type: s.string(), id: "key" },
                     status: s.enumOf(["active", "disabled"]),
                     avatar: s.optional(photo),
-                    address,
+                    address: s.reference(address),
                 },
                 primaryKey: "id",
             }),
             Task: s.objectType({
-                properties: { id: s.integer(), ownerId: s.objectReference("User"), location: address },
+                properties: {
+                    id: s.integer(),
+                    ownerId: s.objectReference("User"),
+                    location: s.reference(address),
+                },
                 primaryKey: "id",
             }),
         },
@@ -36,21 +41,21 @@ describe("schema authoring", () => {
                     owner: s.objectReference("User"),
                     title: s.string(),
                     notes: s.optional(s.string()),
-                    createdAt: s.parameter({ type: s.timestamp(), defaultValue: now() }),
+                    createdAt: { type: s.timestamp(), defaultValue: now() },
                 },
                 returnType: s.integer(),
             }),
         },
         functions: {
-            searchTasks: s.functionType({
+            searchTasks: s.functionSignature({
                 parameters: { query: s.string(), limit: s.optional(s.integer()) },
                 returnType: s.list(s.objectReference("Task", "integer")),
             }),
-            images: s.functionType({ parameters: { files: s.list(photo) }, returnType: photo }),
+            images: s.functionSignature({ parameters: { files: s.list(photo) }, returnType: photo }),
         },
     });
     type App = typeof ontology.Type;
-    it("writes ordinary IR and collects reusable definitions once", () => {
+    it("writes ordinary IR with explicit reusable definitions", () => {
         expect(ontology.types.map((t) => t.name)).toEqual(["Address"]);
         expect(ontology.objectTypes[0]?.properties[0]?.id).toBe("key");
         expect(validate(JSON.parse(JSON.stringify(ontology))).kind).toBe("ok");
@@ -79,6 +84,24 @@ describe("schema authoring", () => {
             objectType: "Task";
             cardinality: "many";
         }>();
+    });
+    it("requires explicit references to the declared type and keeps unused declarations", () => {
+        const status = s.namedType("Status", s.enumOf(["open", "done"]));
+        const wrapper = s.namedType("Wrapper", s.struct({ status: s.reference(status) }));
+        const types = [status, wrapper];
+        const ir = s.ontology({ types });
+        expect(ir.types.map((t) => t.name)).toEqual(["Status", "Wrapper"]);
+        expect(ir.types[1]?.type).toMatchObject({
+            kind: "struct",
+            value: { fields: [{ name: "status", type: { kind: "reference", value: { name: "Status" } } }] },
+        });
+        expect(() => s.ontology({ types: [wrapper] })).toThrow("Status");
+        expect(() => s.ontology({ types: [status, status] })).toThrow("Duplicate");
+        expect(() => s.ontology({ types: [s.namedType("Status", s.integer()), wrapper] })).toThrow("Status");
+        // @ts-expect-error a declaration cannot stand in for a reference
+        expect(() => s.struct({ status })).toThrow("reference");
+        // @ts-expect-error defaults belong to action parameters
+        expect(() => s.struct({ time: { type: s.timestamp(), defaultValue: now() } })).toThrow("Only action");
     });
     it("shares its inputs with typed queries", () => {
         const query = queryBuilder<App>();
@@ -112,7 +135,7 @@ describe("schema authoring", () => {
         expect(IRType.string()).toEqual(IRType.string({}));
         const status = s.string({ constraint: StringConstraint.enum([{ value: "done", label: "Done" }]) });
         expectTypeOf<typeof status.Type>().toEqualTypeOf<"done">();
-        expect(IRType.ref("User")).toEqual(IRType.ref({ name: "User" }));
+        expect(IRType.reference("User")).toEqual(IRType.reference({ name: "User" }));
         expect(IRType.struct([])).toEqual(IRType.struct({ fields: [] }));
         const type = IRType.optional(IRType.integer());
         expect(type.value.type.kind).toBe("integer");
@@ -123,18 +146,19 @@ describe("schema authoring", () => {
 it("compiles typed action programs with numeric named keys and literal lists", async () => {
     const { updateObject, deleteObject } = await import("./program.js");
     const { cast } = await import("./expression.js");
-    const id = s.named("TaskId", s.integer());
+    const id = s.namedType("TaskId", s.integer());
     const objects = {
         Task: s.objectType({
             primaryKey: "id",
-            properties: { id, tags: s.list(s.string()), priority: s.integer() },
+            properties: { id: s.reference(id), tags: s.list(s.string()), priority: s.integer() },
         }),
     };
     const tasks = s.ontology({
+        types: [id],
         objectTypes: objects,
         actionTypes: ({ objectReference, createObject }) => ({
             add: s.actionType({
-                parameters: { id },
+                parameters: { id: s.reference(id) },
                 program: ({ id }) => [createObject("Task", { id, tags: [], priority: 0 })],
             }),
             change: s.actionType({
@@ -178,6 +202,7 @@ it("compiles typed action programs with numeric named keys and literal lists", a
     });
     function invalidPrograms() {
         s.ontology({
+            types: [id],
             objectTypes: objects,
             actionTypes: ({ objectReference, createObject }) => ({
                 edit: s.actionType({
@@ -196,7 +221,7 @@ it("compiles typed action programs with numeric named keys and literal lists", a
             }),
         });
         // @ts-expect-error the default must match its parameter
-        s.parameter({ type: s.integer(), defaultValue: now() });
+        s.actionType({ parameters: { at: { type: s.integer(), defaultValue: now() } } });
     }
     void invalidPrograms;
 });

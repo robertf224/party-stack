@@ -8,7 +8,7 @@ import type { NamedTypeDef, OntologyIR, TypeDef, UnionTypeDef } from "../ir/inde
 function builderFor(types: Map<string, TypeDef>, name: string, variant: UnionTypeDef["variants"][number]) {
     const resolve = (type: TypeDef): TypeDef | undefined => {
         const seen = new Set<string>();
-        while (type.kind === "ref") {
+        while (type.kind === "reference") {
             const { name } = type.value;
             const next = types.get(name);
             if (!next || seen.has(name)) return;

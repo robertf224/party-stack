@@ -3,6 +3,7 @@ import { executeQuery } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { deployFixture, ownedFixture, upgradeFixture } from "@party-stack/ontology-backend/testing";
 import {
+    inputPath,
     schema as s,
     defineModule,
     Type,
@@ -23,7 +24,7 @@ import {
     buildModule,
     generateMigration,
     previewMigration,
-    planUpgrade,
+    compileUpgradePlan,
     revisionGuard,
     columnLayouts,
     planStorageChange,
@@ -335,7 +336,7 @@ test("a native document, a split root and ordinary object reads share the Postgr
                         name: "counts",
                         kind: "ordered" as const,
                         objectType: "Counter",
-                        properties: ["count"],
+                        expressions: [inputPath("count")],
                     },
                 ],
             };
@@ -1102,7 +1103,12 @@ const onlineIndex = Effect.gen(function* () {
         module: {
             ...module,
             indexes: [
-                { kind: "ordered" as const, name: "byRank", objectType: "Note", properties: ["rank", "id"] },
+                {
+                    kind: "ordered" as const,
+                    name: "byRank",
+                    objectType: "Note",
+                    expressions: [inputPath("rank"), inputPath("id")],
+                },
             ],
         },
     };
@@ -1312,7 +1318,7 @@ test("managed PostgreSQL migrations decline a new comparison column before any p
                             kind: "ordered" as const,
                             name: "byBody",
                             objectType: "Note",
-                            properties: ["body"],
+                            expressions: [inputPath("body")],
                         },
                     ],
                 },
@@ -1374,7 +1380,12 @@ test("managed PostgreSQL reuses the existing string sort key and activates a com
                     })),
                 },
                 indexes: [
-                    { name: "byBody", kind: "ordered" as const, objectType: "Note", properties: ["body"] },
+                    {
+                        name: "byBody",
+                        kind: "ordered" as const,
+                        objectType: "Note",
+                        expressions: [inputPath("body")],
+                    },
                 ],
             };
             const owner = yield* ownedFixture({ tables, namespace, module: previous });
@@ -1397,7 +1408,7 @@ test("managed PostgreSQL reuses the existing string sort key and activates a com
                             name: "next",
                             kind: "ordered" as const,
                             objectType: "Note",
-                            properties: ["priority", "body"],
+                            expressions: [inputPath("priority"), inputPath("body")],
                         },
                     ],
                 },
@@ -1453,7 +1464,7 @@ test.each([8, 128])(
                 const namespace = "domain-types";
                 const list = (elementType: TypeDef) => Type.list({ elementType });
                 const marker = "a'b\\c";
-                const status = Type.ref({ name: "Status" });
+                const status = Type.reference({ name: "Status" });
                 const prop = (name: string, type: TypeDef) => ({ name, displayName: name, type });
                 const module = defineModule({
                     revision: "1",
@@ -1643,8 +1654,18 @@ test("native PostgreSQL reduces and semijoins requested roots without reading ca
                 revision: "1",
                 ontology: definition,
                 indexes: [
-                    { name: "family", kind: "ordered", objectType: "Counter", properties: ["parent"] },
-                    { name: "size", kind: "ordered", objectType: "Counter", properties: ["count"] },
+                    {
+                        name: "family",
+                        kind: "ordered",
+                        objectType: "Counter",
+                        expressions: [inputPath("parent")],
+                    },
+                    {
+                        name: "size",
+                        kind: "ordered",
+                        objectType: "Counter",
+                        expressions: [inputPath("count")],
+                    },
                 ],
             });
             const owner = yield* ownedFixture({ namespace: "native", tables, module });
@@ -2026,7 +2047,12 @@ test("a concurrent PostgreSQL build uses the nullable value column and serves pa
                 module: {
                     ...module,
                     indexes: [
-                        { name: "sort", objectType: "Note", kind: "ordered" as const, properties: ["rank"] },
+                        {
+                            name: "sort",
+                            objectType: "Note",
+                            kind: "ordered" as const,
+                            expressions: [inputPath("rank")],
+                        },
                     ],
                 },
             };
@@ -2185,7 +2211,7 @@ test("a checked projection previews only the selected page, rolls back a failed 
                 owner.storage.transaction((tx) => tx.put("Task", { id, rank }));
             yield* add("a", "008");
             yield* add("b", "9x");
-            const step = planUpgrade(target.manifest, source.manifest).steps[0]!;
+            const step = compileUpgradePlan(target.manifest, source.manifest).steps[0]!;
             expect(yield* owner.query(previewMigration(step, "Task", { limit: 1 }))).toEqual({
                 Task: [{ id: "a", rank: 8, pinned: false }],
             });

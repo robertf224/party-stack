@@ -43,16 +43,16 @@ export interface AuthTransaction {
 function compatible(ir: OntologyIR, actual: TypeDef, expected: TypeDef, seen = new Set<string>()): boolean {
     if (expected.kind === "unknown") return true;
     if (actual.kind === "optional") return compatible(ir, actual.value.type, expected, seen);
-    if (actual.kind === "ref" || actual.kind === "objectReference") {
+    if (actual.kind === "reference" || actual.kind === "objectReference") {
         const name =
-            actual.kind === "ref" ? `type:${actual.value.name}` : `object:${actual.value.objectType}`;
+            actual.kind === "reference" ? `type:${actual.value.name}` : `object:${actual.value.objectType}`;
         if (seen.has(name)) return false;
         const object =
             actual.kind === "objectReference"
                 ? ir.objectTypes.find((o) => o.name === actual.value.objectType)
                 : undefined;
         const target =
-            actual.kind === "ref"
+            actual.kind === "reference"
                 ? ir.types.find((t) => t.name === actual.value.name)?.type
                 : object?.properties.find((p) => p.name === object.primaryKey)?.type;
         return target !== undefined && compatible(ir, target, expected, new Set([...seen, name]));

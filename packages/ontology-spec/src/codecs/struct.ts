@@ -30,7 +30,7 @@ export function structScope(source: OntologyIR, fields: readonly FieldDef[]): On
     const objects = new Map<string, ObjectTypeDef>();
     const visit = (type: TypeDef): void => {
         switch (type.kind) {
-            case "ref": {
+            case "reference": {
                 const name = type.value.name;
                 if (types.has(name)) return;
                 const value = index(source).values.get(name);

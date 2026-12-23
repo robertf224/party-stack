@@ -205,16 +205,14 @@ export function compileColumns(
     };
     for (const index of spec.indexes) {
         if (index.kind === "membership") {
-            members.set(index.property, {
-                name: index.property,
-                table: `${prefix.slice(0, 20)}_m_${hash(name, properties.get(index.property)!.id)}`,
+            const { property } = index.keys[0]!;
+            members.set(property, {
+                name: property,
+                table: `${prefix.slice(0, 20)}_m_${hash(name, properties.get(property)!.id)}`,
             });
             continue;
         }
-        const keys =
-            index.kind === "ordered"
-                ? index.properties.map((p) => key(p, false))
-                : [key(index.property, true)];
+        const keys = index.keys.map(({ property, size }) => key(property, size));
         if (!keys.includes("row_key")) keys.push("row_key");
         const nullsFirst = dialect === "pg" ? keys.filter((column) => nullable.has(column)) : [];
         const shape = nullsFirst.length ? { keys, nullsFirst } : keys;
@@ -347,10 +345,36 @@ export function compileColumns(
 }
 export type ObjectColumns = ReturnType<typeof compileColumns>;
 
+type StoredIndex =
+    | ColumnLayout["indexes"][number]
+    | { name: string; kind: "ordered"; properties: string[] }
+    | { name: string; kind: "membership" | "length"; property: string };
+
+/** Before expression indexes, SQL metadata contained the module declaration.
+ * Lower it on read so old tables can be opened before the first upgrade. */
+function readIndex(index: StoredIndex): ColumnLayout["indexes"][number] {
+    if ("keys" in index) return index;
+    if (index.kind === "ordered")
+        return {
+            name: index.name,
+            kind: index.kind,
+            keys: index.properties.map((property) => ({ property, size: false })),
+        };
+    return {
+        name: index.name,
+        kind: index.kind === "membership" ? "membership" : "ordered",
+        keys: [{ property: index.property, size: index.kind === "length" }],
+    };
+}
+
 /** Initial SQL layouts represented booleans as 0/1 and lists in the sparse
  * remainder. Decode those layouts until their install transaction commits. */
 export function storedColumns(prefix: string, data: string, dialect: Dialect) {
-    const { postgresFormat, scalarFormat, ...spec } = JSON.parse(data) as ColumnLayout & {
+    const { postgresFormat, scalarFormat, indexes, ...spec } = JSON.parse(data) as Omit<
+        ColumnLayout,
+        "indexes"
+    > & {
+        indexes: StoredIndex[];
         postgresFormat?: number;
         scalarFormat?: number;
     };
@@ -359,7 +383,7 @@ export function storedColumns(prefix: string, data: string, dialect: Dialect) {
         throw new Error("Unsupported PostgreSQL column format.");
     return compileColumns(
         prefix,
-        spec,
+        { ...spec, indexes: indexes.map(readIndex) },
         dialect,
         dialect === "pg" && postgresFormat === undefined,
         scalarFormat === 1

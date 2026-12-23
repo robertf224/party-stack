@@ -18,9 +18,9 @@ const tags = (...labels: string[]) =>
     Type.string({ constraint: StringConstraint.enum({ options: labels.map((value) => ({ value })) }) });
 const defaults = { version: 1, seed: 29, objects: {} } as const;
 
-const category = s.named("CategoryId", s.enumOf(["road", "river", "hill"]));
-const code = s.named("Code", s.string({ constraint: StringConstraint.regex("^CASE-[A-Z]{2}\\d{5}$") }));
-const extra = s.named(
+const category = s.namedType("CategoryId", s.enumOf(["road", "river", "hill"]));
+const code = s.namedType("Code", s.string({ constraint: StringConstraint.regex("^CASE-[A-Z]{2}\\d{5}$") }));
+const extra = s.namedType(
     "Extra",
     s.struct({
         code: s.string({ constraint: StringConstraint.regex("^(red|green)-[a-z]{2,4}$") }),
@@ -30,6 +30,7 @@ const extra = s.named(
     })
 );
 const ir = s.ontology({
+    types: [category, code, extra],
     objectTypes: {
         Category: s.objectType({
             properties: { id: s.enumOf(["road", "river", "hill"]), example: s.objectReference("Entry") },
@@ -38,9 +39,9 @@ const ir = s.ontology({
         }),
         Entry: s.objectType({
             properties: {
-                id: code,
-                category,
-                report: extra,
+                id: s.reference(code),
+                category: s.reference(category),
+                report: s.reference(extra),
                 status: s.union({ staged: s.boolean(), sent: s.timestamp() }),
                 tags: s.list(s.enumOf(["one", "two"])),
                 result: s.result(s.integer(), s.string()),
@@ -168,8 +169,8 @@ test("explicit recipes cannot silently violate pattern constraints", () => {
 });
 
 test("an optional recursive edge terminates and a required cycle reports its full path", () => {
-    const ir = single(Type.ref({ name: "Node" }));
-    const self = Type.ref({ name: "Node" });
+    const ir = single(Type.reference({ name: "Node" }));
+    const self = Type.reference({ name: "Node" });
     const schema = (next: TypeDef) => ({
         ...ir,
         types: [
@@ -274,13 +275,13 @@ test("one-to-one links use just the compatible target keys, preserving optional 
     expect(() => seedOntology(none, config)).toThrow(/no compatible keys/);
 });
 test("a bounded list of a recursive value terminates at the first back edge", () => {
-    const schema = single(Type.ref({ name: "Node" }));
+    const schema = single(Type.reference({ name: "Node" }));
     schema.types.push({
         name: "Node",
         type: Type.struct({
             fields: [
                 field("label", Type.string({})),
-                field("related", Type.list({ elementType: Type.ref({ name: "Node" }) })),
+                field("related", Type.list({ elementType: Type.reference({ name: "Node" }) })),
             ],
         }),
     });

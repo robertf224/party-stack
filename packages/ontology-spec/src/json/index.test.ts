@@ -118,7 +118,7 @@ const ir = {
             properties: [
                 { name: "id", displayName: "ID", type: Type.string({}) },
                 { name: "createdAt", displayName: "Created At", type: Type.timestamp({}) },
-                { name: "metadata", displayName: "Metadata", type: Type.ref({ name: "Metadata" }) },
+                { name: "metadata", displayName: "Metadata", type: Type.reference({ name: "Metadata" }) },
                 { name: "subtitle", displayName: "Subtitle", type: Type.optional({ type: Type.string({}) }) },
             ],
         },
@@ -129,7 +129,7 @@ const ir = {
             name: "createPost",
             displayName: "Create post",
             parameters: [
-                { name: "metadata", displayName: "Metadata", type: Type.ref({ name: "Metadata" }) },
+                { name: "metadata", displayName: "Metadata", type: Type.reference({ name: "Metadata" }) },
                 { name: "subtitle", displayName: "Subtitle", type: Type.optional({ type: Type.string({}) }) },
             ],
             logic: [],
@@ -140,7 +140,7 @@ const ir = {
             name: "getPost",
             displayName: "Get post",
             parameters: [{ name: "id", displayName: "ID", type: Type.string({}) }],
-            returnType: Type.optional({ type: Type.ref({ name: "Metadata" }) }),
+            returnType: Type.optional({ type: Type.reference({ name: "Metadata" }) }),
         },
     ],
 } as const satisfies OntologyIR;

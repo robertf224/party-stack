@@ -379,7 +379,7 @@ describe("Ontology Validation", () => {
                             {
                                 name: "address",
                                 displayName: "Address",
-                                type: IRType.ref({ name: "UnknownType" }),
+                                type: IRType.reference({ name: "UnknownType" }),
                             },
                         ],
                     },
@@ -402,10 +402,10 @@ describe("Ontology Validation", () => {
                             {
                                 name: "filter",
                                 displayName: "Filter",
-                                type: IRType.ref({ name: "MissingFilter" }),
+                                type: IRType.reference({ name: "MissingFilter" }),
                             },
                         ],
-                        returnType: IRType.ref({ name: "MissingResult" }),
+                        returnType: IRType.reference({ name: "MissingResult" }),
                     },
                 ],
             };
@@ -438,7 +438,7 @@ describe("Ontology Validation", () => {
                             {
                                 name: "address",
                                 displayName: "Address",
-                                type: IRType.ref({ name: "Address" }),
+                                type: IRType.reference({ name: "Address" }),
                             },
                         ],
                     },

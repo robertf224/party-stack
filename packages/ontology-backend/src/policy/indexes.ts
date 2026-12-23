@@ -34,7 +34,7 @@ function collectIndexes(ir: OntologyIR, document?: QueryDocument) {
     const indexes = new Map<string, { objectType: string; index: Index }>();
     const unwrap = (type: TypeDef, seen = new Set<string>()): TypeDef => {
         if (type.kind === "optional") return unwrap(type.value.type, seen);
-        if (type.kind !== "ref") return type;
+        if (type.kind !== "reference") return type;
         if (seen.has(type.value.name)) return { kind: "unknown", value: {} };
         const name = type.value.name;
         const definition = ir.types.find((t) => t.name === name)?.type;

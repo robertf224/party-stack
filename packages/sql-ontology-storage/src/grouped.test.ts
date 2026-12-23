@@ -5,6 +5,7 @@ import { policyView } from "@party-stack/ontology-backend/policy";
 import { boundedReader, executeQuery } from "@party-stack/ontology-backend/query";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import {
+    inputPath,
     defineModule,
     Type,
     type OntologyIR,
@@ -312,9 +313,19 @@ test.each(["sqlite", "pg"] as const)(
                 revision: "1",
                 ontology: ir,
                 indexes: [
-                    { name: "rank", kind: "ordered", objectType: "Issue", properties: ["rank"] },
-                    { name: "visible", kind: "ordered", objectType: "Issue", properties: ["visible"] },
-                    { name: "allowed", kind: "ordered", objectType: "Project", properties: ["allowed"] },
+                    { name: "rank", kind: "ordered", objectType: "Issue", expressions: [inputPath("rank")] },
+                    {
+                        name: "visible",
+                        kind: "ordered",
+                        objectType: "Issue",
+                        expressions: [inputPath("visible")],
+                    },
+                    {
+                        name: "allowed",
+                        kind: "ordered",
+                        objectType: "Project",
+                        expressions: [inputPath("allowed")],
+                    },
                 ],
             });
             const owner = yield* ownedFixture({ namespace: "semijoin", tables, module });

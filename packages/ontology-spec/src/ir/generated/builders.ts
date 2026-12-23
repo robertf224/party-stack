@@ -95,7 +95,10 @@ export const TypeDef = {
         "encrypted",
         "type"
     ),
-    ref: singleVariant<"ref", "name", Extract<t.TypeDef, { kind: "ref" }>["value"]>("ref", "name"),
+    reference: singleVariant<"reference", "name", Extract<t.TypeDef, { kind: "reference" }>["value"]>(
+        "reference",
+        "name"
+    ),
     attachment: emptyVariant<"attachment", Extract<t.TypeDef, { kind: "attachment" }>["value"]>("attachment"),
     objectReference: singleVariant<
         "objectReference",

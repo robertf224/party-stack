@@ -5,7 +5,14 @@ import { policyView } from "@party-stack/ontology-backend/policy";
 import { executeQuery, type QueryReader } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
-import { defineModule, Type, type TypeDef, type QueryDocument } from "@party-stack/ontology-spec";
+import {
+    inputPath,
+    Expression,
+    defineModule,
+    Type,
+    type TypeDef,
+    type QueryDocument,
+} from "@party-stack/ontology-spec";
 import * as q from "@party-stack/ontology-spec/query/ir";
 import { makeStorageModel, makeOntologyStorage } from "@party-stack/ontology-storage";
 import { compiledModel, parseInstant, parsePlainDate, utf8Bytes } from "@party-stack/ontology-storage/driver";
@@ -83,13 +90,28 @@ const queue = defineModule({
         functions: [],
     },
     indexes: [
-        { name: "priority", objectType: "Job", kind: "ordered", properties: ["priority", "billable"] },
-        { name: "number", objectType: "Job", kind: "ordered", properties: ["n"] },
-        { name: "queue", objectType: "Job", kind: "ordered", properties: ["group", "cost"] },
-        { name: "recent", objectType: "Job", kind: "ordered", properties: ["seen"] },
-        { name: "suffix", objectType: "Job", kind: "ordered", properties: ["suffix"] },
-        { name: "labels", objectType: "Job", kind: "membership", property: "tags" },
-        { name: "tag-count", objectType: "Job", kind: "length", property: "tags" },
+        {
+            name: "priority",
+            objectType: "Job",
+            kind: "ordered",
+            expressions: [inputPath("priority"), inputPath("billable")],
+        },
+        { name: "number", objectType: "Job", kind: "ordered", expressions: [inputPath("n")] },
+        {
+            name: "queue",
+            objectType: "Job",
+            kind: "ordered",
+            expressions: [inputPath("group"), inputPath("cost")],
+        },
+        { name: "recent", objectType: "Job", kind: "ordered", expressions: [inputPath("seen")] },
+        { name: "suffix", objectType: "Job", kind: "ordered", expressions: [inputPath("suffix")] },
+        { name: "labels", objectType: "Job", kind: "membership", expression: inputPath("tags") },
+        {
+            name: "tag-count",
+            objectType: "Job",
+            kind: "ordered",
+            expressions: [Expression.length({ expression: inputPath("tags") })],
+        },
     ],
 });
 const rows = Array.from({ length: 32 }, (_, n) => {
@@ -277,7 +299,9 @@ const evolve = (dialect: Dialect) =>
         yield* tables.putMany(previous, data);
         const first = defineModule({
             ...v1,
-            indexes: [{ kind: "ordered", objectType: "Note", properties: ["body"], name: "byBody" }],
+            indexes: [
+                { kind: "ordered", objectType: "Note", expressions: [inputPath("body")], name: "byBody" },
+            ],
         });
         const adopt = { ...config, module: first, adopt: ["1"] };
         yield* Effect.flip(
@@ -612,7 +636,15 @@ test.each(["sqlite", "pg"] as const)(
                     { name: "flag", id: "flag", kind: "boolean", optional: true },
                 ],
                 indexes: [
-                    { name: "order", objectType: "Entry", kind: "ordered", properties: ["rank", "flag"] },
+                    {
+                        name: "order",
+                        objectType: "Entry",
+                        kind: "ordered",
+                        keys: [
+                            { property: "rank", size: false },
+                            { property: "flag", size: false },
+                        ],
+                    },
                 ],
             } as const;
             // Set up a pre-native order descriptor, then use the real writer. A
@@ -621,7 +653,14 @@ test.each(["sqlite", "pg"] as const)(
             const old = initial.indexes.get("order")!;
             const metadata = sql(prefix + "_definitions");
             const relation = identifier(initial.name);
-            const previous = JSON.stringify(dialect === "pg" ? { ...spec, postgresFormat: 2 } : spec);
+            // Older deployments wrote the module's property index verbatim.
+            const previous = JSON.stringify({
+                ...spec,
+                indexes: [
+                    { name: "order", objectType: "Entry", kind: "ordered", properties: ["rank", "flag"] },
+                ],
+                ...(dialect === "pg" && { postgresFormat: 2 }),
+            });
             yield* sql.unsafe(
                 `CREATE TABLE ${relation} (table_name TEXT, row_key TEXT PRIMARY KEY, data TEXT, projection ${dialect === "pg" ? "JSONB" : "TEXT"},stored_bytes INTEGER,${Array.from(initial.columns, ([field, type]) => identifier(field) + " " + type).join(",")})`
             );

@@ -2,7 +2,7 @@ import { it } from "@effect/vitest";
 import { objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
-import { Type, type OntologyIR } from "@party-stack/ontology-spec";
+import { inputPath, Type, type OntologyIR } from "@party-stack/ontology-spec";
 import { eq, field, gt } from "@party-stack/ontology-storage";
 import { compiledModel } from "@party-stack/ontology-storage/driver";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
@@ -326,7 +326,7 @@ it.effect(
                                       name: "priority",
                                       objectType: "Item",
                                       kind: "ordered",
-                                      properties: ["rank", "id"],
+                                      expressions: [inputPath("rank"), inputPath("id")],
                                   },
                               ]
                             : [],

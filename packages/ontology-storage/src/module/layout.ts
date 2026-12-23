@@ -6,7 +6,7 @@ import { configurationError, DefinitionMismatch, OntologyStorageError } from "..
 import { Table } from "../model.js";
 import { compiledModel, makeStorageModel } from "../ontology/model.js";
 import { fingerprint, schemaRevision } from "./identity.js";
-import { planUpgrade } from "./plan.js";
+import { compileUpgradePlan } from "./plan.js";
 import type { StorageLayout, StorageModel } from "../ontology/model.js";
 import type { ReadTransaction, Transaction } from "../tables.js";
 import type { UpgradePlan } from "./plan.js";
@@ -257,7 +257,7 @@ export const prepareInstallation = Effect.fn("Module.prepare")(function* (
                 "Unrecognized legacy storage definition."
             );
     }
-    const plan = yield* checked(() => planUpgrade(module, from));
+    const plan = yield* checked(() => compileUpgradePlan(module, from));
     const { definition, release } = yield* checked(() => moduleIdentity(module));
     if (
         previous?.release === release &&

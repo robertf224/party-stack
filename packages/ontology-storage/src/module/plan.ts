@@ -156,23 +156,28 @@ export interface UpgradePlan {
     readonly from: OntologyRevision;
     readonly steps: readonly UpgradeStep[];
     /** Project one object through every migration, returning its new type name and properties. No data is written. Only explicit retirement returns undefined. */
-    readonly object: (objectType: string, value: Values) => { objectType: string; value: Values } | undefined;
+    readonly migrateObject: (
+        objectType: string,
+        value: Values
+    ) => { objectType: string; value: Values } | undefined;
     /** Old reads are available only on paths with a proved reverse projection. */
-    readonly view: (objectType: string) => { objectType: string; read: (row: Values) => Values } | undefined;
-    readonly action: (
+    readonly previousView: (
+        objectType: string
+    ) => { objectType: string; read: (row: Values) => Values } | undefined;
+    readonly migrateAction: (
         actionType: string,
         parameters: Values
     ) => { actionType: string; parameters: Values; explicit: boolean };
     /** Translate a whole-object demand only where every compared value and its ordering survive.
      * Offset, limit and keyset boundaries then retain their original meaning. */
-    readonly selection: (
+    readonly translateSubset: (
         objectType: string,
         query?: Query
     ) => { objectType: string; query: Query } | undefined;
     /** Translate demand and every nested window. Entity grants follow renamed
      * fields while ordinary projections retain their output aliases. */
-    readonly demand: (document: QueryDocument, mode?: "projection" | "entity") => QueryDocument;
-    readonly property: (
+    readonly translateQuery: (document: QueryDocument, mode?: "projection" | "entity") => QueryDocument;
+    readonly translateProperty: (
         objectType: string,
         path: readonly string[]
     ) => { objectType: string; path: string[] } | undefined;
@@ -180,7 +185,7 @@ export interface UpgradePlan {
 
 /** Dry-run the entire lineage. A revision name is insufficient evidence of ancestry.
  * The retained definition must agree, including identities omitted by a wire-only hash. */
-export function planUpgrade(request: ReleaseManifest, installed: OntologyRevision): UpgradePlan {
+export function compileUpgradePlan(request: ReleaseManifest, installed: OntologyRevision): UpgradePlan {
     const module = defineModule(request);
     const edges = module.migrations ?? [];
     const revisions = [
@@ -211,7 +216,7 @@ export function planUpgrade(request: ReleaseManifest, installed: OntologyRevisio
         }
         return { name, path };
     };
-    const property: UpgradePlan["property"] = (objectType, path) => {
+    const property: UpgradePlan["translateProperty"] = (objectType, path) => {
         const result = pathFor(objectType);
         if (!result || !path.length) return;
         let property = path[0]!;
@@ -226,13 +231,13 @@ export function planUpgrade(request: ReleaseManifest, installed: OntologyRevisio
         module,
         from,
         steps,
-        object(objectType, value) {
+        migrateObject(objectType, value) {
             const result = pathFor(objectType);
             if (!result) return;
             for (const row of result.path) value = row.forward(value);
             return { objectType: result.name, value };
         },
-        view(objectType) {
+        previousView(objectType) {
             const result = pathFor(objectType);
             if (!result || result.path.some((row) => !row.backward)) return;
             const path = result.path.reverse();
@@ -244,7 +249,7 @@ export function planUpgrade(request: ReleaseManifest, installed: OntologyRevisio
                 },
             };
         },
-        selection(objectType, query = {}) {
+        translateSubset(objectType, query = {}) {
             const result = pathFor(objectType);
             if (!result) return;
             let valid = true;
@@ -265,7 +270,7 @@ export function planUpgrade(request: ReleaseManifest, installed: OntologyRevisio
             };
             if (valid) return { objectType: result.name, query: translated };
         },
-        demand(document, mode = "projection") {
+        translateQuery(document, mode = "projection") {
             const issues = validateQueryDocument(from.ontology, document, { mode });
             if (issues.length) throw new TypeError(issues[0]!.message);
             const adapted = resolveQuerySources(from.ontology, document, undefined, {
@@ -289,8 +294,8 @@ export function planUpgrade(request: ReleaseManifest, installed: OntologyRevisio
             if (errors.length) throw new TypeError(errors[0]!.message);
             return adapted;
         },
-        property,
-        action(actionType, parameters) {
+        translateProperty: property,
+        migrateAction(actionType, parameters) {
             let explicit = true;
             if (!from.ontology.actionTypes.some((a) => a.name === actionType))
                 throw new Error(`Unknown source action ${actionType}.`);

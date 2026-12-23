@@ -130,7 +130,7 @@ export function syntheticOntology(options: SyntheticOntologyOptions = {}): Ontol
         if (roll < 0.87) return IRType.list({ elementType: IRType.string({}) });
         if (roll < 0.9) return IRType.optional({ type: IRType.attachment({}) });
         if (roll < 0.93 && counts.valueTypes)
-            return IRType.optional({ type: IRType.ref({ name: `Value${index % counts.valueTypes}` }) });
+            return IRType.optional({ type: IRType.reference({ name: `Value${index % counts.valueTypes}` }) });
         return IRType.string({
             constraint: StringConstraint.enum({
                 options: Array.from({ length: 3 + Math.floor(next() * 6) }, (_, option) => ({

@@ -3,7 +3,7 @@ import { validateField } from "../ontology/fields.js";
 import { candidateKeys, filterOperand } from "./filter.js";
 import { primaryKeyOrder } from "./primaryKeyOrder.js";
 import type { Field, Index, Query, Filter } from "../model.js";
-import type { ModuleIndex, ObjectTypeDef, OntologyIR } from "@party-stack/ontology-spec";
+import type { Expression, ModuleIndex, ObjectTypeDef, OntologyIR } from "@party-stack/ontology-spec";
 
 const indexModes = { scalar: false, elements: true, size: "list", presence: "size" } as const;
 
@@ -71,6 +71,24 @@ function queryIndex(field: Field, kind: keyof typeof indexModes): Index {
     };
 }
 
+/** Lower only expressions whose semantics the physical indexes implement. A
+ * membership key emits an entry per distinct element, including none for []. */
+export function indexKeys(index: ModuleIndex) {
+    const key = (e: Expression) => {
+        const size = e.kind === "length";
+        const source = size ? e.value.expression : e;
+        if (source.kind !== "inputReference" || (size && index.kind === "membership"))
+            throw new Error("Unsupported index expression for " + index.name);
+        return { property: source.value.name, size };
+    };
+    if (index.kind === "membership") return [key(index.expression)] as const;
+    if (index.kind !== "ordered") throw new Error("Unsupported index kind");
+    const keys = index.expressions.map(key);
+    if (!keys.length || new Set(keys.map((k) => k.property)).size !== keys.length)
+        throw new Error("An index requires distinct fields.");
+    return keys;
+}
+
 /** The same validation for server and replica access paths. A replica can
  * service a compound order from its leading key plus a residual sort. */
 export function indexesForModule(ir: OntologyIR, indexes: readonly ModuleIndex[]) {
@@ -82,24 +100,19 @@ export function indexesForModule(ir: OntologyIR, indexes: readonly ModuleIndex[]
         if (!object || !index.name || names.has(index.name))
             throw new Error(`Unknown object or duplicate index "${index.name}".`);
         names.add(index.name);
-        if (!["ordered", "membership", "length"].includes(index.kind))
-            throw new Error(`Unsupported index kind for "${index.name}".`);
-        const properties = index.kind === "ordered" ? index.properties : [index.property];
-        if (!properties.length || new Set(properties).size !== properties.length)
-            throw new Error("An index requires distinct fields.");
-        for (const property of properties)
+        const keys = indexKeys(index);
+        for (const { property, size } of keys)
             validateField(
                 ir,
                 { definition: object, name: object.name },
                 field(property),
-                index.kind === "membership" ? true : index.kind === "length" ? "list" : false
+                index.kind === "membership" ? true : size ? "list" : false
             );
-
-        const head = properties[0]!;
-        if (index.kind === "ordered" && head === object.primaryKey) continue;
+        const head = keys[0]!;
+        if (index.kind === "ordered" && head.property === object.primaryKey) continue;
         const projection = queryIndex(
-            field(head),
-            index.kind === "membership" ? "elements" : index.kind === "length" ? "size" : "scalar"
+            field(head.property),
+            index.kind === "membership" ? "elements" : head.size ? "size" : "scalar"
         );
         projections.set(JSON.stringify([object.name, projection.name]), {
             objectType: object.name,

@@ -15,7 +15,7 @@ export function unwrapType(type: TypeDef): { type: TypeDef; isOptional: boolean 
 }
 
 export function resolveType(ir: Pick<OntologyIR, "types">, type: TypeDef): TypeDef {
-    if (type.kind !== "ref") {
+    if (type.kind !== "reference") {
         return type;
     }
     const resolvedType = ir.types.find((candidate) => candidate.name === type.value.name)?.type;

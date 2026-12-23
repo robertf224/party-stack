@@ -39,7 +39,7 @@ const object: ObjectTypeDef = {
     primaryKey: "id",
     properties: [
         { name: "id", displayName: "id", type: Type.string({}) },
-        property("point", Type.ref({ name: "Position" })),
+        property("point", Type.reference({ name: "Position" })),
         property("rank", Type.integer({})),
         property("title", Type.string({})),
         property("tags", Type.list({ elementType: Type.string({}) })),

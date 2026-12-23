@@ -1,6 +1,6 @@
 // Generic local prediction benchmark. No network, browser, framework or app data.
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
-import { o } from "@party-stack/ontology-spec";
+import { Type } from "@party-stack/ontology-spec";
 import { make as memoryTables } from "@party-stack/ontology-storage/memory/tables";
 import { createTraceCapture } from "@party-stack/runtime/tracing";
 import { Effect, Stream, Tracer } from "effect";
@@ -17,8 +17,8 @@ const ir = {
             pluralDisplayName: "Items",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "ID", type: o.string({}) },
-                { name: "text", displayName: "Text", type: o.string({}) },
+                { name: "id", displayName: "ID", type: Type.string({}) },
+                { name: "text", displayName: "Text", type: Type.string({}) },
             ],
         },
     ],
@@ -28,8 +28,8 @@ const ir = {
             displayName: "Put",
             logic: [],
             parameters: [
-                { name: "id", displayName: "ID", type: o.string({}) },
-                { name: "text", displayName: "Text", type: o.string({}) },
+                { name: "id", displayName: "ID", type: Type.string({}) },
+                { name: "text", displayName: "Text", type: Type.string({}) },
             ],
         },
     ],

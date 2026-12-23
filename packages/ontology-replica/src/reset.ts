@@ -154,7 +154,7 @@ function referencedTypes(node: unknown, found: string[] = []): string[] {
     if (Array.isArray(node)) for (const child of node) referencedTypes(child, found);
     else if (node && typeof node === "object") {
         const value = node as { kind?: unknown; value?: { name?: unknown } };
-        if (value.kind === "ref" && typeof value.value?.name === "string") found.push(value.value.name);
+        if (value.kind === "reference" && typeof value.value?.name === "string") found.push(value.value.name);
         for (const child of Object.values(node)) referencedTypes(child, found);
     }
     return found;

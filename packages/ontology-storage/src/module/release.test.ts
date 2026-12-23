@@ -1,5 +1,5 @@
-import { defineModule, schema as s } from "@party-stack/ontology-spec";
-import { literal } from "@party-stack/ontology-spec/query";
+import { inputPath, Expression, defineModule, schema as s } from "@party-stack/ontology-spec";
+import { literal, length } from "@party-stack/ontology-spec/query";
 import { expect, test } from "vite-plus/test";
 import { contentAndPins } from "../testing/notes.js";
 import { buildModule, verifyRelease, encodeRelease, decodeRelease } from "./index.js";
@@ -9,9 +9,9 @@ const ir = s.ontology({
         Task: s.objectType({ properties: { id: s.string(), label: s.string() }, primaryKey: "id" }),
     },
     functions: {
-        upper: s.functionType({ parameters: { text: s.string() }, returnType: s.string() }),
-        lower: s.functionType({ parameters: { text: s.string() }, returnType: s.string() }),
-        search: s.functionType({ parameters: { q: s.string() }, returnType: s.list(s.string()) }),
+        upper: s.functionSignature({ parameters: { text: s.string() }, returnType: s.string() }),
+        lower: s.functionSignature({ parameters: { text: s.string() }, returnType: s.string() }),
+        search: s.functionSignature({ parameters: { q: s.string() }, returnType: s.list(s.string()) }),
     },
 });
 const source = "export const upper=({text})=>text.toUpperCase(), lower=({text})=>text.toLowerCase();";
@@ -45,7 +45,9 @@ test("deduplicates artifacts, pins imports and gives each export an independent 
     expect(next.manifest.implementation.functions.lower!.version).not.toEqual(bindings.lower!.version);
     const indexed = buildModule({
         ...module,
-        indexes: [{ name: "byLabel", kind: "ordered", objectType: "Task", properties: ["label"] }],
+        indexes: [
+            { name: "byLabel", kind: "ordered", objectType: "Task", expressions: [inputPath("label")] },
+        ],
     });
     expect(indexed.id).not.toBe(first.id);
     expect(indexed.manifest.revision).toBe(first.manifest.revision);
@@ -93,19 +95,22 @@ test("the bundle validates the full history, descriptors and reference closure",
     ).toThrow("preserved");
 });
 test("function signature changes follow referenced types but unrelated schema edits leave the code pin alone", () => {
-    const make = (value: string, label: string) =>
-        buildModule({
+    const make = (value: string, label: string) => {
+        const shade = s.namedType("Shade", s.enumOf([value]));
+        return buildModule({
             ontology: s.ontology({
                 displayName: label,
+                types: [shade],
                 functions: {
-                    color: s.functionType({
+                    color: s.functionSignature({
                         parameters: {},
-                        returnType: s.named("Shade", s.enumOf([value])),
+                        returnType: s.reference(shade),
                     }),
                 },
             }),
             functions: { color: { javascript: "export const color=()=> 'red';" } },
         });
+    };
     const one = make("red", "Colors"),
         two = make("blue", "Colors"),
         three = make("red", "Palettes");
@@ -125,7 +130,7 @@ test("a referenced key is part of the function's signature", () => {
                     }),
                 },
                 functions: {
-                    lookup: s.functionType({
+                    lookup: s.functionSignature({
                         parameters: {
                             id: integer ? s.objectReference("Task", "integer") : s.objectReference("Task"),
                         },
@@ -147,10 +152,10 @@ test("changing mutable literal values cannot invalidate an authored module or it
             actionTypes: {
                 set: s.actionType({
                     parameters: {
-                        value: s.parameter({
+                        value: {
                             type: s.unknown(),
                             defaultValue: literal({ date, names, labels }),
-                        }),
+                        },
                     },
                 }),
             },
@@ -177,4 +182,55 @@ test("changing mutable literal values cannot invalidate an authored module or it
     expect(encodeRelease(release)).toBe(expected);
     expect(encodeRelease(buildModule(draft))).toBe(expected);
     expect(encodeRelease(decodeRelease(expected))).toBe(expected);
+});
+
+test("index expressions use typed object fields and survive release serialization", () => {
+    const ontology = s.ontology({
+        objectTypes: {
+            Task: s.objectType({
+                primaryKey: "id",
+                properties: { id: s.integer(), tags: s.list(s.string()), rank: s.integer() },
+            }),
+        },
+    });
+    const module = defineModule({
+        ontology,
+        indexes: ({ ordered, membership }) => ({
+            byRank: ordered("Task", (task) => [task.rank, length(task.tags)]),
+            byTag: membership("Task", (task) => task.tags),
+        }),
+    });
+    const release = buildModule(module);
+    const roundTrip = decodeRelease(encodeRelease(release), release.id);
+    expect(roundTrip.manifest.indexes).toEqual([
+        {
+            name: "byRank",
+            objectType: "Task",
+            kind: "ordered",
+            expressions: [inputPath("rank"), Expression.length(inputPath("tags"))],
+        },
+        { name: "byTag", objectType: "Task", kind: "membership", expression: inputPath("tags") },
+    ]);
+    const invalid = (expression: Expression) =>
+        buildModule({
+            ontology,
+            indexes: [{ kind: "ordered", name: "bad", objectType: "Task", expressions: [expression] }],
+        });
+    expect(() => invalid(Expression.now())).toThrow("Unsupported index expression");
+    expect(() => invalid(Expression.length(inputPath("rank")))).toThrow();
+    expect(() => invalid(inputPath("missing"))).toThrow();
+    function invalidIndexes() {
+        defineModule({
+            ontology,
+            indexes: ({ ordered, membership }) => ({
+                // @ts-expect-error no such property
+                typo: ordered("Task", (task) => [task.typo]),
+                // @ts-expect-error membership requires a list
+                scalar: membership("Task", (task) => task.rank),
+                // @ts-expect-error no such object
+                other: ordered("Other", (t) => [t.id]),
+            }),
+        });
+    }
+    void invalidIndexes;
 });

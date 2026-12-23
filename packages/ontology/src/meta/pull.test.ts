@@ -10,23 +10,23 @@ test("metadata pull preserves the descriptor contract and transitive context/val
         displayName: "Example",
         description: "Contract metadata",
         types: [
-            { name: "Alias", type: Type.ref({ name: "Identity" }) },
+            { name: "Alias", type: Type.reference({ name: "Identity" }) },
             { name: "Identity", type: Type.string({}) },
             {
                 name: "Context",
                 type: Type.struct({
-                    fields: [{ name: "user", displayName: "User", type: Type.ref({ name: "Alias" }) }],
+                    fields: [{ name: "user", displayName: "User", type: Type.reference({ name: "Alias" }) }],
                 }),
             },
         ],
-        context: { type: Type.ref({ name: "Context" }), partition: [["user"]] },
+        context: { type: Type.reference({ name: "Context" }), partition: [["user"]] },
         objectTypes: [
             {
                 name: "Item",
                 displayName: "Item",
                 pluralDisplayName: "Items",
                 primaryKey: "id",
-                properties: [{ name: "id", displayName: "ID", type: Type.ref({ name: "Alias" }) }],
+                properties: [{ name: "id", displayName: "ID", type: Type.reference({ name: "Alias" }) }],
             },
         ],
         linkTypes: [],

@@ -42,7 +42,7 @@ function hasPath(value: unknown, path: string[]): boolean {
 }
 
 function resolveType(ir: OntologyIR, type: TypeDef): TypeDef {
-    if (type.kind !== "ref") return type;
+    if (type.kind !== "reference") return type;
     const namedType = ir.types.find((candidate) => candidate.name === type.value.name);
     if (!namedType) {
         throw new Error(`Unknown ontology type "${type.value.name}".`);
@@ -455,7 +455,7 @@ function projectLogicStep(opts: {
 }
 
 function typeReferencesObjectTypes(type: TypeDef, ir: OntologyIR, seen = new Set<string>()): Set<string> {
-    if (type.kind === "ref") {
+    if (type.kind === "reference") {
         if (seen.has(type.value.name)) return new Set();
         seen.add(type.value.name);
         const named = ir.types.find((candidate) => candidate.name === type.value.name);
@@ -503,7 +503,7 @@ function collectReferencedNamedTypes(
     into: Set<string>,
     seen = new Set<string>()
 ): void {
-    if (type.kind === "ref") {
+    if (type.kind === "reference") {
         if (seen.has(type.value.name)) return;
         seen.add(type.value.name);
         into.add(type.value.name);

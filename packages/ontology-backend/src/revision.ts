@@ -1,5 +1,5 @@
 import { compileEffectSchemas } from "@party-stack/ontology-spec/effect";
-import { planUpgrade } from "@party-stack/ontology-storage/module";
+import { compileUpgradePlan } from "@party-stack/ontology-storage/module";
 import { Context, Effect, Schema } from "effect";
 import { BackendError } from "./errors.js";
 import { makeOntologyBackend, queryHandler } from "./query.js";
@@ -64,7 +64,7 @@ export function revisionHistory(installation: Installation, custom: ReadonlySet<
         if (!from) throw new Error("This revision is no longer supported.");
         let plan = plans.get(revision);
         if (!plan) {
-            plan = planUpgrade(module, from);
+            plan = compileUpgradePlan(module, from);
             plans.set(revision, plan);
         }
         return plan;
@@ -84,8 +84,8 @@ export function revisionHistory(installation: Installation, custom: ReadonlySet<
         name: string,
         input: Record<string, unknown>,
         priorCustom = false
-    ): ReturnType<UpgradePlan["action"]> => {
-        const next = plan.action(name, input);
+    ): ReturnType<UpgradePlan["migrateAction"]> => {
+        const next = plan.migrateAction(name, input);
         if (!next.explicit && (priorCustom || custom.has(next.actionType)))
             throw new Error("Custom code needs an explicit action mapping.");
         return next;
@@ -162,13 +162,13 @@ export const revisionBinding = Effect.fn("OwnedBackend.atRevision")(function* (
         return yield* mismatch("Serve a previously projected contract, never its private policy definition.");
     // Do not even advertise a field the current principal cannot see.
     for (const object of ir.objectTypes) {
-        const view = plan.view(object.name);
+        const view = plan.previousView(object.name);
         const visible = current.ir.objectTypes.find((o) => o.name === view?.objectType);
         if (
             !view ||
             !visible ||
             object.properties.some((p) => {
-                const property = plan.property(object.name, [p.name]);
+                const property = plan.translateProperty(object.name, [p.name]);
                 return !property || !visible.properties.some((f) => f.name === property.path[0]);
             })
         )
@@ -185,8 +185,8 @@ export const revisionBinding = Effect.fn("OwnedBackend.atRevision")(function* (
         watch: backend.changes?.watch && (() => backend.changes!.watch),
         scan: Effect.fnUntraced(function* (selection, _columns, allowance) {
             const { objectType, query } = yield* compileObjectSubset(ir, selection, context);
-            const view = plan.view(objectType);
-            const target = plan.selection(objectType, query);
+            const view = plan.previousView(objectType);
+            const target = plan.translateSubset(objectType, query);
             if (!view || !target) return yield* mismatch("No reversible query for the requested revision.");
             const request = objectSubset(target.objectType, target.query);
             const answer = yield* backend.query(request, { readLimits: allowance?.limits });

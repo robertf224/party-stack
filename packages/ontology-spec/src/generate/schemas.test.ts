@@ -100,7 +100,7 @@ describe("Effect schema generation", () => {
                     type: Type.struct({
                         fields: [
                             field("label", Type.string({})),
-                            field("children", Type.list({ elementType: Type.ref({ name: "Node" }) })),
+                            field("children", Type.list({ elementType: Type.reference({ name: "Node" }) })),
                         ],
                     }),
                 },
@@ -122,14 +122,14 @@ describe("Effect schema generation", () => {
                     properties: [
                         field("id", Type.integer({})),
                         field("parent", Type.objectReference({ objectType: "Entry" })),
-                        field("status", Type.ref({ name: "Status" })),
+                        field("status", Type.reference({ name: "Status" })),
                         field(
                             "name",
                             Type.string({ constraint: StringConstraint.regex({ regex: "^[a-z]+$" }) })
                         ),
                         field("createdAt", Type.timestamp({})),
                         field("dates", Type.map({ keyType: Type.string({}), valueType: Type.date({}) })),
-                        field("tree", Type.ref({ name: "Node" })),
+                        field("tree", Type.reference({ name: "Node" })),
                         field(
                             "result",
                             Type.result({ okType: Type.timestamp({}), errType: Type.string({}) })
@@ -177,7 +177,7 @@ describe("Effect schema generation", () => {
                     name: "search",
                     displayName: "Search",
                     parameters: [field("at", Type.optional({ type: Type.timestamp({}) }))],
-                    returnType: Type.list({ elementType: Type.ref({ name: "Entry" }) }),
+                    returnType: Type.list({ elementType: Type.reference({ name: "Entry" }) }),
                 },
             ],
         };
@@ -296,8 +296,8 @@ describe("Effect schema generation", () => {
                         pluralDisplayName: "Scans",
                         primaryKey: "id",
                         properties: [
-                            field("id", Type.ref("Record")),
-                            field("name", Type.ref("ScanParameters")),
+                            field("id", Type.reference("Record")),
+                            field("name", Type.reference("ScanParameters")),
                         ],
                     },
                     {
@@ -347,7 +347,7 @@ describe("Effect schema generation", () => {
         expect(() =>
             generateEffectSchemas({
                 ...empty,
-                types: [{ name: "Missing", type: Type.ref({ name: "Nope" }) }],
+                types: [{ name: "Missing", type: Type.reference({ name: "Nope" }) }],
             })
         ).toThrow("Unknown ontology type");
         expect(() =>

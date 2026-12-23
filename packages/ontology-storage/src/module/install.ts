@@ -4,6 +4,7 @@ import { attachmentError, configurationError } from "../errors.js";
 import { Table, field } from "../model.js";
 import { compiledModel } from "../ontology/model.js";
 import { keyCode } from "../query/evaluate.js";
+import { indexKeys } from "../query/indexes.js";
 import { prepareColumns } from "./columns.js";
 import {
     catalog,
@@ -118,7 +119,7 @@ export const copyPage = Effect.fnUntraced(function* (
     const converted = yield* checked(() =>
         rows.map(({ key, value }) => ({
             key,
-            value: prepared.plan.object(objectType, value)!.value,
+            value: prepared.plan.migrateObject(objectType, value)!.value,
         }))
     );
     yield* writeRows(tx, prepared, blobs, target, converted);
@@ -157,7 +158,7 @@ export const installIndexes = Effect.fnUntraced(function* (
                     )
                 )
                     continue;
-                const target = prepared.plan.property(objectType, index.field.path);
+                const target = prepared.plan.translateProperty(objectType, index.field.path);
                 if (!target || target.path[0] === index.field.path[0]) continue;
                 yield* tx.dropIndex(table, index.name);
                 if (!index.usage) yield* tx.ensureIndex(table, { ...index, field: field(...target.path) });
@@ -188,12 +189,12 @@ export const installIndexes = Effect.fnUntraced(function* (
         if (unchanged.has(index.name)) continue;
         const object = store(model, index.objectType);
         if (active?.has(object.table.name)) continue;
-        const property = index.kind === "ordered" ? index.properties[0]! : index.property;
+        const { property, size } = indexKeys(index)[0]!;
         yield* tx.ensureIndex(object.table, {
             name: physical(index.name),
             field: field(property),
             ...(index.kind === "membership" && { multiEntry: true }),
-            ...(index.kind === "length" && { size: true }),
+            ...(size && { size: true }),
         });
     }
 });

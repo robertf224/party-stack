@@ -5,7 +5,7 @@
 import { ok, strictEqual } from "node:assert/strict";
 import { executeQuery } from "@party-stack/ontology-backend/query";
 import { queryMaterializer } from "@party-stack/ontology-backend/query";
-import { o } from "@party-stack/ontology-spec";
+import { Type } from "@party-stack/ontology-spec";
 import * as q from "@party-stack/ontology-spec/query/ir";
 import { evaluateQuery } from "@party-stack/ontology-storage";
 import { Effect } from "effect";
@@ -37,7 +37,7 @@ const ir = {
         properties: ["id", "label", ...(name === "Task" ? ["owner"] : [])].map((name) => ({
             name,
             displayName: name,
-            type: o.string({}),
+            type: Type.string({}),
         })),
     })),
 };

@@ -111,7 +111,7 @@ describe("native metadata CLI", () => {
                 Task: s.objectType({
                     properties: {
                         id: s.string(),
-                        title: s.property({ type: s.string(), id: "source-property" }),
+                        title: { type: s.string(), id: "source-property" },
                     },
                     id: "source-object",
                     primaryKey: "id",
@@ -120,7 +120,7 @@ describe("native metadata CLI", () => {
             },
             actionTypes: {
                 edit: s.actionType({
-                    parameters: { title: s.parameter({ type: s.string(), id: "source-parameter" }) },
+                    parameters: { title: { type: s.string(), id: "source-parameter" } },
                     id: "source-action",
                 }),
             },

@@ -222,7 +222,7 @@ function convertActionParameterType(
     if (allowedValues?.type === "valueType") {
         return maybeOptional(
             {
-                kind: "ref",
+                kind: "reference",
                 value: { name: allowedValues.apiName },
             },
             required

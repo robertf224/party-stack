@@ -87,20 +87,21 @@ describe("attachment metadata", () => {
     });
 
     it("keeps the MIME type of a function target and accepts files only in call inputs", () => {
-        const png = s.named("Page", s.image(["image/png"]));
+        const png = s.namedType("Page", s.image(["image/png"]));
         const ir = s.ontology({
+            types: [png],
             functions: {
-                scan: s.functionType({
+                scan: s.functionSignature({
                     parameters: {
-                        pages: s.list(png),
+                        pages: s.list(s.reference(png)),
                         cover: s.optional(
                             s.struct({
                                 id: s.string(),
-                                child: s.optional(s.struct({ id: s.string(), page: png })),
+                                child: s.optional(s.struct({ id: s.string(), page: s.reference(png) })),
                             })
                         ),
                     },
-                    returnType: png,
+                    returnType: s.reference(png),
                 }),
             },
         });

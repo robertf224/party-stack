@@ -160,9 +160,9 @@ it.effect("resolves all imports and all artifact digests before any code or stat
         const runtime = yield* server();
         const ontology = s.ontology({
             functions: {
-                a: s.functionType({ parameters: {}, returnType: s.string() }),
-                b: s.functionType({ parameters: {}, returnType: s.string() }),
-                find: s.functionType({ parameters: {}, returnType: s.integer() }),
+                a: s.functionSignature({ parameters: {}, returnType: s.string() }),
+                b: s.functionSignature({ parameters: {}, returnType: s.string() }),
+                find: s.functionSignature({ parameters: {}, returnType: s.integer() }),
             },
         });
         const source = 'export const a = () => "A", b = async () => "B";';
@@ -239,7 +239,7 @@ it.effect(
         Effect.gen(function* () {
             const runtime = yield* server();
             const ontology = s.ontology({
-                functions: { name: s.functionType({ parameters: {}, returnType: s.string() }) },
+                functions: { name: s.functionSignature({ parameters: {}, returnType: s.string() }) },
             });
             const code = (javascript: string) =>
                 buildModule({ ontology, functions: { name: { javascript } } });
