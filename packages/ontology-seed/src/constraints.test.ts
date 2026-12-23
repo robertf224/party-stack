@@ -18,20 +18,17 @@ const tags = (...labels: string[]) =>
     Type.string({ constraint: StringConstraint.enum({ options: labels.map((value) => ({ value })) }) });
 const defaults = { version: 1, seed: 29, objects: {} } as const;
 
-const category = s.namedType("CategoryId", s.enumOf(["road", "river", "hill"]));
-const code = s.namedType("Code", s.string({ constraint: StringConstraint.regex("^CASE-[A-Z]{2}\\d{5}$") }));
-const extra = s.namedType(
-    "Extra",
-    s.struct({
-        code: s.string({ constraint: StringConstraint.regex("^(red|green)-[a-z]{2,4}$") }),
-        hint: s.optional(s.string({ suggestions: [{ value: "nearby" }] })),
-        counts: s.map(s.integer(), s.enumOf(["yes", "no"])),
-        point: s.geopoint(),
-    })
-);
+const category = s.enumOf(["road", "river", "hill"]);
+const code = s.string({ constraint: StringConstraint.regex("^CASE-[A-Z]{2}\\d{5}$") });
+const extra = s.struct({
+    code: s.string({ constraint: StringConstraint.regex("^(red|green)-[a-z]{2,4}$") }),
+    hint: s.optional(s.string({ suggestions: [{ value: "nearby" }] })),
+    counts: s.map(s.integer(), s.enumOf(["yes", "no"])),
+    point: s.geopoint(),
+});
 const ir = s.ontology({
-    types: [category, code, extra],
-    objectTypes: {
+    types: { CategoryId: category, Code: code, Extra: extra },
+    objectTypes: ({ reference }) => ({
         Category: s.objectType({
             properties: { id: s.enumOf(["road", "river", "hill"]), example: s.objectReference("Entry") },
             primaryKey: "id",
@@ -39,9 +36,9 @@ const ir = s.ontology({
         }),
         Entry: s.objectType({
             properties: {
-                id: s.reference(code),
-                category: s.reference(category),
-                report: s.reference(extra),
+                id: reference("Code"),
+                category: reference("CategoryId"),
+                report: reference("Extra"),
                 status: s.union({ staged: s.boolean(), sent: s.timestamp() }),
                 tags: s.list(s.enumOf(["one", "two"])),
                 result: s.result(s.integer(), s.string()),
@@ -50,7 +47,7 @@ const ir = s.ontology({
             primaryKey: "id",
             pluralDisplayName: "Entries",
         }),
-    },
+    }),
     linkTypes: [
         {
             source: { objectType: "Entry", name: "entries", displayName: "Entries" },

@@ -2,8 +2,8 @@ import { compileEffectSchemas } from "@party-stack/ontology-spec/effect";
 import { compileUpgradePlan } from "@party-stack/ontology-storage/module";
 import { Context, Effect, Schema } from "effect";
 import { BackendError } from "./errors.js";
-import { makeOntologyBackend, queryHandler } from "./query.js";
-import { compileObjectSubset, objectSubset, resolveSubsetSnapshot } from "./subset.js";
+import { makeOntologyBackend, objectDocument, objectRead, queryHandler } from "./query.js";
+import { resolveSubsetSnapshot } from "./subset.js";
 import type { ActionReceipt, OntologyBackendService } from "./index.js";
 import type { OwnedStorageService } from "./owned.js";
 import type { OntologyIR } from "@party-stack/ontology-spec";
@@ -184,11 +184,14 @@ export const revisionBinding = Effect.fn("OwnedBackend.atRevision")(function* (
         context,
         watch: backend.changes?.watch && (() => backend.changes!.watch),
         scan: Effect.fnUntraced(function* (selection, _columns, allowance) {
-            const { objectType, query } = yield* compileObjectSubset(ir, selection, context);
-            const view = plan.previousView(objectType);
-            const target = plan.translateSubset(objectType, query);
-            if (!view || !target) return yield* mismatch("No reversible query for the requested revision.");
-            const request = objectSubset(target.objectType, target.query);
+            const view = plan.previousView(selection.from.source.objectType);
+            const translated = yield* Effect.try({
+                try: () => objectRead(plan.translateQuery(objectDocument(selection))),
+                catch: () => mismatch("No reversible query for the requested revision."),
+            });
+            if (!view || !translated)
+                return yield* mismatch("No reversible query for the requested revision.");
+            const request = translated.subset;
             const answer = yield* backend.query(request, { readLimits: allowance?.limits });
             const { snapshot } = yield* resolveSubsetSnapshot(current.ir, request, answer);
             return yield* Effect.try({

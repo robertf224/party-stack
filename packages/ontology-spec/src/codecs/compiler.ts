@@ -4,6 +4,7 @@ import { nestedEncryptedIssues } from "../ir/encrypted.js";
 import { ImageMediaTypeOptions } from "../ir/generated/constants.js";
 import { Encrypted, Result, TemporalDate, TemporalTimestamp } from "./codecs.js";
 import { structScope } from "./struct.js";
+import type { TypedOntology } from "../author.js";
 import type { FieldDef, OntologyIR, TypeDef } from "../ir/generated/types.js";
 
 type ValueCodec = Schema.Codec<unknown, unknown>;
@@ -39,6 +40,18 @@ export function compileEffectSchemas(source: OntologyIR): CompiledEffectSchemas 
     }
     return schemas;
 }
+/** Validate an SDK value with the same codec used at the ontology boundary.
+ * Round-trip to the portable representation even for nested Effect results. */
+export function checkNamed<Named, K extends keyof Named & string>(
+    definition: TypedOntology<unknown, Named>,
+    name: K,
+    value: unknown
+): Named[K] {
+    const schema = compileEffectSchemas(definition).namedSchemas[name];
+    if (!schema) throw new TypeError("Unknown named type " + name);
+    return Schema.encodeSync(schema)(Schema.decodeUnknownSync(schema)(value)) as Named[K];
+}
+
 /** Compile a record in isolation. Only follow named types and object keys it
  * can read. Full ontology setup still checks all declarations eagerly. A
  * scalar query input never needs a registry of the application's actions. */

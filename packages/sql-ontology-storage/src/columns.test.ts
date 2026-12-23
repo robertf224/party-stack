@@ -80,6 +80,7 @@ const queue = defineModule({
                     property("budget", Type.optional({ type: Type.double({}) })),
                     property("billable", Type.optional({ type: Type.boolean({}) })),
                     property("suffix", Type.optional({ type: Type.string({}) })),
+                    property("scores", Type.optional(Type.list(Type.integer()))),
                     property("tags", Type.list({ elementType: Type.string({}) })),
                 ],
             },
@@ -107,6 +108,12 @@ const queue = defineModule({
         { name: "suffix", objectType: "Job", kind: "ordered", expressions: [inputPath("suffix")] },
         { name: "labels", objectType: "Job", kind: "membership", expression: inputPath("tags") },
         {
+            name: "score-count",
+            objectType: "Job",
+            kind: "ordered",
+            expressions: [Expression.length(inputPath("scores"))],
+        },
+        {
             name: "tag-count",
             objectType: "Job",
             kind: "ordered",
@@ -130,7 +137,8 @@ const rows = Array.from({ length: 32 }, (_, n) => {
             seen: parseInstant(`2026-01-01T00:00:00.0000000${String(n).padStart(2, "0")}Z`),
             day: parsePlainDate("2026-01-01"),
             ...(n % 3 ? { suffix: n === 1 ? "before\0after" : n === 2 ? "\ud800" : "line" } : {}),
-            tags: n % 2 ? ["a", "a", "b"] : [],
+            ...(n % 3 ? { scores: n % 2 ? [1, 2, 3] : [] } : {}),
+            tags: n === 17 ? ["a", "a", "bad\0text\ud800"] : n % 2 ? ["a", "a", "b"] : [],
         },
     };
 });
@@ -145,12 +153,49 @@ const verify = (dialect: Dialect, maxParameters: number) =>
         const table = compiledModel(installed.model).stores.get(installed.model.objects.Job!)!.table;
         yield* tables.putMany(table, rows);
         const raw = yield* sql<{ data: string }>`SELECT data FROM ${sql(info.name)} LIMIT 1`;
-        expect(raw[0]!.data.includes("tags")).toBe(dialect === "sqlite");
+        expect(raw[0]!.data).not.toContain("tags");
         expect(raw[0]!.data).not.toContain("cost");
         expect(
             yield* sql`SELECT row_key FROM ${sql(`${prefix}_rows`)} WHERE table_name=${table.name}`
         ).toHaveLength(0);
         expect(yield* tables.get(table, rows[3]!.key)).toEqual(rows[3]!.value);
+        const scores = field("scores");
+        const index = info.indexes.get("score-count")!;
+        const plan = compileQuery(dialect, [], { where: gt(length(scores), 2) }, info);
+        const func = dialect === "pg" ? "cardinality(" : "json_array_length(";
+        expect(indexKeys(index)).toContain(func);
+        expect(plan.condition).toContain(func);
+        expect(plan.complete).toBe(true);
+        if (dialect === "pg") {
+            expect(yield* inspectIndex(sql, info.name, index.name, index)).toBe("ready");
+            expect(
+                yield* Effect.isFailure(
+                    inspectIndex(sql, info.name, index.name, { ...index, lengths: undefined })
+                )
+            ).toBe(true);
+            expect(info.length(tags)).toBeUndefined();
+        } else {
+            const result = yield* sql.unsafe<{ detail: string }>(
+                "EXPLAIN QUERY PLAN SELECT row_key FROM " +
+                    identifier(info.name) +
+                    " WHERE " +
+                    plan.condition,
+                plan.params
+            );
+            expect(result.map((row) => row.detail).join(" ")).toContain("INDEX " + index.name);
+            expect(info.length(tags)).toBeDefined();
+        }
+        for (const where of [
+            eq(scores, undefined),
+            ne(scores, null),
+            eq(length(scores), 0),
+            lt(length(scores), 0.5),
+            gt(1e20, length(scores)),
+            not(gt(length(scores), 1)),
+            eq(length(tags), 3),
+        ]) {
+            expect(yield* tables.query(table, { where })).toEqual(applyQuery(rows, { where }));
+        }
         const priority = field("priority"),
             billable = field("billable"),
             budget = field("budget");
@@ -623,7 +668,7 @@ test.each(["sqlite", "pg"] as const)(
             const prefix = "nullable";
             const tables = yield* make({ prefix });
             const sql = yield* SqlClient.SqlClient;
-            const table = Table.make<{ id: string; rank?: number; flag?: boolean }>({
+            const table = Table.make<{ id: string; rank?: number; flag?: boolean; scores?: number[] }>({
                 name: "entry",
                 keyField: "id",
             });
@@ -634,8 +679,16 @@ test.each(["sqlite", "pg"] as const)(
                     { name: "id", id: "id", kind: "string", optional: false },
                     { name: "rank", id: "rank", kind: "integer", optional: true },
                     { name: "flag", id: "flag", kind: "boolean", optional: true },
+                    {
+                        name: "scores",
+                        id: "scores",
+                        kind: "encoded",
+                        optional: true,
+                        element: { kind: "integer" },
+                    },
                 ],
                 indexes: [
+                    { name: "count", kind: "ordered", keys: [{ property: "scores", size: true }] },
                     {
                         name: "order",
                         objectType: "Entry",
@@ -657,6 +710,7 @@ test.each(["sqlite", "pg"] as const)(
             const previous = JSON.stringify({
                 ...spec,
                 indexes: [
+                    { name: "count", kind: "length", property: "scores" },
                     { name: "order", objectType: "Entry", kind: "ordered", properties: ["rank", "flag"] },
                 ],
                 ...(dialect === "pg" && { postgresFormat: 2 }),
@@ -665,10 +719,14 @@ test.each(["sqlite", "pg"] as const)(
                 `CREATE TABLE ${relation} (table_name TEXT, row_key TEXT PRIMARY KEY, data TEXT, projection ${dialect === "pg" ? "JSONB" : "TEXT"},stored_bytes INTEGER,${Array.from(initial.columns, ([field, type]) => identifier(field) + " " + type).join(",")})`
             );
             yield* sql.unsafe(`CREATE INDEX ${identifier(old.name)} ON ${relation} (${indexKeys(old)})`);
+            const count = initial.indexes.get("count")!;
+            yield* sql.unsafe(
+                "CREATE INDEX " + identifier(count.name) + " ON " + relation + " (" + indexKeys(count) + ")"
+            );
             yield* sql`INSERT INTO ${metadata} (table_name,index_name,data) VALUES (${table.name},'',${previous})`;
             const values = [
-                { id: "n", rank: -3 },
-                { id: "b", rank: 2, flag: false },
+                { id: "n", rank: -3, scores: [1, 2] },
+                { id: "b", rank: 2, flag: false, scores: [] },
                 { id: "a" },
                 { id: "c", rank: 2, flag: true },
                 { id: "d", flag: false },
@@ -676,6 +734,8 @@ test.each(["sqlite", "pg"] as const)(
             yield* tables.putMany(table, values);
             const orderBy = [{ field: field("rank") }, { field: field("flag") }];
             const check = Effect.gen(function* () {
+                const query = { where: eq(length(field("scores")), 2) };
+                expect(yield* tables.query(table, query)).toEqual(applyQuery(values, query));
                 const expected = applyQuery(values, { orderBy });
                 expect(yield* tables.query(table, { orderBy })).toEqual(expected);
                 for (let i = 0; i < expected.length; i++)
@@ -702,14 +762,18 @@ test.each(["sqlite", "pg"] as const)(
             expect((yield* description)[0]!.data).toBe(previous);
             yield* check;
             yield* tables.transaction((tx) => tx.prepareColumns!(spec));
-            expect(JSON.parse((yield* description)[0]!.data)).toMatchObject({ scalarFormat: 1 });
+            expect(JSON.parse((yield* description)[0]!.data)).toMatchObject({
+                scalarFormat: 1,
+                listFormat: 1,
+            });
             yield* check;
             const current = compileColumns(prefix, spec, dialect);
+            expect(current.length(field("scores"))).toBeDefined();
             const actual = yield* sql.unsafe(`SELECT * FROM ${relation} LIMIT 1`);
             expect(Object.keys(actual[0]!).some((name) => name.startsWith("s_"))).toBe(false);
             const path = current.indexes.get("order")!;
             expect(path.name).not.toBe(old.name);
-            const insertion = { id: "late", rank: 0 };
+            const insertion = { id: "late", rank: 0, scores: [4, 5] };
             yield* tables.put(table, insertion.id, insertion);
             values.push({ key: insertion.id, value: insertion });
             yield* check;

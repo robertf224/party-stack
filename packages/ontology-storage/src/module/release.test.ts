@@ -96,17 +96,17 @@ test("the bundle validates the full history, descriptors and reference closure",
 });
 test("function signature changes follow referenced types but unrelated schema edits leave the code pin alone", () => {
     const make = (value: string, label: string) => {
-        const shade = s.namedType("Shade", s.enumOf([value]));
+        const shade = s.enumOf([value]);
         return buildModule({
             ontology: s.ontology({
                 displayName: label,
-                types: [shade],
-                functions: {
+                types: { Shade: shade },
+                functions: ({ reference }) => ({
                     color: s.functionSignature({
                         parameters: {},
-                        returnType: s.reference(shade),
+                        returnType: reference("Shade"),
                     }),
-                },
+                }),
             }),
             functions: { color: { javascript: "export const color=()=> 'red';" } },
         });

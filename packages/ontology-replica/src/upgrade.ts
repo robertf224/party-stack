@@ -122,8 +122,8 @@ const receiptFor = (plan: UpgradePlan, receipt: ActionReceipt) => {
     return {
         ...evidence,
         affected: affected.flatMap((target) => {
-            const next = plan.translateSubset(target.objectType);
-            return next ? [{ ...target, objectType: next.objectType }] : [];
+            const next = plan.translateObjectType(target.objectType);
+            return next ? [{ ...target, objectType: next }] : [];
         }),
     };
 };
@@ -279,12 +279,12 @@ const migratePins = Effect.fnUntraced(function* (tx: Transaction, options: Upgra
                 const mapped = yield* checked("Invalid offline pin.", () =>
                     rows.flatMap(({ value }) => {
                         if (value.owners) return [];
-                        const next = plan.translateSubset(value.objectType);
+                        const next = plan.translateObjectType(value.objectType);
                         return next
                             ? [
                                   {
-                                      key: JSON.stringify([next.objectType, value.key]),
-                                      value: { objectType: next.objectType, key: value.key },
+                                      key: JSON.stringify([next, value.key]),
+                                      value: { objectType: next, key: value.key },
                                   },
                               ]
                             : [];
@@ -365,12 +365,12 @@ const migratePins = Effect.fnUntraced(function* (tx: Transaction, options: Upgra
             Effect.gen(function* () {
                 const members = yield* checked("Invalid stored pin members.", () =>
                     rows.flatMap(({ value }) => {
-                        const next = plan.translateSubset(value.objectType);
+                        const next = plan.translateObjectType(value.objectType);
                         if (!next) return [];
                         return [
                             {
-                                key: JSON.stringify([next.objectType, value.key]),
-                                value: { objectType: next.objectType, key: value.key },
+                                key: JSON.stringify([next, value.key]),
+                                value: { objectType: next, key: value.key },
                             },
                         ];
                     })
@@ -442,7 +442,7 @@ export const upgradeReplica = Effect.fn("Replica.upgrade")(function* (
     const started = yield* Clock.currentTimeMillis;
     for (const type of keep ? from.objectTypes : []) {
         const source = type.name;
-        const dest = plan.translateSubset(source)?.objectType;
+        const dest = plan.translateObjectType(source);
         if (!dest) continue;
         const renamed = dest !== source;
         if (!renamed) keepBase.add(source);

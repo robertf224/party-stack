@@ -1,5 +1,9 @@
 import type { Temporal } from "temporal-polyfill";
 
+declare const nominal: unique symbol;
+/** Compile-time identity only. Decode untrusted input before accepting it. */
+export type Nominal<T, Name extends string> = T & { readonly [nominal]: { readonly [K in Name]: true } };
+
 export type integer = number;
 
 export type float = number;

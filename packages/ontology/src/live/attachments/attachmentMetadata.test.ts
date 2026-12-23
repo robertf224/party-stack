@@ -87,23 +87,23 @@ describe("attachment metadata", () => {
     });
 
     it("keeps the MIME type of a function target and accepts files only in call inputs", () => {
-        const png = s.namedType("Page", s.image(["image/png"]));
+        const png = s.image(["image/png"]);
         const ir = s.ontology({
-            types: [png],
-            functions: {
+            types: { Page: png },
+            functions: ({ reference }) => ({
                 scan: s.functionSignature({
                     parameters: {
-                        pages: s.list(s.reference(png)),
+                        pages: s.list(reference("Page")),
                         cover: s.optional(
                             s.struct({
                                 id: s.string(),
-                                child: s.optional(s.struct({ id: s.string(), page: s.reference(png) })),
+                                child: s.optional(s.struct({ id: s.string(), page: reference("Page") })),
                             })
                         ),
                     },
-                    returnType: s.reference(png),
+                    returnType: reference("Page"),
                 }),
-            },
+            }),
         });
         type Definition = typeof ir.Type;
         type Page = v.attachment<"image/png">;

@@ -28,12 +28,27 @@ export interface NativeKey {
 export interface OrderedIndex {
     name: string;
     columns: string[];
+    /** Parallel to columns. Only the closed set of expressions below can enter DDL. */
+    lengths?: (Dialect | null)[];
     /** PostgreSQL defaults to NULLS LAST. SQLite already sorts absent values first. */
     nullsFirst?: string[];
 }
-export const indexKeys = ({ columns, nullsFirst }: OrderedIndex) =>
+// Identifiers are generated from stable field IDs. Both the predicate and
+// the index must use the identical expression, especially on SQLite.
+function lengthSql(column: string, dialect: Dialect) {
+    const count =
+        dialect === "pg"
+            ? "cardinality(" + identifier(column) + ")"
+            : "json_array_length(" + identifier(column) + ", '$.value.value')";
+    return "COALESCE(" + count + ", 0)";
+}
+export const indexKeys = ({ columns, nullsFirst, lengths }: OrderedIndex) =>
     columns
-        .map((column) => identifier(column) + (nullsFirst?.includes(column) ? " NULLS FIRST" : ""))
+        .map((column, i) =>
+            lengths?.[i]
+                ? "(" + lengthSql(column, lengths[i]) + ")"
+                : identifier(column) + (nullsFirst?.includes(column) ? " NULLS FIRST" : "")
+        )
         .join(",");
 type Domain = {
     base: string;
@@ -140,7 +155,8 @@ export function compileColumns(
     spec: ColumnLayout,
     dialect: Dialect,
     legacy = false,
-    nativeValues = !legacy
+    nativeValues = !legacy,
+    nativeLists = nativeValues
 ) {
     const pg = dialect === "pg" && !legacy;
     const name = `${prefix.slice(0, 20)}_o_${hash(prefix, spec.table)}`;
@@ -155,13 +171,13 @@ export function compileColumns(
     const indexes = new Map<string, OrderedIndex>();
     const properties = new Map(spec.columns.map((p) => [p.name, p]));
     for (const p of spec.columns) {
-        const scalar = p.kind === "encoded" && pg ? p.element : p;
+        const scalar = p.kind === "encoded" && (pg || nativeLists) ? p.element : p;
         if (!scalar || scalar.kind === "encoded") continue;
         const array = p.kind === "encoded";
         const column = `c_${hash(p.id)}`;
         const base =
             legacy && scalar.kind === "boolean" ? "INTEGER" : portableColumn(scalar.kind, text, dialect);
-        let type = array ? (base === text ? 'TEXT[] COLLATE "C"' : base + "[]") : base;
+        let type = array ? (!pg ? text : base === text ? 'TEXT[] COLLATE "C"' : base + "[]") : base;
         const domain = scalar.domain;
         if (pg && domain) {
             // Each physical layout owns its domains. A retiring generation can
@@ -186,9 +202,18 @@ export function compileColumns(
         )
             direct.set(p.name, { column, kind: number ? "number" : "boolean", optional: p.optional });
     }
+    const byName = new Map(fields.map((f) => [f.field, f]));
+    const lengths = new Map<string, string>();
     const materialized = new Set<string>();
     const nullable = new Set<string>();
     const key = (property: string, size: boolean) => {
+        const field = byName.get(property);
+        // A PG text array containing NUL or an unpaired surrogate lives in
+        // the remainder. NULL then cannot distinguish it from a missing list.
+        if (size && nativeLists && field?.array && (!pg || field.kind !== "string")) {
+            lengths.set(property, field.column);
+            return field.column;
+        }
         if (!size && property === spec.primaryKey) return "row_key";
         // Typed optional object properties admit absence, never a second
         // explicit null. Numeric and boolean cells have no exceptional payload.
@@ -215,14 +240,22 @@ export function compileColumns(
         const keys = index.keys.map(({ property, size }) => key(property, size));
         if (!keys.includes("row_key")) keys.push("row_key");
         const nullsFirst = dialect === "pg" ? keys.filter((column) => nullable.has(column)) : [];
-        const shape = nullsFirst.length ? { keys, nullsFirst } : keys;
+        const expressions = index.keys.map(({ property, size }) =>
+            size && lengths.has(property) ? dialect : null
+        );
+        const computed = expressions.some(Boolean) ? expressions : undefined;
+        const shape = computed
+            ? { keys, lengths: computed, nullsFirst }
+            : nullsFirst.length
+              ? { keys, nullsFirst }
+              : keys;
         indexes.set(index.name, {
             name: `${prefix.slice(0, 20)}_a_${hash(name, index.name, shape)}`,
             columns: keys,
+            ...(computed && { lengths: computed }),
             ...(nullsFirst.length && { nullsFirst }),
         });
     }
-    const byName = new Map(fields.map((f) => [f.field, f]));
     const scalar = (field: Field) => {
         const name = path(field);
         const f = name === undefined ? undefined : byName.get(name);
@@ -238,6 +271,10 @@ export function compileColumns(
         if (materialized.has(property) || (allowScan && nativeValues)) return direct.get(property);
     };
     const member = (field: Field) => members.get(path(field) ?? "")?.table;
+    const length = (field: Field) => {
+        const column = lengths.get(path(field) ?? "");
+        return column ? { column, expression: lengthSql(column, dialect) } : undefined;
+    };
     const size = (field: Field) => sizes.get(path(field) ?? "")?.column;
     const covers = (index: Index) => {
         if (index.name === "primaryKey" && index.unique) return path(index.field) === spec.primaryKey;
@@ -246,7 +283,7 @@ export function compileColumns(
         return !!(index.multiEntry
             ? member(index.field)
             : index.size
-              ? size(index.field)
+              ? (length(index.field) ?? size(index.field))
               : (nativeKey(index.field) ?? orderBy(index.field)));
     };
 
@@ -267,7 +304,14 @@ export function compileColumns(
             return Object.hasOwn(object, key) ? object[key] : undefined;
         };
         for (const { field, column, kind, array } of fields) {
-            const cell = array ? toArray(kind, get(field)) : toCell(kind, get(field), pg);
+            const item = get(field);
+            const cell = array
+                ? pg
+                    ? toArray(kind, item)
+                    : item == null
+                      ? null
+                      : encodeValue(item)
+                : toCell(kind, item, pg);
             attrs[column] = cell;
             if (cell !== null) delete residual[storedAs(field)];
         }
@@ -290,7 +334,14 @@ export function compileColumns(
         for (const { field, column, kind, array } of fields) {
             const value = (row as Data)[column];
             if (value != null)
-                entries.push([storedAs(field), array ? fromArray(kind, value) : fromCell(kind, value)]);
+                entries.push([
+                    storedAs(field),
+                    array
+                        ? pg
+                            ? fromArray(kind, value)
+                            : decodeValue(String(value))
+                        : fromCell(kind, value),
+                ]);
         }
         return encodeValue(Object.fromEntries(entries));
     };
@@ -334,6 +385,8 @@ export function compileColumns(
         orderBy,
         nativeKey,
         nativeValues,
+        nativeLists,
+        length,
         size,
         member,
         covers,
@@ -370,14 +423,16 @@ function readIndex(index: StoredIndex): ColumnLayout["indexes"][number] {
 /** Initial SQL layouts represented booleans as 0/1 and lists in the sparse
  * remainder. Decode those layouts until their install transaction commits. */
 export function storedColumns(prefix: string, data: string, dialect: Dialect) {
-    const { postgresFormat, scalarFormat, indexes, ...spec } = JSON.parse(data) as Omit<
+    const { postgresFormat, scalarFormat, listFormat, indexes, ...spec } = JSON.parse(data) as Omit<
         ColumnLayout,
         "indexes"
     > & {
         indexes: StoredIndex[];
         postgresFormat?: number;
         scalarFormat?: number;
+        listFormat?: number;
     };
+    if (listFormat !== undefined && listFormat !== 1) throw new Error("Unsupported list key format.");
     if (scalarFormat !== undefined && scalarFormat !== 1) throw new Error("Unsupported scalar key format.");
     if (postgresFormat !== undefined && postgresFormat !== 2)
         throw new Error("Unsupported PostgreSQL column format.");
@@ -386,6 +441,7 @@ export function storedColumns(prefix: string, data: string, dialect: Dialect) {
         { ...spec, indexes: indexes.map(readIndex) },
         dialect,
         dialect === "pg" && postgresFormat === undefined,
-        scalarFormat === 1
+        scalarFormat === 1,
+        listFormat === 1
     );
 }

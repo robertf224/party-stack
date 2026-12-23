@@ -261,9 +261,15 @@ export function compileQuery(
             };
         }
         if (!isComparison(p)) return unsupported();
-        // A length compiles only as an emptiness test of a multi-entry projection.
+        // Missing lists count as zero. Presence checks below use the raw cell.
         const counted = lengthComparison(p);
         if (counted) {
+            const list = columns?.length(counted.field);
+            if (list && typeof counted.bound === "number" && Number.isFinite(counted.bound))
+                return {
+                    sql: list.expression + " " + operators[counted.op] + " " + number(counted.bound),
+                    complete: true,
+                };
             const sized = sizeCondition(counted.field, sizeRanges(counted.op, counted.bound));
             if (sized) return sized;
             const empty = lengthEmptiness(counted.op, counted.bound);
@@ -298,6 +304,12 @@ export function compileQuery(
             other.value == null &&
             !expression(checked.field)
         ) {
+            const list = columns?.length(checked.field);
+            if (list) {
+                const equal = p.kind === "eq";
+                if (other.value === null) return { sql: equal ? "1=0" : "1=1", complete: true };
+                return { sql: list.column + (equal ? " IS NULL" : " IS NOT NULL"), complete: true };
+            }
             const key = scalarKey(other.value);
             const sized = sizeCondition(
                 checked.field,

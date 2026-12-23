@@ -1,4 +1,5 @@
 export type {
+    Nominal,
     integer,
     float,
     double,

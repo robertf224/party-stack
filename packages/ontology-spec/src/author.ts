@@ -32,7 +32,9 @@ export interface Value<A = unknown, Input = A> {
     readonly Input: Input;
     readonly options?: FieldOptions;
 }
-type Dependency = NamedType | { object: string; key: "string" | "integer" };
+type Dependency =
+    | { name: string; declaration: Declaration }
+    | { object: string; key: "string" | "integer" | { reference: string } };
 type FieldOptions = Partial<Omit<ActionParameterDef, "type" | "name">>;
 type Fields = Record<string, Value>;
 const value = <A, Input = A>(ir: TypeDef, children: Value[] = []): Value<A, Input> => {
@@ -70,10 +72,18 @@ export const image = <const M extends ImageMediaType>(mediaTypes: readonly [M, .
 
 export function objectReference(object: string, key?: "string"): Value<string>;
 export function objectReference(object: string, key: "integer"): Value<number>;
+export function objectReference<T extends string | number>(object: string, key: Value<T>): Value<T>;
 export function objectReference(
     object: string,
-    key: "string" | "integer" = "string"
+    key: "string" | "integer" | Value<string | number> = "string"
 ): Value<string | number> {
+    if (typeof key !== "string") {
+        if (key.ir.kind !== "reference") throw new TypeError("Expected a named key reference for " + object);
+        return {
+            ...value<string | number>(IRType.objectReference(object)),
+            dependencies: [...key.dependencies, { object, key: { reference: key.ir.value.name } }],
+        };
+    }
     return { ...value<string | number>(IRType.objectReference(object)), dependencies: [{ object, key }] };
 }
 
@@ -99,7 +109,12 @@ export const union = <const V extends Fields>(variants: V) =>
 /** Bare types and field metadata share one normalization boundary. */
 type Entry =
     | Value
-    | (Omit<FieldOptions, "defaultValue"> & { name?: never; type: Value; defaultValue?: Expr<unknown> });
+    | (Omit<FieldOptions, "defaultValue"> & {
+          name?: never;
+          brand?: never;
+          type: Value;
+          defaultValue?: Expr<unknown>;
+      });
 type Entries = Record<string, Entry>;
 type FieldType<E> = E extends { type: infer T extends Value } ? T : E;
 type Checked<F extends Entries, Action extends boolean = false> = {
@@ -115,7 +130,8 @@ function normalize<F extends Entries>(entries: F): Normalized<F> {
     return Object.fromEntries(
         Object.entries(entries).map(([name, item]) => {
             if (!("type" in item)) return [name, item];
-            if ("name" in item) throw new TypeError("Use reference(declaration) for a named type");
+            if ("name" in item || "brand" in item)
+                throw new TypeError("Use reference(name) for a named type");
             const { type, defaultValue, ...metadata } = item;
             return [
                 name,
@@ -166,24 +182,31 @@ export function struct<const F extends Entries>(members: F & Checked<NoInfer<F>>
     );
 }
 
-interface NamedType<T extends Value = Value> {
-    readonly name: string;
-    readonly type: T;
-    readonly options: Omit<NamedTypeDef, "name" | "type">;
+type TypeOptions = Omit<NamedTypeDef, "name" | "type">;
+type Declaration = Value | (TypeOptions & { type: Value });
+type Types = Record<string, Declaration>;
+export function namedType<const T extends Value, const O extends TypeOptions = {}>(type: T, options?: O) {
+    return { ...options, type } as O & { type: T };
 }
-export function namedType<const T extends Value>(
-    name: string,
-    type: T,
-    options: Omit<NamedTypeDef, "name" | "type"> = {}
-): NamedType<T> {
-    return { name, type, options };
-}
-/** A reference carries the definition for type checking, but never registers it. */
-export function reference<T extends Value>(declaration: NamedType<T>) {
+type Referred<D extends Declaration, K extends "Type" | "Input"> = D extends { type: infer V extends Value }
+    ? D extends { brand: infer B extends string }
+        ? v.Nominal<V[K], B>
+        : V[K]
+    : D extends Value
+      ? D[K]
+      : never;
+
+/** For references in separately declared fragments. Scoped builders bind the map for you. */
+export function reference<const T extends Types, N extends keyof T & string>(types: T, name: N) {
+    const declaration = types[name];
+    if (!Object.hasOwn(types, name) || !declaration) throw new TypeError("Unknown named type " + name);
     return {
-        ...value<T["Type"], T["Input"]>(IRType.reference(declaration.name)),
-        dependencies: [declaration],
+        ...value<Referred<T[N], "Type">, Referred<T[N], "Input">>(IRType.reference(name)),
+        dependencies: [{ name, declaration }],
     };
+}
+function typeBindings<T extends Types>(types: T) {
+    return { reference: <N extends keyof T & string>(name: N) => reference(types, name) };
 }
 
 type ObjectOptions = Partial<Omit<ObjectTypeDef, "name" | "properties" | "primaryKey" | "title">>;
@@ -252,19 +275,26 @@ type Links<L extends readonly LinkTypeDef[], K> = {
     };
 };
 
-export type TypedOntology<O = OntologyDefinition> = OntologyIR & {
+export type TypedOntology<O = OntologyDefinition, Named = unknown> = OntologyIR & {
     /** Type-only witness for clients. The emitted object is plain, portable IR. */
     readonly Type: O;
+    readonly NamedTypes: Named;
 };
-function bindings<B extends Objects>(objects: B, types: NamedTypeDef[]) {
+function bindings<B extends Objects, T extends Types>(objects: B, types: NamedTypeDef[], declarations: T) {
     return {
+        ...typeBindings(declarations),
         objectReference<N extends keyof B & string>(name: N) {
             const def = objects[name];
             const pk = def?.fields[def.options.primaryKey];
             const key = pk && resolveType({ types }, pk.ir).kind;
-            if (key !== "string" && key !== "integer")
+            if (!pk || (key !== "string" && key !== "integer"))
                 throw new TypeError("Expected a string or integer primary key for " + name);
-            const field = key === "integer" ? objectReference(name, key) : objectReference(name);
+            const field =
+                pk.ir.kind === "reference"
+                    ? objectReference(name, pk as Value<string | number>)
+                    : key === "integer"
+                      ? objectReference(name, key)
+                      : objectReference(name);
             return field as unknown as Value<B[N]["fields"][B[N]["options"]["primaryKey"]]["Type"]> &
                 ObjectParameter<B[N]>;
         },
@@ -293,37 +323,42 @@ type Definition<
     functions: Signature<F, false>;
 };
 export function ontology<
+    const T extends Types = {},
     const B extends Objects = {},
     const A extends Calls<ActionOptions> = {},
     const F extends Calls<FunctionOptions> = {},
     const L extends readonly LinkTypeDef[] = [],
     C extends Record<string, unknown> = Record<string, unknown>,
 >(options: {
-    types?: readonly NamedType[];
-    objectTypes?: B;
-    actionTypes?: A | ((scope: ReturnType<typeof bindings<B>>) => A);
-    functions?: F;
+    types?: T;
+    objectTypes?: B | ((scope: ReturnType<typeof typeBindings<T>>) => B);
+    actionTypes?: A | ((scope: ReturnType<typeof bindings<B, T>>) => A);
+    functions?: F | ((scope: ReturnType<typeof bindings<B, T>>) => F);
     linkTypes?: L;
     context?: Omit<ContextDef, "type"> & { type: Value<C, unknown> };
     policy?: OntologyIR["policy"];
     displayName?: string;
     description?: string;
-}): TypedOntology<Definition<B, A, F, L, C>> {
+}): TypedOntology<Definition<B, A, F, L, C>, { [K in keyof T]: Referred<T[K], "Type"> }> {
     const {
-        types: declared = [],
-        objectTypes: objects,
+        types: declared = {} as T,
+        objectTypes,
         actionTypes,
-        functions,
+        functions: functionTypes,
         linkTypes: links,
         context,
         ...metadata
     } = options;
-    const types = declared.map(({ name, type, options }) => ({ name, ...options, type: type.ir }));
-    const names = new Map(declared.map((t) => [t.name, t]));
-    if (names.size !== declared.length) throw new TypeError("Duplicate named type");
-    const actions =
-        typeof actionTypes === "function" ? actionTypes(bindings(objects ?? ({} as B), types)) : actionTypes;
-    const dependencies: Dependency[] = declared.flatMap((t) => t.type.dependencies);
+    const dependencies: Dependency[] = [];
+    const types = Object.entries(declared).map(([name, declaration]) => {
+        const { type, ...options } = "type" in declaration ? declaration : { type: declaration };
+        dependencies.push(...type.dependencies);
+        return { ...options, name, type: type.ir };
+    });
+    const objects = typeof objectTypes === "function" ? objectTypes(typeBindings(declared)) : objectTypes;
+    const scope = bindings(objects ?? ({} as B), types, declared);
+    const actions = typeof actionTypes === "function" ? actionTypes(scope) : actionTypes;
+    const functions = typeof functionTypes === "function" ? functionTypes(scope) : functionTypes;
     const record = (items: Fields, action = false) => {
         for (const item of Object.values(items)) dependencies.push(...item.dependencies);
         return fields(items, action);
@@ -369,16 +404,26 @@ export function ontology<
     const byName = new Map(definition.objectTypes.map((obj) => [obj.name, obj]));
     for (const dep of dependencies) {
         if (!("object" in dep)) {
-            if (names.get(dep.name) !== dep)
+            if (declared[dep.name] !== dep.declaration)
                 throw new TypeError("Declare the referenced named type in types: " + dep.name);
         } else {
             const target = byName.get(dep.object);
             const pk = target?.properties.find((p) => p.name === target.primaryKey);
+            if (typeof dep.key === "object") {
+                if (pk?.type.kind !== "reference" || pk.type.value.name !== dep.key.reference)
+                    throw new TypeError("Expected " + dep.key.reference + " key for " + dep.object);
+                continue;
+            }
+            if (pk?.type.kind === "reference") {
+                const type = declared[pk.type.value.name];
+                if (type && "brand" in type && type.brand !== undefined)
+                    throw new TypeError("Use the named key reference for " + dep.object);
+            }
             if (!pk || resolveType(definition, pk.type).kind !== dep.key)
                 throw new TypeError("Expected " + dep.key + " key for " + dep.object);
         }
     }
     const checked = validate(definition);
     if (checked.kind === "err") throw new TypeError(checked.value.map((i) => i.message).join("\n"));
-    return definition as TypedOntology<Definition<B, A, F, L, C>>;
+    return definition as TypedOntology<Definition<B, A, F, L, C>, { [K in keyof T]: Referred<T[K], "Type"> }>;
 }

@@ -29,7 +29,8 @@ const run = <A extends object>(query: Effect.Effect<readonly A[], unknown>) =>
         )
     );
 
-const contents = (layout: ColumnLayout & { postgresFormat?: 2; scalarFormat?: 1 }) => JSON.stringify(layout);
+const contents = (layout: ColumnLayout & { postgresFormat?: 2; scalarFormat?: 1; listFormat?: 1 }) =>
+    JSON.stringify(layout);
 const chunked = <A>(values: readonly A[], size: number) => {
     const result: A[][] = [];
     for (let i = 0; i < values.length; i += size) result.push(values.slice(i, i + size));
@@ -224,6 +225,7 @@ export function columnStore(
             previous &&
             !previous.legacy &&
             previous.nativeValues &&
+            previous.nativeLists &&
             contents(previous.spec) === contents(spec)
         )
             return false;
@@ -297,7 +299,8 @@ export function columnStore(
                 // rows need a value even for missing properties.
                 refill ||=
                     !column.startsWith("c_") ||
-                    (previous.legacy && next.fields.some((f) => f.column === column && f.array));
+                    ((previous.legacy || !previous.nativeLists) &&
+                        next.fields.some((f) => f.column === column && f.array));
             }
         }
         if (dialect === "pg") {
@@ -335,7 +338,7 @@ export function columnStore(
             yield* run(sql.unsafe(`CREATE INDEX ${q(index.name)} ON ${name} (${indexKeys(index)})`));
         }
         yield* run(sql`INSERT INTO ${sql(definitions)} (table_name,index_name,data)
-            VALUES (${spec.table},${columnRecord},${contents({ ...spec, scalarFormat: 1, ...(dialect === "pg" && { postgresFormat: 2 as const }) })})
+            VALUES (${spec.table},${columnRecord},${contents({ ...spec, scalarFormat: 1, listFormat: 1, ...(dialect === "pg" && { postgresFormat: 2 as const }) })})
             ON CONFLICT (table_name,index_name) DO UPDATE SET data=excluded.data`);
         layouts.set(spec.table, next);
         return !previous;

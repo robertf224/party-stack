@@ -389,7 +389,19 @@ it("generates the author's complete model in both directions, including links an
         `
         import type { board } from "../../lib/generate/parityFixture.js";
         import type { GeneratedOntology as Pulled } from "./types.js";
+        import { Schema } from "effect";
+        import { namedSchemas } from "./effect.js";
+        import assert from "node:assert/strict";
         type Authored = typeof board.Type;
+        type Id = Authored["objectTypes"]["User"]["properties"]["id"];
+        const parse = Schema.decodeUnknownSync(namedSchemas.UserId);
+        const user: Id = parse("user-12");
+        assert.equal(user, "user-12");
+        assert.throws(() => parse("bad"));
+        // @ts-expect-error a raw string has not passed the named check
+        const unverified: Id = "user-12";
+        // @ts-expect-error an action object reference also retains its nominal identity
+        const raw: Pulled["actionTypes"]["add"]["parameters"]["owner"] = "user-12";
         type Assert<T extends true> = T;
         type SameKeys<A, B> = [keyof A, keyof B] extends [keyof B, keyof A] ? true : false;
         type Check<A extends B, B> = A;

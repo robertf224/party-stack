@@ -134,15 +134,19 @@ export function generateEffectSchemas(ir: OntologyIR, opts: GenerateEffectSchema
         }
     };
 
-    const add = (name: string, expression: string) => {
+    const add = (name: string, expression: string, branded = false) => {
         const exported = schemaName(name);
         if (schemas.has(exported)) throw new Error(`Duplicate generated Effect schema ${literal(exported)}.`);
+        // A nominal identity has no runtime field. Narrow only at the named
+        // codec boundary, after constructing the underlying validator.
+        const codec = `__Schema.Codec<__Models.${name}, __Encoded.${name}>`;
         schemas.set(
             exported,
-            `export const ${exported}: __Schema.Codec<__Models.${name}, __Encoded.${name}> = __Schema.suspend(() => ${expression});`
+            `export const ${exported}: ${codec} = __Schema.suspend(() => ${expression})${branded ? " as " + codec : ""};`
         );
     };
-    for (const type of ir.types) add(aliases.types.get(type.name)!, render(type.type));
+    for (const type of ir.types)
+        add(aliases.types.get(type.name)!, render(type.type), type.brand !== undefined);
     for (const object of ir.objectTypes)
         add(
             aliases.objects.get(object.name)!,

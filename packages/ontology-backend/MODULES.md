@@ -127,6 +127,14 @@ length of a list property. Membership requires a direct scalar list. The release
 builder rejects unsupported expressions. SQL can use all keys of a compound index.
 Replicas can use its first key and sort the rest locally.
 
+SQLite stores flat scalar lists in their own encoded JSON columns. Declared
+length indexes use the same `json_array_length` expression as filters.
+PostgreSQL uses `cardinality` on lossless native arrays. Text arrays retain
+a projected length because strings PostgreSQL cannot represent can move the
+entire list to the portable remainder. Missing lists count as zero for length
+comparisons and remain distinct from empty lists for presence checks.
+Existing layouts use their old keys until transactional installation commits.
+
 ## Build a release
 
 `buildModule` derives the identities. `encodeRelease` writes a portable bundle, and
@@ -224,12 +232,12 @@ interface UpgradePlan {
         type: string,
         path: readonly string[]
     ): { objectType: string; path: string[] } | undefined;
-    translateSubset(type: string, query?: Query): { objectType: string; query: Query } | undefined;
+    translateObjectType(type: string): string | undefined;
     translateQuery(document: QueryDocument, mode?: "projection" | "entity"): QueryDocument;
 }
 ```
 
-`previousView` requires a reverse projection. `translateProperty`, `translateSubset` and `translateQuery` require equivalent
+`previousView` requires a reverse projection. `translateProperty` and `translateQuery` require equivalent
 paths and comparison semantics. For example, converting strings to integers can support
 `migrateObject` while changing which rows fall in a sorted page. A custom action needs an explicit
 compatibility assertion. Replacing a primary key needs a separate identity and reference plan.

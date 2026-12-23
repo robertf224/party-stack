@@ -226,12 +226,19 @@ function renderTypes(
             name: type.name,
             isExported: true,
             leadingTrivia: index ? "\n" : undefined,
-            type: generateForTypeDef(type.type, { objectTypes: opts.objectTypes, names }),
+            type: nominalType(
+                schema.types[index]?.brand,
+                generateForTypeDef(type.type, { objectTypes: opts.objectTypes, names })
+            ),
             docs: buildJsDocs({ description: type.description, deprecated: type.deprecated }),
         }))
     );
 
     return sourceFile.getFullText().trim();
+}
+
+function nominalType(brand: string | undefined, value: string) {
+    return brand === undefined ? value : "v.Nominal<" + value + ", " + JSON.stringify(brand) + ">";
 }
 
 export interface GenerateTypesOpts {
@@ -450,12 +457,15 @@ export function generateTypes(ir: OntologyIR, opts: GenerateTypesOpts = {}): str
             aliases.push({
                 name: input,
                 isExported: true,
-                type: generateForTypeDef(type.type, {
-                    objectTypes,
-                    names,
-                    inputAliases,
-                    attachmentInputs: true,
-                }),
+                type: nominalType(
+                    type.brand,
+                    generateForTypeDef(type.type, {
+                        objectTypes,
+                        names,
+                        inputAliases,
+                        attachmentInputs: true,
+                    })
+                ),
             });
     }
     addOntologyContextType(aliases, ir, outputTypeName, names);

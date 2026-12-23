@@ -7,12 +7,10 @@ import {
 } from "@party-stack/ontology-spec/query/ir";
 import { Schema } from "effect";
 import { ontologyDefinitionSignature } from "../definition.js";
-import { mapFilterFields } from "../query/filter.js";
 import { indexesForModule } from "../query/indexes.js";
 import { planActions } from "./actions.js";
 import { compileFields, named, requireKeys } from "./fields.js";
 import { schemaRevision } from "./identity.js";
-import type { Query } from "../model.js";
 import type { ActionUpgrade } from "./actions.js";
 import type { FieldPlan, Values } from "./fields.js";
 import type {
@@ -168,12 +166,8 @@ export interface UpgradePlan {
         actionType: string,
         parameters: Values
     ) => { actionType: string; parameters: Values; explicit: boolean };
-    /** Translate a whole-object demand only where every compared value and its ordering survive.
-     * Offset, limit and keyset boundaries then retain their original meaning. */
-    readonly translateSubset: (
-        objectType: string,
-        query?: Query
-    ) => { objectType: string; query: Query } | undefined;
+    /** Follow a type through renames, returning undefined if retired. */
+    readonly translateObjectType: (objectType: string) => string | undefined;
     /** Translate demand and every nested window. Entity grants follow renamed
      * fields while ordinary projections retain their output aliases. */
     readonly translateQuery: (document: QueryDocument, mode?: "projection" | "entity") => QueryDocument;
@@ -249,27 +243,7 @@ export function compileUpgradePlan(request: ReleaseManifest, installed: Ontology
                 },
             };
         },
-        translateSubset(objectType, query = {}) {
-            const result = pathFor(objectType);
-            if (!result) return;
-            let valid = true;
-            const translate = (path: readonly string[]) => {
-                const target = property(objectType, path);
-                if (!target) valid = false;
-                return target?.path ?? path;
-            };
-            const translated = {
-                ...query,
-                ...(query.where && { where: mapFilterFields(query.where, translate) }),
-                ...(query.orderBy && {
-                    orderBy: query.orderBy.map((by) => ({
-                        ...by,
-                        field: { ...by.field, path: translate(by.field.path) },
-                    })),
-                }),
-            };
-            if (valid) return { objectType: result.name, query: translated };
-        },
+        translateObjectType: (objectType) => pathFor(objectType)?.name,
         translateQuery(document, mode = "projection") {
             const issues = validateQueryDocument(from.ontology, document, { mode });
             if (issues.length) throw new TypeError(issues[0]!.message);

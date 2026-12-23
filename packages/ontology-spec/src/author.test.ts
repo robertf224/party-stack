@@ -4,17 +4,17 @@ import { schema as s, Type as IRType, StringConstraint, validate } from "./index
 import type { attachment, timestamp } from "./utils/values.js";
 
 describe("schema authoring", () => {
-    const address = s.namedType("Address", s.struct({ city: s.string(), line2: s.optional(s.string()) }));
+    const address = s.struct({ city: s.string(), line2: s.optional(s.string()) });
     const photo = s.image(["image/png", "image/jpeg"]);
     const ontology = s.ontology({
-        types: [address],
-        objectTypes: {
+        types: { Address: address },
+        objectTypes: ({ reference }) => ({
             User: s.objectType({
                 properties: {
                     id: { type: s.string(), id: "key" },
                     status: s.enumOf(["active", "disabled"]),
                     avatar: s.optional(photo),
-                    address: s.reference(address),
+                    address: reference("Address"),
                 },
                 primaryKey: "id",
             }),
@@ -22,11 +22,11 @@ describe("schema authoring", () => {
                 properties: {
                     id: s.integer(),
                     ownerId: s.objectReference("User"),
-                    location: s.reference(address),
+                    location: reference("Address"),
                 },
                 primaryKey: "id",
             }),
-        },
+        }),
         linkTypes: [
             {
                 source: { name: "tasks", objectType: "Task", displayName: "Tasks" },
@@ -86,20 +86,26 @@ describe("schema authoring", () => {
         }>();
     });
     it("requires explicit references to the declared type and keeps unused declarations", () => {
-        const status = s.namedType("Status", s.enumOf(["open", "done"]));
-        const wrapper = s.namedType("Wrapper", s.struct({ status: s.reference(status) }));
-        const types = [status, wrapper];
+        const base = { Status: s.enumOf(["open", "done"]) };
+        const wrapper = s.struct({ status: s.reference(base, "Status") });
+        const types = { ...base, Wrapper: wrapper };
         const ir = s.ontology({ types });
         expect(ir.types.map((t) => t.name)).toEqual(["Status", "Wrapper"]);
         expect(ir.types[1]?.type).toMatchObject({
             kind: "struct",
             value: { fields: [{ name: "status", type: { kind: "reference", value: { name: "Status" } } }] },
         });
-        expect(() => s.ontology({ types: [wrapper] })).toThrow("Status");
-        expect(() => s.ontology({ types: [status, status] })).toThrow("Duplicate");
-        expect(() => s.ontology({ types: [s.namedType("Status", s.integer()), wrapper] })).toThrow("Status");
-        // @ts-expect-error a declaration cannot stand in for a reference
-        expect(() => s.struct({ status })).toThrow("reference");
+        expect(() => s.ontology({ types: { Wrapper: wrapper } })).toThrow("Status");
+        expect(() => s.ontology({ types: { Status: s.integer(), Wrapper: wrapper } })).toThrow("Status");
+        expect(() =>
+            s.ontology({
+                types,
+                objectTypes: ({ reference }) => ({
+                    // @ts-expect-error misspelled named reference
+                    Invalid: s.objectType({ primaryKey: "id", properties: { id: reference("State") } }),
+                }),
+            })
+        ).toThrow("State");
         // @ts-expect-error defaults belong to action parameters
         expect(() => s.struct({ time: { type: s.timestamp(), defaultValue: now() } })).toThrow("Only action");
     });
@@ -146,19 +152,19 @@ describe("schema authoring", () => {
 it("compiles typed action programs with numeric named keys and literal lists", async () => {
     const { updateObject, deleteObject } = await import("./program.js");
     const { cast } = await import("./expression.js");
-    const id = s.namedType("TaskId", s.integer());
+    const types = { TaskId: s.integer() };
     const objects = {
         Task: s.objectType({
             primaryKey: "id",
-            properties: { id: s.reference(id), tags: s.list(s.string()), priority: s.integer() },
+            properties: { id: s.reference(types, "TaskId"), tags: s.list(s.string()), priority: s.integer() },
         }),
     };
     const tasks = s.ontology({
-        types: [id],
+        types,
         objectTypes: objects,
         actionTypes: ({ objectReference, createObject }) => ({
             add: s.actionType({
-                parameters: { id: s.reference(id) },
+                parameters: { id: s.reference(types, "TaskId") },
                 program: ({ id }) => [createObject("Task", { id, tags: [], priority: 0 })],
             }),
             change: s.actionType({
@@ -202,7 +208,7 @@ it("compiles typed action programs with numeric named keys and literal lists", a
     });
     function invalidPrograms() {
         s.ontology({
-            types: [id],
+            types,
             objectTypes: objects,
             actionTypes: ({ objectReference, createObject }) => ({
                 edit: s.actionType({
@@ -224,4 +230,37 @@ it("compiles typed action programs with numeric named keys and literal lists", a
         s.actionType({ parameters: { at: { type: s.integer(), defaultValue: now() } } });
     }
     void invalidPrograms;
+});
+
+it("checks before branding and rejects accidental mixing of named IDs", async () => {
+    const { checkNamed } = await import("./codecs/index.js");
+    const id = s.string({ constraint: StringConstraint.regex("^id-[0-9]+$") });
+    const app = s.ontology({
+        types: {
+            User: s.namedType(id, { brand: "app.User" }),
+            Team: s.namedType(id, { brand: "app.Team" }),
+            Alias: id,
+        },
+    });
+    const user = checkNamed(app, "User", "id-123");
+    expect(user).toBe("id-123");
+    expect(() => checkNamed(app, "Team", "invalid")).toThrow();
+    expectTypeOf(user).not.toExtend<typeof app.NamedTypes.Team>();
+    expectTypeOf<string>().not.toExtend<typeof user>();
+    expectTypeOf<typeof app.NamedTypes.Alias>().toEqualTypeOf<string>();
+});
+
+it("requires the matching named key for a branded foreign key in a separate fragment", () => {
+    const types = {
+        UserId: s.namedType(s.string(), { brand: "app.User" }),
+        TeamId: s.namedType(s.string(), { brand: "app.Team" }),
+    };
+    const User = s.objectType({ primaryKey: "id", properties: { id: s.reference(types, "UserId") } });
+    for (const owner of [
+        s.objectReference("User"),
+        s.objectReference("User", s.reference(types, "TeamId")),
+    ]) {
+        const Task = s.objectType({ primaryKey: "id", properties: { id: s.integer(), owner } });
+        expect(() => s.ontology({ types, objectTypes: { User, Task } })).toThrow("User");
+    }
 });

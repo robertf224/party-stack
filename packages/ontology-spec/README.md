@@ -12,20 +12,20 @@ import { queryBuilder } from "@party-stack/ontology/query";
 import * as s from "@party-stack/ontology/schema";
 import type { ObjectOf, PrimaryKeyOf } from "@party-stack/ontology";
 
-const status = s.namedType("Status", s.enumOf(["open", "done"]));
+const status = s.enumOf(["open", "done"]);
 const definition = s.ontology({
-    types: [status],
-    objectTypes: {
+    types: { Status: status },
+    objectTypes: ({ reference }) => ({
         Task: s.objectType({
             primaryKey: "id",
             properties: {
                 id: s.integer(),
-                status: s.reference(status),
+                status: reference("Status"),
                 priority: { type: s.integer(), id: "rank" },
                 updatedAt: s.timestamp(),
             },
         }),
-    },
+    }),
     actionTypes: ({ objectReference }) => ({
         edit: s.actionType({
             parameters: {
@@ -52,13 +52,22 @@ The underlying spec package exports them from `@party-stack/ontology-spec/author
 `App["objectTypes"]` pairs the primary key name with its properties. Declare relationships
 in the top-level `linkTypes` array. The SDK groups the resulting link names by source type.
 
-Register a `namedType` in `types`, then use `reference(status)` wherever that type occurs.
+Declare reusable values in `types`. Object, action and function callbacks receive
+a scoped `reference("Status")`. For nested declarations use `s.reference(baseTypes, "Status")`
+and spread the same base declarations into the final map. Use
+`s.namedType(s.string(), { brand: "board.UserId" })` to distinguish validated values in TypeScript.
+Brands survive code generation without adding a field to stored values.
+Use `checkNamed(definition, "UserId", input)` from `@party-stack/ontology-spec/effect` to
+validate an SDK input against that definition. Generated Effect codecs also return
+branded values after validation. Choose a distinct brand per logical type and
+keep it stable across renames. Always revalidate untrusted or older data.
 Registration is explicit even for unused declarations and nested references. A bare type
 is sufficient for a property or parameter. Add metadata with `{ type, displayName, id }`.
 Only action parameters accept a `defaultValue`. A `functionSignature` declares the parameters
 and return type that a module implements. An object reference carries the target object's primary key.
 The action callback infers its type from the object declaration. Elsewhere, specify
-`s.objectReference("Task", "integer")` for a numeric key. Schema assembly checks it.
+`s.objectReference("Task", "integer")` for a numeric key or `s.objectReference("User", reference("UserId"))`
+for a branded key. Schema assembly checks it.
 
 Programs compile once into portable action logic. The callback supplies `createObject`
 and `objectReference`. Import `updateObject` and `deleteObject` from the program entry.

@@ -1,29 +1,35 @@
 import * as s from "../author.js";
 import { cast, now } from "../expression.js";
+import { StringConstraint } from "../ir/generated/builders.js";
 import { updateObject, deleteObject } from "../program.js";
-const address = s.namedType("Address", s.struct({ city: s.string(), extra: s.optional(s.string()) }));
+const address = s.struct({ city: s.string(), extra: s.optional(s.string()) });
 const image = s.image(["image/png", "image/jpeg"]);
 export const board = s.ontology({
-    types: [address],
-    objectTypes: {
+    types: {
+        Address: address,
+        UserId: s.namedType(s.string({ constraint: StringConstraint.regex("^user-[0-9]+$") }), {
+            brand: "board.UserId",
+        }),
+    },
+    objectTypes: ({ reference }) => ({
         User: s.objectType({
             primaryKey: "id",
-            properties: { id: s.string(), address: s.reference(address) },
+            properties: { id: reference("UserId"), address: reference("Address") },
         }),
         Task: s.objectType({
             primaryKey: "id",
             properties: {
                 id: s.integer(),
-                owner: s.objectReference("User"),
+                owner: s.objectReference("User", reference("UserId")),
                 priority: s.integer(),
                 status: s.enumOf(["open", "done"]),
                 thumbnail: s.optional(image),
                 tags: s.list(s.string()),
-                address: s.reference(address),
+                address: reference("Address"),
             },
         }),
         Unlinked: s.objectType({ primaryKey: "key", properties: { key: s.integer() } }),
-    },
+    }),
     linkTypes: [
         {
             source: { objectType: "Task", name: "tasks", displayName: "Tasks" },
@@ -32,12 +38,12 @@ export const board = s.ontology({
             cardinality: "many",
         },
     ],
-    actionTypes: ({ objectReference, createObject }) => ({
+    actionTypes: ({ reference, objectReference, createObject }) => ({
         add: s.actionType({
             parameters: {
                 id: s.integer(),
                 owner: objectReference("User"),
-                address: s.reference(address),
+                address: reference("Address"),
                 tags: s.list(s.string()),
             },
             program: ({ id, owner, address, tags }) => [
