@@ -35,6 +35,64 @@ function memoryBytes() {
     return { values, bytes };
 }
 
+it.effect("native and streamed slices agree with Blob.slice and never replace full coverage", () =>
+    Effect.gen(function* () {
+        const content = new Blob(["abcdef"], { type: "text/plain" });
+        for (const native of [false, true]) {
+            const { values, bytes } = memoryBytes();
+            const ranges: unknown[] = [];
+            const blobs = yield* makeBlobStorage({
+                namespace: "ranges",
+                tables: yield* Memory.make(),
+                bytes: native
+                    ? {
+                          ...bytes,
+                          readRange: (key, range) =>
+                              Effect.sync(() => {
+                                  ranges.push(range);
+                                  return byteSource(
+                                      values.get(key)!.slice(range.offset, range.offset + range.length)
+                                  );
+                              }),
+                      }
+                    : bytes,
+            });
+            yield* blobs.stage("a", content);
+            for (const range of [
+                { offset: 1, length: 3 },
+                { offset: 4 },
+                { offset: 5, length: 100 },
+                { offset: 6 },
+                { offset: 30 },
+                { offset: 1, length: 0 },
+                { offset: 0 },
+            ]) {
+                const source = yield* blobs.readScoped("a", range);
+                const expected = content.slice(
+                    range.offset,
+                    range.length === undefined ? undefined : range.offset + range.length
+                );
+                expect(source!.size).toBe(expected.size);
+                expect(source!.type).toBe(content.type);
+                const actual = yield* collectByteBlob(source!);
+                expect(yield* Effect.promise(() => actual.text())).toBe(
+                    yield* Effect.promise(() => expected.text())
+                );
+            }
+            expect(ranges).toEqual(
+                native
+                    ? [
+                          { offset: 1, length: 3 },
+                          { offset: 4, length: 2 },
+                          { offset: 5, length: 1 },
+                      ]
+                    : []
+            );
+            expect(Result.isFailure(yield* Effect.result(blobs.readScoped("a", { offset: -1 })))).toBe(true);
+            expect((yield* blobs.metadata("a"))?.size).toBe(6);
+        }
+    })
+);
 const ownerBatch = Schema.Array(
     Schema.Struct({
         owner: Schema.Literals(["one", "two", "three", "four"]),

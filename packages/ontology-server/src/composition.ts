@@ -1,6 +1,5 @@
 import { BackendError, classifyBackendFailure, liveQueryHandler } from "@party-stack/ontology-backend";
 import { makeCachedProxy, replicaSessions } from "@party-stack/ontology-replica/infrastructure";
-import { sliceByteSource } from "@party-stack/ontology-storage/blobs";
 import { Effect, Layer, Schema, Scope, Stream } from "effect";
 import { projectOntologyBackend } from "./authorization.js";
 import { withInternalCommands } from "./internalAccess.js";
@@ -157,14 +156,7 @@ export const replicaServerBackend = (
                 replica.attachments
                     .create(bytes, { id: value.id })
                     .pipe(Effect.map((created) => created.attachment)),
-            read: (value, range) =>
-                replica.attachments
-                    .source(value)
-                    .pipe(
-                        Effect.map((source) =>
-                            range ? sliceByteSource(source, range.offset ?? 0, range.length) : source
-                        )
-                    ),
+            read: (value, range) => replica.attachments.source(value, { range }),
             metadata: (value, settings) =>
                 replica.attachments.metadata(value, settings).pipe(
                     Effect.map(({ name, dimensions, ...rest }) => ({

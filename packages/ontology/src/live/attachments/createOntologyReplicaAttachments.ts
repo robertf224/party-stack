@@ -5,7 +5,12 @@ import type { ReplicaAttachments } from "@party-stack/ontology-replica";
 import type { OntologyDefinition } from "@party-stack/ontology-spec";
 import type { OntologyAttachmentCreateTarget } from "@party-stack/ontology-spec/utils";
 import type * as v from "@party-stack/ontology-spec/values";
-import type { ByteInput, ReadableByteInput, ByteSource } from "@party-stack/ontology-storage/blobs";
+import type {
+    ByteInput,
+    ByteRange,
+    ReadableByteInput,
+    ByteSource,
+} from "@party-stack/ontology-storage/blobs";
 
 export interface OntologyReplicaEagerAttachmentCreation {
     attachment: v.attachment;
@@ -104,7 +109,10 @@ export interface OntologyReplicaAttachments<
     };
     blob: (attachment: v.attachment, options?: { readonly signal?: AbortSignal }) => Promise<Blob>;
     /** Consume or cancel the stream, or abort the signal, to release this read before the ontology closes. */
-    source: (attachment: v.attachment, options?: { readonly signal?: AbortSignal }) => Promise<ByteSource>;
+    source: (
+        attachment: v.attachment,
+        options?: { readonly signal?: AbortSignal; readonly range?: ByteRange }
+    ) => Promise<ByteSource>;
 }
 
 /** Typed Promise boundary. Validation, staging, upload and aliases are native Replica behavior. */
@@ -146,6 +154,7 @@ export function createOntologyReplicaAttachments<
                                         Effect.tryPromise({
                                             try: (signal) =>
                                                 source(value, {
+                                                    range: settings?.range,
                                                     signal: settings?.signal
                                                         ? AbortSignal.any([signal, settings.signal])
                                                         : signal,

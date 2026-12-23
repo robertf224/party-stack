@@ -1187,6 +1187,73 @@ describe("Foundry media attachments", () => {
         );
     });
 
+    const readRange = (offset: number, length?: number) =>
+        Effect.runPromise(
+            Effect.scoped(
+                Effect.gen(function* () {
+                    const backend = yield* adapter;
+                    const bytes = yield* backend.attachments!.read(
+                        {
+                            id: encodeFoundryMediaId(mediaId),
+                            source: { objectType: "Task", primaryKey: "task-1", property: "media" },
+                        },
+                        { offset, length }
+                    );
+                    const blob = yield* collectByteBlob(bytes);
+                    return yield* Effect.promise(() => blob.text());
+                })
+            )
+        );
+    it("requests inclusive media ranges, handles a short tail and slices only ignored requests", async () => {
+        ontologyMocks.getMediaContent.mockResolvedValueOnce(
+            new Response("ag", {
+                status: 206,
+                headers: { "content-range": "bytes 2-3/5", "content-length": "2" },
+            })
+        );
+        await expect(readRange(2, 2)).resolves.toBe("ag");
+        expect(ontologyMocks.getMediaContent).toHaveBeenLastCalledWith(
+            expect.anything(),
+            "ri.ontology.main.1",
+            "Task",
+            "task-1",
+            "media",
+            { preview: true },
+            { Range: "bytes=2-3" }
+        );
+        ontologyMocks.getMediaContent.mockResolvedValueOnce(
+            new Response("e", { status: 206, headers: { "content-range": "bytes 4-4/5" } })
+        );
+        await expect(readRange(4, 10)).resolves.toBe("e");
+        ontologyMocks.getMediaContent.mockResolvedValueOnce(new Response("image"));
+        await expect(readRange(3)).resolves.toBe("ge");
+        expect(ontologyMocks.getMediaContent.mock.lastCall?.at(-1)).toEqual({ Range: "bytes=3-" });
+        ontologyMocks.getMediaContent.mockResolvedValueOnce(
+            new Response("a", { status: 206, headers: { "content-range": "bytes 2-2/5" } })
+        );
+        await expect(readRange(2, 0)).resolves.toBe("");
+    });
+    it("checks EOF even when Foundry's fetch throws away the range headers", async () => {
+        ontologyMocks.getMediaContent.mockResolvedValueOnce(
+            new Response(null, { status: 416, headers: { "content-range": "bytes */5" } })
+        );
+        await expect(readRange(6)).resolves.toBe("");
+        ontologyMocks.getMediaContent.mockRejectedValueOnce({ statusCode: 416 });
+        ontologyMocks.getMediaMetadata.mockResolvedValueOnce({ sizeBytes: 5, mediaType: "image/png" });
+        await expect(readRange(5)).resolves.toBe("");
+        ontologyMocks.getMediaContent.mockRejectedValueOnce({ statusCode: 416 });
+        ontologyMocks.getMediaMetadata.mockResolvedValueOnce({ sizeBytes: 5, mediaType: "image/png" });
+        await expect(readRange(2)).rejects.toBeDefined();
+    });
+    it("rejects misaligned and incomplete media slices", async () => {
+        for (const contentRange of ["bytes 0-1/5", "bytes 2-2/5", "bytes 2-3/3", "bad"]) {
+            ontologyMocks.getMediaContent.mockResolvedValueOnce(
+                new Response("ag", { status: 206, headers: { "content-range": contentRange } })
+            );
+            await expect(readRange(2, 2)).rejects.toThrow("inconsistent media range");
+        }
+    });
+
     it("pushes image dimension selection into media set metadata", async () => {
         const attachment = {
             id: encodeFoundryMediaId(mediaId),

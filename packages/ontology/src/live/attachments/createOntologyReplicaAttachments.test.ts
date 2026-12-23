@@ -267,6 +267,60 @@ describe("createOntologyReplicaAttachments", () => {
         ).resolves.toBe("hello");
     });
 
+    it("reopens the requested slice, keeps partial reads out of full coverage and reuses a cached file", async () => {
+        const bytes = new MemoryBlobBytesStore();
+        const calls: unknown[] = [];
+        const original = new Blob(["abcdef"]);
+        const ontology = await createOntologyReplica({
+            ir,
+            runtime: asRuntimeLayer(() => ({ owner: "reader", namespace: "slices", blobBytes: bytes })),
+            backend: Effect.succeed(
+                makeOntologyBackend({
+                    ir,
+                    name: "test",
+                    sourceId: "test",
+                    supportsIdempotency: false,
+                    scan: () => Effect.succeed({ rows: [], complete: true }),
+                    applyAction: () => Effect.die("unexpected action"),
+                    executeFunction: () => Effect.die("unexpected function"),
+                    attachments: {
+                        read: (_value, range) => {
+                            calls.push(range);
+                            return Effect.succeed(
+                                range
+                                    ? original.slice(
+                                          range.offset,
+                                          (range.offset ?? 0) + (range.length ?? Infinity)
+                                      )
+                                    : original
+                            );
+                        },
+                        metadata: () => Effect.die("unexpected metadata lookup"),
+                    },
+                })
+            ),
+        });
+        try {
+            const file = { id: "media" };
+            const range = { offset: 2, length: 3 };
+            const slice = await ontology.attachments.source(file, { range });
+            for (let i = 0; i < 2; i++) {
+                expect(await (await Effect.runPromise(collectByteBlob(slice))).text()).toBe("cde");
+            }
+            expect(bytes.blobs.size).toBe(0);
+            expect(await (await ontology.attachments.blob(file)).text()).toBe("abcdef");
+            const cached = await ontology.attachments.source(file, { range: { offset: 4 } });
+            expect(cached.size).toBe(2);
+            expect(await (await Effect.runPromise(collectByteBlob(cached))).text()).toBe("ef");
+            await expect(ontology.attachments.source(file, { range: { length: -1 } })).rejects.toThrow(
+                "Invalid byte range"
+            );
+            expect(calls).toEqual([range, range, undefined]);
+        } finally {
+            await ontology.cleanup();
+        }
+    });
+
     it("can stage targetless attachments with local ids", async () => {
         const runtime = {
             owner: "test-user",

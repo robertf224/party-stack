@@ -1,6 +1,5 @@
 import { queryHandler, liveQueryHandler } from "@party-stack/ontology-backend";
 import { BackendError, classifyBackendFailure } from "@party-stack/ontology-backend";
-import { sliceByteSource } from "@party-stack/ontology-storage/blobs";
 import { Effect, Stream } from "effect";
 import { acquireRpcWatch } from "./rpcWatch.js";
 import type { OntologyOperationsClient } from "./operations.js";
@@ -44,14 +43,7 @@ export function makeRpcBackend(
                                 })
                                 .pipe(Effect.map((created) => created.attachment))
                       : undefined,
-                  read: (value, range) =>
-                      operations.attachments
-                          .source(value)
-                          .pipe(
-                              Effect.map((source) =>
-                                  range ? sliceByteSource(source, range.offset ?? 0, range.length) : source
-                              )
-                          ),
+                  read: (value, range) => operations.attachments.source(value, range),
                   metadata: (value, settings) =>
                       client
                           .AttachmentMetadata({ attachment: value, select: settings?.select })

@@ -4,7 +4,17 @@ import { Table, eq, ne, field, lte, and, inArray, type Cursor, type Row } from "
 import { cursorOf } from "../query/evaluate.js";
 import { Tables, type TablesService, type ReadTransaction, type Transaction } from "../tables.js";
 import { tableUsage } from "../usage.js";
-import { byteSource, byteChunks, collectByteBlob, type ByteInput, type ByteSource } from "./bytes.js";
+import {
+    byteSource,
+    sliceByteSource,
+    byteRangeSize,
+    validByteRange,
+    type ByteRange,
+    byteChunks,
+    collectByteBlob,
+    type ByteInput,
+    type ByteSource,
+} from "./bytes.js";
 import {
     BlobBytes,
     BlobRecordSchema,
@@ -62,7 +72,10 @@ export interface BlobStorageService {
     readonly stage: (id: string, value: ByteInput) => Effect.Effect<void, Failure>;
     readonly cache: (id: string, value: ByteInput) => Effect.Effect<void, Failure>;
     /** File-backed content is valid within the caller's scope; consume streams before it closes. */
-    readonly readScoped: (id: string) => Effect.Effect<ByteSource | undefined, Failure, Scope.Scope>;
+    readonly readScoped: (
+        id: string,
+        range?: ByteRange
+    ) => Effect.Effect<ByteSource | undefined, Failure, Scope.Scope>;
     /** Materialized local read; safe to consume after this call completes. The caller handles misses. */
     readonly read: (id: string) => Effect.Effect<Blob | undefined, Failure>;
     readonly updateMetadata: (id: string, value: BlobMetadata) => Effect.Effect<BlobRecord, Failure>;
@@ -532,7 +545,10 @@ export const makeBlobStorage = Effect.fn("BlobStorage.open")(function* (
         records: (query) => tables.query(records, query),
         stage: (id, value) => write(id, value, "staged"),
         cache: (id, value) => write(id, value, "cached"),
-        readScoped: Effect.fn("BlobStorage.readScoped")(function* (id: string) {
+        readScoped: Effect.fn("BlobStorage.readScoped")(function* (id: string, range?: ByteRange) {
+            const offset = range?.offset ?? 0;
+            if (range && !validByteRange(range))
+                return yield* blobFailure("InvalidValue", "Invalid attachment byte range.");
             const acquired = yield* Effect.acquireRelease(
                 tables.transaction((tx) =>
                     Effect.gen(function* () {
@@ -563,14 +579,31 @@ export const makeBlobStorage = Effect.fn("BlobStorage.open")(function* (
             );
             return yield* Effect.gen(function* () {
                 if (!acquired?.record.byteKey) return undefined;
-                const value = yield* io(bytes.read(acquired.record.byteKey));
-                if (value)
+                const { byteKey, size, type, name } = acquired.record;
+                // Clamp against the same generation protected by the reader root. Never
+                // ask a provider for a zero-length or out-of-bounds slice.
+                const count = byteRangeSize(size, range);
+                if (range && count === 0)
                     return {
-                        ...byteSource(value),
-                        size: acquired.record.size ?? byteSource(value).size,
-                        type: acquired.record.type ?? byteSource(value).type,
-                        name: acquired.record.name ?? byteSource(value).name,
+                        stream: Stream.empty,
+                        size: 0,
+                        type: type ?? "application/octet-stream",
+                        name: name ?? undefined,
                     };
+                const native =
+                    range && count !== undefined && (offset > 0 || count !== size) && bytes.readRange;
+                const value = yield* io(
+                    native ? native(byteKey, { offset, length: count }) : bytes.read(byteKey)
+                );
+                if (value) {
+                    const source = range && !native ? sliceByteSource(value, offset, range.length) : value;
+                    return {
+                        ...source,
+                        size: count ?? source.size,
+                        type: type ?? source.type,
+                        name: name ?? source.name,
+                    };
+                }
                 // A byte store can lose cache files independently. Detach only
                 // the generation we read, preserving the identity and its roots.
                 yield* tables.transaction((tx) =>

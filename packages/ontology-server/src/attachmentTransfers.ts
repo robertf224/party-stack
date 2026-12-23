@@ -1,6 +1,6 @@
 import { BackendError, type AttachmentUpload as CallUpload } from "@party-stack/ontology-backend";
 import { protocolValueCodec } from "@party-stack/ontology-backend/protocol";
-import { byteSource, byteChunks, type ByteInput } from "@party-stack/ontology-storage/blobs";
+import { byteSource, byteChunks, type ByteInput, type ByteRange } from "@party-stack/ontology-storage/blobs";
 import { Effect, Queue, Schema, Semaphore, Stream } from "effect";
 import { Rpc, RpcGroup } from "effect/rpc";
 import { RpcActivity } from "./rpcActivity.js";
@@ -103,7 +103,15 @@ export const AttachmentTransferRpcs = RpcGroup.make(
     }).annotate(RpcActivity, "transfer"),
     Rpc.make("WriteAttachmentChunk", { payload: Chunk, error: BackendError }),
     Rpc.make("ReadAttachment", {
-        payload: Attachment,
+        // A legacy reader must reject this shape instead of silently returning
+        // the full body for a slice. Preserve the original full-read payload.
+        payload: Schema.Union([
+            Schema.Struct({
+                attachment: Attachment,
+                range: Schema.Struct({ offset: Schema.optional(Counter), length: Schema.optional(Counter) }),
+            }),
+            Attachment,
+        ]),
         success: DownloadEvent,
         error: BackendError,
         stream: true,
@@ -147,7 +155,8 @@ export const attachmentTransferHandlers = <R>(
         create(request: AttachmentUpload, blob: ByteInput): Effect.Effect<AttachmentValue, BackendError, R>;
         read(
             attachment: AttachmentValue,
-            headers: Headers
+            headers: Headers,
+            range?: ByteRange
         ): Effect.Effect<ByteInput, BackendError, R | Scope.Scope>;
     }
 ) => {
@@ -371,11 +380,13 @@ export const attachmentTransferHandlers = <R>(
                     })
                 );
             }),
-        ReadAttachment: (attachment, context) =>
+        ReadAttachment: (request, context) =>
             Stream.unwrap(
                 Effect.gen(function* () {
                     yield* Effect.annotateCurrentSpan("activity", "transfer");
-                    const blob = byteSource(yield* options.read(attachment, context.headers));
+                    const { attachment, range } =
+                        "attachment" in request ? request : { attachment: request, range: undefined };
+                    const blob = byteSource(yield* options.read(attachment, context.headers, range));
                     const metadata = {
                         kind: "metadata" as const,
                         type: blob.type,

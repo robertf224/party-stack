@@ -2218,6 +2218,51 @@ test("explicit incremental configuration rejects a source without native deliver
     );
 });
 
+test("RPC forwards the exact range to the authorized attachment reader on every consumption", async () => {
+    await Effect.runPromise(
+        Effect.scoped(
+            Effect.gen(function* () {
+                const owned = yield* setup();
+                const calls: unknown[] = [];
+                const client = yield* RpcTest.makeClient(OntologyRpcs).pipe(
+                    Effect.provide(
+                        ontologyRpcHandlers({
+                            enableRealtime: true,
+                            ir,
+                            authorize: () => Effect.void,
+                            backend: {
+                                ...owned,
+                                attachments: {
+                                    read: (attachment, range) => {
+                                        calls.push({ attachment, range });
+                                        return Effect.succeed(new Blob([range ? "cd" : "abcdef"]));
+                                    },
+                                    metadata: () => Effect.die("unexpected metadata lookup"),
+                                },
+                            },
+                        })
+                    )
+                );
+                const connection = yield* makeOntologyProtocolClient(client);
+                const attachment = {
+                    id: "file",
+                    source: { objectType: "Counter", primaryKey: "one", property: "photo" },
+                };
+                const range = { offset: 2, length: 2 };
+                const slice = yield* connection.backend.attachments!.read(attachment, range);
+                for (let i = 0; i < 2; i++) {
+                    const blob = yield* collectByteBlob(slice);
+                    expect(yield* Effect.promise(() => blob.text())).toBe("cd");
+                }
+                expect(calls).toEqual([
+                    { attachment, range },
+                    { attachment, range },
+                ]);
+            })
+        )
+    );
+});
+
 test("a scoped attachment source cancels its unconsumed RPC download without closing the connection", async () => {
     await Effect.runPromise(
         Effect.scoped(

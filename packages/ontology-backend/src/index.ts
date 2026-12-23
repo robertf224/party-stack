@@ -4,7 +4,7 @@ import type { AttachmentTypeDef } from "@party-stack/ontology-spec";
 import type { ObjectSubset } from "@party-stack/ontology-spec/query/ir";
 import type { attachment, Encrypted } from "@party-stack/ontology-spec/values";
 import type { Cursor, Key, Row } from "@party-stack/ontology-storage";
-import type { ByteInput } from "@party-stack/ontology-storage/blobs";
+import type { ByteInput, ByteRange } from "@party-stack/ontology-storage/blobs";
 import type { Scope, Effect, Stream } from "effect";
 
 export {
@@ -233,7 +233,7 @@ export interface BackendAttachments {
     /** Keep the caller Scope open through consumption; closing it cancels an unconsumed download too. */
     readonly read: (
         value: attachment,
-        options?: { readonly offset?: number; readonly length?: number }
+        options?: ByteRange
     ) => Effect.Effect<ByteInput, BackendError, Scope.Scope>;
     readonly metadata: (
         value: attachment,

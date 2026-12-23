@@ -34,6 +34,15 @@ export const makeR2Bytes = Effect.fn("DurableObjectStorage.r2Bytes")(function* (
                 stream: object.body,
             };
         }),
+        readRange: Effect.fn("DurableObjectStorage.readByteRange")(function* (id, range) {
+            const object = yield* run(options.bucket.get(yield* key(id), { range }));
+            if (!object) return undefined;
+            return {
+                size: range.length,
+                type: object.httpMetadata?.contentType ?? "application/octet-stream",
+                stream: object.body,
+            };
+        }),
         write: Effect.fn("DurableObjectStorage.writeBytes")(function* (id: string, input: ByteInput) {
             const source = byteSource(input);
             const objectKey = yield* key(id);

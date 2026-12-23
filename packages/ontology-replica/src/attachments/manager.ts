@@ -1,6 +1,8 @@
 import { BackendError, classifyBackendFailure } from "@party-stack/ontology-backend";
 import {
     byteSource,
+    validByteRange,
+    byteRangeSize,
     byteChunks,
     collectByteBlob,
     scopedByteSource,
@@ -163,14 +165,14 @@ export const makeBlobManagerFromStorage = Effect.fn("BlobManager.make")(function
             ): Effect.fn.Return<ByteSource, BackendError> {
                 const record = yield* boundary(storage.metadata(id));
                 return {
-                    size: record?.size,
+                    size: byteRangeSize(record?.size, settings?.range),
                     type: record?.type ?? "application/octet-stream",
                     name: record?.name ?? undefined,
                     stream: abortable(
                         ownedStream(
                             Stream.unwrap(
                                 Effect.gen(function* () {
-                                    const local = yield* boundary(storage.readScoped(id));
+                                    const local = yield* boundary(storage.readScoped(id, settings?.range));
                                     if (local) return local.stream;
                                     if (record?.state === "staged")
                                         return yield* new BackendError({
@@ -192,6 +194,13 @@ export const makeBlobManagerFromStorage = Effect.fn("BlobManager.make")(function
                 settings?: BlobReadOptions
             ): Effect.fn.Return<ByteSource, BackendError, Scope.Scope> {
                 const record = yield* boundary(storage.metadata(id));
+                if (settings?.range && !validByteRange(settings.range))
+                    return yield* new BackendError({
+                        operation: "attachment.read",
+                        kind: "InvalidRequest",
+                        message: "Invalid byte range.",
+                        retryable: false,
+                    });
                 if (record?.byteKey) return yield* localSource(id, settings);
                 if (record?.state === "staged")
                     return yield* new BackendError({
@@ -217,6 +226,19 @@ export const makeBlobManagerFromStorage = Effect.fn("BlobManager.make")(function
                                 (remove) => Effect.sync(remove)
                             );
                             if (signal.aborted) return yield* Effect.interrupt;
+                        }
+                        // Whole-blob cache entries also satisfy slices. A cold slice
+                        // never populates the whole-blob cache or locks out a full reader.
+                        if (settings?.range) {
+                            const remote = byteSource(
+                                yield* options.remote.read(record?.remoteId ?? id, settings)
+                            );
+                            return {
+                                ...remote,
+                                stream: abortable(remote.stream, signal).pipe(
+                                    Stream.ensuring(Scope.close(scope, Exit.void))
+                                ),
+                            };
                         }
                         const lock = yield* RcMap.get(reads, record?.id ?? id);
                         yield* Effect.acquireRelease(lock.take(1), () => lock.release(1));

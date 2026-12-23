@@ -23,6 +23,7 @@ import {
     collectByteBlob,
     scopedByteSource,
     type ByteSource,
+    type ByteRange,
 } from "@party-stack/ontology-storage/blobs";
 import { Deferred, Effect, Exit, Option, Queue, Schema, Sink, Stream, Fiber, Scope, Layer } from "effect";
 import { Rpc, RpcGroup, RpcClient } from "effect/rpc";
@@ -290,16 +291,20 @@ export const ontologyAttachmentHandlers = <R>(
             if (created.isMaterialized) yield* created.isMaterialized;
             return created.attachment;
         }),
-    read: (attachment: import("./attachmentTransfers.js").AttachmentValue, headers: Headers) =>
+    read: (
+        attachment: import("./attachmentTransfers.js").AttachmentValue,
+        headers: Headers,
+        range?: ByteRange
+    ) =>
         Effect.gen(function* () {
             yield* authorize({ operation: "ReadAttachment", attachment }, headers);
             yield* options.ready ?? Effect.void;
             if (options.backend) {
                 if (!options.backend.attachments?.read) return yield* missing("ReadAttachment");
-                return yield* options.backend.attachments.read(attachment);
+                return yield* options.backend.attachments.read(attachment, range);
             }
             if (!options.replica) return yield* missing("ReadAttachment");
-            return yield* options.replica.attachments.source(attachment);
+            return yield* options.replica.attachments.source(attachment, { range });
         }),
 });
 
@@ -562,7 +567,10 @@ export interface ProtocolAttachments {
         input: ByteInput | ReadableByteInput,
         options?: AttachmentCreateOptions
     ) => Effect.Effect<{ readonly attachment: attachment }, BackendError>;
-    readonly source: (attachment: attachment) => Effect.Effect<ByteSource, BackendError, Scope.Scope>;
+    readonly source: (
+        attachment: attachment,
+        range?: ByteRange
+    ) => Effect.Effect<ByteSource, BackendError, Scope.Scope>;
     readonly blob: (attachment: attachment) => Effect.Effect<Blob, BackendError>;
     readonly metadata: (
         attachment: attachment,
@@ -735,7 +743,7 @@ export const makeOntologyOperationsClient = Effect.fnUntraced(function* (
                 );
                 return { attachment };
             }),
-        source: (attachment) =>
+        source: (attachment, range) =>
             scopedByteSource(
                 Effect.gen(function* () {
                     const readScope = yield* Scope.fork(yield* Effect.scope);
@@ -744,7 +752,7 @@ export const makeOntologyOperationsClient = Effect.fnUntraced(function* (
                         // otherwise download the whole body to derive unknown size/name.
                         const [header, tail] = yield* Scope.provide(
                             Stream.peel(
-                                client.ReadAttachment(attachment),
+                                client.ReadAttachment(range ? { attachment, range } : attachment),
                                 Sink.head<Stream.Success<ReturnType<OperationsRpcClient["ReadAttachment"]>>>()
                             ),
                             readScope
@@ -759,7 +767,7 @@ export const makeOntologyOperationsClient = Effect.fnUntraced(function* (
                                 if (consumed)
                                     return Stream.unwrap(
                                         attachments
-                                            .source(attachment)
+                                            .source(attachment, range)
                                             .pipe(Effect.map((source) => source.stream))
                                     );
                                 consumed = true;

@@ -187,21 +187,33 @@ export const digestBytes = Effect.fnUntraced(function* (input: ByteInput) {
     return hex(new Uint8Array(digest));
 });
 
-/** Portable fallback until a byte driver/provider exposes native range reads. */
+/** A single contiguous interval of attachment bytes. */
+export interface ByteRange {
+    /** Zero-based byte offset. Defaults to the beginning. */
+    readonly offset?: number;
+    /** Omit to read to EOF. A short tail is a successful read. */
+    readonly length?: number;
+}
+
+export const validByteRange = ({ offset = 0, length }: ByteRange) =>
+    Number.isSafeInteger(offset) &&
+    offset >= 0 &&
+    (length === undefined || (Number.isSafeInteger(length) && length >= 0));
+
+export const byteRangeSize = (size: number | undefined, { offset = 0, length }: ByteRange = {}) =>
+    length === 0
+        ? 0
+        : size === undefined
+          ? undefined
+          : Math.min(Math.max(0, size - offset), length ?? Infinity);
+
 export const sliceByteSource = (input: ByteInput, offset = 0, length?: number): ByteSource => {
     const source = byteSource(input);
     return {
         ...source,
-        size:
-            source.size === undefined
-                ? undefined
-                : Math.min(Math.max(0, source.size - offset), length ?? Infinity),
+        size: byteRangeSize(source.size, { offset, length }),
         stream: Stream.suspend(() => {
-            if (
-                !Number.isSafeInteger(offset) ||
-                offset < 0 ||
-                (length !== undefined && (!Number.isSafeInteger(length) || length < 0))
-            )
+            if (!validByteRange({ offset, length }))
                 return Stream.fail(blobFailure("InvalidValue", "Invalid attachment byte range."));
             if (length === 0) return Stream.empty;
             let position = 0;

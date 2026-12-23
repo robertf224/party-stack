@@ -133,6 +133,7 @@ it("Alchemy uses native transactional attachment references and collects only un
     const result = await ALCHEMY_ONTOLOGY.get(ALCHEMY_ONTOLOGY.newUniqueId()).runRetention();
     expect(result).toEqual({
         conflict: true,
+        ranges: [{ offset: 7, length: 5 }],
         rangeText: "bytes",
         emptyText: "",
         protectedCount: 0,

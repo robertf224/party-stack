@@ -254,12 +254,19 @@ export class AlchemyOntologyTest extends DurableObject<Environment> {
                                 })
                             ),
                     };
+                    const client = testBucket(bucket);
+                    const get = client.get;
+                    const ranges: unknown[] = [];
+                    client.get = (key, options) => {
+                        if (options?.range) ranges.push(options.range);
+                        return get(key, options);
+                    };
                     const runtime = yield* makeDurableObjectRuntime({
                         storage: state.storage,
                         owner: state.id.toString(),
                         namespace: "alchemy",
                         bytes: yield* makeR2Bytes({
-                            bucket: testBucket(bucket),
+                            bucket: client,
                             installationId: state.id.toString(),
                             ontologyId: "alchemy",
                         }),
@@ -339,6 +346,7 @@ export class AlchemyOntologyTest extends DurableObject<Environment> {
                     const emptyText = yield* Effect.promise(() => empty!.text());
                     return {
                         conflict: Result.isFailure(conflict) && conflict.failure.kind === "Conflict",
+                        ranges,
                         rangeText,
                         emptyText,
                         protectedCount,

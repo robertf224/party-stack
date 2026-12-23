@@ -394,10 +394,13 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
               remote: {
                   read: (id, settings) =>
                       remoteAttachments
-                          ? remoteAttachments.read({
-                                ...(settings?.meta?.attachment as attachment | undefined),
-                                id,
-                            })
+                          ? remoteAttachments.read(
+                                {
+                                    ...(settings?.meta?.attachment as attachment | undefined),
+                                    id,
+                                },
+                                settings?.range
+                            )
                           : Effect.fail(
                                 new BackendError({
                                     operation: "attachment.read",

@@ -13,7 +13,12 @@ import type { BackendAttachments } from "@party-stack/ontology-backend";
 import type { OntologyIR } from "@party-stack/ontology-spec";
 import type { OntologyAttachmentCreateTarget } from "@party-stack/ontology-spec/utils";
 import type { attachment } from "@party-stack/ontology-spec/values";
-import type { ByteInput, ByteSource, ReadableByteInput } from "@party-stack/ontology-storage/blobs";
+import type {
+    ByteInput,
+    ByteSource,
+    ByteRange,
+    ReadableByteInput,
+} from "@party-stack/ontology-storage/blobs";
 import type { Scope } from "effect";
 
 export interface AttachmentCreateOptions {
@@ -34,7 +39,7 @@ export interface ReplicaAttachments {
     /** The caller Scope owns this read, including cold-cache fill before consumption. */
     readonly source: (
         value: attachment,
-        options?: { readonly signal?: AbortSignal }
+        options?: { readonly signal?: AbortSignal; readonly range?: ByteRange }
     ) => Effect.Effect<ByteSource, BackendError, Scope.Scope>;
     readonly blob: (value: attachment) => Effect.Effect<Blob, BackendError>;
     readonly metadata: (
@@ -128,7 +133,11 @@ export const makeReplicaAttachments = Effect.fnUntraced(function* (options: {
         }),
         source: (value, settings) =>
             Effect.flatMap(requireManager(), (manager) =>
-                manager.source(value.id, { signal: settings?.signal, meta: { attachment: value } })
+                manager.source(value.id, {
+                    signal: settings?.signal,
+                    range: settings?.range,
+                    meta: { attachment: value },
+                })
             ),
         blob: (value) =>
             Effect.flatMap(requireManager(), (manager) =>

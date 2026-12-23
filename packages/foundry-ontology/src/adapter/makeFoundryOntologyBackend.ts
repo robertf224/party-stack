@@ -14,8 +14,11 @@ import {
     byteChunks,
     readableByteSource,
     sliceByteSource,
+    validByteRange,
+    type ByteRange,
     scopedByteSource,
     type ByteInput,
+    type ByteSource,
 } from "@party-stack/ontology-storage/blobs";
 import { Effect, Stream, Schema, Redacted, type Types } from "effect";
 import { Temporal } from "temporal-polyfill";
@@ -56,6 +59,25 @@ const attachmentFailure = (kind: "InvalidRequest" | "InvalidResponse", message: 
         message,
         retryable: false,
     });
+
+/** Foundry accepts one inclusive HTTP range. An empty read still checks access at the property. */
+function mediaRange({ offset = 0, length }: ByteRange): string {
+    const end = length === undefined ? "" : String(BigInt(offset) + BigInt(Math.max(length, 1)) - 1n);
+    return "bytes=" + offset + "-" + end;
+}
+
+function mediaSliceSize(response: Response, { offset = 0, length }: ByteRange): number | undefined {
+    const match = /^bytes (\d+)-(\d+)\/(\d+)$/i.exec(response.headers.get("content-range") ?? "");
+    if (!match) return undefined;
+    const start = Number(match[1]);
+    const end = Number(match[2]);
+    const total = Number(match[3]);
+    if (!Number.isSafeInteger(total) || start !== offset || end < start || end >= total) return undefined;
+    const count = end - start + 1;
+    if (count !== Math.min(total - offset, Math.max(1, length ?? Infinity))) return undefined;
+    const declared = response.headers.get("content-length");
+    return declared === null || Number(declared) === count ? count : undefined;
+}
 
 function isFoundryAttachmentRid(value: string): value is AttachmentRid {
     return /^ri\.attachments\.[^.]+\.attachment\..+$/.test(value);
@@ -340,8 +362,11 @@ export const makeFoundryOntologyBackend = Effect.fn("Foundry.makeBackend")(funct
     const getAttachmentContent = Effect.fnUntraced(function* (
         value: attachment,
         operation: string,
-        keepUntil?: AbortSignal
-    ): Effect.fn.Return<ByteInput, BackendError> {
+        keepUntil?: AbortSignal,
+        range?: ByteRange
+    ): Effect.fn.Return<ByteSource, BackendError> {
+        const fromFull = (input: ByteInput) =>
+            range ? sliceByteSource(input, range.offset, range.length) : byteSource(input);
         const onError = (cause: unknown) => classifyFoundryFailure(operation, cause);
         const users = opts.users;
         if (users?.getAttachmentContent) {
@@ -350,7 +375,7 @@ export const makeFoundryOntologyBackend = Effect.fn("Foundry.makeBackend")(funct
                 onError,
                 keepUntil
             );
-            if (userContent) return userContent;
+            if (userContent) return fromFull(userContent);
         }
         const media = decodeFoundryMediaId(value.id);
         if (media) {
@@ -360,31 +385,72 @@ export const makeFoundryOntologyBackend = Effect.fn("Foundry.makeBackend")(funct
                     "InvalidRequest",
                     "Media reads require an object property source."
                 );
+            const args = [
+                source.objectType,
+                String(source.primaryKey),
+                source.property,
+                { preview: true },
+            ] as const;
             const response = yield* call(
-                (client) =>
-                    MediaReferenceProperties.getMediaContent(
-                        client,
-                        client.ontologyRid,
-                        source.objectType,
-                        String(source.primaryKey),
-                        source.property,
-                        { preview: true }
-                    ),
+                async (client) => {
+                    if (!range)
+                        return MediaReferenceProperties.getMediaContent(client, client.ontologyRid, ...args);
+                    try {
+                        return await MediaReferenceProperties.getMediaContent(
+                            client,
+                            client.ontologyRid,
+                            ...args,
+                            { Range: mediaRange(range) }
+                        );
+                    } catch (cause) {
+                        // The SDK discards Content-Range on 416. Confirm EOF on the same
+                        // property instead of treating arbitrary failed requests as empty.
+                        if (!(cause instanceof Object && "statusCode" in cause && cause.statusCode === 416))
+                            throw cause;
+                        const metadata = await MediaReferenceProperties.getMediaMetadata(
+                            client,
+                            client.ontologyRid,
+                            ...args
+                        );
+                        const size = Number(metadata.sizeBytes);
+                        if (Number.isSafeInteger(size) && size >= 0 && (range.offset ?? 0) >= size)
+                            return { empty: true, type: metadata.mediaType };
+                        throw cause;
+                    }
+                },
                 onError,
                 keepUntil
             );
+            if ("empty" in response) return { type: response.type, stream: Stream.empty, size: 0 };
+            const type = response.headers.get("content-type") ?? value.type;
+            if (range && response.status === 416) {
+                const match = /^bytes \*\/(\d+)$/i.exec(response.headers.get("content-range") ?? "");
+                const size = Number(match?.[1]);
+                if (Number.isSafeInteger(size) && (range.offset ?? 0) >= size)
+                    return { type: type ?? "application/octet-stream", size: 0, stream: Stream.empty };
+            }
             if (!response.body)
                 return yield* attachmentFailure("InvalidResponse", "Foundry returned no media body.");
-            return readableByteSource(response.body, {
-                type: response.headers.get("content-type") ?? value.type,
-            });
+            // A server can ignore Range and send a full 200. Only slice full bodies.
+            if (response.status === 200) return fromFull(readableByteSource(response.body, { type }));
+            const size = range && response.status === 206 ? mediaSliceSize(response, range) : undefined;
+            if (size === undefined)
+                return yield* attachmentFailure(
+                    "InvalidResponse",
+                    "Foundry returned an inconsistent media range."
+                );
+            if (range?.length === 0)
+                return { type: type ?? "application/octet-stream", size: 0, stream: Stream.empty };
+            return readableByteSource(response.body, { type, size });
         }
         const contents = yield* call((client) => Attachments.read(client, value.id), onError, keepUntil);
         if (!contents.body)
             return yield* attachmentFailure("InvalidResponse", "Foundry returned no attachment body.");
-        return readableByteSource(contents.body, {
-            type: contents.headers.get("content-type") ?? value.type,
-        });
+        return fromFull(
+            readableByteSource(contents.body, {
+                type: contents.headers.get("content-type") ?? value.type,
+            })
+        );
     });
 
     const getAttachmentMetadata = Effect.fnUntraced(function* (
@@ -814,13 +880,7 @@ export const makeFoundryOntologyBackend = Effect.fn("Foundry.makeBackend")(funct
             read: (value, range) =>
                 scopedByteSource(
                     Effect.gen(function* () {
-                        if (
-                            range &&
-                            (!Number.isSafeInteger(range.offset ?? 0) ||
-                                (range.offset ?? 0) < 0 ||
-                                (range.length !== undefined &&
-                                    (!Number.isSafeInteger(range.length) || range.length < 0)))
-                        )
+                        if (range && !validByteRange(range))
                             return yield* new BackendError({
                                 operation: "attachment.read",
                                 kind: "InvalidRequest",
@@ -832,10 +892,7 @@ export const makeFoundryOntologyBackend = Effect.fn("Foundry.makeBackend")(funct
                             Effect.sync(() => new AbortController()),
                             (controller) => Effect.sync(() => controller.abort())
                         );
-                        const blob = yield* getAttachmentContent(value, "attachment.read", download.signal);
-                        return range
-                            ? sliceByteSource(blob, range.offset ?? 0, range.length)
-                            : byteSource(blob);
+                        return yield* getAttachmentContent(value, "attachment.read", download.signal, range);
                     })
                 ),
             metadata: (value, settings) =>

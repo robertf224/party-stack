@@ -23,7 +23,8 @@ import {
     digestBytes,
     makeBlobStorage,
     scopedByteSource,
-    sliceByteSource,
+    validByteRange,
+    byteRangeSize,
 } from "@party-stack/ontology-storage/blobs";
 import { configurationError, compiledModel } from "@party-stack/ontology-storage/driver";
 import { makeEncryptedValues } from "@party-stack/ontology-storage/encrypted";
@@ -1553,13 +1554,7 @@ export const makeOwnedBackend = Effect.fn("OwnedBackend.make")(function* (
                                 message: "Attachment not found.",
                                 retryable: false,
                             });
-                        const offset = range?.offset ?? 0;
-                        const length = range?.length;
-                        if (
-                            !Number.isSafeInteger(offset) ||
-                            offset < 0 ||
-                            (length !== undefined && (!Number.isSafeInteger(length) || length < 0))
-                        )
+                        if (range && !validByteRange(range))
                             return yield* new BackendError({
                                 operation: "attachment.read",
                                 kind: "InvalidRequest",
@@ -1569,13 +1564,10 @@ export const makeOwnedBackend = Effect.fn("OwnedBackend.make")(function* (
                         return {
                             type: metadata.type ?? "application/octet-stream",
                             name: metadata.name ?? undefined,
-                            size:
-                                metadata.size === undefined
-                                    ? undefined
-                                    : Math.min(Math.max(0, metadata.size - offset), length ?? Infinity),
+                            size: byteRangeSize(metadata.size, range),
                             stream: Stream.unwrap(
                                 Effect.gen(function* () {
-                                    const content = yield* blobStorage.readScoped(attachment.id);
+                                    const content = yield* blobStorage.readScoped(attachment.id, range);
                                     if (!content)
                                         return yield* new BackendError({
                                             operation: "attachment.read",
@@ -1583,7 +1575,7 @@ export const makeOwnedBackend = Effect.fn("OwnedBackend.make")(function* (
                                             message: "Attachment bytes are unavailable.",
                                             retryable: false,
                                         });
-                                    return sliceByteSource(content, offset, length).stream;
+                                    return content.stream;
                                 })
                             ),
                         };
