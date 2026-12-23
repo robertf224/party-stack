@@ -9,7 +9,8 @@ export const board = s.ontology({
     types: {
         Address: address,
         UserId: s.namedType(s.string({ constraint: StringConstraint.regex("^user-[0-9]+$") }), {
-            brand: "board.UserId",
+            id: "provider-key",
+            nominal: true,
         }),
     },
     objectTypes: ({ reference }) => ({

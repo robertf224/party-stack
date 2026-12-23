@@ -191,7 +191,7 @@ function generateForUnionTypeDef(type: UnionTypeDef, ctx: GenerateTypeContext): 
 }
 
 export function generateTypeDefinitions(
-    schema: Pick<OntologyIR, "types">,
+    schema: Pick<OntologyIR, "types" | "id">,
     opts: GenerateTypeDefinitionsOpts = {}
 ): string {
     return renderTypes(schema, opts, modelNames({ types: schema.types }));
@@ -227,7 +227,8 @@ function renderTypes(
             isExported: true,
             leadingTrivia: index ? "\n" : undefined,
             type: nominalType(
-                schema.types[index]?.brand,
+                schema.id,
+                schema.types[index],
                 generateForTypeDef(type.type, { objectTypes: opts.objectTypes, names })
             ),
             docs: buildJsDocs({ description: type.description, deprecated: type.deprecated }),
@@ -237,8 +238,14 @@ function renderTypes(
     return sourceFile.getFullText().trim();
 }
 
-function nominalType(brand: string | undefined, value: string) {
-    return brand === undefined ? value : "v.Nominal<" + value + ", " + JSON.stringify(brand) + ">";
+function nominalType(
+    origin: string | undefined,
+    type: OntologyIR["types"][number] | undefined,
+    value: string
+) {
+    if (!type?.nominal) return value;
+    if (!origin) throw new TypeError("A nominal type requires an ontology ID.");
+    return "v.Nominal<" + value + ", " + JSON.stringify(origin) + ", " + JSON.stringify(type.name) + ">";
 }
 
 export interface GenerateTypesOpts {
@@ -458,7 +465,8 @@ export function generateTypes(ir: OntologyIR, opts: GenerateTypesOpts = {}): str
                 name: input,
                 isExported: true,
                 type: nominalType(
-                    type.brand,
+                    ir.id,
+                    type,
                     generateForTypeDef(type.type, {
                         objectTypes,
                         names,

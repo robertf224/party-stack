@@ -242,34 +242,65 @@ it("carries a logical ontology ID independently of local names", () => {
 });
 
 it("checks before branding and rejects accidental mixing of named IDs", async () => {
-    const { checkNamed } = await import("./codecs/index.js");
+    const { checkType } = await import("./codecs/index.js");
     const id = s.string({ constraint: StringConstraint.regex("^id-[0-9]+$") });
     const app = s.ontology({
+        id: "example.accounts",
         types: {
-            User: s.namedType(id, { brand: "app.User" }),
-            Team: s.namedType(id, { brand: "app.Team" }),
+            User: s.namedType(id, { nominal: true }),
+            Team: s.namedType(id, { nominal: true }),
             Alias: id,
         },
     });
-    const user = checkNamed(app, "User", "id-123");
+    const other = s.ontology({ id: "another.accounts", types: { User: s.namedType(id, { nominal: true }) } });
+    const user = checkType(app, "User", "id-123");
+    expectTypeOf(user).not.toExtend<typeof other.Types.User>();
+    expectTypeOf(user).toEqualTypeOf<typeof app.Types.User>();
+    expect(() => s.ontology({ types: { User: s.namedType(id, { nominal: true }) } })).toThrow("ontology ID");
     expect(user).toBe("id-123");
-    expect(() => checkNamed(app, "Team", "invalid")).toThrow();
+    expect(() => checkType(app, "Team", "invalid")).toThrow();
     expectTypeOf(user).not.toExtend<typeof app.Types.Team>();
     expectTypeOf<string>().not.toExtend<typeof user>();
     expectTypeOf<typeof app.Types.Alias>().toEqualTypeOf<string>();
 });
 
+it("checkType returns the SDK representation even inside nominal structured types", async () => {
+    const { checkType } = await import("./codecs/index.js");
+    const app = s.ontology({
+        id: "example.batch",
+        types: {
+            Batch: s.namedType(s.struct({ results: s.list(s.result(s.integer(), s.string())) }), {
+                nominal: true,
+            }),
+        },
+    });
+    const value = {
+        results: [
+            { kind: "ok", value: 5 },
+            { kind: "err", value: "busy" },
+        ],
+    };
+    const batch = checkType(app, "Batch", value);
+    expectTypeOf(batch).toEqualTypeOf<typeof app.Types.Batch>();
+    expect(batch).toEqual(value);
+    expect(() => checkType(app, "Batch", { results: [{ kind: "ok", value: "x" }] })).toThrow();
+});
+
 it("requires the matching named key for a branded foreign key in a separate fragment", () => {
     const types = {
-        UserId: s.namedType(s.string(), { brand: "app.User" }),
-        TeamId: s.namedType(s.string(), { brand: "app.Team" }),
+        UserId: s.namedType(s.string(), { nominal: true }),
+        TeamId: s.namedType(s.string(), { nominal: true }),
     };
-    const User = s.objectType({ primaryKey: "id", properties: { id: s.reference(types, "UserId") } });
+    const id = "example.accounts";
+    const User = s.objectType({ primaryKey: "id", properties: { id: s.reference(types, "UserId", id) } });
+    const app = s.ontology({ id, types, objectTypes: { User } });
+    expectTypeOf<typeof app.Type.objectTypes.User.properties.id>().toEqualTypeOf<typeof app.Types.UserId>();
+    expect(() => s.ontology({ id: "different", types, objectTypes: { User } })).toThrow("another ontology");
     for (const owner of [
         s.objectReference("User"),
-        s.objectReference("User", s.reference(types, "TeamId")),
+        s.objectReference("User", s.reference(types, "TeamId", id)),
     ]) {
         const Task = s.objectType({ primaryKey: "id", properties: { id: s.integer(), owner } });
-        expect(() => s.ontology({ types, objectTypes: { User, Task } })).toThrow("User");
+        expect(() => s.ontology({ id, types, objectTypes: { User, Task } })).toThrow("User");
     }
 });

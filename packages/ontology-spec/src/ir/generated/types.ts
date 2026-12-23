@@ -498,8 +498,8 @@ export type NamedTypeDef = {
     id?: string;
     /** The type's name for use in code. */
     name: string;
-    /** Opt-in nominal identity for checked SDK values. Does not change the wire representation. */
-    brand?: string;
+    /** Distinguish checked SDK values by ontology ID and public type name. */
+    nominal?: boolean;
     /** Optional documentation for the type. */
     description?: string;
     deprecated?: Deprecation;

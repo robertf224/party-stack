@@ -702,6 +702,11 @@ export function validate(ontology: OntologyIR): ValidationResult {
     const valueTypeNames = new Set<string>();
     for (let i = 0; i < ontology.types.length; i++) {
         const vt = ontology.types[i]!;
+        if (vt.nominal && !ontology.id)
+            errors.push({
+                message: "A nominal type requires an ontology ID.",
+                path: ["types", i, "nominal"],
+            });
         if (valueTypeNames.has(vt.name)) {
             errors.push({
                 message: `Duplicate value type name: "${vt.name}".`,

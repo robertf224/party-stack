@@ -63,12 +63,16 @@ in the top-level `linkTypes` array. The SDK groups the resulting link names by s
 Declare reusable values in `types`. Object, action and function callbacks receive
 a scoped `reference("Status")`. For nested declarations use `s.reference(baseTypes, "Status")`
 and spread the same base declarations into the final map. Use
-`s.namedType(s.string(), { brand: "board.UserId" })` to distinguish validated values in TypeScript.
+`s.namedType(s.string(), { nominal: true })` to distinguish validated values in TypeScript.
 Brands survive code generation without adding a field to stored values.
-Use `checkNamed(definition, "UserId", input)` from `@party-stack/ontology-spec/effect` to
-validate an SDK input against that definition. Generated Effect codecs also return
-branded values after validation. Choose a distinct brand per logical type and
-keep it stable across renames. Always revalidate untrusted or older data.
+Use `checkType(definition, "UserId", input)` from `@party-stack/ontology-spec/effect` to
+validate an SDK input against that definition. It throws on invalid input and returns
+the SDK representation, including nested results. Generated Effect codecs also return
+branded values after validation. Identity is the pair of ontology ID and public name.
+Provider IDs are omitted from portable snapshots by default. Renaming the type changes
+its TypeScript identity. Assign a stable ontology ID when opting in. For separate
+fragments use `s.reference(types, "UserId", "example.board")`. Scoped callbacks
+supply the ID automatically. Always revalidate untrusted or older data.
 Registration is explicit even for unused declarations and nested references. A bare type
 is sufficient for a property or parameter. Add metadata with `{ type, displayName, id }`.
 Only action parameters accept a `defaultValue`. A `functionSignature` declares the parameters

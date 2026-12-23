@@ -33,7 +33,7 @@ export interface Value<A = unknown, Input = A> {
     readonly options?: FieldOptions;
 }
 type Dependency =
-    | { name: string; declaration: Declaration }
+    | { name: string; declaration: Declaration; origin?: string }
     | { object: string; key: "string" | "integer" | { reference: string } };
 type FieldOptions = Partial<Omit<ActionParameterDef, "type" | "name">>;
 type Fields = Record<string, Value>;
@@ -111,7 +111,7 @@ type Entry =
     | Value
     | (Omit<FieldOptions, "defaultValue"> & {
           name?: never;
-          brand?: never;
+          nominal?: never;
           type: Value;
           defaultValue?: Expr<unknown>;
       });
@@ -130,7 +130,7 @@ function normalize<F extends Entries>(entries: F): Normalized<F> {
     return Object.fromEntries(
         Object.entries(entries).map(([name, item]) => {
             if (!("type" in item)) return [name, item];
-            if ("name" in item || "brand" in item)
+            if ("name" in item || "nominal" in item)
                 throw new TypeError("Use reference(name) for a named type");
             const { type, defaultValue, ...metadata } = item;
             return [
@@ -185,28 +185,49 @@ export function struct<const F extends Entries>(members: F & Checked<NoInfer<F>>
 type TypeOptions = Omit<NamedTypeDef, "name" | "type">;
 type Declaration = Value | (TypeOptions & { type: Value });
 type Types = Record<string, Declaration>;
-export function namedType<const T extends Value, const O extends TypeOptions = {}>(type: T, options?: O) {
+export function namedType<const T extends Value, const O extends TypeOptions = {}>(
+    type: T,
+    options?: O & Record<Exclude<keyof O, keyof TypeOptions>, never>
+) {
     return { ...options, type } as O & { type: T };
 }
-type Referred<D extends Declaration, K extends "Type" | "Input"> = D extends { type: infer V extends Value }
-    ? D extends { brand: infer B extends string }
-        ? v.Nominal<V[K], B>
+type Referred<
+    D extends Declaration,
+    K extends "Type" | "Input",
+    Id extends string,
+    Name extends string,
+> = D extends { type: infer V extends Value }
+    ? D extends { nominal: true }
+        ? v.Nominal<V[K], Id, Name>
         : V[K]
     : D extends Value
       ? D[K]
       : never;
 
 /** For references in separately declared fragments. Scoped builders bind the map for you. */
-export function reference<const T extends Types, N extends keyof T & string>(types: T, name: N) {
+export function reference<
+    const T extends Types,
+    N extends keyof T & string,
+    const Id extends string = string,
+>(types: T, name: N, ...scope: T[N] extends { nominal: true } ? [ontologyId: Id] : [ontologyId?: Id]) {
+    return bindReference(types, name, scope[0]);
+}
+function bindReference<T extends Types, N extends keyof T & string, Id extends string>(
+    types: T,
+    name: N,
+    id?: Id
+) {
     const declaration = types[name];
     if (!Object.hasOwn(types, name) || !declaration) throw new TypeError("Unknown named type " + name);
+    const nominal = "nominal" in declaration && declaration.nominal;
+    if (nominal && !id) throw new TypeError("A nominal reference requires an ontology ID.");
     return {
-        ...value<Referred<T[N], "Type">, Referred<T[N], "Input">>(IRType.reference(name)),
-        dependencies: [{ name, declaration }],
+        ...value<Referred<T[N], "Type", Id, N>, Referred<T[N], "Input", Id, N>>(IRType.reference(name)),
+        dependencies: [{ name, declaration, origin: nominal ? id : undefined }],
     };
 }
-function typeBindings<T extends Types>(types: T) {
-    return { reference: <N extends keyof T & string>(name: N) => reference(types, name) };
+function typeBindings<T extends Types, Id extends string>(types: T, id?: Id) {
+    return { reference: <N extends keyof T & string>(name: N) => bindReference(types, name, id) };
 }
 
 type ObjectOptions = Partial<Omit<ObjectTypeDef, "name" | "properties" | "primaryKey" | "title">>;
@@ -280,9 +301,14 @@ export type TypedOntology<O = OntologyDefinition, Named = unknown> = OntologyIR 
     readonly Type: O;
     readonly Types: Named;
 };
-function bindings<B extends Objects, T extends Types>(objects: B, types: NamedTypeDef[], declarations: T) {
+function bindings<B extends Objects, T extends Types, Id extends string>(
+    objects: B,
+    types: NamedTypeDef[],
+    declarations: T,
+    id?: Id
+) {
     return {
-        ...typeBindings(declarations),
+        ...typeBindings(declarations, id),
         objectReference<N extends keyof B & string>(name: N) {
             const def = objects[name];
             const pk = def?.fields[def.options.primaryKey];
@@ -323,6 +349,7 @@ type Definition<
     functions: Signature<F, false>;
 };
 export function ontology<
+    const Id extends string = string,
     const T extends Types = {},
     const B extends Objects = {},
     const A extends Calls<ActionOptions> = {},
@@ -331,17 +358,17 @@ export function ontology<
     C extends Record<string, unknown> = Record<string, unknown>,
 >(options: {
     /** Stable identity of this logical ontology across revisions and deployments. */
-    id?: string;
+    id?: Id;
     types?: T;
-    objectTypes?: B | ((scope: ReturnType<typeof typeBindings<T>>) => B);
-    actionTypes?: A | ((scope: ReturnType<typeof bindings<B, T>>) => A);
-    functions?: F | ((scope: ReturnType<typeof bindings<B, T>>) => F);
+    objectTypes?: B | ((scope: ReturnType<typeof typeBindings<T, Id>>) => B);
+    actionTypes?: A | ((scope: ReturnType<typeof bindings<B, T, Id>>) => A);
+    functions?: F | ((scope: ReturnType<typeof bindings<B, T, Id>>) => F);
     linkTypes?: L;
     context?: Omit<ContextDef, "type"> & { type: Value<C, unknown> };
     policy?: OntologyIR["policy"];
     displayName?: string;
     description?: string;
-}): TypedOntology<Definition<B, A, F, L, C>, { [K in keyof T]: Referred<T[K], "Type"> }> {
+}): TypedOntology<Definition<B, A, F, L, C>, { [K in keyof T]: Referred<T[K], "Type", Id, K & string> }> {
     const {
         types: declared = {} as T,
         objectTypes,
@@ -357,8 +384,9 @@ export function ontology<
         dependencies.push(...type.dependencies);
         return { ...options, name, type: type.ir };
     });
-    const objects = typeof objectTypes === "function" ? objectTypes(typeBindings(declared)) : objectTypes;
-    const scope = bindings(objects ?? ({} as B), types, declared);
+    const objects =
+        typeof objectTypes === "function" ? objectTypes(typeBindings(declared, options.id)) : objectTypes;
+    const scope = bindings(objects ?? ({} as B), types, declared, options.id);
     const actions = typeof actionTypes === "function" ? actionTypes(scope) : actionTypes;
     const functions = typeof functionTypes === "function" ? functionTypes(scope) : functionTypes;
     const record = (items: Fields, action = false) => {
@@ -406,6 +434,8 @@ export function ontology<
     const byName = new Map(definition.objectTypes.map((obj) => [obj.name, obj]));
     for (const dep of dependencies) {
         if (!("object" in dep)) {
+            if (dep.origin !== undefined && dep.origin !== options.id)
+                throw new TypeError("Named type belongs to another ontology: " + dep.name);
             if (declared[dep.name] !== dep.declaration)
                 throw new TypeError("Declare the referenced named type in types: " + dep.name);
         } else {
@@ -418,7 +448,7 @@ export function ontology<
             }
             if (pk?.type.kind === "reference") {
                 const type = declared[pk.type.value.name];
-                if (type && "brand" in type && type.brand !== undefined)
+                if (type && "nominal" in type && type.nominal)
                     throw new TypeError("Use the named key reference for " + dep.object);
             }
             if (!pk || resolveType(definition, pk.type).kind !== dep.key)
@@ -427,5 +457,8 @@ export function ontology<
     }
     const checked = validate(definition);
     if (checked.kind === "err") throw new TypeError(checked.value.map((i) => i.message).join("\n"));
-    return definition as TypedOntology<Definition<B, A, F, L, C>, { [K in keyof T]: Referred<T[K], "Type"> }>;
+    return definition as TypedOntology<
+        Definition<B, A, F, L, C>,
+        { [K in keyof T]: Referred<T[K], "Type", Id, K & string> }
+    >;
 }

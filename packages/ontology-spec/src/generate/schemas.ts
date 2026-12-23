@@ -145,8 +145,7 @@ export function generateEffectSchemas(ir: OntologyIR, opts: GenerateEffectSchema
             `export const ${exported}: ${codec} = __Schema.suspend(() => ${expression})${branded ? " as " + codec : ""};`
         );
     };
-    for (const type of ir.types)
-        add(aliases.types.get(type.name)!, render(type.type), type.brand !== undefined);
+    for (const type of ir.types) add(aliases.types.get(type.name)!, render(type.type), type.nominal === true);
     for (const object of ir.objectTypes)
         add(
             aliases.objects.get(object.name)!,

@@ -42,13 +42,14 @@ export function compileEffectSchemas(source: OntologyIR): CompiledEffectSchemas 
 }
 /** Validate an SDK value with the same codec used at the ontology boundary.
  * Round-trip to the portable representation even for nested Effect results. */
-export function checkNamed<Named, K extends keyof Named & string>(
+export function checkType<Named, K extends keyof Named & string>(
     definition: TypedOntology<unknown, Named>,
     name: K,
     value: unknown
 ): Named[K] {
-    const schema = compileEffectSchemas(definition).namedSchemas[name];
-    if (!schema) throw new TypeError("Unknown named type " + name);
+    const { namedSchemas } = compileEffectSchemas(definition);
+    const schema = namedSchemas[name];
+    if (!Object.hasOwn(namedSchemas, name) || !schema) throw new TypeError("Unknown named type " + name);
     return Schema.encodeSync(schema)(Schema.decodeUnknownSync(schema)(value)) as Named[K];
 }
 

@@ -400,11 +400,10 @@ export default {
                         description: "The type's name for use in code.",
                     },
                     {
-                        name: "brand",
-                        displayName: "Brand",
-                        type: IRType.optional({ type: IRType.string({}) }),
-                        description:
-                            "Opt-in nominal identity for checked SDK values. Does not change the wire representation.",
+                        name: "nominal",
+                        displayName: "Nominal",
+                        type: IRType.optional({ type: IRType.boolean({}) }),
+                        description: "Distinguish checked SDK values by ontology ID and public type name.",
                     },
                     {
                         name: "description",

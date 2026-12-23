@@ -393,7 +393,7 @@ it("generates the author's complete model in both directions, including links an
         `
         import type { board } from "../../lib/generate/parityFixture.js";
         import pulled from "./definition.js";
-        import { checkNamed } from "@party-stack/ontology-spec/effect";
+        import { checkType } from "@party-stack/ontology-spec/effect";
         import type { GeneratedOntology as Pulled } from "./types.js";
         import { Schema } from "effect";
         import { namedSchemas } from "./effect.js";
@@ -412,8 +412,13 @@ it("generates the author's complete model in both directions, including links an
         type SameKeys<A, B> = [keyof A, keyof B] extends [keyof B, keyof A] ? true : false;
         type Check<A extends B, B> = A;
         assert.equal(pulled.id, "example.board");
-        const checked: typeof board.Types.UserId = checkNamed(pulled, "UserId", "user-12");
+        const checked: typeof board.Types.UserId = checkType(pulled, "UserId", "user-12");
         assert.equal(checked, user);
+        // The aliases and the protocol model must agree even when generated from ID-stripped IR.
+        type UserIdentity = import("@party-stack/ontology-spec/values").Nominal<string, "example.board", "UserId">;
+        const original: UserIdentity = checked;
+        // @ts-expect-error a matching short name in another contract is a different type
+        const unrelated: import("@party-stack/ontology-spec/values").Nominal<string, "example.other", "UserId"> = checked;
         type ValuesToGenerated = Check<typeof board.Types, typeof pulled.Types>;
         type ValuesToAuthored = Check<typeof pulled.Types, typeof board.Types>;
         type ValueKeys = Assert<SameKeys<typeof pulled.Types, typeof board.Types>>;
