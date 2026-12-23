@@ -156,7 +156,7 @@ export const replicaServerBackend = (
                 replica.attachments
                     .create(bytes, { id: value.id })
                     .pipe(Effect.map((created) => created.attachment)),
-            read: (value, range) => replica.attachments.source(value, { range }),
+            read: (value, range) => replica.attachments.open(value, { range }),
             metadata: (value, settings) =>
                 replica.attachments.metadata(value, settings).pipe(
                     Effect.map(({ name, dimensions, ...rest }) => ({

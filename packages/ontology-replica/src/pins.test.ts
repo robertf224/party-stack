@@ -221,7 +221,8 @@ test("overlapping named downloads retain shared bytes until the last owner is re
                     tables: f.tables,
                     bytes: new MemoryBlobBytesStore(),
                 });
-                let downloads = 0;
+                const ranges: unknown[] = [];
+                const content = new Blob(["shared bytes"]);
                 const replica = yield* makeReplica({
                     ...f,
                     namespace: "plural-bytes",
@@ -229,17 +230,31 @@ test("overlapping named downloads retain shared bytes until the last owner is re
                     live: false,
                     blobs,
                     attachments: {
-                        read: () =>
+                        read: (_, range) =>
                             Effect.sync(() => {
-                                downloads++;
-                                return byteSource(new Blob(["shared bytes"]));
+                                ranges.push(range);
+                                const { offset = 0, length = content.size } = range ?? {};
+                                return {
+                                    ...byteSource(content.slice(offset, offset + length)),
+                                    totalSize: content.size,
+                                };
                             }),
                     },
+                });
+                yield* replica.attachments.blob({
+                    attachment: { id: "file-a" },
+                    range: { offset: 2, length: 5 },
                 });
                 const a = { name: "folders", query: document("a"), attachments: "all" as const };
                 const b = { ...a, name: "favorites" };
                 yield* replica.demand.pins.update({ set: [a, b] });
-                expect(downloads).toBe(1);
+                expect(ranges).toEqual([
+                    { offset: 2, length: 5 },
+                    { offset: 0, length: 2 },
+                    { offset: 7, length: 5 },
+                ]);
+                const complete = yield* blobs.read("file-a");
+                expect(yield* Effect.promise(() => complete!.text())).toBe("shared bytes");
                 yield* replica.demand.pins.remove(pinRecordKey(a));
                 yield* replica.collectGarbage({ minUnusedAgeMs: 0 });
                 expect(yield* blobs.collectGarbage({ olderThanMs: 0, orphanGraceMs: 0 })).toBe(0);

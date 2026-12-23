@@ -49,7 +49,7 @@ type StringValue<T> = T extends {
     : string;
 export const string = <const T extends StringTypeDef = {}>(options?: T) =>
     value<StringValue<T>>(IRType.string(options ?? {}));
-export const enumOf = <const S extends string>(values: readonly [S, ...S[]]) =>
+export const oneOf = <const S extends string>(values: readonly [S, ...S[]]) =>
     value<S>(
         IRType.string({ constraint: StringConstraint.enum(values.map((value) => ({ value, label: value }))) })
     );

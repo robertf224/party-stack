@@ -43,7 +43,7 @@ export function makeRpcBackend(
                                 })
                                 .pipe(Effect.map((created) => created.attachment))
                       : undefined,
-                  read: (value, range) => operations.attachments.source(value, range),
+                  read: (value, range) => operations.attachments.open(value, range),
                   metadata: (value, settings) =>
                       client
                           .AttachmentMetadata({ attachment: value, select: settings?.select })

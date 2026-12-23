@@ -1,5 +1,13 @@
 import { describe, expect, expectTypeOf, it } from "vitest";
-import { compileQuery, now, queryBuilder, eq, type QueryInputs } from "./query/index.js";
+import {
+    compileQuery,
+    now,
+    queryBuilder,
+    eq,
+    type QueryInputs,
+    type QueryResult,
+    slice,
+} from "./query/index.js";
 import { schema as s, Type as IRType, StringConstraint, validate } from "./index.js";
 import type { attachment, timestamp } from "./utils/values.js";
 
@@ -12,7 +20,7 @@ describe("schema authoring", () => {
             User: s.objectType({
                 properties: {
                     id: { type: s.string(), id: "key" },
-                    status: s.enumOf(["active", "disabled"]),
+                    status: s.oneOf(["active", "disabled"]),
                     avatar: s.optional(photo),
                     address: reference("Address"),
                 },
@@ -86,7 +94,7 @@ describe("schema authoring", () => {
         }>();
     });
     it("requires explicit references to the declared type and keeps unused declarations", () => {
-        const base = { Status: s.enumOf(["open", "done"]) };
+        const base = { Status: s.oneOf(["open", "done"]) };
         const wrapper = s.struct({ status: s.reference(base, "Status") });
         const types = { ...base, Wrapper: wrapper };
         const ir = s.ontology({ types });
@@ -109,9 +117,27 @@ describe("schema authoring", () => {
         // @ts-expect-error defaults belong to action parameters
         expect(() => s.struct({ time: { type: s.timestamp(), defaultValue: now() } })).toThrow("Only action");
     });
+    it("projects a serializable byte slice of an attachment", () => {
+        const files = s.ontology({
+            objectTypes: {
+                File: s.objectType({
+                    properties: { id: s.string(), data: s.attachment() },
+                    primaryKey: "id",
+                }),
+            },
+        });
+        const q = queryBuilder<typeof files.Type>()
+            .from({ f: "File" })
+            .select(({ f }) => ({ header: slice(f.data, { offset: 0, length: 256 }) }));
+        expectTypeOf<QueryResult<typeof q>[number]["header"]>().toExtend<
+            import("./slice.js").AttachmentSlice
+        >();
+        expect(JSON.stringify(compileQuery(q).document)).toContain("256");
+        expect(() => slice({ id: "bad" }, { offset: -1 })).toThrow(RangeError);
+    });
     it("shares its inputs with typed queries", () => {
         const query = queryBuilder<App>();
-        const q = query({ inputs: { status: s.enumOf(["active", "disabled"]) } })
+        const q = query({ inputs: { status: s.oneOf(["active", "disabled"]) } })
             .from({ u: "User" })
             .where(({ u, $inputs }) => eq(u.status, $inputs.status))
             .select(({ u }) => ({ id: u.id }));
@@ -233,7 +259,7 @@ it("compiles typed action programs with numeric named keys and literal lists", a
 });
 
 it("carries a logical ontology ID independently of local names", () => {
-    const app = s.ontology({ id: "example.board", types: { Status: s.enumOf(["open", "done"]) } });
+    const app = s.ontology({ id: "example.board", types: { Status: s.oneOf(["open", "done"]) } });
     expect(app.id).toBe("example.board");
     expect(app.types[0]?.name).toBe("Status");
     expectTypeOf<typeof app.Types.Status>().toEqualTypeOf<"open" | "done">();

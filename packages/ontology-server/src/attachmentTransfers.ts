@@ -77,6 +77,7 @@ const UploadEvent = Schema.Union([
 const DownloadEvent = Schema.Union([
     Schema.Struct({
         kind: Schema.Literal("metadata"),
+        totalSize: Schema.optional(Counter),
         type: Schema.String,
         size: Schema.optional(Counter),
         name: Schema.optional(Schema.String),
@@ -389,6 +390,7 @@ export const attachmentTransferHandlers = <R>(
                     const blob = byteSource(yield* options.read(attachment, context.headers, range));
                     const metadata = {
                         kind: "metadata" as const,
+                        totalSize: blob.totalSize,
                         type: blob.type,
                         size: blob.size,
                         name: blob.name,

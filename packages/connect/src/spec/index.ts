@@ -38,7 +38,7 @@ export const connectOntology = s.ontology({
                     displayName: "Service instance",
                 },
                 flow: {
-                    type: s.enumOf(["authorization-code", "client-credentials"]),
+                    type: s.oneOf(["authorization-code", "client-credentials"]),
                     displayName: "Flow",
                 },
                 clientId: { type: s.string(), displayName: "Client id" },
@@ -68,7 +68,7 @@ export const connectOntology = s.ontology({
                 },
                 userId: { type: s.optional(s.string()), displayName: "User id" },
                 status: {
-                    type: s.enumOf(["active", "needs-auth", "inactive"]),
+                    type: s.oneOf(["active", "needs-auth", "inactive"]),
                     displayName: "Status",
                 },
                 statusReason: {
@@ -161,7 +161,7 @@ export const connectOntology = s.ontology({
                 codeVerifier: { type: s.encrypted(s.string()), displayName: "Code verifier" },
                 expiresAt: { type: s.timestamp(), displayName: "Expires at" },
                 status: {
-                    type: s.enumOf(["pending", "exchanging", "completed", "failed"]),
+                    type: s.oneOf(["pending", "exchanging", "completed", "failed"]),
                     displayName: "Status",
                 },
             },

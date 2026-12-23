@@ -12,7 +12,12 @@ import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import * as q from "@party-stack/ontology-spec/query/ir";
 import { ontologyDefinitionSignature } from "@party-stack/ontology-storage";
 import { eq, field } from "@party-stack/ontology-storage";
-import { collectByteBlob, digestBytes, type ByteInput } from "@party-stack/ontology-storage/blobs";
+import {
+    byteSource,
+    collectByteBlob,
+    digestBytes,
+    type ByteInput,
+} from "@party-stack/ontology-storage/blobs";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Deferred, Effect, Exit, Fiber, Schedule, Scope, Stream } from "effect";
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
@@ -2235,7 +2240,10 @@ test("RPC forwards the exact range to the authorized attachment reader on every 
                                 attachments: {
                                     read: (attachment, range) => {
                                         calls.push({ attachment, range });
-                                        return Effect.succeed(new Blob([range ? "cd" : "abcdef"]));
+                                        return Effect.succeed({
+                                            ...byteSource(new Blob([range ? "cd" : "abcdef"])),
+                                            totalSize: 6,
+                                        });
                                     },
                                     metadata: () => Effect.die("unexpected metadata lookup"),
                                 },
@@ -2250,6 +2258,7 @@ test("RPC forwards the exact range to the authorized attachment reader on every 
                 };
                 const range = { offset: 2, length: 2 };
                 const slice = yield* connection.backend.attachments!.read(attachment, range);
+                expect(slice).toMatchObject({ size: 2, totalSize: 6 });
                 for (let i = 0; i < 2; i++) {
                     const blob = yield* collectByteBlob(slice);
                     expect(yield* Effect.promise(() => blob.text())).toBe("cd");
@@ -2297,12 +2306,12 @@ test("a scoped attachment source cancels its unconsumed RPC download without clo
                 );
                 const connection = yield* makeOntologyProtocolClient(client);
                 const first = yield* Scope.fork(yield* Effect.scope);
-                yield* Scope.provide(connection.operations.attachments.source({ id: "file" }), first);
+                yield* Scope.provide(connection.operations.attachments.open({ id: "file" }), first);
                 expect(active).toBe(1);
                 yield* Scope.close(first, Exit.void);
                 yield* Effect.promise(() => vi.waitFor(() => expect(active).toBe(0)));
                 const second = yield* Scope.fork(yield* Effect.scope);
-                yield* Scope.provide(connection.operations.attachments.source({ id: "file" }), second);
+                yield* Scope.provide(connection.operations.attachments.open({ id: "file" }), second);
                 expect(active).toBe(1);
                 yield* Scope.close(second, Exit.void);
                 yield* Effect.promise(() => vi.waitFor(() => expect(active).toBe(0)));

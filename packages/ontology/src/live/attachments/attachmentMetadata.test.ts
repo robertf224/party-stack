@@ -23,8 +23,11 @@ const testAttachments = async (options: { ir: OntologyIR; blobManager: BlobManag
 };
 
 describe("attachment metadata", () => {
-    it("only exposes dimensions for image selections", () => {
+    it("exposes dimensions for supported image and video selections", () => {
         expectTypeOf<AttachmentMetadataField<"application/pdf">>().toEqualTypeOf<"size" | "type" | "name">();
+        expectTypeOf<AttachmentMetadataField<"video/mp4">>().toEqualTypeOf<
+            "size" | "type" | "name" | "dimensions"
+        >();
         expectTypeOf<AttachmentMetadataField<"image/png">>().toEqualTypeOf<
             "size" | "type" | "name" | "dimensions"
         >();

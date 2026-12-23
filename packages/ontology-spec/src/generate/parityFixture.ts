@@ -24,7 +24,7 @@ export const board = s.ontology({
                 id: s.integer(),
                 owner: s.objectReference("User", reference("UserId")),
                 priority: s.integer(),
-                status: s.enumOf(["open", "done"]),
+                status: s.oneOf(["open", "done"]),
                 thumbnail: s.optional(image),
                 tags: s.list(s.string()),
                 address: reference("Address"),

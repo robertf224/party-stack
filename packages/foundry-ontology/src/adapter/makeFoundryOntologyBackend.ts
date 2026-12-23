@@ -66,7 +66,10 @@ function mediaRange({ offset = 0, length }: ByteRange): string {
     return "bytes=" + offset + "-" + end;
 }
 
-function mediaSliceSize(response: Response, { offset = 0, length }: ByteRange): number | undefined {
+function mediaSliceSize(
+    response: Response,
+    { offset = 0, length }: ByteRange
+): { size: number; totalSize: number } | undefined {
     const match = /^bytes (\d+)-(\d+)\/(\d+)$/i.exec(response.headers.get("content-range") ?? "");
     if (!match) return undefined;
     const start = Number(match[1]);
@@ -76,7 +79,7 @@ function mediaSliceSize(response: Response, { offset = 0, length }: ByteRange): 
     const count = end - start + 1;
     if (count !== Math.min(total - offset, Math.max(1, length ?? Infinity))) return undefined;
     const declared = response.headers.get("content-length");
-    return declared === null || Number(declared) === count ? count : undefined;
+    return declared === null || Number(declared) === count ? { size: count, totalSize: total } : undefined;
 }
 
 function isFoundryAttachmentRid(value: string): value is AttachmentRid {
@@ -414,34 +417,43 @@ export const makeFoundryOntologyBackend = Effect.fn("Foundry.makeBackend")(funct
                         );
                         const size = Number(metadata.sizeBytes);
                         if (Number.isSafeInteger(size) && size >= 0 && (range.offset ?? 0) >= size)
-                            return { empty: true, type: metadata.mediaType };
+                            return { empty: true, type: metadata.mediaType, totalSize: size };
                         throw cause;
                     }
                 },
                 onError,
                 keepUntil
             );
-            if ("empty" in response) return { type: response.type, stream: Stream.empty, size: 0 };
+            if ("empty" in response)
+                return { type: response.type, stream: Stream.empty, size: 0, totalSize: response.totalSize };
             const type = response.headers.get("content-type") ?? value.type;
             if (range && response.status === 416) {
                 const match = /^bytes \*\/(\d+)$/i.exec(response.headers.get("content-range") ?? "");
                 const size = Number(match?.[1]);
                 if (Number.isSafeInteger(size) && (range.offset ?? 0) >= size)
-                    return { type: type ?? "application/octet-stream", size: 0, stream: Stream.empty };
+                    return {
+                        type: type ?? "application/octet-stream",
+                        size: 0,
+                        totalSize: size,
+                        stream: Stream.empty,
+                    };
             }
             if (!response.body)
                 return yield* attachmentFailure("InvalidResponse", "Foundry returned no media body.");
             // A server can ignore Range and send a full 200. Only slice full bodies.
             if (response.status === 200) return fromFull(readableByteSource(response.body, { type }));
-            const size = range && response.status === 206 ? mediaSliceSize(response, range) : undefined;
-            if (size === undefined)
+            const slice = range && response.status === 206 ? mediaSliceSize(response, range) : undefined;
+            if (slice === undefined)
                 return yield* attachmentFailure(
                     "InvalidResponse",
                     "Foundry returned an inconsistent media range."
                 );
             if (range?.length === 0)
                 return { type: type ?? "application/octet-stream", size: 0, stream: Stream.empty };
-            return readableByteSource(response.body, { type, size });
+            return {
+                ...readableByteSource(response.body, { type, size: slice.size }),
+                totalSize: slice.totalSize,
+            };
         }
         const contents = yield* call((client) => Attachments.read(client, value.id), onError, keepUntil);
         if (!contents.body)

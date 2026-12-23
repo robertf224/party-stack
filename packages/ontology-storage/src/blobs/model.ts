@@ -40,6 +40,11 @@ export const BlobRecordSchema = Schema.Struct({
     remoteId: Schema.optional(Schema.String),
     state: Schema.Literals(["staged", "cached", "persisted"]),
     byteKey: Schema.optional(Schema.String),
+    /** Sorted, disjoint, immutable cache extents. Each byte key stores exactly its extent. */
+    parts: Schema.optional(
+        Schema.Array(Schema.Struct({ offset: Schema.Int, length: Schema.Int, byteKey: Schema.String }))
+    ),
+    partialBytes: Schema.optional(Schema.Int),
     writing: Schema.optional(Schema.String),
     createdAt: Schema.Number,
     updatedAt: Schema.Number,

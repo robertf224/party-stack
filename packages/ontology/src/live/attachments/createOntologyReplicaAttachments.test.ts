@@ -1,5 +1,5 @@
 import { makeOntologyBackend } from "@party-stack/ontology-backend";
-import { Type, AttachmentContentConstraint } from "@party-stack/ontology-spec";
+import { Type, AttachmentContentConstraint, slice as byteSlice } from "@party-stack/ontology-spec";
 import { collectByteBlob } from "@party-stack/ontology-storage/blobs";
 import { MemoryBlobBytesStore } from "@party-stack/runtime";
 import { asRuntimeLayer } from "@party-stack/runtime/testing";
@@ -303,19 +303,19 @@ describe("createOntologyReplicaAttachments", () => {
         try {
             const file = { id: "media" };
             const range = { offset: 2, length: 3 };
-            const slice = await ontology.attachments.source(file, { range });
+            const slice = await ontology.attachments.open(byteSlice(file, range));
             for (let i = 0; i < 2; i++) {
                 expect(await (await Effect.runPromise(collectByteBlob(slice))).text()).toBe("cde");
             }
-            expect(bytes.blobs.size).toBe(0);
+            expect(bytes.blobs.size).toBe(1);
             expect(await (await ontology.attachments.blob(file)).text()).toBe("abcdef");
-            const cached = await ontology.attachments.source(file, { range: { offset: 4 } });
+            const cached = await ontology.attachments.open(file, { range: { offset: 4 } });
             expect(cached.size).toBe(2);
             expect(await (await Effect.runPromise(collectByteBlob(cached))).text()).toBe("ef");
-            await expect(ontology.attachments.source(file, { range: { length: -1 } })).rejects.toThrow(
+            await expect(ontology.attachments.open(file, { range: { length: -1 } })).rejects.toThrow(
                 "Invalid byte range"
             );
-            expect(calls).toEqual([range, range, undefined]);
+            expect(calls).toEqual([range, { offset: 0, length: 2 }, { offset: 5, length: undefined }]);
         } finally {
             await ontology.cleanup();
         }
@@ -451,7 +451,7 @@ it("SDK source cancellation releases an acquired but unconsumed native read", as
     const attachments = await testAttachments({
         ir,
         blobManager: {
-            source: () =>
+            open: () =>
                 Effect.acquireRelease(
                     Effect.sync(() => {
                         active++;
@@ -465,18 +465,18 @@ it("SDK source cancellation releases an acquired but unconsumed native read", as
         } as unknown as BlobManagerService,
     });
     const abort = new AbortController();
-    await attachments.source({ id: "file" }, { signal: abort.signal });
+    await attachments.open({ id: "file" }, { signal: abort.signal });
     expect(active).toBe(1);
     abort.abort();
     await vi.waitFor(() => expect(active).toBe(0));
-    const next = await attachments.source({ id: "file" });
+    const next = await attachments.open({ id: "file" });
     expect(active).toBe(1);
     expect((await Effect.runPromise(collectByteBlob(next))).size).toBe(1);
     expect(active).toBe(0);
     // Reopening a durable SDK source acquires a fresh scope after the first EOF.
     expect((await Effect.runPromise(collectByteBlob(next))).size).toBe(1);
     expect(active).toBe(0);
-    await attachments.source({ id: "file" });
+    await attachments.open({ id: "file" });
     expect(active).toBe(1);
     await Effect.runPromise(Scope.close(scopes[0]!, Exit.void));
     expect(active).toBe(0);

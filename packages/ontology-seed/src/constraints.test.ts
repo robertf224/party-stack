@@ -18,19 +18,19 @@ const tags = (...labels: string[]) =>
     Type.string({ constraint: StringConstraint.enum({ options: labels.map((value) => ({ value })) }) });
 const defaults = { version: 1, seed: 29, objects: {} } as const;
 
-const category = s.enumOf(["road", "river", "hill"]);
+const category = s.oneOf(["road", "river", "hill"]);
 const code = s.string({ constraint: StringConstraint.regex("^CASE-[A-Z]{2}\\d{5}$") });
 const extra = s.struct({
     code: s.string({ constraint: StringConstraint.regex("^(red|green)-[a-z]{2,4}$") }),
     hint: s.optional(s.string({ suggestions: [{ value: "nearby" }] })),
-    counts: s.map(s.integer(), s.enumOf(["yes", "no"])),
+    counts: s.map(s.integer(), s.oneOf(["yes", "no"])),
     point: s.geopoint(),
 });
 const ir = s.ontology({
     types: { CategoryId: category, Code: code, Extra: extra },
     objectTypes: ({ reference }) => ({
         Category: s.objectType({
-            properties: { id: s.enumOf(["road", "river", "hill"]), example: s.objectReference("Entry") },
+            properties: { id: s.oneOf(["road", "river", "hill"]), example: s.objectReference("Entry") },
             primaryKey: "id",
             pluralDisplayName: "Categories",
         }),
@@ -40,7 +40,7 @@ const ir = s.ontology({
                 category: reference("CategoryId"),
                 report: reference("Extra"),
                 status: s.union({ staged: s.boolean(), sent: s.timestamp() }),
-                tags: s.list(s.enumOf(["one", "two"])),
+                tags: s.list(s.oneOf(["one", "two"])),
                 result: s.result(s.integer(), s.string()),
                 thumbnail: s.image(["image/webp"]),
             },

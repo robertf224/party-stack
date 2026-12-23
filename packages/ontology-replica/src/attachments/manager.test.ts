@@ -1,7 +1,7 @@
 import { classifyBackendFailure } from "@party-stack/ontology-backend";
 import { BackendError } from "@party-stack/ontology-backend";
 import { makeBlobStorage, exclusiveOwnerLiveness } from "@party-stack/ontology-storage/blobs";
-import { collectByteBlob } from "@party-stack/ontology-storage/blobs";
+import { collectByteBlob, byteSource, hasBlobBytes } from "@party-stack/ontology-storage/blobs";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Runtime } from "@party-stack/runtime";
 import { MemoryBlobBytesStore } from "@party-stack/runtime";
@@ -47,7 +47,7 @@ export interface BlobManager {
     readonly ready: Promise<void>;
     stage: (id: string, blob: ByteInput) => Promise<void>;
     metadata: (id: string, opts?: BlobMetadataOptions) => Promise<PartialBlobMetadata & { id: string }>;
-    source: (id: string, opts?: BlobReadOptions) => Promise<ByteSource>;
+    open: (id: string, opts?: BlobReadOptions) => Promise<ByteSource>;
     read: (id: string, opts?: BlobReadOptions) => Promise<Blob>;
     bindRemoteId: (localId: string, remoteId: string) => Promise<void>;
     cleanup: () => Promise<void>;
@@ -71,7 +71,7 @@ function blobManagerClient(
         ready: Promise.resolve(),
         stage: (id, input) => run(service.stage(id, input)),
         bindRemoteId: (id, remoteId) => run(service.bindRemoteId(id, remoteId)),
-        source: (id, options) => run(service.source(id, options), options?.signal),
+        open: (id, options) => run(service.open(id, options), options?.signal),
         read: (id, options) => run(service.read(id, options), options?.signal),
         metadata: (id, options) => run(service.metadata(id, options), options?.signal),
         cleanup,
@@ -139,7 +139,7 @@ function createBlobManager(options: BlobManagerOptions): BlobManager {
         cleanup,
         stage: async (id, input) => (await client).stage(id, input),
         bindRemoteId: async (id, remoteId) => (await client).bindRemoteId(id, remoteId),
-        source: async (id, settings) => (await client).source(id, settings),
+        open: async (id, settings) => (await client).open(id, settings),
         read: async (id, settings) => (await client).read(id, settings),
         metadata: async (id, settings) => (await client).metadata(id, settings),
     };
@@ -263,7 +263,7 @@ test("a cold read delivers its first bytes before EOF and commits the cache befo
         gcTime: Infinity,
     });
     try {
-        const source = await manager.source("remote");
+        const source = await manager.open("remote");
         expect(finished).toBe(false);
         const consuming = Effect.runPromise(
             collectByteBlob({
@@ -313,7 +313,7 @@ test("canceling a progressive reader settles its partial write before another re
         gcTime: Infinity,
     });
     try {
-        const source = await manager.source("remote");
+        const source = await manager.open("remote");
         expect(await Effect.runPromise(Stream.runCollect(Stream.take(source.stream, 1)))).toEqual([
             new Uint8Array([1]),
         ]);
@@ -397,7 +397,7 @@ test.each(["unconsumed", "consuming"])(
         });
         try {
             const abort = new AbortController();
-            const source = await manager.source("remote", { signal: abort.signal });
+            const source = await manager.open("remote", { signal: abort.signal });
             if (mode === "unconsumed") {
                 // Exercise cancellation of an acquired producer, rather than one
                 // aborted before its stream/finalizer ever starts.
@@ -452,17 +452,290 @@ test("closing a cold source scope settles its cache write and releases the read 
                 });
                 const owner = yield* Effect.scope;
                 const first = yield* Scope.fork(owner);
-                yield* Scope.provide(manager.source("remote"), first);
+                yield* Scope.provide(manager.open("remote"), first);
                 expect(active).toBe(1);
                 yield* Scope.close(first, Exit.void);
                 expect(active).toBe(0);
                 expect((yield* storage.metadata("remote"))?.writing).toBeUndefined();
                 expect(bytes.blobs.size).toBe(0);
                 const second = yield* Scope.fork(owner);
-                yield* Scope.provide(manager.source("remote"), second).pipe(Effect.timeout("2 seconds"));
+                yield* Scope.provide(manager.open("remote"), second).pipe(Effect.timeout("2 seconds"));
                 expect(active).toBe(1);
                 yield* Scope.close(second, Exit.void);
                 expect(active).toBe(0);
+            })
+        )
+    );
+});
+
+test("partial coverage survives reopening, requests only gaps, respects byte roots and recovers a lost file", async () => {
+    await Effect.runPromise(
+        Effect.scoped(
+            Effect.gen(function* () {
+                const tables = yield* Memory.make();
+                const bytes = new MemoryBlobBytesStore();
+                const calls: unknown[] = [];
+                const file = new Blob(["0123456789"], { type: "text/plain" });
+                const open = Effect.fnUntraced(function* () {
+                    const storage = yield* makeBlobStorage({ namespace: "parts", tables, bytes });
+                    return yield* makeBlobManagerFromStorage({
+                        storage,
+                        remote: {
+                            read: (_, options) => {
+                                const { offset = 0, length } = options?.range ?? {};
+                                calls.push([offset, length]);
+                                return Effect.succeed({
+                                    ...byteSource(
+                                        file.slice(offset, offset + (length ?? Infinity), file.type)
+                                    ),
+                                    totalSize: file.size,
+                                });
+                            },
+                            metadata: () => Effect.die("No network metadata needed"),
+                        },
+                    });
+                });
+                const first = yield* Scope.fork(yield* Effect.scope);
+                const a = yield* Scope.provide(open(), first);
+                const part = yield* a.read("x", { range: { offset: 2, length: 4 } });
+                expect(yield* Effect.promise(() => part.text())).toBe("2345");
+                expect(yield* a.storage.usage).toBe(4);
+                expect(hasBlobBytes(yield* a.storage.metadata("x"))).toBe(false);
+                expect(yield* a.storage.read("x")).toBeUndefined();
+                yield* Scope.close(first, Exit.void);
+                const b = yield* open();
+                const next = yield* b.read("x", { range: { offset: 4, length: 5 } });
+                expect(yield* Effect.promise(() => next.text())).toBe("45678");
+                const whole = yield* b.read("x");
+                expect(yield* Effect.promise(() => whole.text())).toBe("0123456789");
+                expect(calls).toEqual([
+                    [2, 4],
+                    [6, 3],
+                    [0, 2],
+                    [9, 1],
+                ]);
+                expect((yield* b.metadata("x", { select: ["size"] })).size).toBe(10);
+                expect(yield* b.storage.usage).toBe(10);
+                expect(hasBlobBytes(yield* b.storage.metadata("x"))).toBe(true);
+                const stored = yield* b.storage.read("x");
+                expect(yield* Effect.promise(() => stored!.text())).toBe("0123456789");
+                const key = (yield* b.storage.metadata("x"))!.parts![1]!.byteKey;
+                bytes.blobs.delete(key);
+                const repaired = yield* b.read("x");
+                expect(yield* Effect.promise(() => repaired.text())).toBe("0123456789");
+                expect(calls.slice(4)).toEqual([[2, 4]]);
+                yield* tables.transaction((tx) => b.storage.in(tx).retain("pin", ["x"], { bytes: true }));
+                expect(yield* b.storage.collectGarbage({ olderThanMs: 0, maxBytes: 1 })).toBe(0);
+                yield* tables.transaction((tx) => b.storage.in(tx).release("pin"));
+                expect(yield* b.storage.collectGarbage({ olderThanMs: 0, maxBytes: 1 })).toBe(1);
+                expect(yield* b.storage.usage).toBe(0);
+                expect(bytes.blobs.size).toBe(0);
+            })
+        )
+    );
+});
+
+test("truncated, interrupted and inconsistent reads cannot publish coverage", async () => {
+    await Effect.runPromise(
+        Effect.scoped(
+            Effect.gen(function* () {
+                const bytes = new MemoryBlobBytesStore();
+                const storage = yield* makeBlobStorage({
+                    namespace: "partial",
+                    tables: yield* Memory.make(),
+                    bytes,
+                });
+                const range = { offset: 3, length: 2 };
+                const untrusted = {
+                    type: "text/plain",
+                    size: 2,
+                    totalSize: 8,
+                    stream: Stream.make(new Uint8Array([3])),
+                };
+                expect(Exit.isFailure(yield* Effect.exit(storage.cacheRange("file", range, untrusted)))).toBe(
+                    true
+                );
+                expect(
+                    Exit.isFailure(
+                        yield* Effect.exit(storage.cacheRange("file", range, { ...untrusted, size: 1 }))
+                    )
+                ).toBe(true);
+                const ready = yield* Deferred.make<void>();
+                const writer = yield* Effect.forkScoped(
+                    storage.cacheRange("file", range, {
+                        ...untrusted,
+                        stream: Stream.concat(
+                            untrusted.stream,
+                            Stream.fromEffect(
+                                Deferred.succeed(ready, undefined).pipe(Effect.andThen(Effect.never))
+                            )
+                        ),
+                    })
+                );
+                yield* Deferred.await(ready);
+                yield* Fiber.interrupt(writer);
+                yield* storage.recover;
+                expect((yield* storage.metadata("file"))?.parts).toBeUndefined();
+                expect(yield* storage.usage).toBe(0);
+                expect(bytes.blobs.size).toBe(0);
+                yield* storage.cacheRange("file", { offset: 9, length: 1 }, new Blob([]));
+                expect((yield* storage.metadata("file"))?.size).toBeUndefined();
+                yield* storage.cacheRange("file", range, new Blob(["ab"]));
+                const inconsistent = yield* Effect.result(storage.updateMetadata("file", { size: 2 }));
+                expect(inconsistent._tag).toBe("Failure");
+                expect(hasBlobBytes(yield* storage.metadata("file"))).toBe(false);
+                expect(yield* storage.usage).toBe(2);
+                expect(
+                    Exit.isFailure(yield* Effect.exit(storage.cacheRange("file", range, new Blob(["bc"]))))
+                ).toBe(true);
+                expect(yield* storage.usage).toBe(2);
+                expect(yield* storage.read("file")).toBeUndefined();
+            })
+        )
+    );
+});
+
+test("two concurrent overlapping requests fetch shared bytes once", async () => {
+    await Effect.runPromise(
+        Effect.scoped(
+            Effect.gen(function* () {
+                const storage = yield* makeBlobStorage({
+                    namespace: "overlap",
+                    tables: yield* Memory.make(),
+                    bytes: new MemoryBlobBytesStore(),
+                });
+                const original = new Blob(["abcdefghij"]);
+                const counts = Array<number>(10).fill(0);
+                const manager = yield* makeBlobManagerFromStorage({
+                    storage,
+                    remote: {
+                        read: (_, settings) =>
+                            Effect.gen(function* () {
+                                const { offset = 0, length = 10 } = settings!.range!;
+                                for (let i = offset; i < offset + length; i++) counts[i]!++;
+                                yield* Effect.sleep("5 millis");
+                                return original.slice(offset, offset + length);
+                            }),
+                    },
+                });
+                const results = yield* Effect.all(
+                    [
+                        manager.read("x", { range: { offset: 0, length: 6 } }),
+                        manager.read("x", { range: { offset: 3, length: 7 } }),
+                    ],
+                    { concurrency: 2 }
+                );
+                expect(yield* Effect.promise(() => Promise.all(results.map((b) => b.text())))).toEqual([
+                    "abcdef",
+                    "defghij",
+                ]);
+                expect(counts).toEqual(Array(10).fill(1));
+                // An exact-length range does not prove EOF. An empty read immediately
+                // after the last byte does, even if the provider omits the full size.
+                expect(hasBlobBytes(yield* storage.metadata("x"))).toBe(false);
+                yield* storage.cacheRange("x", { offset: 10 }, new Blob([]));
+                expect(hasBlobBytes(yield* storage.metadata("x"))).toBe(true);
+                expect((yield* manager.read("x")).size).toBe(10);
+            })
+        )
+    );
+});
+
+test("video dimensions skip media payloads and survive offline using just two header ranges", async () => {
+    await Effect.runPromise(
+        Effect.scoped(
+            Effect.gen(function* () {
+                const data = new Uint8Array(24000);
+                const dv = new DataView(data.buffer);
+                const box = (offset: number, size: number, name: string) => {
+                    dv.setUint32(offset, size);
+                    data.set(new TextEncoder().encode(name), offset + 4);
+                };
+                box(0, 16, "ftyp");
+                box(16, 19984, "mdat");
+                box(20000, 148, "moov");
+                box(20008, 140, "trak");
+                box(20016, 104, "tkhd");
+                data[20024] = 1;
+                dv.setUint32(20024 + 88, 640 * 65536);
+                dv.setUint32(20024 + 92, 360 * 65536);
+                box(20120, 28, "mdia");
+                box(20128, 20, "hdlr");
+                data.set(new TextEncoder().encode("vide"), 20144);
+                const file = new Blob([data], { type: "video/mp4" });
+                const storage = yield* makeBlobStorage({
+                    namespace: "movies",
+                    tables: yield* Memory.make(),
+                    bytes: new MemoryBlobBytesStore(),
+                });
+                const calls: unknown[] = [];
+                const manager = yield* makeBlobManagerFromStorage({
+                    storage,
+                    remote: {
+                        read: (_, settings) => {
+                            const { offset = 0, length = 0 } = settings!.range!;
+                            calls.push([offset, length]);
+                            return Effect.succeed({
+                                ...byteSource(file.slice(offset, offset + length, file.type)),
+                                totalSize: file.size,
+                            });
+                        },
+                    },
+                });
+                const settings = {
+                    select: ["dimensions"] as const,
+                    meta: { attachment: { id: "video", type: file.type } },
+                };
+                const result = yield* manager.metadata("video", settings);
+                expect(result.dimensions).toEqual({ width: 640, height: 360 });
+                expect(calls).toEqual([
+                    [0, 4096],
+                    [20000, 4000],
+                ]);
+                expect(yield* storage.usage).toBe(8096);
+                // A second file has only the required headers and no derived metadata.
+                for (const [offset, length] of [
+                    [0, 24],
+                    [20000, 148],
+                ] as const)
+                    yield* storage.cacheRange(
+                        "offline",
+                        { offset, length },
+                        file.slice(offset, offset + length, file.type)
+                    );
+                expect((yield* storage.metadata("offline"))?.dimensions).toBeUndefined();
+                const offline = yield* makeBlobManagerFromStorage({
+                    storage,
+                    remote: {
+                        read: () => Effect.die("unexpected read"),
+                        metadata: () => Effect.die("unexpected metadata"),
+                    },
+                });
+                expect((yield* offline.metadata("offline", { select: ["dimensions"] })).dimensions).toEqual(
+                    result.dimensions
+                );
+            })
+        )
+    );
+});
+
+test("a failed range writer cannot stall a backpressured download", async () => {
+    await Effect.runPromise(
+        Effect.scoped(
+            Effect.gen(function* () {
+                const storage = yield* makeBlobStorage({
+                    namespace: "range-failure",
+                    tables: yield* Memory.make(),
+                    bytes: new MemoryBlobBytesStore(),
+                });
+                const manager = yield* makeBlobManagerFromStorage({
+                    storage: { ...storage, cacheRange: () => storage.cacheRange("", {}, new Blob([])) },
+                    remote: { read: () => Effect.succeed({ type: "text/plain", stream: Stream.never }) },
+                });
+                const result = yield* manager
+                    .read("file", { range: { length: 256 } })
+                    .pipe(Effect.result, Effect.timeout("2 seconds"));
+                expect(result._tag).toBe("Failure");
             })
         )
     );

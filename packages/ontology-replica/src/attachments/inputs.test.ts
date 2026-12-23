@@ -302,7 +302,7 @@ test("file edits hand bytes to an accepting parent and repeated handoffs preserv
                         ...sessions(parent),
                     },
                     attachments: {
-                        read: (value) => parent.attachments.source(value),
+                        read: (value) => parent.attachments.open(value),
                         stage: (value, bytes) =>
                             rejectUpload
                                 ? Effect.fail(

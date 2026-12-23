@@ -96,7 +96,7 @@ test("the bundle validates the full history, descriptors and reference closure",
 });
 test("function signature changes follow referenced types but unrelated schema edits leave the code pin alone", () => {
     const make = (value: string, label: string) => {
-        const shade = s.enumOf([value]);
+        const shade = s.oneOf([value]);
         return buildModule({
             ontology: s.ontology({
                 displayName: label,

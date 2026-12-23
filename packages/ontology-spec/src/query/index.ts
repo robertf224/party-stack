@@ -70,3 +70,5 @@ export type {
 export type { Query, QueryDocument } from "./ir.js";
 /** `text` as a LIKE pattern that matches it literally. */
 export { escapeLike } from "./like.js";
+
+export { slice } from "../slice.js";

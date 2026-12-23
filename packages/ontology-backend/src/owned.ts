@@ -1565,6 +1565,7 @@ export const makeOwnedBackend = Effect.fn("OwnedBackend.make")(function* (
                             type: metadata.type ?? "application/octet-stream",
                             name: metadata.name ?? undefined,
                             size: byteRangeSize(metadata.size, range),
+                            totalSize: range ? metadata.size : undefined,
                             stream: Stream.unwrap(
                                 Effect.gen(function* () {
                                     const content = yield* blobStorage.readScoped(attachment.id, range);

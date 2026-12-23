@@ -570,7 +570,7 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
                     engine,
                     id: "head",
                     live: false,
-                    attachments: remoteAttachments,
+                    attachments: remoteAttachments ? attachments : undefined,
                 }),
                 (legacy) => legacy.clearPin()
             )
@@ -595,7 +595,7 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
                     ...options,
                     engine,
                     live: options.live !== false,
-                    attachments: remoteAttachments,
+                    attachments: remoteAttachments ? attachments : undefined,
                     usage: Effect.suspend(() => usage),
                 }).pipe(Effect.provideService(Runtime, runtime))
             ),

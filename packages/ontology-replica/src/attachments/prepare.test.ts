@@ -77,7 +77,7 @@ describe("prepareActionParameters", () => {
                                 parameters: { file: { id: "local" } },
                                 blobManager: {
                                     ...manager,
-                                    source: () =>
+                                    open: () =>
                                         Effect.fail(
                                             new BackendError({
                                                 operation: "attachment.read",

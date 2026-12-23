@@ -12,7 +12,7 @@ import { queryBuilder } from "@party-stack/ontology/query";
 import * as s from "@party-stack/ontology/schema";
 import type { ObjectOf, PrimaryKeyOf } from "@party-stack/ontology";
 
-const status = s.enumOf(["open", "done"]);
+const status = s.oneOf(["open", "done"]);
 const definition = s.ontology({
     id: "example.board",
     types: { Status: status },

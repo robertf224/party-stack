@@ -5,6 +5,7 @@ import { TestClock } from "effect/testing";
 import * as Memory from "../memory/tables.js";
 import { Table } from "../model.js";
 import { byteSource } from "./bytes.js";
+import { blobSpans } from "./ranges.js";
 import {
     makeBlobStorage,
     collectActionAttachments,
@@ -862,3 +863,24 @@ it.effect("attachment eviction ranks age times size while excluding byte-retaine
         expect((yield* blobs.metadata("pinned"))?.byteKey).toBeDefined();
     })
 );
+
+it("splits every interval into exactly the covered bytes and missing bytes", () => {
+    for (let mask = 0; mask < 64; mask++) {
+        const parts = Array.from({ length: 6 }, (_, offset) => ({
+            offset,
+            length: 1,
+            byteKey: String(offset),
+        })).filter((p) => mask & (1 << p.offset));
+        for (let offset = 0; offset <= 7; offset++)
+            for (let length = 0; length <= 7; length++) {
+                const spans = blobSpans({ parts, size: 6 }, { offset, length });
+                const actual = spans.flatMap((span) =>
+                    Array.from({ length: span.length! }, (_, i) => [span.offset + i, span.part?.byteKey])
+                );
+                const expected = Array.from({ length: 6 }, (_, i) => i)
+                    .slice(offset, offset + length)
+                    .map((i) => [i, mask & (1 << i) ? String(i) : undefined]);
+                expect(actual).toEqual(expected);
+            }
+    }
+});

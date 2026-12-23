@@ -259,7 +259,7 @@ test("a speculative client stages locally, transfers before acceptance, and stre
                 expect(yield* parentBlobs.collectGarbage({ olderThanMs: 0, orphanGraceMs: 0 })).toBe(2);
                 expect(childBytes.blobs.size).toBe(0);
                 expect(parentBytes.blobs.size).toBe(0);
-                const source = yield* Effect.promise(() => child.attachments.source(created.attachment));
+                const source = yield* Effect.promise(() => child.attachments.open(created.attachment));
                 const consuming = yield* collectByteBlob({
                     ...source,
                     stream: source.stream.pipe(Stream.tap(() => Deferred.succeed(first, undefined))),

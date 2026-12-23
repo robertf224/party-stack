@@ -304,7 +304,7 @@ export const ontologyAttachmentHandlers = <R>(
                 return yield* options.backend.attachments.read(attachment, range);
             }
             if (!options.replica) return yield* missing("ReadAttachment");
-            return yield* options.replica.attachments.source(attachment, { range });
+            return yield* options.replica.attachments.open(attachment, { range });
         }),
 });
 
@@ -567,7 +567,7 @@ export interface ProtocolAttachments {
         input: ByteInput | ReadableByteInput,
         options?: AttachmentCreateOptions
     ) => Effect.Effect<{ readonly attachment: attachment }, BackendError>;
-    readonly source: (
+    readonly open: (
         attachment: attachment,
         range?: ByteRange
     ) => Effect.Effect<ByteSource, BackendError, Scope.Scope>;
@@ -743,7 +743,7 @@ export const makeOntologyOperationsClient = Effect.fnUntraced(function* (
                 );
                 return { attachment };
             }),
-        source: (attachment, range) =>
+        open: (attachment, range) =>
             scopedByteSource(
                 Effect.gen(function* () {
                     const readScope = yield* Scope.fork(yield* Effect.scope);
@@ -767,7 +767,7 @@ export const makeOntologyOperationsClient = Effect.fnUntraced(function* (
                                 if (consumed)
                                     return Stream.unwrap(
                                         attachments
-                                            .source(attachment, range)
+                                            .open(attachment, range)
                                             .pipe(Effect.map((source) => source.stream))
                                     );
                                 consumed = true;
@@ -806,7 +806,7 @@ export const makeOntologyOperationsClient = Effect.fnUntraced(function* (
             ).pipe(Effect.mapError(failure)),
         blob: (attachment) =>
             Effect.scoped(
-                attachments.source(attachment).pipe(Effect.flatMap(collectByteBlob), Effect.mapError(failure))
+                attachments.open(attachment).pipe(Effect.flatMap(collectByteBlob), Effect.mapError(failure))
             ),
         metadata: (attachment, opts) =>
             client.AttachmentMetadata({ attachment, select: opts?.select }).pipe(Effect.mapError(failure)),

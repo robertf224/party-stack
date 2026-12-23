@@ -1,13 +1,13 @@
 import { BackendError, BackendErrorKindSchema, classifyBackendFailure } from "@party-stack/ontology-backend";
 import { executeQuery } from "@party-stack/ontology-backend/query";
 import { QueryDocumentSchema } from "@party-stack/ontology-spec/effect";
-import { collectObjectAttachments } from "@party-stack/ontology-storage/blobs";
+import { collectObjectAttachments, hasBlobBytes } from "@party-stack/ontology-storage/blobs";
 import { Table } from "@party-stack/ontology-storage/tables";
 import { Effect, Exit, Queue, Schema, Scope, Semaphore, Stream, PubSub, Cause, Tracer } from "effect";
 import { Fiber } from "effect";
 import { retentionQuery } from "./retention.js";
+import type { ReplicaAttachments } from "./attachments/service.js";
 import type { ReplicaService } from "./engine.js";
-import type { BackendAttachments } from "@party-stack/ontology-backend";
 import type { QueryEntity } from "@party-stack/ontology-backend/query";
 import type { CompiledSubset } from "@party-stack/ontology-backend/subset";
 import type { QueryDocument, OntologyIR } from "@party-stack/ontology-spec";
@@ -78,7 +78,7 @@ export const makeQueryPin = Effect.fn("Replica.queryPin")(function* (options: {
     readonly context?: Record<string, unknown>;
     readonly live: boolean;
     readonly blobs?: BlobStorageService;
-    readonly attachments?: Pick<BackendAttachments, "read">;
+    readonly attachments?: Pick<ReplicaAttachments, "open">;
     /** Independent acquisition within the owning replica's shared retention set. */
     readonly id?: string;
     readonly onStatusChanged?: Effect.Effect<void, BackendError>;
@@ -317,14 +317,16 @@ export const makeQueryPin = Effect.fn("Replica.queryPin")(function* (options: {
                                     const meta = yield* boundary(
                                         options.blobs.metadata(reference.attachment.id)
                                     );
-                                    if (meta?.byteKey) continue;
+                                    if (hasBlobBytes(meta)) continue;
                                     yield* Effect.scoped(
                                         Effect.gen(function* () {
-                                            const bytes = yield* options.attachments!.read(
+                                            const file = yield* options.attachments!.open(
                                                 reference.attachment
                                             );
-                                            yield* boundary(
-                                                options.blobs!.cache(reference.attachment.id, bytes)
+                                            yield* Stream.runDrain(file.stream).pipe(
+                                                Effect.mapError((cause) =>
+                                                    classifyBackendFailure("replica.pin", cause)
+                                                )
                                             );
                                         })
                                     );

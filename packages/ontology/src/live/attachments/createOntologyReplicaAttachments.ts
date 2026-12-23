@@ -2,7 +2,7 @@ import { Effect, Exit, Scope, Stream } from "effect";
 import type { AttachmentMetadata, AttachmentMetadataSelection, PartialAttachmentMetadata } from "./types.js";
 import type { BackendError } from "@party-stack/ontology-backend";
 import type { ReplicaAttachments } from "@party-stack/ontology-replica";
-import type { OntologyDefinition } from "@party-stack/ontology-spec";
+import type { AttachmentSlice, OntologyDefinition } from "@party-stack/ontology-spec";
 import type { OntologyAttachmentCreateTarget } from "@party-stack/ontology-spec/utils";
 import type * as v from "@party-stack/ontology-spec/values";
 import type {
@@ -107,10 +107,13 @@ export interface OntologyReplicaAttachments<
             options: { select: Selection; readonly signal?: AbortSignal }
         ): Promise<AttachmentMetadata<Type, Selection[number]>>;
     };
-    blob: (attachment: v.attachment, options?: { readonly signal?: AbortSignal }) => Promise<Blob>;
+    blob: (
+        attachment: v.attachment | AttachmentSlice,
+        options?: { readonly signal?: AbortSignal }
+    ) => Promise<Blob>;
     /** Consume or cancel the stream, or abort the signal, to release this read before the ontology closes. */
-    source: (
-        attachment: v.attachment,
+    open: (
+        attachment: v.attachment | AttachmentSlice,
         options?: { readonly signal?: AbortSignal; readonly range?: ByteRange }
     ) => Promise<ByteSource>;
 }
@@ -123,7 +126,7 @@ export function createOntologyReplicaAttachments<
     readonly scope: Scope.Scope;
     readonly run: <A>(work: Effect.Effect<A, BackendError>, signal?: AbortSignal) => Promise<A>;
 }): OntologyReplicaAttachments<Ontology> {
-    const source: OntologyReplicaAttachments<Ontology>["source"] = (value, settings) =>
+    const open: OntologyReplicaAttachments<Ontology>["open"] = (value, settings) =>
         options.run(
             Effect.gen(function* () {
                 const readScope = yield* Scope.fork(options.scope);
@@ -144,7 +147,7 @@ export function createOntologyReplicaAttachments<
                             );
                             if (signal.aborted) return yield* Effect.interrupt;
                         }
-                        const acquired = yield* options.attachments.source(value, settings);
+                        const acquired = yield* options.attachments.open(value, settings);
                         let consumed = false;
                         return {
                             ...acquired,
@@ -153,7 +156,7 @@ export function createOntologyReplicaAttachments<
                                     return Stream.unwrap(
                                         Effect.tryPromise({
                                             try: (signal) =>
-                                                source(value, {
+                                                open(value, {
                                                     range: settings?.range,
                                                     signal: settings?.signal
                                                         ? AbortSignal.any([signal, settings.signal])
@@ -185,7 +188,7 @@ export function createOntologyReplicaAttachments<
             void isMaterialized?.catch(() => undefined);
             return { attachment: created.attachment, ...(isMaterialized ? { isMaterialized } : {}) };
         }) as OntologyReplicaAttachments<Ontology>["create"],
-        source,
+        open,
         blob: (value, settings) => options.run(options.attachments.blob(value), settings?.signal),
         metadata: ((
             value: v.attachment,

@@ -116,10 +116,30 @@ until the selected metadata is available. Both hooks accept `enabled: false` to
 postpone a read and return an undefined value while disabled.
 
 When the provider supports metadata reads, the request stays a metadata read.
-Requesting image dimensions can require reading image bytes.
+For dimensions, the replica first tries cached headers. It can skip over the
+video payload in MP4 and QuickTime files to read track metadata.
 
-For stream processing, `attachments.source(handle, { signal })` returns a byte
+For stream processing, `attachments.open(handle, { signal })` returns a byte
 source. Consume or cancel its stream, or abort the signal, to release the read.
+
+### Reading a byte range
+
+```ts
+import { slice } from "@party-stack/ontology";
+
+const header = slice(file, { offset: 0, length: 4096 });
+const bytes = await replica.attachments.blob(header);
+```
+
+Offsets start at zero and lengths count bytes. Omit `length` to read to the
+end. A slice carries the original handle and the requested range. Selecting
+a slice in a query leaves the download to `attachments.blob` or `attachments.open`.
+
+The replica stores completed ranges and asks the provider for gaps. Providers
+without range support can transfer more data. A later whole-file read or
+offline download reuses those ranges. The file is complete only once the
+replica knows its size and holds every byte. Cancelled transfers leave any
+previously completed ranges intact.
 
 ## Cache cleanup
 

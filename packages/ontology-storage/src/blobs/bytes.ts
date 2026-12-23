@@ -1,9 +1,13 @@
+import { validByteRange, type ByteRange } from "@party-stack/ontology-spec";
+export { validByteRange, type ByteRange };
 import { sha256 } from "@noble/hashes/sha2.js";
 import { Deferred, Effect, Exit, Fiber, Scope, Stream } from "effect";
 import { blobFailure } from "./model.js";
 
 /** Lazy bytes. Durable sources reopen on every consumption; incoming streams may be one-shot. */
 export interface ByteSource {
+    /** Complete file length, if this is a range of a known-size representation. */
+    readonly totalSize?: number;
     readonly stream: Stream.Stream<Uint8Array, unknown>;
     readonly size?: number;
     readonly type: string;
@@ -187,19 +191,6 @@ export const digestBytes = Effect.fnUntraced(function* (input: ByteInput) {
     return hex(new Uint8Array(digest));
 });
 
-/** A single contiguous interval of attachment bytes. */
-export interface ByteRange {
-    /** Zero-based byte offset. Defaults to the beginning. */
-    readonly offset?: number;
-    /** Omit to read to EOF. A short tail is a successful read. */
-    readonly length?: number;
-}
-
-export const validByteRange = ({ offset = 0, length }: ByteRange) =>
-    Number.isSafeInteger(offset) &&
-    offset >= 0 &&
-    (length === undefined || (Number.isSafeInteger(length) && length >= 0));
-
 export const byteRangeSize = (size: number | undefined, { offset = 0, length }: ByteRange = {}) =>
     length === 0
         ? 0
@@ -211,6 +202,7 @@ export const sliceByteSource = (input: ByteInput, offset = 0, length?: number): 
     const source = byteSource(input);
     return {
         ...source,
+        totalSize: source.totalSize ?? source.size,
         size: byteRangeSize(source.size, { offset, length }),
         stream: Stream.suspend(() => {
             if (!validByteRange({ offset, length }))
