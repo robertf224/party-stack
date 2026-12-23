@@ -1,5 +1,6 @@
 import { describe, expect, expectTypeOf, it } from "vitest";
 import {
+    ensureContent,
     compileQuery,
     now,
     queryBuilder,
@@ -8,6 +9,7 @@ import {
     type QueryResult,
     slice,
 } from "./query/index.js";
+import { validateQueryDocument } from "./query/ir.js";
 import { schema as s, Type as IRType, StringConstraint, validate } from "./index.js";
 import type { attachment, timestamp } from "./utils/values.js";
 
@@ -133,6 +135,44 @@ describe("schema authoring", () => {
             import("./slice.js").AttachmentSlice
         >();
         expect(JSON.stringify(compileQuery(q).document)).toContain("256");
+        const eager = queryBuilder<typeof files.Type>()
+            .from({ f: "File" })
+            .select(({ f }) => ({
+                original: ensureContent(f.data),
+                header: ensureContent(slice(f.data, { offset: 4, length: 12 })),
+            }));
+        expectTypeOf<QueryResult<typeof eager>[number]["header"]>().toExtend<
+            import("./slice.js").AttachmentSlice
+        >();
+        expectTypeOf<QueryResult<typeof eager>[number]["original"]>().toEqualTypeOf<attachment>();
+        const doc = compileQuery(eager).document;
+        expect(doc.select[0]).toMatchObject({
+            value: {
+                query: {
+                    select: [
+                        { value: { name: "original", ensureContent: true } },
+                        { value: { name: "header", ensureContent: true } },
+                    ],
+                },
+            },
+        });
+        expect(validateQueryDocument(files, doc, { mode: "pin" })).toEqual([]);
+        expect(validateQueryDocument(files, doc, { mode: "entity" })).not.toEqual([]);
+        const invalid = queryBuilder<typeof files.Type>()
+            .from({ f: "File" })
+            .select(({ f }) => ({
+                // @ts-expect-error a scalar ID is not a file
+                file: ensureContent(f.id),
+            }));
+        expect(validateQueryDocument(files, compileQuery(invalid).document)[0]?.message).toContain("Content");
+        expect(() =>
+            compileQuery(
+                queryBuilder<typeof files.Type>()
+                    .from({ f: "File" })
+                    // @ts-expect-error ensureContent must be a field selection, never inside a struct
+                    .select(({ f }) => ({ card: { file: ensureContent(f.data) } }))
+            )
+        ).toThrow("terminal");
         expect(() => slice({ id: "bad" }, { offset: -1 })).toThrow(RangeError);
     });
     it("shares its inputs with typed queries", () => {

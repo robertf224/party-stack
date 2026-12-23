@@ -170,7 +170,10 @@ export interface UpgradePlan {
     readonly translateObjectType: (objectType: string) => string | undefined;
     /** Translate demand and every nested window. Entity grants follow renamed
      * fields while ordinary projections retain their output aliases. */
-    readonly translateQuery: (document: QueryDocument, mode?: "projection" | "entity") => QueryDocument;
+    readonly translateQuery: (
+        document: QueryDocument,
+        mode?: "projection" | "entity" | "pin"
+    ) => QueryDocument;
     readonly translateProperty: (
         objectType: string,
         path: readonly string[]
@@ -256,7 +259,7 @@ export function compileUpgradePlan(request: ReleaseManifest, installed: Ontology
             const adapted = resolveQuerySources(from.ontology, document, undefined, {
                 target: module.ontology,
                 selection: (name, mapped) =>
-                    mode === "entity" ? (selectedProperty(mapped)?.property ?? name) : name,
+                    mode !== "projection" ? (selectedProperty(mapped)?.property ?? name) : name,
                 source(source) {
                     const target = pathFor(source.objectType);
                     if (!target || source.ontology)

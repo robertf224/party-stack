@@ -13,14 +13,14 @@ A descriptor names a family of downloads. Its query can be bundled with an app o
 constructed at runtime from a dynamic ontology.
 
 ```ts
-import { definePin, o } from "@party-stack/ontology";
+import { definePin, schema } from "@party-stack/ontology";
 import { eq, related } from "@party-stack/ontology/query";
 import { query } from "./ontology/generated/query";
 
 export const downloadProject = definePin("downloadProject", {
     attachments: "all",
     query: {
-        project: query({ inputs: { projectId: o.string({}) } })
+        project: query({ inputs: { projectId: schema.string() } })
             .from({ project: "Project" })
             .where(({ project, $inputs }) => eq(project.id, $inputs.projectId))
             .select(({ project }) => ({
@@ -39,8 +39,10 @@ queries describe related objects to retain, and their predicates can refer to
 parent bindings without selecting those fields. Field selections remain allowed
 when reusing a query document, but do not limit which object fields are synced.
 `attachments: "all"` also downloads every attachment referenced by those objects;
-the default, `"none"`, retains objects only. Pins follow data changes rather than
-freezing a snapshot.
+the default, `"none"`, only downloads bytes explicitly requested with
+[`ensureContent`](/docs/attachments). For example, selecting
+`header: ensureContent(slice(issue.file, { offset: 0, length: 4096 }))` requests the
+first 4 KiB of each selected file. Pins follow data changes as they arrive.
 
 For object types known only at runtime, pass a query document built with the
 IR builders from `@party-stack/ontology/query/ir`, and give its inputs as the type

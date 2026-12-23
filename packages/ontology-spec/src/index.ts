@@ -9,4 +9,4 @@ export type { ValidationIssue } from "./utils/validation.js";
 export * as schema from "./author.js";
 export type { TypedOntology } from "./author.js";
 
-export { slice, validByteRange, type AttachmentSlice, type ByteRange } from "./slice.js";
+export { ensureContent, slice, validByteRange, type AttachmentSlice, type ByteRange } from "./slice.js";

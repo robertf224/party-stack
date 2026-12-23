@@ -1,10 +1,11 @@
 import { BackendError, BackendErrorKindSchema, classifyBackendFailure } from "@party-stack/ontology-backend";
 import { executeQuery } from "@party-stack/ontology-backend/query";
 import { QueryDocumentSchema } from "@party-stack/ontology-spec/effect";
-import { collectObjectAttachments, hasBlobBytes } from "@party-stack/ontology-storage/blobs";
+import { collectObjectAttachments } from "@party-stack/ontology-storage/blobs";
 import { Table } from "@party-stack/ontology-storage/tables";
 import { Effect, Exit, Queue, Schema, Scope, Semaphore, Stream, PubSub, Cause, Tracer } from "effect";
 import { Fiber } from "effect";
+import { planContent, contentError, loadContent, contentKey, type Request } from "./attachments/content.js";
 import { retentionQuery } from "./retention.js";
 import type { ReplicaAttachments } from "./attachments/service.js";
 import type { ReplicaService } from "./engine.js";
@@ -280,12 +281,25 @@ export const makeQueryPin = Effect.fn("Replica.queryPin")(function* (options: {
                     }
                     return snapshot.rows;
                 });
+                const plan = yield* Effect.try({
+                    try: () => planContent(ir, desired.query, true),
+                    catch: contentError,
+                });
+                const downloads = (entities: readonly QueryEntity[], value: Record<string, unknown>) => {
+                    const demand = plan?.collect();
+                    demand?.snapshot(value);
+                    const requests = demand?.requests ?? new Map<string, Request>();
+                    if (desired.attachments === "all")
+                        for (const { attachment } of entities.flatMap(attachmentReferences))
+                            requests.set(contentKey({ attachment }), { attachment });
+                    return requests;
+                };
                 const execute = (reader: Parameters<typeof executeQuery>[1]["reader"]) =>
-                    executeQuery(desired.query, {
+                    executeQuery(plan?.query ?? desired.query, {
                         reader,
                         inputs: desired.inputs,
                         context: options.context,
-                        mode: "entity",
+                        mode: "pin",
                     });
                 const result = yield* Effect.result(
                     Effect.gen(function* () {
@@ -297,40 +311,24 @@ export const makeQueryPin = Effect.fn("Replica.queryPin")(function* (options: {
                                 ...((yield* engine.connectivity.online) ? hints : hints?.cached),
                                 loadSubset: (objectType, query) => acquire({ objectType, query }),
                             });
-                            const references = discovered.entities.flatMap(attachmentReferences);
-                            const ids = [...new Set(references.map((ref) => ref.attachment.id))];
-                            if (desired.attachments === "all" && ids.length > 0) {
-                                if (!options.blobs || !options.attachments)
-                                    return yield* new BackendError({
-                                        operation: "replica.pin",
-                                        kind: "NotImplemented",
-                                        retryable: false,
-                                        message:
-                                            "Offline attachment downloads require local byte storage and upstream attachment reads.",
-                                    });
-                                yield* boundary(
-                                    tables.transaction((tx) =>
-                                        options.blobs!.in(tx).retain(pendingOwner, ids, { bytes: true })
-                                    )
-                                );
-                                for (const reference of references) {
-                                    const meta = yield* boundary(
-                                        options.blobs.metadata(reference.attachment.id)
+                            const requests = yield* Effect.try({
+                                try: () => downloads(discovered.entities, discovered.value),
+                                catch: contentError,
+                            });
+                            if (requests.size) {
+                                if (options.blobs)
+                                    yield* boundary(
+                                        tables.transaction((tx) =>
+                                            options.blobs!.in(tx).retain(
+                                                pendingOwner,
+                                                Array.from(requests.values(), ({ attachment, range }) => ({
+                                                    id: attachment.id,
+                                                    range,
+                                                }))
+                                            )
+                                        )
                                     );
-                                    if (hasBlobBytes(meta)) continue;
-                                    yield* Effect.scoped(
-                                        Effect.gen(function* () {
-                                            const file = yield* options.attachments!.open(
-                                                reference.attachment
-                                            );
-                                            yield* Stream.runDrain(file.stream).pipe(
-                                                Effect.mapError((cause) =>
-                                                    classifyBackendFailure("replica.pin", cause)
-                                                )
-                                            );
-                                        })
-                                    );
-                                }
+                                yield* loadContent(requests.values(), options.blobs, options.attachments);
                             }
                             const missing = new Map<string, CompiledSubset>();
                             const dependencies = new Map<
@@ -374,18 +372,21 @@ export const makeQueryPin = Effect.fn("Replica.queryPin")(function* (options: {
                                                 }),
                                         });
                                         yield* Effect.annotateCurrentSpan("count", evaluated.entities.length);
-                                        const attachments = evaluated.entities.flatMap(attachmentReferences);
-                                        const finalIds = [
-                                            ...new Set(attachments.map((ref) => ref.attachment.id)),
-                                        ];
+                                        const final = yield* Effect.try({
+                                            try: () => downloads(evaluated.entities, evaluated.value),
+                                            catch: contentError,
+                                        });
                                         if (
                                             missing.size ||
-                                            (desired.attachments === "all" &&
-                                                finalIds.some((id) => !ids.includes(id)))
+                                            Array.from(final.keys()).some((key) => !requests.has(key))
                                         )
                                             return undefined;
-                                        if (desired.attachments === "all" && finalIds.length > 0)
-                                            yield* boundary(options.blobs!.in(tx).requireBytes(finalIds));
+                                        const required = Array.from(
+                                            final.values(),
+                                            ({ attachment, range }) => ({ id: attachment.id, range })
+                                        );
+                                        if (required.length)
+                                            yield* boundary(options.blobs!.in(tx).requireBytes(required));
                                         for (const entity of evaluated.entities)
                                             dependencies.set(
                                                 JSON.stringify([entity.objectType, entity.key]),
@@ -416,17 +417,7 @@ export const makeQueryPin = Effect.fn("Replica.queryPin")(function* (options: {
                                                 yield* tx.put(members, key, dependency);
                                             }
                                         if (options.blobs)
-                                            yield* boundary(
-                                                options.blobs
-                                                    .in(tx)
-                                                    .retain(
-                                                        owner,
-                                                        desired.attachments === "all" ? finalIds : [],
-                                                        {
-                                                            bytes: true,
-                                                        }
-                                                    )
-                                            );
+                                            yield* boundary(options.blobs.in(tx).retain(owner, required));
                                         yield* tx.put(state, id, {
                                             recordId: current.recordId,
                                             desired,
@@ -572,7 +563,7 @@ export const makeQueryPin = Effect.fn("Replica.queryPin")(function* (options: {
                 reader: { ir, loadSubset: () => Effect.succeed([]) },
                 context: options.context,
                 inputs: settings?.inputs,
-                mode: "entity",
+                mode: "pin",
             });
             yield* boundary(
                 tables.transaction((tx) =>

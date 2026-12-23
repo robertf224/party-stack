@@ -170,6 +170,8 @@ export const queryTypes: NamedTypeDef[] = [
     struct("QueryFieldSelection", "Selects a named value; entity uses require source-preserving identity.", [
         field("name", Type.string({})),
         field("expression", ref("Expression")),
+        // A demand on the selected attachment or byte view. The value stays serializable.
+        field("ensureContent", optional(Type.boolean({}))),
     ]),
     struct("QuerySubSelection", "Selects a nested correlated query with explicit result cardinality.", [
         field("name", Type.string({})),

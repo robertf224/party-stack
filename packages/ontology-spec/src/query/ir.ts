@@ -164,8 +164,11 @@ export interface AggregateSnapshot {
     readonly truncated: boolean;
 }
 
-export const selectField = (name: string, expression: Expression): QuerySelection =>
-    IRQuerySelection.field({ name, expression });
+export const selectField = (
+    name: string,
+    expression: Expression,
+    options?: { ensureContent?: boolean }
+): QuerySelection => IRQuerySelection.field({ name, expression, ...options });
 export const sub = (name: string, query: Query, cardinality: "one" | "many" = "many"): QuerySelection =>
     IRQuerySelection.sub({ name, query, cardinality });
 export const selectCase = (options: SelectCaseSelection): QuerySelection =>

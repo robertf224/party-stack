@@ -1,5 +1,6 @@
 import { TypeDef as Type } from "../ir/generated/builders.js";
 import { castTargets } from "../ir/query-schema.js";
+import { validByteRange, type ByteRange } from "../slice.js";
 import { isRelatedFromForeignKeySource, resolveRelatedLink } from "../utils/links.js";
 import { bindLookupScope, resolveLookupReference, type LookupScope } from "../utils/lookup.js";
 import { supportsCast } from "./conversions.js";
@@ -21,7 +22,7 @@ import type { ObjectQuerySource } from "./ir.js";
 type Path = (string | number)[];
 type Scope = Map<string, TypeDef>;
 export interface QueryValidationOptions {
-    mode?: "projection" | "entity";
+    mode?: "projection" | "entity" | "pin";
     sources?: Readonly<Record<string, OntologyIR>>;
     inputs?: readonly FieldDef[];
     /** Schema-free table sources still validate names, lexical scope and query structure. */
@@ -438,6 +439,25 @@ export function analyzeQueryDocument(
             }
         }
     }
+    function contentType(e: Expression, type: TypeDef) {
+        if (resolve(type).kind === "attachment") return true;
+        if (e.kind !== "struct" || e.value.fields.length !== 2) return false;
+        const file = e.value.fields.find((f) => f.name === "attachment")?.value;
+        const range = e.value.fields.find((f) => f.name === "range")?.value;
+        if (
+            !file ||
+            resolve(expressionTypes.get(file) ?? unknown).kind !== "attachment" ||
+            range?.kind !== "struct"
+        )
+            return false;
+        const bounds: ByteRange = Object.fromEntries(
+            range.value.fields.map((f) => [f.name, f.value.kind === "literal" ? f.value.value.value : NaN])
+        );
+        return (
+            range.value.fields.every((f) => f.name === "offset" || f.name === "length") &&
+            validByteRange(bounds)
+        );
+    }
     function selections(values: readonly QuerySelection[], scope: Scope, path: Path): Set<string> {
         const names = new Set<string>();
         values.forEach((s, index) => {
@@ -469,8 +489,13 @@ export function analyzeQueryDocument(
                     issue("Invalid selection name.", p);
                 if (s.kind === "sub") query(s.value.query, scope, [...p, "value", "query"]);
                 else {
-                    expression(s.value.expression, scope, [...p, "value", "expression"]);
-                    if (options.mode === "entity") {
+                    const type = expression(s.value.expression, scope, [...p, "value", "expression"]);
+                    if (s.value.ensureContent) {
+                        if (options.mode === "entity")
+                            issue("Authorization grants cannot request attachment bytes.", p);
+                        if (!contentType(s.value.expression, type))
+                            issue("Content requires an attachment or a literal byte slice.", p);
+                    } else if (options.mode === "entity" || options.mode === "pin") {
                         const property = selectedProperty(s.value.expression);
                         if (
                             !property ||
@@ -520,7 +545,8 @@ export function analyzeQueryDocument(
         parent: Scope,
         path: Path
     ) {
-        if (options.mode === "entity") issue("Grouped queries return no entities.", [...path, "groupBy"]);
+        if (options.mode === "entity" || options.mode === "pin")
+            issue("Grouped queries return no entities.", [...path, "groupBy"]);
         if (value.where) expect(expression(value.where, rows, [...path, "where"]), "boolean", path);
         const names = new Set<string>();
         const fields = value.groupBy.keys.map((key, i) => {
@@ -531,6 +557,7 @@ export function analyzeQueryDocument(
                 names.has(key.name)
             )
                 issue("Group keys need unique, valid names.", p);
+            if (key.ensureContent) issue("Content is only available in selections.", p);
             names.add(key.name);
             const type = expression(key.expression, rows, [...p, "expression"]);
             if (!orderedKinds.includes(identity(type).kind)) issue("Group keys must be scalar values.", p);

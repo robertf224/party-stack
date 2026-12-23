@@ -6,6 +6,7 @@ import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { Type, type OntologyIR } from "@party-stack/ontology-spec";
+import { compileQuery, ensureContent, slice, queryBuilder } from "@party-stack/ontology-spec/query";
 import * as q from "@party-stack/ontology-spec/query/ir";
 import { evaluateQuery } from "@party-stack/ontology-storage";
 import { makeBlobStorage, byteSource } from "@party-stack/ontology-storage/blobs";
@@ -23,6 +24,7 @@ import { sessionFixture as sessions, testSessions } from "./testing.js";
 import type { OntologyBackendService } from "@party-stack/ontology-backend";
 import type { CompiledSubset } from "@party-stack/ontology-backend/subset";
 import type { QueryDocument } from "@party-stack/ontology-spec";
+import type { attachment } from "@party-stack/ontology-spec/values";
 
 const ir: OntologyIR = {
     types: [],
@@ -1339,5 +1341,223 @@ it.effect("a relationship pin retains its witnesses, rechecks new keys and reope
         expect(yield* reopened.get("Issue", "two")).toBeDefined();
         expect(yield* reopened.get("Project", "p500")).toBeDefined();
         expect(groups).toBe(before);
+    })
+);
+
+const contentFixture = Effect.fnUntraced(function* (idleRetentionMs = 0) {
+    const f = yield* fixture();
+    f.data.Issue![1]!.file = { id: "file-b" };
+    const blobs = yield* makeBlobStorage({
+        namespace: "pieces",
+        tables: f.tables,
+        bytes: new MemoryBlobBytesStore(),
+    });
+    const calls: unknown[] = [];
+    const replica = yield* makeReplica({
+        ...f,
+        ir,
+        namespace: "content",
+        demand: { idleRetentionMs },
+        blobs,
+        live: false,
+        attachments: {
+            read: (file, range) =>
+                Effect.sync(() => {
+                    calls.push([file.id, range]);
+                    const { offset = 0, length = 8 } = range ?? {};
+                    return {
+                        ...byteSource(new Blob(["abcdefgh"]).slice(offset, offset + length)),
+                        totalSize: 8,
+                    };
+                }),
+        },
+    });
+    return { blobs, replica, calls, data: f.data };
+});
+const issues = queryBuilder<{
+    objectTypes: { Issue: { primaryKey: "id"; properties: { id: string; file?: attachment } } };
+    actionTypes: {};
+    functions: {};
+}>();
+const headerQuery = compileQuery(
+    issues
+        .from({ i: "Issue" })
+        .orderBy(({ i }) => i.id)
+        .limit(1)
+        .select(({ i }) => ({ header: ensureContent(slice(i.file, { offset: 1, length: 3 })) }))
+).document;
+
+it.effect("content pins and local live reads share only the selected bytes after paging", () =>
+    Effect.gen(function* () {
+        const { blobs, replica, calls } = yield* contentFixture();
+        yield* replica.demand.pins.set({ name: "headers", query: headerQuery });
+        expect(calls).toEqual([["file-a", { offset: 1, length: 3 }]]);
+        expect(yield* blobs.usage).toBe(3);
+        expect(yield* blobs.read("file-a")).toBeUndefined();
+        expect(yield* blobs.collectGarbage({ olderThanMs: 0, maxBytes: 0 })).toBe(0);
+        const result = yield* replica.query(headerQuery, { readFrom: "local" });
+        expect(result).toMatchObject({
+            result: [{ header: { attachment: { id: "file-a" }, range: { offset: 1, length: 3 } } }],
+        });
+        const full = compileQuery(
+            issues.from({ i: "Issue" }).select(({ i }) => ({ file: ensureContent(i.file) }))
+        ).document;
+        const miss = yield* Effect.result(replica.query(full, { readFrom: "local" }));
+        expect(miss).toMatchObject({ _tag: "Failure", failure: { kind: "Unavailable" } });
+        expect(calls).toHaveLength(1);
+        yield* replica.demand.pins.clear("headers");
+        expect(yield* blobs.collectGarbage({ olderThanMs: 0, maxBytes: 0 })).toBeGreaterThan(0);
+    })
+);
+
+it.effect("conditional content obeys the chosen branch even when both arms return the same name", () =>
+    Effect.gen(function* () {
+        const { replica, calls } = yield* contentFixture();
+        const query = {
+            select: [
+                q.sub("projects", {
+                    from: { source: { objectType: "Project" }, binding: "p" },
+                    select: [
+                        q.sub("issues", {
+                            from: { source: q.related(q.local("p"), "issues"), binding: "i" },
+                            select: [
+                                q.selectCase({
+                                    branches: [
+                                        {
+                                            condition: q.eq(q.field("i", "id"), q.literal("two")),
+                                            select: [
+                                                q.selectField("file", q.field("i", "file"), {
+                                                    ensureContent: true,
+                                                }),
+                                            ],
+                                        },
+                                    ],
+                                    else: [q.selectField("file", q.field("i", "file"))],
+                                }),
+                            ],
+                        }),
+                    ],
+                }),
+            ],
+        };
+        const result = yield* replica.query(query);
+        expect(result).toMatchObject({
+            projects: [
+                { issues: [{ file: { id: "file-a" } }] },
+                { issues: [{ file: { id: "file-b" } }] },
+                { issues: [] },
+            ],
+        });
+        expect(calls).toEqual([["file-b", undefined]]);
+        yield* replica.demand.pins.set({ name: "conditional", query });
+        expect(calls).toHaveLength(1);
+        expect(yield* replica.query(query, { readFrom: "replica", waitFor: "complete" })).toEqual(result);
+    })
+);
+
+it.effect("replica pulls finish the cache fill before publishing the first page", () =>
+    Effect.gen(function* () {
+        const { replica, calls, blobs } = yield* contentFixture();
+        yield* replica.query(headerQuery, { readFrom: "replica", waitFor: "complete" });
+        expect(yield* blobs.usage).toBe(3);
+        expect(calls).toEqual([["file-a", { offset: 1, length: 3 }]]);
+    })
+);
+
+it.effect("live content follows changed rows, concurrent consumers and demand idle retention", () =>
+    Effect.gen(function* () {
+        const { blobs, replica, calls, data } = yield* contentFixture(100);
+        const open = Effect.fnUntraced(function* () {
+            const scope = yield* Scope.fork(yield* Effect.scope);
+            const next = yield* Scope.provide(
+                Stream.toPull(replica.liveQuery(headerQuery, { readFrom: "replica", waitFor: "complete" })),
+                scope
+            );
+            yield* next;
+            return { next, close: Scope.close(scope, Exit.void) };
+        });
+        const evict = blobs.collectGarbage({ olderThanMs: 0, maxBytes: 0 });
+        const first = yield* open();
+        const second = yield* open();
+        yield* first.close;
+        yield* TestClock.adjust(101);
+        expect(yield* evict).toBe(0);
+        expect(calls).toHaveLength(1);
+        data.Issue = [data.Issue![1]!];
+        yield* replica.revalidate;
+        for (let i = 0; i < 8 && calls.length < 2; i++) yield* second.next;
+        expect(calls).toEqual([
+            ["file-a", { offset: 1, length: 3 }],
+            ["file-b", { offset: 1, length: 3 }],
+        ]);
+        expect(yield* evict).toBe(0);
+        yield* TestClock.adjust(101);
+        expect(yield* evict).toBe(1);
+        expect(yield* blobs.usage).toBe(3);
+        yield* second.close;
+        expect(yield* evict).toBe(0);
+        yield* TestClock.adjust(101);
+        expect(yield* evict).toBe(1);
+        expect(yield* blobs.usage).toBe(0);
+    })
+);
+
+it.effect("an empty slice at EOF can be pinned without claiming the whole file", () =>
+    Effect.gen(function* () {
+        const { blobs, replica, calls } = yield* contentFixture();
+        const query = compileQuery(
+            issues
+                .from({ i: "Issue" })
+                .orderBy(({ i }) => i.id)
+                .limit(1)
+                .select(({ i }) => ({ tail: ensureContent(slice(i.file, { offset: 8, length: 5 })) }))
+        ).document;
+        yield* replica.demand.pins.set({ name: "tail", query });
+        expect(calls).toEqual([["file-a", { offset: 8, length: 5 }]]);
+        expect(yield* blobs.usage).toBe(0);
+        expect(yield* blobs.read("file-a")).toBeUndefined();
+        yield* replica.query(query, { readFrom: "local" });
+        expect(calls).toHaveLength(1);
+    })
+);
+
+it.effect("a pin and a live view retain only their union, then give back the expired window", () =>
+    Effect.gen(function* () {
+        const { blobs, replica, calls } = yield* contentFixture(100);
+        yield* blobs.cache("file-a", new Blob(["abcdefgh"]));
+        yield* replica.demand.pins.set({ name: "header", query: headerQuery });
+        const body = compileQuery(
+            issues
+                .from({ i: "Issue" })
+                .orderBy(({ i }) => i.id)
+                .limit(1)
+                .select(({ i }) => ({ body: ensureContent(slice(i.file, { offset: 3, length: 4 })) }))
+        ).document;
+        const scope = yield* Scope.fork(yield* Effect.scope);
+        const next = yield* Scope.provide(
+            Stream.toPull(replica.liveQuery(body, { readFrom: "local" })),
+            scope
+        );
+        yield* next;
+        const evict = blobs.collectGarbage({ olderThanMs: 0, maxBytes: 0 });
+        expect(yield* evict).toBe(1);
+        expect(yield* blobs.usage).toBe(6);
+        yield* Scope.close(scope, Exit.void);
+        expect(yield* evict).toBe(0);
+        yield* TestClock.adjust(101);
+        expect(yield* evict).toBe(1);
+        expect(yield* blobs.usage).toBe(3);
+        yield* replica.query(headerQuery, { readFrom: "local" });
+        expect(yield* Effect.result(replica.query(body, { readFrom: "local" }))).toMatchObject({
+            _tag: "Failure",
+            failure: { kind: "Unavailable" },
+        });
+        expect(calls).toEqual([]);
+        yield* replica.demand.pins.clear("header");
+        // The local snapshot above also acquired the header for the idle window.
+        expect(yield* evict).toBe(0);
+        yield* TestClock.adjust(101);
+        yield* evict;
+        expect(yield* blobs.usage).toBe(0);
     })
 );

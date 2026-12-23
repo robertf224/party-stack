@@ -306,13 +306,13 @@ const migratePins = Effect.fnUntraced(function* (tx: Transaction, options: Upgra
         });
         const translate = Effect.fnUntraced(function* (query: PinState["desired"]) {
             const document = yield* checked("The saved query cannot be translated.", () =>
-                plan.translateQuery(query.query, "entity")
+                plan.translateQuery(query.query, "pin")
             );
             yield* executeQuery(document, {
                 reader: { ir: plan.module.ontology, loadSubset: () => Effect.succeed([]) },
                 context,
                 inputs: query.inputs,
-                mode: "entity",
+                mode: "pin",
             });
             return { ...query, query: document };
         });

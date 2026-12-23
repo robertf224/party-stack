@@ -120,7 +120,7 @@ export interface QueryExecutionOptions<E> {
     readonly inputDefinitions?: readonly FieldDef[];
     readonly knownInputs?: ReadonlySet<string>;
     readonly context?: Record<string, unknown>;
-    readonly mode?: "projection" | "entity";
+    readonly mode?: "projection" | "entity" | "pin";
     /** Only called after document and input validation. A declined document is
      * decomposed into independent roots before lowering correlated reads. */
     readonly pushdown?: (
@@ -147,6 +147,7 @@ const isAggregate = (e: Expression): e is Aggregate => aggregateKinds.has(e.kind
 
 /** One finite execution. Readers own snapshot/cancellation guarantees; no state survives the call. */
 export function queryExecutor<E>(options: QueryExecutionOptions<E>) {
+    const entities = options.mode === "entity" || options.mode === "pin";
     const failure = (message: string, kind: QueryFailure["kind"] = "InvalidRequest") =>
         options.error({ kind, message });
     const fail = (message: string, kind?: QueryFailure["kind"]) => Effect.fail(failure(message, kind));
@@ -605,7 +606,7 @@ export function queryExecutor<E>(options: QueryExecutionOptions<E>) {
     // parent, or an aggregate input. A bare row reference needs the entire object.
     const projection = (q: Query) => {
         if (
-            options.mode === "entity" ||
+            entities ||
             options.strategy === "reference" ||
             options.canReadProperty ||
             q.groupBy ||
@@ -1233,7 +1234,7 @@ export function queryExecutor<E>(options: QueryExecutionOptions<E>) {
             item.value.cardinality === "many" &&
             !scope.size &&
             !item.value.query.from.source.related &&
-            options.mode !== "entity" &&
+            !entities &&
             !options.canReadProperty &&
             options.strategy !== "reference" &&
             item.value.query.select.some((s) => s.kind === "field" && s.value.expression.kind === "cast")
@@ -1257,7 +1258,7 @@ export function queryExecutor<E>(options: QueryExecutionOptions<E>) {
             rows.map((row) => row.scope)
         );
         for (const row of rows) {
-            if (options.mode === "entity") {
+            if (entities) {
                 const entity = rowEntities.get(row.row.value)!;
                 const reader = source({ objectType: entity.objectType, ontology: entity.source });
                 const id = JSON.stringify([entity.source ?? "", entity.objectType, entity.key]);
@@ -1271,12 +1272,7 @@ export function queryExecutor<E>(options: QueryExecutionOptions<E>) {
             }
             values.push(yield* select(item.value.query.select, row.scope));
         }
-        if (
-            item.value.cardinality === "many" &&
-            !options.canReadProperty &&
-            options.mode !== "entity" &&
-            scope.size === 0
-        )
+        if (item.value.cardinality === "many" && !options.canReadProperty && !entities && scope.size === 0)
             options.onRows?.(
                 values,
                 rows.map((r) => r.row.key)
@@ -1318,7 +1314,7 @@ export function queryExecutor<E>(options: QueryExecutionOptions<E>) {
             } else {
                 const value = yield* evaluate(item.value.expression, scope);
                 if (value.certain) output[item.value.name] = value.value;
-                if (options.mode === "entity") {
+                if (entities) {
                     const property = selectedProperty(item.value.expression);
                     const entity = property && rowEntities.get(scope.get(property.binding) as object);
                     if (entity) {
@@ -1354,7 +1350,7 @@ export function queryExecutor<E>(options: QueryExecutionOptions<E>) {
             );
         // A native projection must never bypass entity grants or policy checks.
         const native =
-            options.mode !== "entity" && !options.canReadProperty && options.strategy !== "reference"
+            !entities && !options.canReadProperty && options.strategy !== "reference"
                 ? options.pushdown
                 : undefined;
         const residual: QuerySelection[] = [];

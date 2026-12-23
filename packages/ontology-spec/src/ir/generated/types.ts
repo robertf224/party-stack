@@ -127,6 +127,7 @@ export type Subset = {
 export type QueryFieldSelection = {
     name: string;
     expression: Expression;
+    ensureContent?: boolean;
 };
 
 /** Selects a nested correlated query with explicit result cardinality. */

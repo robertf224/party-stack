@@ -884,3 +884,79 @@ it("splits every interval into exactly the covered bytes and missing bytes", () 
             }
     }
 });
+
+it.effect(
+    "eviction splits immutable files, preserves disjoint ranges across reopen and releases exact bytes",
+    () =>
+        Effect.gen(function* () {
+            const { bytes, values } = memoryBytes();
+            const tables = yield* Memory.make();
+            const open = makeBlobStorage({ namespace: "trim", bytes, tables });
+            const blobs = yield* open;
+            yield* blobs.cache("x", new Blob(["abcdefghij"]));
+            const pin = (ranges: { offset: number; length?: number }[]) =>
+                tables.transaction((tx) =>
+                    blobs.in(tx).retain(
+                        "pin",
+                        ranges.map((range) => ({ id: "x", range }))
+                    )
+                );
+            yield* pin([{ offset: 7 }, { offset: 1, length: 2 }, { offset: 2, length: 2 }]);
+            const evict = blobs.collectGarbage({ olderThanMs: 0, maxBytes: 0 });
+            const contents = () =>
+                Effect.promise(() => Promise.all([...values.values()].map((file) => file.text())));
+            const reader = yield* Scope.fork(yield* Effect.scope);
+            yield* Scope.provide(blobs.readScoped("x"), reader);
+            expect(yield* evict).toBe(0);
+            yield* Scope.close(reader, Exit.void);
+            expect(yield* evict).toBe(1);
+            expect(yield* contents()).toEqual(["bcd", "hij"]);
+            const reopened = yield* open;
+            yield* pin([{ offset: 2, length: 2 }]);
+            expect(yield* reopened.collectGarbage({ olderThanMs: 0, maxBytes: 0 })).toBe(1);
+            expect(yield* contents()).toEqual(["cd"]);
+            expect(yield* reopened.usage).toBe(2);
+            yield* blobs.cacheRange("x", { offset: 0, length: 2 }, new Blob(["ab"]));
+            expect(yield* evict).toBe(1);
+            expect(yield* contents()).toEqual(["cd"]);
+            yield* pin([]);
+            expect(yield* evict).toBe(1);
+            expect(values.size).toBe(0);
+        })
+);
+
+it.effect("a new claim during a native cache cut keeps the original generation and discards the copy", () =>
+    Effect.gen(function* () {
+        const { bytes, values } = memoryBytes();
+        const tables = yield* Memory.make();
+        const entered = yield* Deferred.make<void>();
+        const resume = yield* Deferred.make<void>();
+        const blobs = yield* makeBlobStorage({
+            namespace: "race",
+            tables,
+            bytes: {
+                ...bytes,
+                readRange: (key, { offset, length }) =>
+                    Effect.gen(function* () {
+                        yield* Deferred.succeed(entered, undefined);
+                        yield* Deferred.await(resume);
+                        return byteSource(values.get(key)!.slice(offset, offset + length));
+                    }),
+            },
+        });
+        yield* blobs.cache("x", new Blob(["abcdefgh"]));
+        yield* blobs.hold("x", { length: 2 });
+        const evict = blobs.collectGarbage({ olderThanMs: 0, maxBytes: 0 });
+        const running = yield* Effect.forkScoped(evict);
+        yield* Deferred.await(entered);
+        yield* tables.transaction((tx) => blobs.in(tx).retain("new", ["x"]));
+        yield* Deferred.succeed(resume, undefined);
+        expect(yield* Fiber.join(running)).toBe(0);
+        expect(values.size).toBe(1);
+        expect(yield* blobs.usage).toBe(8);
+        yield* tables.transaction((tx) => blobs.in(tx).release("new"));
+        expect(yield* evict).toBe(1);
+        expect(values.size).toBe(1);
+        expect(yield* blobs.usage).toBe(2);
+    })
+);

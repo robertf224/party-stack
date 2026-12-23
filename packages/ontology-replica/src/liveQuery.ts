@@ -17,6 +17,13 @@ import { type CompiledSubset } from "@party-stack/ontology-backend/subset";
 import { evaluateQuery } from "@party-stack/ontology-storage";
 import { Table } from "@party-stack/ontology-storage/tables";
 import { Effect, Exit, Fiber, Option, Predicate, Queue, Scope, Stream } from "effect";
+import {
+    planContent,
+    contentError,
+    loadContent,
+    contentLifetime,
+    type ContentCache,
+} from "./attachments/content.js";
 import { correlatedQuery } from "./correlatedQuery.js";
 import { flatQuery } from "./flatQuery.js";
 import { groupedQuery } from "./groupedQuery.js";
@@ -118,11 +125,28 @@ export function queryOnce(
     replica: ReplicaService,
     backend: OntologyBackendService,
     document: QueryDocument,
-    options: LiveQueryOptions = {}
+    options: LiveQueryOptions = {},
+    cache?: ContentCache
 ) {
     if (!options.readFrom || options.readFrom === "committed")
-        return backend.query(document, { inputs: options.inputs });
-    return materializeQuery(liveQuery(replica, backend, document, options)).pipe(
+        return Effect.gen(function* () {
+            const plan = yield* Effect.try({
+                try: () => planContent(replica.ir, document),
+                catch: contentError,
+            });
+            const result = yield* backend.query(plan?.query ?? document, { inputs: options.inputs });
+            if (!plan) return result;
+            const demand = plan.collect();
+            const value = yield* Effect.try({ try: () => demand.snapshot(result), catch: contentError });
+            yield* Effect.scoped(
+                Effect.gen(function* () {
+                    if (cache) for (const request of demand.requests.values()) yield* cache.hold(request);
+                    yield* loadContent(demand.requests.values(), cache?.blobs, replica.attachments);
+                })
+            );
+            return value;
+        });
+    return materializeQuery(liveQuery(replica, backend, document, options, cache)).pipe(
         Stream.runHead,
         Effect.flatMap((head) => (Option.isSome(head) ? Effect.succeed(head.value) : Effect.interrupt))
     );
@@ -132,7 +156,47 @@ export function liveQuery(
     replica: ReplicaService,
     backend: OntologyBackendService,
     document: QueryDocument,
-    options: LiveQueryOptions = {}
+    options: LiveQueryOptions = {},
+    cache?: ContentCache
+): Stream.Stream<LiveQueryBatch, BackendError> {
+    return Stream.unwrap(
+        Effect.gen(function* () {
+            const plan = yield* Effect.try({
+                try: () => planContent(replica.ir, document),
+                catch: contentError,
+            });
+            const changes = observeChanges(replica, backend, plan?.query ?? document, options);
+            if (!plan) return changes;
+            const hold = cache && contentLifetime(yield* Effect.scope, cache);
+            return changes.pipe(
+                Stream.mapEffect((batch) =>
+                    Effect.gen(function* () {
+                        const demand = plan.collect();
+                        const update = yield* Effect.try({
+                            try: () => demand.update(batch),
+                            catch: contentError,
+                        });
+                        const release = hold ? yield* hold(demand.members, batch.reset) : Effect.void;
+                        yield* loadContent(
+                            demand.requests.values(),
+                            cache?.blobs,
+                            replica.attachments,
+                            options.readFrom === "local"
+                        );
+                        yield* release;
+                        return update;
+                    })
+                )
+            );
+        })
+    );
+}
+
+function observeChanges(
+    replica: ReplicaService,
+    backend: OntologyBackendService,
+    document: QueryDocument,
+    options: LiveQueryOptions
 ): Stream.Stream<LiveQueryBatch, BackendError> {
     if (options.readFrom === "local" && options.waitFor && options.waitFor !== "local")
         return Stream.fail(

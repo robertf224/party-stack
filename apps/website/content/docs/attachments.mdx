@@ -141,6 +141,38 @@ offline download reuses those ranges. The file is complete only once the
 replica knows its size and holds every byte. Cancelled transfers leave any
 previously completed ranges intact.
 
+### Requesting bytes in a query
+
+Use `ensureContent` on the fields a screen needs. It keeps the handle or byte view
+serializable. The replica uses its attachment stream to fill the cache before
+delivering each result or live update.
+
+```ts
+import { ensureContent, slice } from "@party-stack/ontology/query";
+
+const files = query.from({ doc: "Document" }).select(({ doc }) => ({
+    id: doc.id,
+    cover: ensureContent(doc.cover),
+    header: ensureContent(slice(doc.file, { offset: 0, length: 4096 })),
+}));
+
+const rows = await replica.query(files);
+for (const row of rows) {
+    const header = await replica.attachments.blob(row.header);
+    // Read header.arrayBuffer() here, or stream a larger view with open().
+}
+```
+
+Only returned rows and selected conditional branches request bytes. A local-only
+query fails with `Unavailable` on a cache miss. For live queries, the last consumer
+releasing the file starts the same idle window as row demand. After that window
+the cache can evict unused bytes. A one-shot query releases demand on completion.
+For durable retention use the same selection in an [offline pin](/docs/offline).
+When requests overlap, the cache protects their union. For example, a pin for bytes
+0–4095 keeps just that header once a full-file viewer closes and its idle window
+expires. Cleanup can split a larger cached file to keep the header. An open byte
+stream holds its backing files until the reader closes.
+
 ## Cache cleanup
 
 Matching attachment reads share a request within an `OntologyProvider`. Settled

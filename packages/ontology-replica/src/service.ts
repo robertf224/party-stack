@@ -18,7 +18,7 @@ import {
     type NetworkConnectivity,
     type ResourceCapacity,
 } from "@party-stack/runtime";
-import { Effect, Stream, Scope } from "effect";
+import { Effect, Stream, Scope, RcMap, Data } from "effect";
 import { makeActionAttachmentInputs } from "./attachments/inputs.js";
 import { makeBlobManagerFromStorage } from "./attachments/manager.js";
 import {
@@ -28,12 +28,13 @@ import {
 } from "./attachments/prepare.js";
 import { makeReplicaAttachments } from "./attachments/service.js";
 import { makeReplicaDecryption } from "./decrypt.js";
-import { makeReplicaKernel } from "./engine.js";
+import { DEFAULT_IDLE_RETENTION_MS, makeReplicaKernel } from "./engine.js";
 import { kernel, upstream } from "./internal.js";
 import { liveQuery, outboxQuery, queryOnce, type LiveQueryOptions } from "./liveQuery.js";
 import { makeQueryPin } from "./pins.js";
 import { makeSystemControl } from "./systemControl.js";
 import { pendingActionRecord, replicaStatusRecord, outboxOntology } from "./systemOntology.js";
+import type { Request as ContentRequest } from "./attachments/content.js";
 import type { ReplicaAttachments } from "./attachments/service.js";
 import type { DemandPolicy } from "./demandCache.js";
 import type { ReplicaService as KernelService } from "./engine.js";
@@ -422,6 +423,31 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
               },
           })
         : undefined;
+    const blobs = options.blobs;
+    const contentCache =
+        blobs &&
+        (yield* Effect.gen(function* () {
+            class Demand extends Data.Class<{ id: string; offset: number; length?: number }> {}
+            const holds = yield* RcMap.make({
+                lookup: ({ id, offset, length }: Demand) =>
+                    blobs
+                        .hold(id, { offset, length })
+                        .pipe(
+                            Effect.mapError((cause) => classifyBackendFailure("query.ensureContent", cause))
+                        ),
+                idleTimeToLive:
+                    options.demand?.idleRetentionMs ??
+                    (options.live === false ? 0 : DEFAULT_IDLE_RETENTION_MS),
+            });
+            return {
+                blobs,
+                hold: ({ attachment, range }: ContentRequest) =>
+                    RcMap.get(
+                        holds,
+                        new Demand({ id: attachment.id, offset: range?.offset ?? 0, length: range?.length })
+                    ),
+            };
+        }));
     const attachments = yield* makeReplicaAttachments({
         ir: options.ir,
         manager,
@@ -570,7 +596,7 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
                     engine,
                     id: "head",
                     live: false,
-                    attachments: remoteAttachments ? attachments : undefined,
+                    attachments,
                 }),
                 (legacy) => legacy.clearPin()
             )
@@ -595,7 +621,7 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
                     ...options,
                     engine,
                     live: options.live !== false,
-                    attachments: remoteAttachments ? attachments : undefined,
+                    attachments,
                     usage: Effect.suspend(() => usage),
                 }).pipe(Effect.provideService(Runtime, runtime))
             ),
@@ -797,8 +823,8 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
                 return receipt;
             }),
         },
-        query: (document, settings) => queryOnce(service, backend, document, settings),
-        liveQuery: (document, settings) => liveQuery(service, backend, document, settings),
+        query: (document, settings) => queryOnce(service, backend, document, settings, contentCache),
+        liveQuery: (document, settings) => liveQuery(service, backend, document, settings, contentCache),
         // Staged byte sources stay open while the call reads them.
         executeFunction: (name, parameters, attachmentUploads) =>
             Effect.scoped(

@@ -1,7 +1,7 @@
 import { makeOntologyBackend } from "@party-stack/ontology-backend";
 import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import { and, field, inArray, isUndefined, not, ne } from "@party-stack/ontology-storage";
-import { makeBlobStorage } from "@party-stack/ontology-storage/blobs";
+import { makeBlobStorage, type BlobRoots } from "@party-stack/ontology-storage/blobs";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { MemoryBlobBytesStore } from "@party-stack/runtime";
 import { Effect, Exit, Scope, Stream } from "effect";
@@ -48,7 +48,7 @@ const fixture = Effect.fnUntraced(function* (batch = true) {
     const reads: number[] = [];
     const repairQueries: string[] = [];
     const ownerPages: number[] = [];
-    const rootIds: string[][] = [];
+    const rootIds: BlobRoots["ids"][] = [];
     const baseName = JSON.stringify(["replica", "delivery-child", "parent-base:Document"]);
     const tables: typeof storage = {
         ...storage,

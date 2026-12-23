@@ -27,3 +27,16 @@ export function slice<T extends attachment | Expr<attachment | null | undefined,
         range: { offset: range.offset ?? 0, ...(range.length === undefined ? {} : { length: range.length }) },
     };
 }
+
+type FileExpression = Expr<attachment | null | undefined, ExprScope, unknown>;
+
+/** A terminal field selection. Ordinary expressions cannot trigger attachment reads. */
+export class ContentSelection<T> {
+    declare private readonly terminal: true;
+    constructor(readonly value: T) {}
+}
+
+/** Ask the consuming replica to cache these bytes before delivering the selected value. */
+export function ensureContent<T extends FileExpression | AttachmentSlice<FileExpression>>(file: T) {
+    return new ContentSelection(file);
+}

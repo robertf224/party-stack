@@ -88,7 +88,7 @@ export const makeSystemControl = Effect.fn("Replica.systemControl")(function* (
                                     reader: { ir: options.ir, loadSubset: () => Effect.succeed([]) },
                                     inputs: record.inputs,
                                     context: options.context,
-                                    mode: "entity",
+                                    mode: "pin",
                                 });
                                 const { key, previous } = yield* lookup(record.id);
                                 yield* tx.put(type, value);

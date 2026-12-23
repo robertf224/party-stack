@@ -1,8 +1,8 @@
-import { blobSpans, hasBlobBytes } from "./ranges.js";
+import { blobSpans, hasBlobBytes, trimPlan, unionRanges } from "./ranges.js";
 export { blobSpans, hasBlobBytes };
 import * as q from "@party-stack/ontology-spec/query/ir";
 import { Clock, Context, Effect, Exit, Layer, Schema, Stream } from "effect";
-import { Table, eq, ne, field, lte, and, inArray, type Cursor, type Row } from "../model.js";
+import { Table, eq, ne, field, lte, and, or, inArray, type Cursor, type Row } from "../model.js";
 import { cursorOf } from "../query/evaluate.js";
 import { Tables, type TablesService, type ReadTransaction, type Transaction } from "../tables.js";
 import { tableUsage } from "../usage.js";
@@ -36,16 +36,19 @@ export { exclusiveOwnerLiveness } from "./owners.js";
 export { collectAttachments, collectActionAttachments, collectObjectAttachments } from "./attachments.js";
 export type { AttachmentReference } from "./attachments.js";
 type Failure = BlobStorageError | OntologyStorageError;
+type BlobTarget = string | { readonly id: string; readonly range?: ByteRange };
 export interface BlobRoots {
     readonly owner: string;
-    readonly ids: readonly string[];
+    readonly ids: readonly BlobTarget[];
     readonly bytes?: boolean;
     readonly group?: string;
 }
 interface Root {
     owner: string;
     blob: string;
+    /** A whole-file root wins over all bounded requests. */
     bytes: boolean;
+    ranges?: readonly ByteRange[];
     group?: string;
     process?: string;
 }
@@ -55,11 +58,11 @@ export interface BlobRetentionTransaction {
     /** Replace this owner's durable roots in the same transaction as its outbox entry. */
     readonly retain: (
         owner: string,
-        ids: readonly string[],
+        ids: readonly BlobTarget[],
         options?: { readonly bytes?: boolean; readonly group?: string }
     ) => Effect.Effect<void, Failure>;
     /** Validate transferred bytes in the transaction that accepts responsibility for them. */
-    readonly requireBytes: (ids: readonly string[]) => Effect.Effect<void, Failure>;
+    readonly requireBytes: (ids: readonly BlobTarget[]) => Effect.Effect<void, Failure>;
     readonly bindRemoteId: (id: string, remoteId?: string) => Effect.Effect<void, Failure>;
     readonly releaseGroup: (group: string) => Effect.Effect<void, Failure>;
     readonly release: (owner: string) => Effect.Effect<void, Failure>;
@@ -67,6 +70,8 @@ export interface BlobRetentionTransaction {
 export interface BlobStorageService {
     readonly usage: Effect.Effect<number, Failure>;
     readonly in: (tx: Transaction) => BlobRetentionTransaction;
+    /** Protect the requested bytes through the initial fill and the consumer’s lifetime. */
+    readonly hold: (id: string, range?: ByteRange) => Effect.Effect<void, Failure, Scope.Scope>;
     readonly metadata: (id: string) => Effect.Effect<BlobRecord | undefined, Failure>;
     readonly records: (
         query?: import("../model.js").Query
@@ -223,6 +228,10 @@ export const makeBlobStorage = Effect.fn("BlobStorage.open")(function* (
                     ...row.value,
                     blob: record.id,
                     bytes: row.value.bytes || existing?.bytes === true,
+                    ranges:
+                        row.value.bytes || existing?.bytes || !(row.value.ranges || existing?.ranges)
+                            ? undefined
+                            : unionRanges([...(row.value.ranges ?? []), ...(existing?.ranges ?? [])]),
                 });
             }
             if (other.byteKey && record.byteKey)
@@ -236,6 +245,7 @@ export const makeBlobStorage = Effect.fn("BlobStorage.open")(function* (
         }
         yield* tx.put(records, record.id, {
             ...record,
+            rangesTrimmed: undefined,
             byteKey: record.byteKey ?? other?.byteKey,
             parts: record.byteKey || other?.byteKey ? undefined : (record.parts ?? other?.parts),
             partialBytes:
@@ -301,7 +311,8 @@ export const makeBlobStorage = Effect.fn("BlobStorage.open")(function* (
     // once. Validate the complete request before changing any roots, even if a caller catches errors.
     const replaceRoots = Effect.fnUntraced(function* (
         tx: Transaction,
-        update: readonly BlobRoots[] | { releaseGroup: string }
+        update: readonly BlobRoots[] | { releaseGroup: string },
+        process?: string
     ) {
         const changes = "releaseGroup" in update ? [] : update;
         if (!changes.length && !("releaseGroup" in update)) return;
@@ -311,7 +322,10 @@ export const makeBlobStorage = Effect.fn("BlobStorage.open")(function* (
             if (owners.has(owner))
                 return yield* blobFailure("InvalidValue", "A batch may update each owner only once.");
             owners.add(owner);
-            for (const id of ids) {
+            for (const target of ids) {
+                const id = typeof target === "string" ? target : target.id;
+                if (typeof target !== "string" && target.range && !validByteRange(target.range))
+                    return yield* blobFailure("InvalidValue", "Invalid attachment byte range.");
                 if (!id) return yield* blobFailure("InvalidValue", "A blob handle needs an ID.");
                 requested.add(id);
             }
@@ -337,7 +351,8 @@ export const makeBlobStorage = Effect.fn("BlobStorage.open")(function* (
             const record = current.get(aliases.get(id) ?? id);
             if (options.attachmentBytesRetentionMode === "authoritative" && !record?.byteKey)
                 return yield* blobFailure("NotFound", "Authoritative attachment bytes are unavailable.");
-            if (record?.writing) return yield* blobFailure("Busy", "Blob staging has not completed.");
+            if (record?.writing && !process)
+                return yield* blobFailure("Busy", "Blob staging has not completed.");
             if (record?.state === "staged" && !record.byteKey)
                 return yield* blobFailure("NotFound", "Staged bytes are unavailable.");
         }
@@ -347,8 +362,24 @@ export const makeBlobStorage = Effect.fn("BlobStorage.open")(function* (
         const known = new Set<string>();
         const pinned = new Set<string>();
         const lostBytes = new Set<string>();
-        for (const { owner, ids, bytes = true, group } of changes) {
-            for (const blob of new Set(ids.map((id) => aliases.get(id) ?? id))) {
+        const invalidate = new Set<string>();
+        for (const { owner, ids, bytes: retain = true, group } of changes) {
+            const targets = new Map<string, ByteRange[] | null>();
+            for (const target of ids) {
+                const id = typeof target === "string" ? target : target.id;
+                const range = typeof target === "string" ? undefined : target.range;
+                const blob = aliases.get(id) ?? id;
+                if (!retain || !range || (!range.offset && range.length === undefined))
+                    targets.set(blob, null);
+                else if (targets.get(blob) !== null) {
+                    const ranges = targets.get(blob) ?? [];
+                    ranges.push(range);
+                    targets.set(blob, ranges);
+                }
+            }
+            for (const [blob, selection] of targets) {
+                const ranges = selection ? unionRanges(selection) : undefined;
+                const bytes = retain && !ranges;
                 const key = JSON.stringify([owner, blob]);
                 const old = prior.get(key);
                 prior.delete(key);
@@ -357,17 +388,20 @@ export const makeBlobStorage = Effect.fn("BlobStorage.open")(function* (
                 if (
                     old &&
                     old.bytes === bytes &&
+                    (old.ranges === ranges || JSON.stringify(old.ranges) === JSON.stringify(ranges)) &&
                     old.group === group &&
-                    old.process === undefined &&
+                    old.process === process &&
                     current.has(blob)
                 )
                     continue;
                 if (old?.bytes && !bytes) lostBytes.add(blob);
-                writes.push({ key, value: { owner, blob, bytes, group } });
+                if (old?.ranges) invalidate.add(blob);
+                writes.push({ key, value: { owner, blob, bytes, ranges, group, process } });
                 touched.add(blob);
             }
         }
-        for (const { blob, bytes } of prior.values()) {
+        for (const { blob, bytes, ranges } of prior.values()) {
+            if (ranges) invalidate.add(blob);
             touched.add(blob);
             if (bytes) lostBytes.add(blob);
         }
@@ -392,17 +426,31 @@ export const makeBlobStorage = Effect.fn("BlobStorage.open")(function* (
                 pinned.has(id) || (lostBytes.has(id) ? retained.has(id) : record.bytesRetained);
             const unreferencedAt =
                 known.has(id) || remaining.has(id) ? undefined : (record.unreferencedAt ?? now);
-            if (!old || record.bytesRetained !== bytesRetained || record.unreferencedAt !== unreferencedAt)
-                metadata.push({ key: id, value: { ...record, bytesRetained, unreferencedAt } });
+            const rangesTrimmed = invalidate.has(id) ? undefined : record.rangesTrimmed;
+            if (
+                !old ||
+                record.rangesTrimmed !== rangesTrimmed ||
+                record.bytesRetained !== bytesRetained ||
+                record.unreferencedAt !== unreferencedAt
+            )
+                metadata.push({
+                    key: id,
+                    value: { ...record, bytesRetained, unreferencedAt, rangesTrimmed },
+                });
         }
         if (metadata.length) yield* tx.putMany(records, metadata);
     });
     const release = (tx: Transaction, owner: string) => replaceRoots(tx, [{ owner, ids: [] }]);
     const retention = (tx: Transaction): BlobRetentionTransaction => ({
         retainMany: (changes) => replaceRoots(tx, changes),
-        requireBytes: Effect.fnUntraced(function* (ids: readonly string[]) {
+        requireBytes: Effect.fnUntraced(function* (ids: readonly BlobTarget[]) {
             for (const id of new Set(ids))
-                if (!hasBlobBytes(yield* find(tx, id)))
+                if (
+                    !hasBlobBytes(
+                        yield* find(tx, typeof id === "string" ? id : id.id),
+                        typeof id === "string" ? undefined : id.range
+                    )
+                )
                     return yield* blobFailure(
                         "NotFound",
                         "Required staged attachment bytes are unavailable."
@@ -573,11 +621,11 @@ export const makeBlobStorage = Effect.fn("BlobStorage.open")(function* (
                                 yield* tx.put(records, record.id, {
                                     ...record,
                                     writing: undefined,
+                                    rangesTrimmed: undefined,
                                     parts: parts.length ? parts : undefined,
-                                    partialBytes:
-                                        parts.length || total === 0
-                                            ? (record.partialBytes ?? 0) + size
-                                            : undefined,
+                                    // Zero is a verified empty interval. A missing entry
+                                    // has never successfully opened a provider read.
+                                    partialBytes: (record.partialBytes ?? 0) + size,
                                     size: total,
                                     type: record.type ?? value.type,
                                     name: record.name ?? value.name,
@@ -593,6 +641,7 @@ export const makeBlobStorage = Effect.fn("BlobStorage.open")(function* (
                             yield* tx.put(records, record.id, {
                                 ...record,
                                 byteKey,
+                                rangesTrimmed: undefined,
                                 parts: undefined,
                                 partialBytes: undefined,
                                 writing: undefined,
@@ -627,11 +676,135 @@ export const makeBlobStorage = Effect.fn("BlobStorage.open")(function* (
             }
         yield* drain();
     }).pipe(Effect.withSpan("BlobStorage.recover"));
+    const byteRoots = (tx: ReadTransaction, id: string) =>
+        tx.query(roots, {
+            where: and(eq(field("blob"), id), or(eq(field("bytes"), true), ne(field("ranges"), undefined))),
+        });
+    type Trim = { record: BlobRecord; ranges: ByteRange[]; plan: ReturnType<typeof trimPlan> };
+    const publishTrim = Effect.fnUntraced(function* (
+        tx: Transaction,
+        record: BlobRecord,
+        plan: Trim["plan"],
+        copied: NonNullable<BlobRecord["parts"]>
+    ) {
+        for (const byteKey of plan.drop) yield* tx.put(deletions, byteKey, { byteKey });
+        const parts = [...plan.keep, ...copied].sort((a, b) => a.offset - b.offset);
+        yield* tx.put(records, record.id, {
+            ...record,
+            byteKey: undefined,
+            parts: parts.length ? parts : undefined,
+            partialBytes: parts.reduce((sum, part) => sum + part.length, 0),
+            rangesTrimmed: true,
+        });
+    });
+    // A cut through an immutable file needs a short copy. Protect the original as
+    // a reader, journal the new keys for crash recovery and do all IO outside SQL.
+    const trim = Effect.fnUntraced(function* ({ record, ranges, plan }: Trim) {
+        const id = record.id;
+        const reader = `trim:${owner}:${crypto.randomUUID()}`;
+        const copies = plan.copy.map(({ source, offset, length }) => {
+            const token = crypto.randomUUID();
+            return { token, source, part: { offset, length, byteKey: `party-stack:blob:${token}` } };
+        });
+        const check = Effect.fnUntraced(function* (tx: Transaction) {
+            const current = yield* tx.get(records, id);
+            if (
+                !current ||
+                current.writing ||
+                current.state === "staged" ||
+                !current.remoteId ||
+                current.size !== record.size ||
+                current.byteKey !== record.byteKey ||
+                JSON.stringify(current.parts) !== JSON.stringify(record.parts)
+            )
+                return;
+            const refs = yield* byteRoots(tx, id);
+            if (refs.some(({ value }) => value.bytes && value.owner !== reader)) return;
+            const demand = unionRanges(refs.flatMap(({ value }) => value.ranges ?? []));
+            if (JSON.stringify(demand) !== JSON.stringify(ranges)) return;
+            return current;
+        });
+        const acquired = yield* Effect.acquireRelease(
+            tables.transaction((tx) =>
+                Effect.gen(function* () {
+                    if (!(yield* check(tx))) return false;
+                    yield* replaceRoots(tx, [{ owner: reader, ids: [id] }], owner);
+                    for (const { token, part } of copies)
+                        yield* tx.put(writes, token, { id, byteKey: part.byteKey, owner });
+                    return true;
+                })
+            ),
+            (active) =>
+                active
+                    ? tables
+                          .transaction((tx) =>
+                              Effect.gen(function* () {
+                                  for (const { token, part } of copies) {
+                                      if (!(yield* tx.get(writes, token))) continue;
+                                      yield* tx.put(deletions, part.byteKey, { byteKey: part.byteKey });
+                                      yield* tx.delete(writes, token);
+                                  }
+                                  yield* release(tx, reader);
+                              })
+                          )
+                          .pipe(Effect.orDie)
+                    : Effect.void
+        );
+        if (!acquired) return false;
+        for (const { source, part } of copies) {
+            const offset = part.offset - source.offset;
+            const value = yield* io(
+                bytes.readRange
+                    ? bytes.readRange(source.byteKey, { offset, length: part.length })
+                    : bytes.read(source.byteKey)
+            );
+            if (!value) return false;
+            const input = bytes.readRange ? value : sliceByteSource(value, offset, part.length);
+            let size = 0;
+            yield* io(
+                bytes.write(part.byteKey, {
+                    ...input,
+                    size: part.length,
+                    stream: input.stream.pipe(
+                        Stream.map((chunk) => {
+                            size += chunk.length;
+                            return chunk;
+                        })
+                    ),
+                })
+            );
+            if (size !== part.length) return yield* blobFailure("Bytes", "Incomplete attachment cache copy.");
+        }
+        return yield* tables.transaction((tx) =>
+            Effect.gen(function* () {
+                // A new reader or a change in coverage or demand leaves the old file intact.
+                const current = yield* check(tx);
+                if (!current) return false;
+                yield* publishTrim(
+                    tx,
+                    current,
+                    plan,
+                    copies.map((c) => c.part)
+                );
+                for (const { token } of copies) yield* tx.delete(writes, token);
+                return true;
+            })
+        );
+    });
     const gcBudget = Table.make<{ reclaiming: boolean }>({ name: name("cache-budget") });
     let orphanCursor: Cursor | undefined;
     const service: BlobStorageService = {
         usage: tables.read(usage.total),
         in: retention,
+        hold: Effect.fnUntraced(function* (id: string, range?: ByteRange) {
+            const reader = `demand:${owner}:${crypto.randomUUID()}`;
+            yield* Effect.acquireRelease(
+                tables.transaction((tx) =>
+                    replaceRoots(tx, [{ owner: reader, ids: [{ id, range }] }], owner)
+                ),
+                () => tables.transaction((tx) => release(tx, reader)).pipe(Effect.orDie)
+            );
+        }),
         metadata: (id) => tables.read((tx) => find(tx, id)),
         records: (query) => tables.query(records, query),
         stage: (id, value) => write(id, value, "staged"),
@@ -843,8 +1016,9 @@ export const makeBlobStorage = Effect.fn("BlobStorage.open")(function* (
                 ((yield* tables.read(usage.total)) > maxBytes ||
                     Boolean((yield* tables.get(gcBudget, "head"))?.reclaiming));
             const cutoff = pressure ? now : now - olderThanMs;
-            const count = yield* tables.transaction((tx) =>
+            const collected = yield* tables.transaction((tx) =>
                 Effect.gen(function* () {
+                    const trims: Trim[] = [];
                     let count = 0;
                     const orphans = yield* tx.query(records, {
                         where: and(
@@ -869,7 +1043,7 @@ export const makeBlobStorage = Effect.fn("BlobStorage.open")(function* (
                         yield* tx.delete(records, record.id);
                         count++;
                     }
-                    if (options.attachmentBytesRetentionMode === "authoritative") return count;
+                    if (options.attachmentBytesRetentionMode === "authoritative") return { count, trims };
                     const candidates = yield* tx.query(
                         {
                             select: [
@@ -884,7 +1058,8 @@ export const makeBlobStorage = Effect.fn("BlobStorage.open")(function* (
                                         ),
                                         q.ne(q.field("blob", "remoteId"), q.literal(undefined)),
                                         q.ne(q.field("blob", "state"), q.literal("staged")),
-                                        q.ne(q.field("blob", "bytesRetained"), q.literal(true))
+                                        q.ne(q.field("blob", "bytesRetained"), q.literal(true)),
+                                        q.ne(q.field("blob", "rangesTrimmed"), q.literal(true))
                                     ),
                                     // Chromium Simple Cache's age × (size + entry overhead),
                                     // normalized to seconds/MiB. Larger, older copies go first.
@@ -928,13 +1103,26 @@ export const makeBlobStorage = Effect.fn("BlobStorage.open")(function* (
                             !record ||
                             (!record.byteKey && record.partialBytes === undefined) ||
                             record.state === "staged" ||
-                            !record.remoteId ||
-                            (yield* tx.query(roots, {
-                                where: and(eq(field("blob"), record.id), eq(field("bytes"), true)),
-                                limit: 1,
-                            })).length > 0
+                            !record.remoteId
                         )
                             continue;
+                        const refs = yield* byteRoots(tx, id);
+                        if (refs.some(({ value }) => value.bytes)) continue;
+                        if (refs.some(({ value }) => value.ranges)) {
+                            const ranges = unionRanges(refs.flatMap(({ value }) => value.ranges ?? []));
+                            const plan = trimPlan(record, ranges);
+                            if (!plan.freed) {
+                                yield* tx.put(records, id, { ...record, rangesTrimmed: true });
+                            } else {
+                                if (plan.copy.length) trims.push({ record, ranges, plan });
+                                else {
+                                    yield* publishTrim(tx, record, plan, []);
+                                    count++;
+                                }
+                                remaining -= plan.freed;
+                            }
+                            continue;
+                        }
                         if (record.byteKey)
                             yield* tx.put(deletions, record.byteKey, { byteKey: record.byteKey });
                         yield* discardParts(tx, record);
@@ -951,9 +1139,11 @@ export const makeBlobStorage = Effect.fn("BlobStorage.open")(function* (
                     yield* tx.put(gcBudget, "head", {
                         reclaiming: pressure && remaining > targetBytes!,
                     });
-                    return count;
+                    return { count, trims };
                 })
             );
+            let count = collected.count;
+            for (const item of collected.trims) if (yield* Effect.scoped(trim(item))) count++;
             yield* drain();
             return count;
         }),

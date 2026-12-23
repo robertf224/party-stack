@@ -1,4 +1,5 @@
 import { Expression as IRExpression, QuerySelection as IRQuerySelection } from "../ir/generated/builders.js";
+import { ContentSelection } from "../slice.js";
 import { resolveQuerySource } from "./sources.js";
 import type { Value } from "../author.js";
 import type {
@@ -521,6 +522,7 @@ const isPlain = (value: unknown): boolean => {
     return tag === "Temporal.Instant" || tag === "Temporal.PlainDate";
 };
 type SelectionValue<S extends ExprScope> =
+    | ContentSelection<unknown>
     | Expr<unknown, S, unknown>
     | AnyTypedQuery
     | Plain
@@ -532,33 +534,44 @@ interface Selection<S extends ExprScope> {
 type Simplify<T> = { [K in keyof T]: T[K] } & {};
 /** One selected value's result. Distributes over a union, so a bad selection can't recurse into the IR. */
 type ValueResult<V> =
-    V extends Expr<infer T, ExprScope, unknown>
-        ? T
-        : V extends TypedQuery<infer R, unknown>
-          ? R
-          : V extends Plain | undefined
-            ? V
-            : ResultOf<V>;
+    V extends ContentSelection<infer C>
+        ? ValueResult<C>
+        : V extends Expr<infer T, ExprScope, unknown>
+          ? T
+          : V extends TypedQuery<infer R, unknown>
+            ? R
+            : V extends Plain | undefined
+              ? V
+              : ResultOf<V>;
 type ValueInputs<V> =
-    V extends Expr<unknown, ExprScope, unknown>
-        ? InputsOf<V>
-        : V extends TypedQuery<unknown, infer I>
-          ? I
-          : V extends Plain | undefined
-            ? never
-            : SelectionInputs<V>;
+    V extends ContentSelection<infer C>
+        ? ValueInputs<C>
+        : V extends Expr<unknown, ExprScope, unknown>
+          ? InputsOf<V>
+          : V extends TypedQuery<unknown, infer I>
+            ? I
+            : V extends Plain | undefined
+              ? never
+              : SelectionInputs<V>;
 type ValueScope<V> =
-    V extends Expr<unknown, ExprScope, unknown>
-        ? ScopeOf<V>
-        : V extends AnyTypedQuery | Plain | undefined
-          ? never
-          : SelectionScope<V>;
+    V extends ContentSelection<infer C>
+        ? ValueScope<C>
+        : V extends Expr<unknown, ExprScope, unknown>
+          ? ScopeOf<V>
+          : V extends AnyTypedQuery | Plain | undefined
+            ? never
+            : SelectionScope<V>;
 /** A selection's result. A selection with `selectCase` spreads is a union: one object per arm. */
 type ResultOf<Sel> = Sel extends unknown ? { -readonly [K in keyof Sel]: ValueResult<Sel[K]> } : never;
 /** Plain data passed to the component that declared this selection. */
 export type FragmentData<F extends (...args: never[]) => unknown> = ResultOf<ReturnType<F>>;
 type FragmentSelection = {
-    readonly [key: string]: Expr<unknown, "row", unknown> | Plain | undefined | FragmentSelection;
+    readonly [key: string]:
+        | Expr<unknown, "row", unknown>
+        | ContentSelection<unknown>
+        | Plain
+        | undefined
+        | FragmentSelection;
 };
 export type Fragment<
     O extends OntologyDefinition,
@@ -835,6 +848,8 @@ const struct = (
         fields: Object.entries(value).map(([name, field]) => {
             if (field instanceof Builder)
                 throw new Error("A struct field cannot be a query; select the query itself.");
+            if (field instanceof ContentSelection)
+                throw new Error("ensureContent must be a terminal query selection.");
             if (field instanceof SelectCase)
                 throw new Error("selectCase goes in a query's selection, not in a struct.");
             if (isPlain(field) || Array.isArray(field))
@@ -892,6 +907,17 @@ const selections = (
                 }),
                 ...(value.otherwise ? { else: selections(value.otherwise, scope, inputs, ir) } : {}),
             });
+        if (value instanceof ContentSelection) {
+            const file = value.value;
+            if (!isExpr(file))
+                return IRQuerySelection.field({
+                    name,
+                    ensureContent: true,
+                    expression: struct(file, inputs),
+                });
+            for (const [input, definition] of file[exprInputs]) mergeInput(inputs, input, definition);
+            return IRQuerySelection.field({ name, ensureContent: true, expression: file[exprIr] });
+        }
         if (isPlain(value))
             return IRQuerySelection.field({ name, expression: IRExpression.literal({ value }) });
         if (!isExpr(value))

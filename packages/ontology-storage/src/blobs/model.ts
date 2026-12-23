@@ -52,6 +52,8 @@ export const BlobRecordSchema = Schema.Struct({
     /** Derived from reverse references; never an independently incremented count. */
     unreferencedAt: Schema.optional(Schema.Number),
     bytesRetained: Schema.optional(Schema.Boolean),
+    /** GC proved that every cached extent is protected. Invalidated by a range release or write. */
+    rangesTrimmed: Schema.optional(Schema.Boolean),
 });
 export type BlobRecord = typeof BlobRecordSchema.Type;
 

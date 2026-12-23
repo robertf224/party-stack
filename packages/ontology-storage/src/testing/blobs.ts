@@ -60,6 +60,27 @@ export const runBlobContract = Effect.fnUntraced(function* (tables: TablesServic
             if (!value || (yield* Effect.promise(() => value.text())) !== "refetched")
                 throw new Error("Alias cache refill");
 
+            // Retain two disjoint windows through aliases of one immutable generation.
+            yield* tables.transaction((tx) =>
+                blobs.in(tx).retain("headers", [
+                    { id: "remote", range: { length: 2 } },
+                    { id: "local", range: { offset: 7 } },
+                ])
+            );
+            if (
+                (yield* blobs.collectGarbage({ olderThanMs: 0, maxBytes: 0 })) !== 1 ||
+                (yield* blobs.usage) !== 4
+            )
+                throw new Error("Expected only the requested windows to survive cache pressure");
+            yield* tables.transaction((tx) =>
+                blobs.in(tx).requireBytes([
+                    { id: "local", range: { length: 2 } },
+                    { id: "remote", range: { offset: 7 } },
+                ])
+            );
+            if (yield* blobs.read("remote")) throw new Error("Holes do not provide whole-file coverage");
+            yield* tables.transaction((tx) => blobs.in(tx).release("headers"));
+
             const ir: OntologyIR = {
                 types: [],
                 linkTypes: [],
