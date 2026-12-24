@@ -47,7 +47,7 @@ export const followPath = Effect.fnUntraced(function* (root: BoundOntology, enco
     let view = root;
     for (const hop of path) {
         if (parent(view.backend.sourceId, view.context) !== hop.parent) return yield* changed();
-        view = yield* view.ontologies.open(hop.reference);
+        view = yield* view.open(hop.reference);
     }
     return view;
 });
@@ -79,19 +79,17 @@ export function withReferences(select: Select, defaultName?: string): OntologySe
         return {
             ...client,
             ...(nested && { address: immutableDefinition(nested) }),
-            ontologies: {
-                open: (reference) =>
-                    validate([...path, { parent: parent(client.sourceId, client.context), reference }]).pipe(
-                        Effect.mapError(invalid),
-                        Effect.flatMap((hops) => {
-                            const next = immutableDefinition({
-                                ...(name !== undefined && { root: name }),
-                                path: hops,
-                            });
-                            return open(next).pipe(Effect.map((child) => ({ ...child, address: next })));
-                        })
-                    ),
-            },
+            open: (reference) =>
+                validate([...path, { parent: parent(client.sourceId, client.context), reference }]).pipe(
+                    Effect.mapError(invalid),
+                    Effect.flatMap((hops) => {
+                        const next = immutableDefinition({
+                            ...(name !== undefined && { root: name }),
+                            path: hops,
+                        });
+                        return open(next).pipe(Effect.map((child) => ({ ...child, address: next })));
+                    })
+                ),
         };
     });
     return { ontology: open };

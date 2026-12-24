@@ -10,7 +10,7 @@
 "@party-stack/durable-object-runtime": minor
 ---
 
-Compose modules with `imports`, `exports` and `provide`. Use `shared` to share a named instance within one tenant, or `replicated` for an upstream-backed read cache. Declare semantic dependency versions and assemble the complete graph before deployment. `ontology build` records exact dependency choices in `ontology.lock` for assembled applications. Use `--frozen-lockfile` in CI and `--update-lockfile` to record intentional changes.
+Compose modules with `imports`, `exports` and `provide`. Use `shared` to share a named instance within one tenant, or `cachedProxy` for an upstream-backed read cache. Declare semantic dependency versions and assemble the complete graph before deployment. `ontology build` records exact dependency choices in `ontology.lock` for assembled applications. Use `--frozen-lockfile` in CI and `--update-lockfile` to record intentional changes.
 
 Use `makeHost` from `@party-stack/ontology-host` to deploy the graph. Supply external providers by ontology ID on the host. The deployment pins each provider version. Call `host.bind(name, contract)` once and `binding.get(verifiedContext)` per session. Authenticate at the server, partition storage with `context.partition` and use ontology policies for access control. Rename the owned loader's `ModuleBindings.imports` to `FunctionResolvers.externalFunctions`.
 

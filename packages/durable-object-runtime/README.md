@@ -229,10 +229,10 @@ the same object. Another document or tenant gets a different object.
    dependencies with `provide`. For a contract with ID `"pad"`, register
    `providers: { pad: durableObjectProvider(env.PADS, release.id) }` on the host.
    The deployment pins the physical worker version. An object handler can call
-   `moduleContext({ imports })`, then `ontologies.open(imports.upstream)`.
+   `moduleInvocation({ imports })`, then `open(env.upstream)`.
    Each fixed import has a request-scoped RPC capability. Opening the object
    leaves its private imports idle until a handler uses them. The handler
-   can also call `ontologies.open(row.notes)` on a stored reference. The host
+   can also call `open(row.notes)` on a stored reference. The host
    verifies the source property using the object's current read transaction,
    so a handler does not wait on a second request to its own object.
 2. In the object constructor, use `state.blockConcurrencyWhile` for the local

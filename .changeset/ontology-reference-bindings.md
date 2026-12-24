@@ -15,9 +15,11 @@
 "@party-stack/salesforce-ontology": patch
 ---
 
-Declare an `ontologyReference(editor)` property and supply its module with `provide(workspace, { editor: editing })`. `createOntology(editor)` in an action allocates an ID. The host starts the instance on first open. Read the property through a query and call `replica.ontologies.open(reference, editor)` to get a typed view. Release the view with `cleanup()` or use the scoped Effect API. The host rechecks the readable property and the target's own policy when serving requests and live frames.
+Declare an `ontologyReference(editor)` property and supply its module with `provide(workspace, { editor: editing })`. `createOntology(editor)` in an action allocates an ID. The host starts the instance on first open. Read the property through a query and call `replica.open(reference)` to get a typed view. Release the view with `cleanup()` or use the scoped Effect API. The host rechecks the readable property and the target's own policy when serving requests and live frames.
 
-Fixed imports are private ontology references on the module's execution context. Use `const { imports, ontologies } = yield* moduleContext(module)` followed by `yield* ontologies.open(imports.catalog)`. Authenticated fields stay in `context`. Stored references must come from a readable property. Durable Object handlers receive private imports through request-scoped RPC capabilities checked against their release manifest.
+Fixed imports are private ontology references on the module's execution context. Use `const { context, env, open } = yield* moduleInvocation(module)` followed by `yield* open(env.catalog)`. Authenticated fields stay in `context`. Stored references must come from a readable property. Durable Object handlers receive private imports through request-scoped RPC capabilities checked against their release manifest.
+
+Client replicas include a string `context.user` in explicitly partitioned cache keys. Before upgrading clients that shared a partition across users, drain queued work under its original account. New keys do not move old outboxes.
 
 Import `connectSchema` from `@party-stack/connect/spec` to compose connection records into an application's schema. Supply authorization and credential handling at the owning backend.
 

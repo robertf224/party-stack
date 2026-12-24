@@ -171,7 +171,7 @@ export const projectOntologyBackend = Effect.fn("Ontology.projectBackend")(funct
     execution: "owned" | "upstream" = "upstream"
 ) {
     const { view } = yield* project(input, execution, yield* compileView(input));
-    return boundOntology({ ...view, ontologies: { open: () => Effect.fail(unavailable("ontology.open")) } });
+    return boundOntology({ ...view, open: () => Effect.fail(unavailable("ontology.open")) });
 });
 
 const project = Effect.fnUntraced(function* (

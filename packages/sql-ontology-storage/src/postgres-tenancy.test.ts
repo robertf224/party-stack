@@ -70,7 +70,7 @@ const openPad = Effect.fnUntraced(function* (root: BoundOntology, id: string, cr
         ],
     });
     const ref = (result.pages as { id: string; pad: OntologyReference }[]).find((row) => row.id === id)!.pad;
-    return yield* root.ontologies.open(ref);
+    return yield* root.open(ref);
 });
 const rows = objectSubset("Entry");
 const user = (tenant: string) => ({ tenant, user: "sam" });
@@ -232,7 +232,7 @@ test("a stored reference reopens the right pad after closing every host, runtime
                     const result = yield* home.backend.query(query);
                     const ref = (result.pages as { pad: OntologyReference }[])[0]!.pad;
                     expect(opens).toHaveLength(2);
-                    const pad = yield* home.ontologies.open(ref);
+                    const pad = yield* home.open(ref);
                     yield* pad.backend.applyAction(entry("persisted"));
                     expect(pools).toHaveLength(2);
                     expect(opens).toHaveLength(3);
@@ -246,13 +246,13 @@ test("a stored reference reopens the right pad after closing every host, runtime
                     const home = yield* group.get(user("one"));
                     const result = yield* home.backend.query(query);
                     expect(result.pages).toEqual([{ pad: firstOpen }]);
-                    const reopened = yield* home.ontologies.open(firstOpen);
+                    const reopened = yield* home.open(firstOpen);
                     expect((yield* reopened.backend.query(rows)).rows).toEqual([
                         { key: "1", value: { id: "1", body: "persisted" } },
                     ]);
                     const other = yield* group.get(user("two"));
                     const count = opens.length;
-                    expect(yield* Effect.isFailure(other.ontologies.open(firstOpen))).toBe(true);
+                    expect(yield* Effect.isFailure(other.open(firstOpen))).toBe(true);
                     expect(opens).toHaveLength(count);
                 }).pipe(Effect.scoped, Effect.provide(platform()));
             })

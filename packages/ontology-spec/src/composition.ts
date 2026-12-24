@@ -51,7 +51,7 @@ export interface PackagedModule<IR extends OntologyIR = OntologyIR> extends Pick
     readonly release: ModuleRelease<IR>;
     readonly storage?: "memory";
 }
-export interface ReplicaModule extends ModuleComposition {
+export interface CachedProxyModule extends ModuleComposition {
     readonly ontology: OntologyIR;
     readonly replica: "cache";
     readonly imports: { readonly upstream: ModuleContract };
@@ -81,7 +81,7 @@ export type ModuleNode = (
     | (OntologyModule & { readonly storage?: "memory" })
     | ExternalModule
     | PackagedModule
-    | ReplicaModule
+    | CachedProxyModule
     | ComposedModule
     | ReturnType<typeof referenceSource>
 ) &
@@ -119,7 +119,7 @@ export type OntologyReferenceTargets<I> =
         : string;
 type Slots<M> =
     | (M extends { readonly imports: infer I } ? Keys<I> : never)
-    | (M extends ReplicaModule | ComposedModule
+    | (M extends CachedProxyModule | ComposedModule
           ? never
           : M extends { readonly release: ModuleRelease }
             ? string
@@ -160,7 +160,7 @@ export function provide<const M extends ModuleNode, const B extends Readonly<Rec
 
 /** An authorized read-through replica. Writes must be confirmed by the
  * upstream. A device that needs a local outbox opens a replica host. */
-export function replicated<const C extends ModuleContract>(contract: C) {
+export function cachedProxy<const C extends ModuleContract>(contract: C) {
     const value = "ontology" in contract ? contract : { ontology: contract };
     return immutableDefinition({
         ontology: value.ontology,

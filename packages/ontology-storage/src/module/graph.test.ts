@@ -2,7 +2,7 @@ import {
     defineModule,
     exportedOntology,
     provide,
-    replicated,
+    cachedProxy,
     schema as s,
     shared,
 } from "@party-stack/ontology-spec";
@@ -180,7 +180,7 @@ test("packages dependency ranges and locks the complete selection without freezi
 test("verifies pinned remote and replica implementations independently from local releases", () => {
     const contract = api;
     const remote = defineModule({ ontology: api, external: true, version: "1.0.0" });
-    const cache = provide(replicated(contract), { upstream: remote });
+    const cache = provide(cachedProxy(contract), { upstream: remote });
     expect(() => build({ ...remote, migrations: [] })).toThrow(/Unexpected implementation/);
     expect(() => build({ ...cache, indexes: [] })).toThrow(/Unexpected implementation/);
     const transitive = build(

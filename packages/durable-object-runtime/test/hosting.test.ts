@@ -1,12 +1,12 @@
 import { BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
-import { makeHost, moduleContext, type Provider } from "@party-stack/ontology-host";
+import { makeHost, moduleInvocation, type Provider } from "@party-stack/ontology-host";
 import { makeOntologyServer } from "@party-stack/ontology-server";
 import { makeOntologyLocalClient } from "@party-stack/ontology-server/rpc/local";
 import {
     defineModule,
     provide,
-    replicated,
+    cachedProxy,
     schema as s,
     shared,
     type OntologyReference,
@@ -121,7 +121,7 @@ it("hosts one object per tenant and document, including after eviction and alarm
                         const b = yield* create("one", "b");
                         const c = yield* create("two", "a");
                         const open = (tenant: string, user: string, ref: OntologyReference) =>
-                            Effect.flatMap(pads.get({ tenant, user }), (home) => home.ontologies.open(ref));
+                            Effect.flatMap(pads.get({ tenant, user }), (home) => home.open(ref));
                         expect(yield* Effect.isFailure(open("one", "guest", a))).toBe(true);
                         expect(names).toHaveLength(0);
                         const first = yield* open("one", "alice", a);
@@ -174,7 +174,7 @@ it("hosts one object per tenant and document, including after eviction and alarm
                 const host = yield* start;
                 const pads = yield* host.bind(installation, library);
                 const home = yield* pads.get({ tenant: "one", user: "bob" });
-                const again = yield* home.ontologies.open(ref);
+                const again = yield* home.open(ref);
                 yield* again.backend.applyAction({
                     name: "append",
                     id: "same",
@@ -235,7 +235,7 @@ it("a worker handler can open a readable row reference but never a guessed or su
                 });
                 const [a, b] = (result.runs as { notes: OntologyReference }[]).map((row) => row.notes);
                 expect(a!.source?.property).toBe("notes");
-                const discussion = yield* pad.ontologies.open(a!);
+                const discussion = yield* pad.open(a!);
                 yield* discussion.backend.applyAction({
                     name: "add",
                     id: "reply",
@@ -362,7 +362,7 @@ it("one workspace endpoint can edit and preview a private Durable Object import"
     const graph = build(
         provide(application, {
             writer: pad,
-            reader: provide(replicated(contract), { upstream: pad }),
+            reader: provide(cachedProxy(contract), { upstream: pad }),
         })
     );
     const app: Provider = {
@@ -379,8 +379,8 @@ it("one workspace endpoint can edit and preview a private Durable Object import"
                     applyAction: ({ id, parameters }) =>
                         Effect.scoped(
                             Effect.gen(function* () {
-                                const { imports, ontologies } = yield* moduleContext(application);
-                                const pad = yield* ontologies.open(imports.writer);
+                                const { env, open } = yield* moduleInvocation(application);
+                                const pad = yield* open(env.writer);
                                 return yield* pad.backend.applyAction({
                                     name: "append",
                                     id,
@@ -391,8 +391,8 @@ it("one workspace endpoint can edit and preview a private Durable Object import"
                     executeFunction: () =>
                         Effect.scoped(
                             Effect.gen(function* () {
-                                const { imports, ontologies } = yield* moduleContext(application);
-                                const pad = yield* ontologies.open(imports.reader);
+                                const { env, open } = yield* moduleInvocation(application);
+                                const pad = yield* open(env.reader);
                                 return (yield* pad.backend.query(rows)).rows.map(
                                     ({ value }) => String(value.author) + " wrote " + String(value.text)
                                 );
@@ -497,7 +497,7 @@ it("opens a referenced pad lazily and rebinds its one upstream on every call, in
                 const stored = (yield* alice.backend.query(objectSubset("Page"))).rows[0]!.value
                     .pad as OntologyReference;
                 expect(stored.source).toBeUndefined();
-                expect(yield* Effect.isFailure(alice.ontologies.open(stored))).toBe(true);
+                expect(yield* Effect.isFailure(alice.open(stored))).toBe(true);
                 const { pages } = yield* alice.backend.query({
                     select: [
                         sub("pages", {
@@ -508,7 +508,7 @@ it("opens a referenced pad lazily and rebinds its one upstream on every call, in
                 });
                 const ref = (pages as { pad: OntologyReference }[])[0]!.pad;
                 expect(names).toEqual([]);
-                const pad = yield* alice.ontologies.open(ref);
+                const pad = yield* alice.open(ref);
                 expect(names).toHaveLength(1);
                 expect(documentsOpened).toEqual([]);
                 const preview = () => pad.backend.executeFunction("preview", {});
@@ -517,7 +517,7 @@ it("opens a referenced pad lazily and rebinds its one upstream on every call, in
                 const stub = namespace.getByName(names[0]!);
                 yield* Effect.promise(() => evictDurableObject(stub));
                 const bob = yield* root.get({ tenant: "one", user: "bob" });
-                const other = yield* bob.ontologies.open(ref);
+                const other = yield* bob.open(ref);
                 expect(names[1]).toBe(names[0]);
                 const peer = () => other.backend.executeFunction("preview", {});
                 expect(yield* Effect.all([peer(), preview()], { concurrency: "unbounded" })).toEqual([

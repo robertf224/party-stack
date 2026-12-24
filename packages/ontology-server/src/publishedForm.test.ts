@@ -4,7 +4,7 @@ import {
     defineModule,
     exportedOntology,
     provide,
-    replicated,
+    cachedProxy,
     schema as s,
     type OntologyReference,
 } from "@party-stack/ontology-spec";
@@ -43,7 +43,7 @@ const remote = defineModule({
     external: true,
     exports: published,
 });
-const form = provide(replicated(view), { upstream: remote });
+const form = provide(cachedProxy(view), { upstream: remote });
 const authorOnly = eq(context("reader"), literal("author"));
 const forms = s.ontology({
     id: "forms",
@@ -145,10 +145,9 @@ test("one published form binding follows the verified preview identity and revoc
                     ],
                 });
                 const ref = (rows as { data: OntologyReference }[])[0]!.data;
-                const openPreview = () =>
-                    Effect.flatMap(binding.get(gateway), (site) => site.ontologies.open(ref));
+                const openPreview = () => Effect.flatMap(binding.get(gateway), (site) => site.open(ref));
                 const preview = yield* openPreview();
-                const author = yield* admin.ontologies.open(ref);
+                const author = yield* admin.open(ref);
                 expect(yield* preview.backend.query(query)).toEqual({ data: [{ title: "public" }] });
                 expect(yield* author.backend.query(query)).toEqual({ data: [{ title: "draft" }] });
                 // A published URL chooses the verified deployment identity. User-controlled

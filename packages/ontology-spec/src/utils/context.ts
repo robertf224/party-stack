@@ -25,3 +25,18 @@ export function contextPartition(ir: Pick<OntologyIR, "context">, context: Recor
         throw new TypeError("Partition paths must be distinct.");
     return `context:${JSON.stringify(parts)}`;
 }
+
+/** A client can share an authority with its peers but its local outbox belongs
+ * to one account. Preserve the original key when it already includes user. */
+export function replicaOwner(ir: Pick<OntologyIR, "context">, context: Record<string, unknown>): string {
+    const spec = ir.context;
+    const paths = spec?.partition;
+    if (
+        !spec ||
+        !paths?.length ||
+        typeof context.user !== "string" ||
+        paths.some((p) => p.length === 1 && p[0] === "user")
+    )
+        return contextPartition(ir, context);
+    return contextPartition({ context: { ...spec, partition: [...paths, ["user"]] } }, context);
+}

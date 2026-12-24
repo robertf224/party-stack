@@ -2,7 +2,7 @@
 
 Build a complete application, deploy it once, and give the server a binding to
 the root ontology. A binding opens a caller's view. From there, the same
-`ontologies.open(reference)` operation follows a reference on a row or a
+`open(reference)` operation follows a reference on a row or a
 private dependency supplied to a handler.
 
 ## One deployment, many documents
@@ -74,7 +74,7 @@ const program = Effect.gen(function* () {
         ],
     });
     const [entry] = entries as { draft: OntologyReference<"editor"> }[];
-    const draft = yield* view.ontologies.open(entry!.draft);
+    const draft = yield* view.open(entry!.draft);
     return yield* draft.backend.applyAction({
         name: "append",
         id: "write-1",
@@ -99,6 +99,17 @@ subdivide it with their own partitions. Callers sharing rows keep separate
 action receipts and replica caches. A child receives only the context fields
 its contract declares.
 
+A directory can instead hold a workspace reference on each tenant row. Query
+the directory under the verified hostname, then call `directory.open(row.workspace)`.
+The workspace and its editors inherit that address. Neither needs a tenant
+partition. The [catalog test](../ontology/src/catalog.test.ts) exercises two
+tenants and a shared device, including anonymous access to login methods.
+
+Client replicas keep a string `context.user` in their storage key even when
+the authority partitions on tenant alone. Use a stable account ID unique
+within the source. If your identity uses other fields, scope device storage
+to that account explicitly.
+
 Keep the host's scope open while serving. Open a shorter scope for each request
 or stream. A released view rejects further use. The local host retains idle
 instances for 60 seconds by default. A memory runtime loses data on release.
@@ -107,11 +118,11 @@ Use persistent storage for durable deployments.
 ## Private dependencies in handlers
 
 A fixed dependency has no row selecting an instance. Declare it in `imports`,
-supply it with `provide`, then open it through the handler's `imports`.
+supply it with `provide`, then open it through the handler's `env`.
 For example, a publishing module can read the same catalog for every book.
 
 ```ts
-import { moduleContext } from "@party-stack/ontology-host";
+import { moduleInvocation } from "@party-stack/ontology-host";
 
 const publishing = defineModule({
     ontology: s.ontology({
@@ -130,8 +141,8 @@ const complete = provide(publishing, { catalog: { ...app, version: "1.1.0" } });
 const entryIds = () =>
     Effect.scoped(
         Effect.gen(function* () {
-            const { imports, ontologies } = yield* moduleContext(publishing);
-            const catalog = yield* ontologies.open(imports.catalog);
+            const { env, open } = yield* moduleInvocation(publishing);
+            const catalog = yield* open(env.catalog);
             const { entries } = yield* catalog.backend.query({
                 select: [
                     sub("entries", {
@@ -153,7 +164,7 @@ const install = Effect.gen(function* () {
 ```
 
 The handler's `context` contains the authenticated fields declared by its ontology.
-Its `imports` contains private references supplied by the host. The two can use
+Its `env` contains private references supplied by the host. The two can use
 the same names independently. A private reference belongs to that invocation. It cannot be reconstructed
 by copying its fields, sent to another caller, or used after leaving that
 invocation. A reference-valued property already declares a dependency by
@@ -163,7 +174,7 @@ range, but access still requires a readable property.
 [Game sessions](src/composition.test.ts) show a handler opening both kinds.
 Use `shared("leaderboard", scores)` to share an instance across games in one
 root partition. Using the same code twice otherwise creates independent state.
-`replicated(contract)` adds a read cache with upstream-confirmed writes.
+`cachedProxy(contract)` adds a read cache with upstream-confirmed writes.
 `bindingReader(view)` lets the planner query several authorized views.
 
 ## Combining sources
@@ -271,6 +282,6 @@ private device controls to explicitly trusted peers.
 - [Document editing](../ontology-server/src/hosted.test.ts) exercises encoded document IDs and caller isolation.
 - [Form previews](../ontology-server/src/publishedForm.test.ts) use a separate gateway identity and test revocation.
 - After building this package, run `node packages/ontology-host/bench/bind.ts`
-  to measure hosted lookups with a synthetic provider. The `moduleContext`
+  to measure hosted lookups with a synthetic provider. The `moduleInvocation`
   measurement isolates repeated import checks inside a handler and excludes
   the first call, database reads and network time.

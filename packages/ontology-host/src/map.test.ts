@@ -4,7 +4,7 @@ import { compileObjectSubset, objectSubset } from "@party-stack/ontology-backend
 import {
     defineModule,
     provide,
-    replicated,
+    cachedProxy,
     schema as s,
     type OntologyReference,
 } from "@party-stack/ontology-spec";
@@ -14,7 +14,7 @@ import { build } from "@party-stack/ontology-storage/module";
 import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
 import { Effect } from "effect";
 import { expect } from "vite-plus/test";
-import { makeHost, moduleContext, type Provider } from "./index.js";
+import { makeHost, moduleInvocation, type Provider } from "./index.js";
 
 const coordinates = { x: s.integer(), y: s.integer(), zoom: s.integer() };
 const tile = s.ontology({
@@ -42,7 +42,7 @@ const map = defineModule({
     imports: { atlas },
     functions: { around: { external: "around", version: "1" } },
 });
-const cached = provide(replicated(tile), { upstream: defineModule({ ontology: tile, external: true }) });
+const cached = provide(cachedProxy(tile), { upstream: defineModule({ ontology: tile, external: true }) });
 const graph = build(
     provide(map, { atlas: provide(defineModule({ ontology: atlas, external: true }), { tile: cached }) })
 );
@@ -126,8 +126,8 @@ it.live(
                                         const x = Number(params.x),
                                             y = Number(params.y),
                                             zoom = Number(params.zoom);
-                                        const { imports, ontologies } = yield* moduleContext(map);
-                                        const index = yield* ontologies.open(imports.atlas);
+                                        const { env, open } = yield* moduleInvocation(map);
+                                        const index = yield* open(env.atlas);
                                         // A finite neighborhood selected at runtime. Neighboring
                                         // views can overlap without cyclic package imports.
                                         return yield* Effect.forEach(
@@ -172,7 +172,7 @@ it.live(
                                                             message: "Missing tile.",
                                                             retryable: false,
                                                         });
-                                                    const view = yield* index.ontologies.open(ref);
+                                                    const view = yield* index.open(ref);
                                                     return (yield* view.backend.query(markers)).rows[0]!
                                                         .value;
                                                 }),

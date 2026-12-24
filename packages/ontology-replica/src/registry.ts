@@ -3,7 +3,7 @@ import { OntologyDescriptionCodec } from "@party-stack/ontology-backend/descript
 import { pullContext } from "@party-stack/ontology-backend/meta";
 import { protocolValueCodec } from "@party-stack/ontology-backend/protocol";
 import { OntologyIRSchema } from "@party-stack/ontology-spec/effect";
-import { contextPartition } from "@party-stack/ontology-spec/utils";
+import { replicaOwner } from "@party-stack/ontology-spec/utils";
 import { Table } from "@party-stack/ontology-storage/tables";
 import { Runtime, Runtimes } from "@party-stack/runtime";
 import { makeTraceCapture } from "@party-stack/runtime/tracing";
@@ -221,7 +221,7 @@ export const makeReplicaPartitionCatalog = Effect.fn("ReplicaPartitions.make")(f
                     known && definition.kind !== "static"
                         ? known.partition
                         : yield* Effect.try({
-                              try: () => ({ owner: contextPartition(ir!, context), namespace }),
+                              try: () => ({ owner: replicaOwner(ir!, context), namespace }),
                               catch: (cause) => classifyBackendFailure("replica-registry.partition", cause),
                           });
                 const partitionKey = JSON.stringify([partition.owner, partition.namespace]);

@@ -4,7 +4,7 @@ import { objectSubset } from "@party-stack/ontology-backend/subset";
 import {
     defineModule,
     provide,
-    replicated,
+    cachedProxy,
     schema as s,
     requirements,
     type OntologyReference,
@@ -114,7 +114,7 @@ const handles = Effect.fnUntraced(function* (view: BoundOntology) {
 const memory = Runtimes.layer(MemoryRuntime.layer);
 
 it("the property declares a reference without giving the application a selector for arbitrary instances", () => {
-    expectTypeOf<typeof handle.Type>().toEqualTypeOf<OntologyReference<"editor">>();
+    expectTypeOf<typeof handle.Type>().toEqualTypeOf<OntologyReference<"editor", typeof editor.Type>>();
     expect(requirements(workspace)).toEqual([["editor"]]);
     expect(requirements(app)).toEqual([]);
     expect(graph.nodes[graph.root]!.imports.editor?.reference).toBe(true);
@@ -176,8 +176,8 @@ it.effect(
                 { ...ref, ontology: "private" },
                 { ...decoy, source: { ...ref.source!, property: "decoy" } },
             ])
-                expect(yield* Effect.isFailure(alice.ontologies.open(forged))).toBe(true);
-            expect(yield* Effect.isFailure(bob.ontologies.open(ref))).toBe(true);
+                expect(yield* Effect.isFailure(alice.open(forged))).toBe(true);
+            expect(yield* Effect.isFailure(bob.open(ref))).toBe(true);
             const share = {
                 id: "share",
                 name: "share",
@@ -186,7 +186,7 @@ it.effect(
             expect(yield* Effect.isFailure(bob.backend.applyAction(share))).toBe(true);
             expect(starts).toBe(count);
             const sessions = yield* Effect.all(
-                Array.from({ length: 6 }, () => alice.ontologies.open(ref)),
+                Array.from({ length: 6 }, () => alice.open(ref)),
                 { concurrency: "unbounded" }
             );
             expect(starts).toBe(count + 1);
@@ -194,23 +194,23 @@ it.effect(
             expect(first.context).toEqual({ user: "alice" });
             yield* first.backend.applyAction(append);
             expect((yield* sessions[1]!.backend.query(all)).rows).toHaveLength(1);
-            expect((yield* (yield* alice.ontologies.open(second)).backend.query(all)).rows).toHaveLength(0);
+            expect((yield* (yield* alice.open(second)).backend.query(all)).rows).toHaveLength(0);
             yield* alice.backend.applyAction(share);
             const copy = (yield* handles(bob))[0]!.editor;
             expect(copy.id).toBe(ref.id);
             expect(copy.source?.primaryKey).toBe("shortcut");
-            const peer = yield* bob.ontologies.open(copy);
+            const peer = yield* bob.open(copy);
             expect((yield* peer.backend.query(all)).rows).toHaveLength(1);
             expect(yield* Effect.isFailure(peer.backend.applyAction({ ...append, id: "bob" }))).toBe(true);
             const other = yield* root.get({ ...principal, tenant: "two" });
-            expect(yield* Effect.isFailure(other.ontologies.open(ref))).toBe(true);
+            expect(yield* Effect.isFailure(other.open(ref))).toBe(true);
             yield* alice.backend.applyAction({
                 name: "replace",
                 id: "swap",
                 parameters: { document: "first" },
             });
             expect(yield* Effect.isFailure(first.backend.query(all))).toBe(true);
-            expect(yield* Effect.isFailure(alice.ontologies.open(ref))).toBe(true);
+            expect(yield* Effect.isFailure(alice.open(ref))).toBe(true);
             expect((yield* peer.backend.query(all)).rows).toHaveLength(1);
             yield* bob.backend.applyAction({
                 name: "remove",
@@ -225,13 +225,13 @@ it.effect(
 it.live("forwards a reference across a read-through replica and rechecks its authority", () =>
     Effect.gen(function* () {
         const host = yield* makeHost();
-        const cached = provide(replicated(documents), { upstream: app });
+        const cached = provide(cachedProxy(documents), { upstream: app });
         yield* host.deploy("cache", build(cached));
         const root = yield* host.bind("cache", documents);
         const alice = yield* root.get(principal);
         yield* alice.backend.applyAction(add("one"));
         const ref = (yield* handles(alice))[0]!.editor;
-        const bound = yield* alice.ontologies.open(ref);
+        const bound = yield* alice.open(ref);
         yield* bound.backend.applyAction(append);
         expect((yield* bound.backend.query(all)).rows).toHaveLength(1);
         yield* alice.backend.applyAction({ id: "remove", name: "remove", parameters: { document: "one" } });
@@ -269,7 +269,7 @@ it.effect.prop(
             const ref = rows.find((r) => r.id === "changing")!.editor;
             const stable = rows.find((r) => r.id === "stable")!.editor;
             delayed = true;
-            const opening = yield* Effect.forkScoped(Effect.result(root.ontologies.open(ref)));
+            const opening = yield* Effect.forkScoped(Effect.result(root.open(ref)));
             yield* Deferred.await(entered);
             yield* root.backend.applyAction({
                 name: replace ? "replace" : "remove",
@@ -277,17 +277,17 @@ it.effect.prop(
                 parameters: { document: "changing" },
             });
             const others = yield* Effect.all(
-                Array.from({ length: readers }, () => root.ontologies.open(stable)),
+                Array.from({ length: readers }, () => root.open(stable)),
                 { concurrency: "unbounded" }
             );
             yield* others[0]!.backend.applyAction(append);
             expect((yield* others[readers - 1]!.backend.query(all)).rows).toHaveLength(1);
             yield* Deferred.succeed(resume, undefined);
             expect((yield* Fiber.join(opening))._tag).toBe("Failure");
-            expect(yield* Effect.isFailure(root.ontologies.open(ref))).toBe(true);
+            expect(yield* Effect.isFailure(root.open(ref))).toBe(true);
             if (replace) {
                 const next = (yield* handles(root)).find((r) => r.id === "changing")!.editor;
-                expect((yield* (yield* root.ontologies.open(next)).backend.query(all)).rows).toEqual([]);
+                expect((yield* (yield* root.open(next)).backend.query(all)).rows).toEqual([]);
             }
         }).pipe(Effect.provide(memory)),
     { arbitrary: { runs: 10, seed: "open-under-revocation" } }
@@ -308,8 +308,8 @@ it.live(
                 parameters: { id: "b", owner: "alice", editor: ref },
             });
             const alias = (yield* handles(root)).find((row) => row.id === "b")!.editor;
-            const { backend } = yield* root.ontologies.open(ref);
-            const peer = yield* root.ontologies.open(alias);
+            const { backend } = yield* root.open(ref);
+            const peer = yield* root.open(alias);
             const delivery = yield* backend.liveQuery!(objectDocument(all), { delivery: {} });
             const pull = yield* Stream.toPull(delivery.frames);
             const [initial] = yield* pull;
@@ -370,7 +370,7 @@ it.effect("a redeployment cannot silently redirect saved references to a new sto
         const initial = yield* home.get(principal);
         yield* initial.backend.applyAction(add("doc"));
         const ref = (yield* handles(initial))[0]!.editor;
-        const current = yield* initial.ontologies.open(ref);
+        const current = yield* initial.open(ref);
         yield* current.backend.applyAction(append);
         // The target's durable address is independent of incidental import names.
         const health = s.ontology({ id: "health" });
@@ -380,7 +380,7 @@ it.effect("a redeployment cannot silently redirect saved references to a new sto
         });
         yield* host.deploy("files", build(next));
         expect(yield* Effect.isFailure(current.backend.query(all))).toBe(true);
-        const reopened = yield* (yield* home.get(principal)).ontologies.open(ref);
+        const reopened = yield* (yield* home.get(principal)).open(ref);
         expect((yield* reopened.backend.query(all)).rows).toHaveLength(1);
     }).pipe(Effect.provide(memory))
 );
@@ -392,7 +392,7 @@ it.live(
             const host = yield* makeHost();
             yield* host.deploy(
                 "review",
-                build(provide(workspace, { editor: provide(replicated(editor), { upstream: editing }) }))
+                build(provide(workspace, { editor: provide(cachedProxy(editor), { upstream: editing }) }))
             );
             const root = yield* host.bind("review", documents);
             const authors = yield* root.get(principal);
@@ -405,8 +405,8 @@ it.live(
                 parameters: { id: "b", owner: "bob", editor: ref },
             });
             const alias = (yield* handles(reviewers))[0]!.editor;
-            const source = yield* authors.ontologies.open(ref);
-            const peer = yield* reviewers.ontologies.open(alias);
+            const source = yield* authors.open(ref);
+            const peer = yield* reviewers.open(alias);
             const pull = yield* Stream.toPull(
                 materializeQuery(liveQuery(peer.backend, peer.ir, objectDocument(all)))
             );

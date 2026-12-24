@@ -244,8 +244,8 @@ it.live(
                     parameters: { id, title: "Contract" },
                 });
             const ref = yield* getRef(home, "one");
-            const a = yield* home.ontologies.open(ref);
-            const b = yield* peer.ontologies.open(yield* getRef(peer, "one"));
+            const a = yield* home.open(ref);
+            const b = yield* peer.open(yield* getRef(peer, "one"));
             expect((yield* a.backend.query(objectSubset("Document"))).rows).toEqual([
                 { key: "one", value: { id: "one", title: "Contract", content: "", revision: 0 } },
             ]);
@@ -286,7 +286,7 @@ it.live(
                 parameters: { doc: "one", title: "Revised" },
             });
             expect(yield* pull).toEqual([{ ...here, document: [{ title: "Revised" }] }]);
-            const other = yield* home.ontologies.open(yield* getRef(home, "two"));
+            const other = yield* home.open(yield* getRef(home, "two"));
             expect(yield* other.backend.query(readEditor)).toEqual(initial);
             expect((yield* other.backend.query(objectSubset("Presence"))).rows).toEqual([]);
             // The same principal can use a second document pointing at the same text.
@@ -295,7 +295,7 @@ it.live(
                 name: "copy",
                 parameters: { id: "three", title: "Shared", editor: ref },
             });
-            const copy = yield* home.ontologies.open(yield* getRef(home, "three"));
+            const copy = yield* home.open(yield* getRef(home, "three"));
             expect(copy.backend.sourceId).not.toBe(a.backend.sourceId);
             expect(yield* copy.backend.query(readEditor)).toEqual({
                 ...here,
@@ -345,7 +345,7 @@ it.live(
                     });
                     const ref = yield* getRef(home, "one");
                     const before = opened.size;
-                    const view = yield* home.ontologies.open(ref);
+                    const view = yield* home.open(ref);
                     // The composition and presence need no additional disk. Only writing does.
                     expect(opened.size - before).toBe(1);
                     yield* view.backend.applyAction(write);
@@ -361,7 +361,7 @@ it.live(
                 Effect.gen(function* () {
                     const host = yield* start;
                     const home = yield* (yield* host.bind("docs", workspace)).get(alice);
-                    const view = yield* home.ontologies.open(ref);
+                    const view = yield* home.open(ref);
                     expect(yield* view.backend.query(readEditor)).toEqual(written);
                     expect((yield* view.backend.query(objectSubset("Presence"))).rows).toEqual([]);
                     // The deployment cannot accidentally turn temporary state into a permanent store.
@@ -442,7 +442,7 @@ it.live(
                 name: "create",
                 parameters: { id: "a", title: "private" },
             });
-            const view = yield* home.ontologies.open(yield* getRef(home, "a"));
+            const view = yield* home.open(yield* getRef(home, "a"));
             expect(
                 view.ir.objectTypes.find((t) => t.name === "Document")?.properties.map((p) => p.name)
             ).toEqual(["id"]);
@@ -517,7 +517,7 @@ it.effect("a parent attachment can only be read through the projected document a
                 })),
             });
         }
-        const view = yield* root.ontologies.open(yield* getRef(root, "a"));
+        const view = yield* root.open(yield* getRef(root, "a"));
         const read = (id: string, property: string, key = id) =>
             view.backend
                 .attachments!.read({
@@ -575,7 +575,7 @@ it.live(
                 id: "new",
                 parameters: { id: "one", title: "Contract" },
             });
-            const view = yield* home.ontologies.open(yield* getRef(home, "one"));
+            const view = yield* home.open(yield* getRef(home, "one"));
             const search = {
                 select: [
                     sub("matches", {

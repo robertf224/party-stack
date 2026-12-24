@@ -4,7 +4,7 @@ import { objectSubset } from "@party-stack/ontology-backend/subset";
 import {
     defineModule,
     provide,
-    replicated,
+    cachedProxy,
     requirements,
     schema as s,
     type OntologyReference,
@@ -15,7 +15,7 @@ import { build, decodeGraph, encodeGraph } from "@party-stack/ontology-storage/m
 import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
 import { Effect } from "effect";
 import { expect } from "vite-plus/test";
-import { makeHost, moduleContext, type Provider } from "./index.js";
+import { makeHost, moduleInvocation, type Provider } from "./index.js";
 
 const parameters = { id: s.string(), text: s.string() };
 const document = s.ontology({
@@ -52,7 +52,7 @@ const workspace = s.ontology({
 
 // A document is private to the editor. It inherits the instance address, so
 // no code needs to name the current document or construct its storage key.
-const cached = provide(replicated(document), { upstream: defineModule({ ontology: document }) });
+const cached = provide(cachedProxy(document), { upstream: defineModule({ ontology: document }) });
 const editing = defineModule({
     ontology: editor,
     imports: { upstream: document },
@@ -67,15 +67,13 @@ const provider: Provider = {
     version: "1",
     open: ({ partition }) =>
         Effect.gen(function* () {
-            expect(yield* Effect.isFailure(moduleContext({ imports: { sibling: document } }))).toBe(true);
-            const { context, imports, ontologies } = yield* moduleContext(editing);
+            expect(yield* Effect.isFailure(moduleInvocation({ imports: { sibling: document } }))).toBe(true);
+            const { context, env, open } = yield* moduleInvocation(editing);
             expect(Object.keys(context)).toEqual([]);
-            expect(imports.upstream.ontology).toBe("document");
+            expect(env.upstream.ontology).toBe("document");
             // Serialized references and caller-constructed IDs never carry private access.
-            expect(yield* Effect.isFailure(ontologies.open({ ...imports.upstream }))).toBe(true);
-            const upstream = Effect.flatMap(moduleContext(editing), ({ imports, ontologies }) =>
-                ontologies.open(imports.upstream)
-            );
+            expect(yield* Effect.isFailure(open({ ...env.upstream }))).toBe(true);
+            const upstream = Effect.flatMap(moduleInvocation(editing), ({ env, open }) => open(env.upstream));
             return makeOntologyBackend({
                 ir: editor,
                 name: "editor",
@@ -92,7 +90,7 @@ const provider: Provider = {
 
 it("checks instance binding contracts and dependency closure at build time", () => {
     const partial = provide(defineModule({ ontology: workspace }), {
-        editor: provide(editing, { upstream: replicated(document) }),
+        editor: provide(editing, { upstream: cachedProxy(document) }),
     });
     expect(requirements(partial)).toEqual([["editor", "upstream", "upstream"]]);
     expect(requirements(app)).toEqual([]);
@@ -133,11 +131,11 @@ it.live(
             const pages = rows as { id: string; editor: OntologyReference }[];
             const ref = (id: string) => pages.find((p) => p.id === id)!.editor;
             acquired.clear();
-            const a = yield* home.ontologies.open(ref("a"));
-            const b = yield* home.ontologies.open(ref("b"));
+            const a = yield* home.open(ref("a"));
+            const b = yield* home.open(ref("b"));
             expect(acquired.size).toBe(0);
             expect(a.context).toEqual({});
-            expect(yield* Effect.isFailure(moduleContext(editing))).toBe(true);
+            expect(yield* Effect.isFailure(moduleInvocation(editing))).toBe(true);
             yield* a.backend.applyAction({
                 name: "append",
                 id: "write",

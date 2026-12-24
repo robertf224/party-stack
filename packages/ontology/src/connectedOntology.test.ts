@@ -175,14 +175,14 @@ test.each([
             expect(JSON.stringify(app.ir)).not.toContain("sessionId");
             expect(opened).toEqual([]);
             const ref = result[0]!.connection!.target;
-            const remote = await app.ontologies.open(ref, crm);
+            const remote = await app.open(ref);
             expect(await remote.query(customers)).toEqual(rows.Account);
             expect(opened.length).toBeGreaterThan(0);
             for (const call of opened) expect(call).toEqual(["one", "alice", connection.id]);
             connection.status = "inactive";
             const count = opened.length;
             await expect(remote.query(customers)).rejects.toBeDefined();
-            await expect(app.ontologies.open(ref)).rejects.toBeDefined();
+            await expect(app.open(ref)).rejects.toBeDefined();
             expect(opened).toHaveLength(count);
         } finally {
             await app.cleanup();

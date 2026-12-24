@@ -162,7 +162,7 @@ test("framework composition retains platform/transport after acquisition, confir
 });
 
 test("automatic client namespaces separate sources under the declared context owner", async () => {
-    const context = { user: "alice", tenant: "first" };
+    const account = { user: "alice", tenant: "first" };
     const definition: OntologyIR = {
         ...ir,
         context: {
@@ -184,7 +184,7 @@ test("automatic client namespaces separate sources under the declared context ow
             return yield* makeTestRuntime({ ...partition, blobBytes: new MemoryBlobBytesStore() });
         })
     );
-    const open = (sourceId: string, id?: string) => {
+    const open = (sourceId: string, id?: string, context = account) => {
         const description: OntologyDescription = {
             version: 1,
             sourceId,
@@ -196,7 +196,7 @@ test("automatic client namespaces separate sources under the declared context ow
             id,
             client: Effect.succeed({
                 description,
-                ontologies: { open: () => Effect.die("No hosted references.") },
+                open: () => Effect.die("No hosted references."),
                 definition: {
                     get: Effect.succeed({ status: "current" as const, refreshing: false }),
                     changes: Stream.empty,
@@ -222,7 +222,7 @@ test("automatic client namespaces separate sources under the declared context ow
     const second = await open("two");
     const override = await open("one", "explicit-cache");
     try {
-        const owner = contextPartition(definition, context);
+        const owner = contextPartition(definition, account);
         expect(partitions).toEqual([
             { owner, namespace: JSON.stringify(["source", "one"]) },
             { owner, namespace: JSON.stringify(["source", "two"]) },
@@ -230,6 +230,15 @@ test("automatic client namespaces separate sources under the declared context ow
         ]);
     } finally {
         await Promise.all([first.cleanup(), second.cleanup(), override.cleanup()]);
+    }
+    // A shared tenant authority must not imply a shared device outbox.
+    definition.context!.partition = [["tenant"]];
+    const alice = await open("shared", "device", account);
+    const bob = await open("shared", "device", { ...account, user: "bob" });
+    try {
+        expect(partitions.at(-2)).not.toEqual(partitions.at(-1));
+    } finally {
+        await Promise.all([alice.cleanup(), bob.cleanup()]);
     }
 });
 

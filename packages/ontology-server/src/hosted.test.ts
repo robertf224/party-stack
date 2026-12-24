@@ -1,6 +1,6 @@
 import { BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
 import { makeHost } from "@party-stack/ontology-host";
-import { defineModule, provide, replicated, schema as s } from "@party-stack/ontology-spec";
+import { defineModule, provide, cachedProxy, schema as s } from "@party-stack/ontology-spec";
 import { selectField, field, sub } from "@party-stack/ontology-spec/query/ir";
 import { collectByteBlob } from "@party-stack/ontology-storage/blobs";
 import { build } from "@party-stack/ontology-storage/module";
@@ -28,7 +28,7 @@ const document = s.ontology({
     }),
 });
 const child = defineModule({ ontology: document });
-const cache = provide(replicated(document), { upstream: child });
+const cache = provide(cachedProxy(document), { upstream: child });
 const runs = {
     select: [
         sub("runs", {

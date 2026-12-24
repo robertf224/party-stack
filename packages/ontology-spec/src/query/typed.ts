@@ -301,9 +301,12 @@ export const caseWhen = <const A extends CaseArgs>(
 /** A literal value, for when a plain value would be ambiguous. */
 export const now = (): Expr<timestamp> => expr(IRExpression.now());
 /** Allocate a logical identity in an action. No child is started by this expression. */
-export const createOntology = <const Id extends string>(
-    target: Id | (OntologyIR & { readonly id?: Id })
-): Expr<OntologyReference<Id>> => expr(IRExpression.createOntology(referenceTarget(target)));
+export const createOntology = <
+    const Id extends string,
+    Model extends OntologyDefinition = OntologyDefinition,
+>(
+    target: Id | (OntologyIR & { readonly id?: Id; readonly Type?: Model })
+): Expr<OntologyReference<Id, Model>> => expr(IRExpression.createOntology(referenceTarget(target)));
 export const uuid = (): Expr<string> => expr(IRExpression.uuid());
 export const literal = <const T>(value: T): Expr<T> => expr(IRExpression.literal({ value }));
 /**

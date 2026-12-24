@@ -189,8 +189,8 @@ export type ReferencedReplica<O extends OntologyDefinition> = OntologyReplica<O>
     /** A serializable route back through the original readable properties. */
     readonly address: import("@party-stack/ontology-backend/description").ReferenceAddress;
 };
-/** Pass the public contract to type a child and verify its signature.
- * Without one, the client uses the authenticated target definition. */
+/** Typed references carry the child model. Optionally supply a contract to verify its
+ * signature at runtime or type a reference declared by ID alone. */
 export type ReferenceContract<Id extends string, Model extends OntologyDefinition> = OntologyIR & {
     readonly id?: NoInfer<Id>;
     readonly Type?: Model;
@@ -241,12 +241,14 @@ export interface OntologyReplica<Ontology extends OntologyDefinition = OntologyD
         (document: QueryDocument, options?: LiveQueryOptions): LiveQuery<Record<string, unknown>>;
     };
     /** Acquire a child replica. Release it with cleanup or by closing this view. */
-    readonly ontologies: {
-        readonly open: <const Id extends string, Model extends OntologyDefinition = OntologyDefinition>(
-            reference: OntologyReference<Id>,
-            contract?: ReferenceContract<Id, Model>
-        ) => Promise<ReferencedReplica<Model>>;
-    };
+    readonly open: <
+        const Id extends string,
+        Inferred extends OntologyDefinition,
+        Model extends OntologyDefinition = Inferred,
+    >(
+        reference: OntologyReference<Id, Inferred>,
+        contract?: ReferenceContract<Id, Model>
+    ) => Promise<ReferencedReplica<Model>>;
     attachments: OntologyReplicaAttachments<Ontology>;
     /** Explicit decryption of a top-level encrypted property handle. Ordinary queries never decrypt.
      * A provider that only decrypts the property's current value may return a newer value than this

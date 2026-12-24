@@ -72,9 +72,12 @@ export const image = <const M extends ImageMediaType>(mediaTypes: readonly [M, .
     );
 
 /** Reference an instance by its target's logical ID. A module supplies the matching implementation. */
-export const ontologyReference = <const Id extends string>(
-    target: Id | (OntologyIR & { readonly id?: Id })
-) => value<v.OntologyReference<Id>>(IRType.ontologyReference(referenceTarget(target)));
+export const ontologyReference = <
+    const Id extends string,
+    Model extends OntologyDefinition = OntologyDefinition,
+>(
+    target: Id | (OntologyIR & { readonly id?: Id; readonly Type?: Model })
+) => value<v.OntologyReference<Id, Model>>(IRType.ontologyReference(referenceTarget(target)));
 
 export function objectReference(object: string, key?: "string"): Value<string>;
 export function objectReference(object: string, key: "integer"): Value<number>;

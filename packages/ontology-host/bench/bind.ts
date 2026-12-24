@@ -7,7 +7,7 @@ import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
 import { Effect } from "effect";
 
 // Type-check against source before the first build. Measure the same compiled entry as consumers.
-const { makeHost, moduleContext }: typeof import("../src/index.js") = await import(
+const { makeHost, moduleInvocation }: typeof import("../src/index.js") = await import(
     new URL("../lib/index.js", import.meta.url).href
 );
 
@@ -46,9 +46,9 @@ for (const [types, fields] of [
     const inspect = () =>
         Effect.gen(function* () {
             const start = performance.now();
-            const { imports } = yield* moduleContext(app);
+            const { env } = yield* moduleInvocation(app);
             lookups.push(performance.now() - start);
-            return imports.catalog.ontology;
+            return env.catalog.ontology;
         });
     function report(mode: string, times: number[]) {
         times.sort((a, b) => a - b);
@@ -91,7 +91,7 @@ for (const [types, fields] of [
                     const result = yield* view.backend.executeFunction("inspect", {});
                     if (result !== "catalog") throw new Error("Unexpected import");
                 }
-                report("warm moduleContext", lookups.slice(1));
+                report("warm moduleInvocation", lookups.slice(1));
             })
         ).pipe(Effect.provide(Runtimes.layer(MemoryRuntime.layer)))
     );

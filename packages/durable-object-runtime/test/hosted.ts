@@ -1,5 +1,5 @@
 import { objectSubset } from "@party-stack/ontology-backend/subset";
-import { moduleContext } from "@party-stack/ontology-host";
+import { moduleInvocation } from "@party-stack/ontology-host";
 import { DurableObject } from "cloudflare:workers";
 import { Effect, Scope } from "effect";
 import { makeDurableObjectEndpoint, type ObjectInvocation } from "../src/hosting.js";
@@ -26,12 +26,11 @@ export class HostedPad extends DurableObject<unknown> {
                                     run: (_, { notes }) =>
                                         Effect.scoped(
                                             Effect.gen(function* () {
-                                                const { imports, ontologies } = yield* moduleContext({
+                                                const { env, open } = yield* moduleInvocation({
                                                     imports: dependencies,
                                                 });
-                                                const view = yield* ontologies.open(
-                                                    (notes as OntologyReference | undefined) ??
-                                                        imports.upstream
+                                                const view = yield* open(
+                                                    (notes as OntologyReference | undefined) ?? env.upstream
                                                 );
                                                 const { rows } = yield* view.backend.query(
                                                     objectSubset("Line")

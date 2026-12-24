@@ -88,17 +88,18 @@ test("a replicated reference opens a shared typed child whose grants are recheck
         await root.actions.add({ id: "doc" });
         const [row] = await root.query(documents, { readFrom: "replica" });
         const ref = row!.editor;
-        expectTypeOf(ref).toEqualTypeOf<OntologyReference<"editor">>();
+        expectTypeOf(ref).toEqualTypeOf<OntologyReference<"editor", typeof editor.Type>>();
         expect(ref).toMatchObject({
             ontology: "editor",
             source: { objectType: "Document", primaryKey: "doc", property: "editor" },
         });
         expect(await root.query(documents, { readFrom: "local" })).toEqual([row]);
         const [a, b] = await Promise.all([
-            root.ontologies.open(ref, editor),
-            root.ontologies.open(ref, editor),
+            root.open(ref),
+            root.open(ref as OntologyReference<"editor">, editor),
         ]);
         expectTypeOf(a).toEqualTypeOf<ReferencedReplica<typeof editor.Type>>();
+        expectTypeOf(b).toEqualTypeOf<ReferencedReplica<typeof editor.Type>>();
         expect(a.address.path.map((hop) => hop.reference)).toEqual([ref]);
         expect(JSON.parse(JSON.stringify(a.address))).toEqual(b.address);
         expect(a.replica).toBe(b.replica);
@@ -109,18 +110,19 @@ test("a replicated reference opens a shared typed child whose grants are recheck
         await Effect.runPromise(
             Effect.scoped(
                 Effect.gen(function* () {
-                    const other = yield* root.effect.ontologies.open(ref, editor);
+                    const other = yield* root.effect.open(ref);
+                    expectTypeOf(other.view).toEqualTypeOf<ReferencedReplica<typeof editor.Type>>();
                     expect(other.view.replica).toBe(b.replica);
                 })
             )
         );
-        await expect(root.ontologies.open(ref, s.ontology({ id: "editor" }))).rejects.toMatchObject({
+        await expect(root.open(ref, s.ontology({ id: "editor" }))).rejects.toMatchObject({
             kind: "SchemaMismatch",
         });
         // @ts-expect-error The declared target is editor, not workspace.
-        await expect(root.ontologies.open(ref, workspace)).rejects.toMatchObject({ kind: "SchemaMismatch" });
+        await expect(root.open(ref, workspace)).rejects.toMatchObject({ kind: "SchemaMismatch" });
         await root.actions.remove({ document: "doc" });
-        await expect(root.ontologies.open(ref, editor)).rejects.toBeDefined();
+        await expect(root.open(ref)).rejects.toBeDefined();
         await expect(b.query(runs)).rejects.toBeDefined();
         await b.cleanup();
     } finally {
@@ -133,15 +135,15 @@ test("reopening a released child reuses committed state and cannot outlive the p
     try {
         await root.actions.add({ id: "doc" });
         const ref = (await root.query(documents))[0]!.editor;
-        const a = await root.ontologies.open(ref, editor);
+        const a = await root.open(ref);
         const value = { id: "1", text: "saved" };
         await a.actions.append(value);
         await a.cleanup();
-        const b = await root.ontologies.open(ref, editor);
+        const b = await root.open(ref);
         expect(await b.query(runs)).toEqual([value]);
         await root.cleanup();
         await expect(b.query(runs)).rejects.toBeDefined();
-        await expect(root.ontologies.open(ref, editor)).rejects.toBeDefined();
+        await expect(root.open(ref)).rejects.toBeDefined();
         await b.cleanup();
     } finally {
         await root.cleanup();
@@ -168,11 +170,11 @@ test("a mismatched contract never starts a local child replica or its outbox", a
         await root.actions.add({ id: "doc" });
         const ref = (await root.query(documents))[0]!.editor;
         const before = starts;
-        await expect(root.ontologies.open(ref, s.ontology({ id: "editor" }))).rejects.toMatchObject({
+        await expect(root.open(ref, s.ontology({ id: "editor" }))).rejects.toMatchObject({
             kind: "SchemaMismatch",
         });
         expect(starts).toBe(before);
-        const child = await root.ontologies.open(ref, editor);
+        const child = await root.open(ref);
         expect(starts).toBe(before + 1);
         await child.cleanup();
     } finally {
@@ -196,13 +198,13 @@ test("an optimistic allocation is inert until the committed reference replaces i
                 data: [{ editor: { id: expect.stringMatching(/^optimistic:/) } }],
             });
         const predicted = (await root.query(documents, { readFrom: "local" }))[0]!.editor;
-        await expect(root.ontologies.open(predicted, editor)).rejects.toBeDefined();
+        await expect(root.open(predicted)).rejects.toBeDefined();
         resume();
         await added;
         const actual = (await root.query(documents, { readFrom: "replica" }))[0]!.editor;
         expect(actual.id).not.toBe(predicted.id);
-        await expect(root.ontologies.open(predicted, editor)).rejects.toBeDefined();
-        const child = await root.ontologies.open(actual, editor);
+        await expect(root.open(predicted)).rejects.toBeDefined();
+        const child = await root.open(actual);
         await child.cleanup();
     } finally {
         resume();

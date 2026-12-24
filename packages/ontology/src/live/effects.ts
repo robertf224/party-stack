@@ -48,18 +48,20 @@ type Action<C extends OntologyDefinition["actionTypes"][string]> = {
  * A submitted action remains in the outbox until reconciled or explicitly removed. */
 export interface OntologyEffects<O extends OntologyDefinition = OntologyDefinition> {
     readonly replica: ReplicaService;
-    readonly ontologies: {
-        readonly open: <const Id extends string, Model extends OntologyDefinition = OntologyDefinition>(
-            reference: OntologyReference<Id>,
-            contract?: ReferenceContract<Id, Model>
-        ) => Effect.Effect<
-            EffectOntologyReplica<Model> & {
-                readonly view: import("./OntologyReplica.js").ReferencedReplica<Model>;
-            },
-            BackendError,
-            Scope.Scope
-        >;
-    };
+    readonly open: <
+        const Id extends string,
+        Inferred extends OntologyDefinition,
+        Model extends OntologyDefinition = Inferred,
+    >(
+        reference: OntologyReference<Id, Inferred>,
+        contract?: ReferenceContract<Id, Model>
+    ) => Effect.Effect<
+        EffectOntologyReplica<Model> & {
+            readonly view: import("./OntologyReplica.js").ReferencedReplica<Model>;
+        },
+        BackendError,
+        Scope.Scope
+    >;
     readonly attachments: ReplicaService["attachments"];
     readonly outbox: ReplicaService["outbox"];
     readonly actions: { [N in keyof O["actionTypes"]]: Action<O["actionTypes"][N]> };
@@ -126,7 +128,7 @@ export function makeOperations(
     owner: Scope.Scope,
     live: OntologyReplica["liveQuery"],
     writes?: OntologyReplicaWrites,
-    ontologies?: OntologyEffects["ontologies"]
+    open?: OntologyEffects["open"]
 ): OntologyEffects {
     const returns = compileEffectSchemas(ir).actionReturnSchemas;
     const owned = <A>(work: () => Operation<A>): Operation<A> =>
@@ -197,8 +199,9 @@ export function makeOperations(
     );
     return {
         replica,
-        ontologies: ontologies ?? {
-            open: () =>
+        open:
+            open ??
+            (() =>
                 Effect.fail(
                     new BackendError({
                         operation: "ontology.open",
@@ -206,8 +209,7 @@ export function makeOperations(
                         retryable: false,
                         message: "Opening a reference requires a hosted ontology client.",
                     })
-                ),
-        },
+                )),
         attachments: replica.attachments,
         outbox: replica.outbox,
         actions,

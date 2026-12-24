@@ -25,11 +25,7 @@ const bound: unique symbol = Symbol.for("@party-stack/ontology-host/BoundOntolog
 /** The visible schema can be narrower than the bound contract for a particular caller. */
 export interface OntologyView {
     /** Follow a reference read through this view, retaining the authenticated caller. */
-    readonly ontologies: {
-        readonly open: (
-            reference: OntologyReference
-        ) => Effect.Effect<OntologyView, BackendError, Scope.Scope>;
-    };
+    readonly open: (reference: OntologyReference) => Effect.Effect<OntologyView, BackendError, Scope.Scope>;
     readonly backend: OntologyBackendService;
     readonly ir: OntologyIR;
     readonly context: Values;
@@ -37,7 +33,7 @@ export interface OntologyView {
 /** Only the host can grant a view suitable for serving to another client. */
 export interface BoundOntology extends OntologyView {
     readonly [bound]: true;
-    readonly ontologies: { readonly open: (reference: OntologyReference) => OpenOntology };
+    readonly open: (reference: OntologyReference) => OpenOntology;
 }
 /** A public endpoint must never accidentally publish a raw provider with a
  * caller-supplied IR. Copying an old projection and swapping its backend loses
@@ -86,7 +82,7 @@ export interface Provider {
         request: ProviderRequest
     ) => Effect.Effect<OntologyBackendService, BackendError, Scope.Scope>;
 }
-type ResolveImport = ReturnType<OntologyView["ontologies"]["open"]>;
+type ResolveImport = ReturnType<OntologyView["open"]>;
 /** Transport adapters carry these capabilities only between trusted hosts.
  * No caller, selector or backend locator can be passed to an import. */
 export interface InvocationImport<Resolve = ResolveImport> {
@@ -101,10 +97,7 @@ interface HandlerInvocation {
     readonly imports: Readonly<Record<string, InvocationImport>>;
     /** Trusted transports can lend the provider's current read snapshot while the handler
      * waits. Only the host determines which source and policy queries to run. */
-    readonly open?: (
-        ref: OntologyReference,
-        read?: ReferenceSnapshot
-    ) => ReturnType<OntologyView["ontologies"]["open"]>;
+    readonly open?: (ref: OntologyReference, read?: ReferenceSnapshot) => ReturnType<OntologyView["open"]>;
 }
 export const CurrentInvocation = Context.Reference<HandlerInvocation | undefined>(
     "@party-stack/ontology-host/CurrentInvocation",
@@ -112,14 +105,20 @@ export const CurrentInvocation = Context.Reference<HandlerInvocation | undefined
 );
 type StoredTargets<IR> = string extends OntologyReferenceTargets<IR> ? never : OntologyReferenceTargets<IR>;
 type ImportReferences<I extends ModuleImports, IR> = {
-    readonly [K in Exclude<keyof I, StoredTargets<IR>>]: OntologyReference<ContractIR<I[K]>["id"] & string>;
+    readonly [K in Exclude<keyof I, StoredTargets<IR>>]: OntologyReference<
+        ContractIR<I[K]>["id"] & string,
+        ContractIR<I[K]> extends TypedOntology<infer O extends OntologyDefinition> ? O : OntologyDefinition
+    >;
 };
 
 /** Inside a handler, each fixed import is a private ontology reference.
  * Only the exact reference issued to this invocation grants access. A copied
  * value must independently pass the same source checks as a public handle.
  * The principal used for policies and sent to clients never gains these fields. */
-export function moduleContext<const IR extends OntologyIR = OntologyIR, const I extends ModuleImports = {}>(
+export function moduleInvocation<
+    const IR extends OntologyIR = OntologyIR,
+    const I extends ModuleImports = {},
+>(
     module:
         | { readonly ontology: IR; readonly imports?: I }
         | { readonly ontology?: never; readonly imports: I }
@@ -143,7 +142,7 @@ export function moduleContext<const IR extends OntologyIR = OntologyIR, const I 
             imports[slot] = dependency.fixed.reference;
             local.set(dependency.fixed.reference, dependency.fixed.resolve);
         }
-        const open: OntologyView["ontologies"]["open"] = (ref) =>
+        const open: OntologyView["open"] = (ref) =>
             Effect.flatMap(CurrentInvocation, (active) => {
                 if (active !== invocation)
                     return Effect.fail(failure("SessionExpired", "This module invocation has ended."));
@@ -155,8 +154,8 @@ export function moduleContext<const IR extends OntologyIR = OntologyIR, const I 
             });
         return {
             context: invocation.context as Readonly<Principal<IR>>,
-            imports: Object.freeze(imports) as ImportReferences<I, IR>,
-            ontologies: Object.freeze({ open }),
+            env: Object.freeze(imports) as ImportReferences<I, IR>,
+            open,
         };
     });
 }

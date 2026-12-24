@@ -66,7 +66,7 @@ export const serveImports = Effect.fnUntraced(function* () {
         bind: () => Effect.flatMap(selected, (open) => open ?? Effect.fail(missing())),
     });
     const handle = yield* makeOntologyHttpHandler(server);
-    const dispatch = (resolve: ReturnType<OntologyView["ontologies"]["open"]>, request: Request) =>
+    const dispatch = (resolve: ReturnType<OntologyView["open"]>, request: Request) =>
         handle(
             request,
             Context.make(
@@ -114,9 +114,7 @@ function importedView(endpoint: OntologyEndpoint): Effect.Effect<OntologyView, B
         ir: endpoint.ir,
         backend: endpoint.backend,
         context: endpoint.context ?? {},
-        ontologies: {
-            open: (reference) => Effect.flatMap(endpoint.ontologies.open(reference), importedView),
-        },
+        open: (reference) => Effect.flatMap(endpoint.open(reference), importedView),
     });
 }
 
@@ -149,7 +147,7 @@ export const receiveImports = Effect.fnUntraced(function* (
         })
     );
     const remote = follow && (yield* retain(follow));
-    const open: OntologyView["ontologies"]["open"] | undefined =
+    const open: OntologyView["open"] | undefined =
         remote &&
         ((ref) =>
             Effect.gen(function* () {

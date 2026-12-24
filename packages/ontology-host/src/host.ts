@@ -420,7 +420,7 @@ export const makeHost = Effect.fn("Host.make")(function* (
         openReference = (...args) => lock.read(check.pipe(Effect.andThen(openSourced(...args))), true);
         const view = boundOntology({
             ...projected.view,
-            ontologies: Object.freeze({ open: (value) => guard.run(openSourced(value)) }),
+            open: (value) => guard.run(openSourced(value)),
         });
         return { view, check, follow };
     });
@@ -443,7 +443,10 @@ export const makeHost = Effect.fn("Host.make")(function* (
             const get = (context: Values, ...extra: never[]) =>
                 extra.length
                     ? Effect.fail(
-                          failure("InvalidConfiguration", "Open instance references through ontologies.open.")
+                          failure(
+                              "InvalidConfiguration",
+                              "Use view.open(reference) to reach a child instance."
+                          )
                       )
                     : Effect.flatMap(RcMap.get(locks, name), (lock) =>
                           lock.read(

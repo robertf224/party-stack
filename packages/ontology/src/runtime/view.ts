@@ -66,7 +66,7 @@ export interface ReplicaViewOptions {
     readonly writes?: OntologyReplicaWrites;
     readonly replica: ReplicaService;
     readonly attachments: OntologyReplicaAttachments;
-    readonly ontologies?: OntologyReplica["effect"]["ontologies"];
+    readonly open?: OntologyReplica["effect"]["open"];
     readonly systemBackend?: Effect.Effect<
         import("@party-stack/ontology-backend").OntologyBackendService,
         BackendError,
@@ -179,7 +179,7 @@ export const makeReplicaOntologyView = Effect.fn("Ontology.view")(function* (
         },
     };
     const liveQuery = makeLiveQuery(Effect.succeed(replica), owner, captured, () => replica.ir, plans);
-    const effect = makeOperations(ir, replica, owner, liveQuery, options.writes, options.ontologies);
+    const effect = makeOperations(ir, replica, owner, liveQuery, options.writes, options.open);
     const execute = Effect.runPromiseWith(captured);
     const actions = Object.fromEntries(
         Object.entries(effect.actions).map(([name, action]) => [
@@ -199,9 +199,7 @@ export const makeReplicaOntologyView = Effect.fn("Ontology.view")(function* (
         system: system.system,
         liveQuery,
         effect,
-        ontologies: {
-            open: (ref, contract) => run(effect.ontologies.open(ref, contract)).then((child) => child.view),
-        },
+        open: (ref, contract) => run(effect.open(ref, contract)).then((child) => child.view),
         attachments: options.attachments,
         decrypt: (value, settings) => execute(effect.decrypt(value, settings), { signal: settings?.signal }),
         query: ((

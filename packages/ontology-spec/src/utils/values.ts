@@ -1,3 +1,4 @@
+import type { OntologyDefinition } from "../model.js";
 import type { Temporal } from "temporal-polyfill";
 
 declare const nominal: unique symbol;
@@ -47,9 +48,16 @@ export type attachment<Type extends string = string> = {
     };
 };
 
+declare const referenceModel: unique symbol;
+
 /** A reference identifies one instance in the enclosing deployment. Its source
  * is a locator for a fresh policy check, never a bearer credential. */
-export interface OntologyReference<Ontology extends string = string> {
+export interface OntologyReference<
+    Ontology extends string = string,
+    Model extends OntologyDefinition = OntologyDefinition,
+> {
+    /** Type-only witness. The wire value carries only identity and the source locator. */
+    readonly [referenceModel]?: Model;
     readonly ontology: Ontology;
     readonly id: string;
     readonly source?: {

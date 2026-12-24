@@ -4,7 +4,7 @@ import {
     defineModule,
     exportedOntology,
     provide,
-    replicated,
+    cachedProxy,
     requirements,
     schema as s,
     shared,
@@ -19,7 +19,7 @@ const contract = { ontology: board, version: "^1.0.0" };
 const game = defineModule({ ontology: home, imports: { score: board, play: contract } });
 
 it("retains outstanding imports through nested and partial provision", () => {
-    const cache = replicated(contract);
+    const cache = cachedProxy(contract);
     const partial = provide(game, { play: cache });
     expect(requirements(partial)).toEqual([["play", "upstream"], ["score"]]);
     const scoreboard = defineModule({ ontology: board });

@@ -77,6 +77,49 @@ test("catalog retains a portable accepted bootstrap before the next replica open
     );
 });
 
+test("a tenant partition keeps separate device data for authenticated users", async () => {
+    await Effect.runPromise(
+        Effect.scoped(
+            Effect.gen(function* () {
+                const definition = {
+                    ...ir,
+                    context: {
+                        type: Type.struct({
+                            fields: ["tenant", "user"].map((name) => ({
+                                name,
+                                displayName: name,
+                                type: Type.string({}),
+                            })),
+                        }),
+                        partition: [["tenant"]],
+                    },
+                };
+                const backend = yield* ownedFixture({
+                    ir: definition,
+                    tables: yield* Memory.make(),
+                    namespace: "shared",
+                    mutators: {},
+                });
+                const catalog = yield* makeReplicaPartitionCatalog();
+                const open = Effect.fnUntraced(function* (user: string) {
+                    yield* Effect.scoped(
+                        catalog.open("shared", {
+                            definition: { kind: "static", ir: definition },
+                            backend,
+                            context: { user, tenant: "one" },
+                            live: false,
+                        })
+                    );
+                    return (yield* catalog.lookup("shared"))!.partition;
+                });
+                const first = yield* open("alice");
+                expect(yield* open("bob")).not.toEqual(first);
+                expect(yield* open("alice")).toEqual(first);
+            }).pipe(Effect.provide(Runtimes.layer(MemoryRuntime.layer)))
+        )
+    );
+});
+
 test("catalog bootstrap updates preserve the accepted record on source or context rejection", async () => {
     await Effect.runPromise(
         Effect.scoped(

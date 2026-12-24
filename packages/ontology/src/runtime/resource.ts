@@ -1,7 +1,7 @@
 import { BackendError, classifyBackendFailure } from "@party-stack/ontology-backend";
 import { SourcedOntologyReference } from "@party-stack/ontology-spec/effect";
 import { equalValues } from "@party-stack/ontology-spec/query/ir";
-import { contextPartition } from "@party-stack/ontology-spec/utils";
+import { replicaOwner } from "@party-stack/ontology-spec/utils";
 import { ontologyDefinitionSignature } from "@party-stack/ontology-storage";
 import { digestBytes, digestBytesSync } from "@party-stack/ontology-storage/blobs";
 import { contractId } from "@party-stack/ontology-storage/module";
@@ -106,7 +106,7 @@ export const makeOntologyResource = Effect.fn("Ontology.acquire")(function* <
                   : "default");
         const context = (client?.context ?? opts.context ?? {}) as Context;
         const owner = yield* Effect.try({
-            try: () => contextPartition(ir, context),
+            try: () => replicaOwner(ir, context),
             catch: (cause) =>
                 new BackendError({
                     operation: "runtime.partition",
@@ -143,7 +143,7 @@ export const makeOntologyResource = Effect.fn("Ontology.acquire")(function* <
                     onDefinitionChange: opts.onDefinitionChange ?? (client ? "reset" : undefined),
                 }).pipe(Effect.provideService(Runtime, runtime));
                 const definition = yield* makeLiveDefinition(client);
-                const ontologies = client && (yield* makeReferenceViews(client, opts, ontologyId));
+                const open = client && (yield* makeReferenceViews(client, opts, ontologyId));
                 const close = Scope.close(scope, Exit.void);
                 const view = yield* Effect.cached(
                     Scope.provide(
@@ -153,7 +153,7 @@ export const makeOntologyResource = Effect.fn("Ontology.acquire")(function* <
                             replica: host.replica,
                             writes: opts.writes,
                             attachments: host.attachments,
-                            ontologies,
+                            open,
                             systemBackend: client?.systemBackend,
                             diagnosticLabel: opts.label,
                             parentDiagnostics:
@@ -213,13 +213,13 @@ const makeReferenceViews = Effect.fnUntraced(function* (
     client: OntologyEndpoint,
     parent: OntologyReplicaOptions,
     namespace: string
-): Effect.fn.Return<OntologyEffects["ontologies"], never, Scope.Scope | Runtimes> {
+): Effect.fn.Return<OntologyEffects["open"], never, Scope.Scope | Runtimes> {
     const owner = yield* Effect.scope;
     const runtimes = yield* Runtimes;
     const children = yield* RcMap.make({
         lookup: Effect.fnUntraced(function* (key: string) {
             const ref = Schema.decodeUnknownSync(referenceKey)(key);
-            const target = yield* client.ontologies.open(ref);
+            const target = yield* client.open(ref);
             const path = identity.encode([
                 namespace,
                 client.sourceId,
@@ -260,9 +260,10 @@ const makeReferenceViews = Effect.fnUntraced(function* (
     });
     const open = Effect.fn("Ontology.openReference")(function* <
         const Id extends string,
-        Model extends OntologyDefinition = OntologyDefinition,
+        Inferred extends OntologyDefinition,
+        Model extends OntologyDefinition = Inferred,
     >(
-        ref: OntologyReference<Id>,
+        ref: OntologyReference<Id, Inferred>,
         contract?: ReferenceContract<Id, Model>
     ): Effect.fn.Return<
         EffectOntologyReplica<Model> & { readonly view: ReferencedReplica<Model> },
@@ -298,5 +299,5 @@ const makeReferenceViews = Effect.fnUntraced(function* (
             Effect.onExit((exit) => (Exit.isFailure(exit) ? Scope.close(lease, exit) : Effect.void))
         );
     });
-    return { open };
+    return open;
 });

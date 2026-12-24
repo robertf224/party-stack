@@ -160,7 +160,7 @@ test.each(["http", "local", "worker"])(
                     const first = yield* row(root, "Entry");
                     // Wire limits and shape are enforced on both sides of the trust boundary.
                     const oversized = { ...first, id: "a".repeat(8192) };
-                    expect((yield* Effect.flip(root.ontologies.open(oversized))).kind).toBe("InvalidRequest");
+                    expect((yield* Effect.flip(root.open(oversized))).kind).toBe("InvalidRequest");
                     if (transport === "http") {
                         const session = yield* binding.get({ tenant: "red", user });
                         const hop = { parent: "stale", reference: first };
@@ -179,7 +179,7 @@ test.each(["http", "local", "worker"])(
                             "SourceMismatch"
                         );
                     }
-                    const middle = yield* root.ontologies.open(first);
+                    const middle = yield* root.open(first);
                     expect(middle.ir?.id).toBe("album");
                     const address = JSON.parse(JSON.stringify(middle.address));
                     expect(address.root).toBe("files/red");
@@ -187,12 +187,10 @@ test.each(["http", "local", "worker"])(
                     expect((yield* client.ontology(address, { resource: "meta" })).ir?.id).not.toBe("album");
                     yield* middle.backend.applyAction(add);
                     const second = yield* row(middle, "Item");
-                    expect(yield* Effect.isFailure(root.ontologies.open(second))).toBe(true);
-                    expect(yield* Effect.isFailure(middle.ontologies.open({ ...second, id: "bad" }))).toBe(
-                        true
-                    );
+                    expect(yield* Effect.isFailure(root.open(second))).toBe(true);
+                    expect(yield* Effect.isFailure(middle.open({ ...second, id: "bad" }))).toBe(true);
                     expect(calls).toEqual([]);
-                    const last = yield* middle.ontologies.open(second);
+                    const last = yield* middle.open(second);
                     expect(last.ir?.id).toBe("media");
                     const file = { id: "1" };
                     const bytes = new Blob([new Uint8Array(150_000)], { type: "application/octet-stream" });
@@ -246,7 +244,7 @@ test("a device reopens offline and may change its authorized route without chang
                 const add = (id: string) => ({ id, name: "add", parameters: { id } });
                 yield* root.backend.applyAction(add("one"));
                 const ref = yield* row(root, "Entry");
-                const target = yield* root.ontologies.open(ref);
+                const target = yield* root.open(ref);
                 yield* target.backend.applyAction(add("first"));
                 const saved = JSON.stringify(target.address);
                 expect(
@@ -288,7 +286,7 @@ test("a device reopens offline and may change its authorized route without chang
                 );
                 online = false;
                 // A plain open still checks the remote grant.
-                expect(yield* Effect.isFailure(root.ontologies.open(ref))).toBe(true);
+                expect(yield* Effect.isFailure(root.open(ref))).toBe(true);
                 yield* Effect.scoped(
                     Effect.gen(function* () {
                         const device = yield* open();
@@ -361,7 +359,7 @@ test("a device reopens offline and may change its authorized route without chang
                 );
                 // The original property is gone. Another readable one targets
                 // the same instance, so the worker retains its pins and rows.
-                const viaB = yield* root.ontologies.open(yield* row(root, "Entry"));
+                const viaB = yield* root.open(yield* row(root, "Entry"));
                 expect(viaB.sourceId).toBe(target.sourceId);
                 expect(viaB.address).toEqual(changed);
                 yield* viaB.backend.applyAction(add("fourth"));
