@@ -32,7 +32,13 @@ export {
     type ManagedObservation,
 } from "./managed.js";
 export { generateMigration, previewMigration, revisionOf, type MigrationOptions } from "./migration.js";
-export { buildModule, verifyRelease, encodeRelease, decodeRelease } from "./release.js";
+export {
+    buildModule,
+    verifyRelease,
+    satisfiesModuleVersion,
+    encodeRelease,
+    decodeRelease,
+} from "./release.js";
 
 export { suggestMigration } from "./suggest.js";
 export {
@@ -40,10 +46,13 @@ export {
     verifyGraph,
     encodeGraph,
     decodeGraph,
+    decodeDeployment,
     nodeOntology,
     nodeContract,
     compositionPlan,
     contractId,
+    lockfile,
+    type ModuleLock,
     type ReleaseGraph,
     type ReleaseNode,
 } from "./graph.js";

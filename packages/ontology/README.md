@@ -101,6 +101,26 @@ Pass `--expect <release-id>` to verify a bundle against a trusted ID before load
 the target configuration. Local deployment updates a SQLite-backed namespace.
 The command exits after installation. Start serving separately.
 
+For a [hosted application](../ontology-host/README.md), default-export the
+application assembled with `provide` and configure a target such as
+`localTarget({ deployment: "books", dataDirectory: "./data" })`. The first
+build writes `ontology.lock` in the working directory. Commit this file.
+A normal rebuild verifies the supplied dependencies against it. The CLI
+checks semantic ranges and pins the actual choices, including transitive
+imports. It does not fetch modules from a registry.
+
+```sh
+ontology build --frozen-lockfile --out books.json
+ontology deploy --release books.json --target books
+```
+
+Use `--update-lockfile` after intentionally changing a dependency or to start
+a locked deployment with a single module. Removing the last dependency also
+requires an update. A module with unresolved imports can be packaged separately,
+but needs `provide` before installing it locally. Deployment
+reads the verified artifact alone. The host installs each partition lazily.
+Keep the artifact private because it contains implementations and internal definitions.
+
 See the [module guide](../ontology-backend/MODULES.md) for projections, previews,
 host imports, guards and online upgrades. Pass the installed manifest as
 `onDefinitionChange: { migrate: release.manifest }` to upgrade an offline replica.

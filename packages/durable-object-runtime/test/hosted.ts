@@ -1,9 +1,10 @@
 import { objectSubset } from "@party-stack/ontology-backend/subset";
-import { moduleBindings } from "@party-stack/ontology-host";
+import { moduleContext } from "@party-stack/ontology-host";
 import { DurableObject } from "cloudflare:workers";
 import { Effect, Scope } from "effect";
 import { makeDurableObjectEndpoint, type ObjectInvocation } from "../src/hosting.js";
-import { imports, release } from "./pad.js";
+import { imports as dependencies, release } from "./pad.js";
+import type { OntologyReference } from "@party-stack/ontology-spec";
 
 export class HostedPad extends DurableObject<unknown> {
     readonly #ready: Promise<Effect.Success<ReturnType<typeof makeDurableObjectEndpoint>>>;
@@ -22,11 +23,16 @@ export class HostedPad extends DurableObject<unknown> {
                             externalFunctions: {
                                 preview: {
                                     version: "1",
-                                    run: () =>
+                                    run: (_, { notes }) =>
                                         Effect.scoped(
                                             Effect.gen(function* () {
-                                                const { upstream } = yield* moduleBindings({ imports });
-                                                const view = yield* upstream.get();
+                                                const { imports, ontologies } = yield* moduleContext({
+                                                    imports: dependencies,
+                                                });
+                                                const view = yield* ontologies.open(
+                                                    (notes as OntologyReference | undefined) ??
+                                                        imports.upstream
+                                                );
                                                 const { rows } = yield* view.backend.query(
                                                     objectSubset("Line")
                                                 );

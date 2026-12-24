@@ -1,4 +1,4 @@
-import { defineModule, type ModuleRelease } from "@party-stack/ontology-spec";
+import { immutableDefinition, type ModuleRelease } from "@party-stack/ontology-spec";
 import { compileEffectSchemas } from "@party-stack/ontology-spec/effect";
 import { contextPartition, setAtPath } from "@party-stack/ontology-spec/utils";
 import {
@@ -54,7 +54,7 @@ import {
 } from "./policy.js";
 import { projectionCheckpoints } from "./policy/changes.js";
 import { documentIndexes } from "./policy/indexes.js";
-import { boundedReader, queryHandler, liveQueryHandler, type QueryReader } from "./query.js";
+import { boundedReader, queryHandler, liveQueryHandler, watchObjects, type QueryReader } from "./query.js";
 import { planQuery, type QueryAdapter, type DocumentQuery, type MaintainQuery } from "./query.js";
 import { queryPlanner, validateMaintenance } from "./queryPlanner.js";
 import { resolveRelease, type FunctionResolvers } from "./resolveModule.js";
@@ -219,7 +219,9 @@ interface OwnedCoreOptions {
     /** Explicit authority scope; otherwise use the authenticated partition, or system for trusted unbound calls. */
     readonly actionScope?: string;
     readonly delivery?: DeliveryPolicy;
-    /** Bounded replay history. Cursors behind this floor require a fresh snapshot. */
+    /** Cursors behind the retention floor require a fresh snapshot. Set
+     * maxCommits to zero at creation for a query and watch only store.
+     * Such a store has no replay positions or online upgrade catch-up. */
     readonly history?: { readonly maxCommits?: number; readonly maxAgeMs?: number };
     /** Infinity retains results indefinitely; finite windows bound idempotency. */
     readonly resultRetentionMs?: number;
@@ -379,6 +381,7 @@ const makeOwnedCore = Effect.fnUntraced(function* (
             )
         ));
     const { current, cursor, source } = history;
+    const replay = maxCommits !== 0;
     const wakes = yield* PubSub.sliding<void>(1);
     yield* Effect.addFinalizer(() => PubSub.shutdown(wakes));
     const changesWatch = PubSub.subscribe(wakes).pipe(Effect.map(Stream.fromSubscription));
@@ -564,38 +567,42 @@ const makeOwnedCore = Effect.fnUntraced(function* (
         );
     const trustedStorage: OwnedStorageService = {
         ir: options.ir,
-        projectReplication: (projection) =>
-            Effect.gen(function* () {
-                const projectedHash = yield* boundary(ontologyDefinitionContractHash(projection.visible));
-                const policyHash = yield* boundary(ontologyDefinitionContractHash(projection.ir));
-                // Scope every retained frame and ACK to the entire bound policy
-                // and principal. A cache partition may omit roles or grants.
-                const binding = yield* boundary(
-                    digestBytes({
-                        type: "application/json",
-                        stream: Stream.make(
-                            new TextEncoder().encode(
-                                selectionIdentity.encode([
-                                    source,
-                                    ...(generation ? [generation] : []),
-                                    policyHash,
-                                    projection.context,
-                                    projectedHash,
-                                ])
-                            )
-                        ),
-                    })
-                );
-                return {
-                    ...selectedDelivery(binding, projectedHash, projection),
-                    changes: projections.bind(
-                        binding,
-                        { ir: projection.ir, ...read(storage) },
-                        projection.visible,
-                        projection.context
-                    ),
-                };
-            }),
+        projectReplication: !replay
+            ? undefined
+            : (projection) =>
+                  Effect.gen(function* () {
+                      const projectedHash = yield* boundary(
+                          ontologyDefinitionContractHash(projection.visible)
+                      );
+                      const policyHash = yield* boundary(ontologyDefinitionContractHash(projection.ir));
+                      // Scope every retained frame and ACK to the entire bound policy
+                      // and principal. A cache partition may omit roles or grants.
+                      const binding = yield* boundary(
+                          digestBytes({
+                              type: "application/json",
+                              stream: Stream.make(
+                                  new TextEncoder().encode(
+                                      selectionIdentity.encode([
+                                          source,
+                                          ...(generation ? [generation] : []),
+                                          policyHash,
+                                          projection.context,
+                                          projectedHash,
+                                      ])
+                                  )
+                              ),
+                          })
+                      );
+                      return {
+                          ...selectedDelivery(binding, projectedHash, projection),
+                          changes: projections.bind(
+                              binding,
+                              { ir: projection.ir, ...read(storage) },
+                              projection.visible,
+                              projection.context
+                          ),
+                      };
+                  }),
         read: (body, plan) =>
             (plan ? prepareIndexes(documentIndexes(plan.ir, plan.document)) : Effect.void).pipe(
                 Effect.andThen(storage.read((native) => body(read(native)))),
@@ -610,7 +617,7 @@ const makeOwnedCore = Effect.fnUntraced(function* (
                         Effect.gen(function* () {
                             const { tx, changes } = mutation(native);
                             const value = yield* body(tx);
-                            if (changes.size) yield* append(native, changes);
+                            if (replay && changes.size) yield* append(native, changes);
                             return { value, changed: changes.size > 0 };
                         })
                     )
@@ -808,7 +815,7 @@ const makeOwnedCore = Effect.fnUntraced(function* (
             operationId: invocation.id,
             outcome: "committed",
             ...(resultSchema ? { result } : {}),
-            cursor: yield* append(native, changes, invocation.id),
+            ...(replay && { cursor: yield* append(native, changes, invocation.id) }),
         };
         yield* tables.put(receipts, prepared.receiptKey, {
             ...prepared.identity,
@@ -824,7 +831,7 @@ const makeOwnedCore = Effect.fnUntraced(function* (
         tables.transaction((tx) =>
             Effect.gen(function* () {
                 yield* tx.ensureIndex(receipts, { name: "completedAt", field: field("completedAt") });
-                yield* projections.ensureIndexes;
+                if (replay) yield* projections.ensureIndexes;
             })
         )
     );
@@ -974,8 +981,8 @@ const makeOwnedCore = Effect.fnUntraced(function* (
     const maintenance = expireRows.pipe(
         Effect.andThen(maintainIndexes),
         Effect.andThen(collectGarbage),
-        Effect.andThen(deliveries.collectGarbage),
-        Effect.andThen(projections.collectGarbage),
+        Effect.andThen(replay ? deliveries.collectGarbage : Effect.void),
+        Effect.andThen(replay ? projections.collectGarbage : Effect.void),
         Effect.asVoid
     );
     return {
@@ -985,10 +992,12 @@ const makeOwnedCore = Effect.fnUntraced(function* (
         sourceId: source,
         maintenance,
         supportsIdempotency: true,
-        ...selectedDelivery(
-            JSON.stringify([source, schemaHash, ...(generation ? [generation] : [])]),
-            schemaHash
-        ),
+        ...(replay
+            ? selectedDelivery(
+                  JSON.stringify([source, schemaHash, ...(generation ? [generation] : [])]),
+                  schemaHash
+              )
+            : { watch: watchObjects(() => changesWatch) }),
 
         query: queryHandler(
             Effect.fn("OwnedBackend.query")(function* (document, settings) {
@@ -1073,7 +1082,11 @@ const makeOwnedCore = Effect.fnUntraced(function* (
                                     { ir: options.ir, loadSubset: read(native).loadSubset },
                                     settings?.readLimits
                                 ).loadSubset(subset.objectType, subset.query);
-                                return { rows, complete: true, cursor: cursor(yield* current) };
+                                return {
+                                    rows,
+                                    complete: true,
+                                    ...(replay && { cursor: cursor(yield* current) }),
+                                };
                             })
                         );
                     })
@@ -1196,11 +1209,13 @@ const makeOwnedCore = Effect.fnUntraced(function* (
                     })
                 )
             ),
-        changes: {
-            mode: "journal",
-            pull: (request) => boundary(storage.read(() => history.pull(request))),
-            watch: changesWatch,
-        },
+        changes: !replay
+            ? undefined
+            : {
+                  mode: "journal",
+                  pull: (request) => boundary(storage.read(() => history.pull(request))),
+                  watch: changesWatch,
+              },
         attachments: options.attachments,
         encrypted: options.encrypted,
     };
@@ -1273,7 +1288,7 @@ const ownedBinding = Effect.fnUntraced(function* (request: OwnedBackendOptions |
     const module =
         "module" in request
             ? yield* Effect.try({
-                  try: () => defineModule(request.module),
+                  try: () => immutableDefinition(request.module),
                   catch: (cause) => fault("module", "InvalidConfiguration", "Invalid module.", cause),
               })
             : undefined;
@@ -1295,11 +1310,11 @@ const ownedBinding = Effect.fnUntraced(function* (request: OwnedBackendOptions |
             ),
     });
     const maxCommits = options.history?.maxCommits ?? 10_000;
-    if ((maxCommits !== Infinity && !Number.isSafeInteger(maxCommits)) || maxCommits < 1)
+    if ((maxCommits !== Infinity && !Number.isSafeInteger(maxCommits)) || maxCommits < 0)
         return yield* fault(
             "history",
             "InvalidConfiguration",
-            "Journal retention requires a positive commit bound."
+            "Journal retention requires a nonnegative commit bound."
         );
     const resultRetentionMs = options.resultRetentionMs ?? 7 * 24 * 60 * 60 * 1000;
     if (resultRetentionMs <= 0 || Number.isNaN(resultRetentionMs))
@@ -1399,6 +1414,8 @@ export interface OwnedUpgradeOptions extends Omit<OwnedModuleOptions, "adopt" | 
 export const prepareOwnedUpgrade = Effect.fn("OwnedBackend.prepareUpgrade")(function* (
     request: OwnedUpgradeOptions
 ) {
+    if (request.history?.maxCommits === 0)
+        return yield* fault("upgrade", "InvalidConfiguration", "An online upgrade requires change history.");
     const { module, tables, namespace, blobs, history, scheduler } = yield* ownedBinding(request);
     const bind = (model: StorageModel, state: Installation["state"]) =>
         history(model, state.dataGeneration).pipe(

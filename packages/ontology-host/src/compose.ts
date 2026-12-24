@@ -3,28 +3,14 @@ import {
     supportsActionRetry,
     watchObjects,
     type OntologyBackendService,
-    type BackendError,
 } from "@party-stack/ontology-backend";
 import { objectDocument, planQueryWatch } from "@party-stack/ontology-backend/query";
-import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
-import { evaluateQuery } from "@party-stack/ontology-storage";
 import { Effect, Stream } from "effect";
 import { projectOntologyDefinition } from "./definitionProjection.js";
 import { failure, identity } from "./deployments.js";
 import type { BoundOntology, FollowReference, ProviderRequest } from "./binding.js";
-import type { OntologyIR, OntologyReference, ObjectTypeDef } from "@party-stack/ontology-spec";
+import type { OntologyIR, OntologyReference } from "@party-stack/ontology-spec";
 import type { CompositionPlan } from "@party-stack/ontology-storage/module";
-
-/** A capability for one readable object. The merged view receives no operation
- * for writing to the parent or choosing a different key. */
-export interface ParentObject {
-    readonly source: NonNullable<OntologyReference["source"]>;
-    readonly read: Effect.Effect<Record<string, unknown>, BackendError>;
-    readonly type: ObjectTypeDef;
-    readonly watch: () => ReturnType<NonNullable<OntologyBackendService["watch"]>>;
-    readonly refresh: () => ReturnType<NonNullable<OntologyBackendService["refresh"]>>;
-    readonly handles: Pick<OntologyBackendService, "attachments" | "encrypted">;
-}
 
 interface Source {
     readonly view: BoundOntology;
@@ -38,32 +24,20 @@ const unavailable = () => failure("NotFound", "Resource not found.");
 export function composeBackend(
     request: ProviderRequest,
     plan: CompositionPlan,
-    inputs: ReadonlyMap<string, Source>,
-    parent: ParentObject | undefined
+    inputs: ReadonlyMap<string, Source>
 ) {
     const ir = request.ontology;
-    const lookup = (map: Readonly<Record<string, string | null>>, name: string) =>
+    const lookup = (map: Readonly<Record<string, string>>, name: string) =>
         Object.hasOwn(map, name) ? map[name] : undefined;
     const object = (type: string) => {
         const slot = lookup(plan.objects, type);
-        return slot === null ? null : slot === undefined ? undefined : inputs.get(slot);
+        return slot === undefined ? undefined : inputs.get(slot);
     };
-    // The outer projection verifies membership in the visible property first.
-    // Never resolve a handle against a different document in the parent.
-    const files = (source?: Pick<ParentObject["source"], "objectType" | "primaryKey">) => {
-        if (!source) return;
-        const part = object(source.objectType);
-        return part === null && parent && source.primaryKey === parent.source.primaryKey
-            ? parent.handles
-            : part?.view.backend;
-    };
+    const files = (source?: OntologyReference["source"]) => source && object(source.objectType)?.view.backend;
     const backends = Array.from(inputs.values(), (s) => s.view.backend);
-    const handles = parent ? [...backends, parent.handles] : backends;
     const backend = makeOntologyBackend({
         ir,
         name: "composition",
-        // An explicit projection of the containing object changes the visible
-        // data. The durable stores still use the instance's stable namespace.
         sourceId: identity([
             request.partition.namespace,
             request.principal,
@@ -71,42 +45,27 @@ export function composeBackend(
                 const { view } = inputs.get(slot)!;
                 return [slot, view.backend.sourceId, view.context];
             }),
-            parent && [parent.source.objectType, parent.source.primaryKey],
         ]),
         context: request.context,
         networks: [...new Set(backends.flatMap((b) => b.networks ?? ["internet"]))],
         scan: (selection, _columns, budget) => {
             const type = selection.from.source.objectType;
             const part = object(type);
-            if (part) return part.view.backend.query(selection, { readLimits: budget?.limits });
-            if (part !== null || !parent || type !== parent.source.objectType)
-                return Effect.fail(unavailable());
-            const fields = ir.objectTypes.find((t) => t.name === type)!.properties;
-            return Effect.gen(function* () {
-                const { query } = yield* compileObjectSubset(ir, selection, request.context);
-                const row = yield* parent.read;
-                const value = Object.fromEntries(
-                    fields.filter((p) => Object.hasOwn(row, p.name)).map((p) => [p.name, row[p.name]])
-                );
-                return {
-                    rows: evaluateQuery([{ key: parent.source.primaryKey, value }], query ?? {}),
-                    complete: true,
-                };
-            });
+            return (
+                part?.view.backend.query(selection, { readLimits: budget?.limits }) ??
+                Effect.fail(unavailable())
+            );
         },
         watch: watchObjects((subset) => {
             const part = object(subset.from.source.objectType);
-            const watcher =
-                part === null
-                    ? parent?.watch()
-                    : part && planQueryWatch(part.view.ir, objectDocument(subset), part.view.backend);
+            const watcher = part && planQueryWatch(part.view.ir, objectDocument(subset), part.view.backend);
             // A composed projection owns no cross-source cursor. A change is
             // a reason to reread, not a delta to apply to another authority.
             return watcher && Effect.map(watcher, Stream.as(undefined));
         }),
         refresh: (subset) => {
             const part = object(subset.from.source.objectType);
-            return part === null ? parent?.refresh() : part?.view.backend.refresh?.(subset);
+            return part?.view.backend.refresh?.(subset);
         },
         action: (name) => {
             const slot = lookup(plan.actions, name);
@@ -131,7 +90,7 @@ export function composeBackend(
             const source = slot && inputs.get(slot)?.view.backend;
             return source ? source.executeFunction(name, params, uploads) : Effect.fail(unavailable());
         },
-        attachments: handles.some((b) => b.attachments)
+        attachments: backends.some((b) => b.attachments)
             ? {
                   read: (value, options) =>
                       files(value.source)?.attachments?.read(value, options) ?? Effect.fail(unavailable()),
@@ -140,7 +99,7 @@ export function composeBackend(
                       Effect.fail(unavailable()),
               }
             : undefined,
-        encrypted: handles.some((b) => b.encrypted)
+        encrypted: backends.some((b) => b.encrypted)
             ? {
                   decrypt: (value) =>
                       files(value.source)?.encrypted?.decrypt(value) ?? Effect.fail(unavailable()),
@@ -158,7 +117,6 @@ export function composeBackend(
         const types = new Map(
             views.flatMap((ir) => ir.objectTypes.map((type) => [type.name, type.properties] as const))
         );
-        if (parent) types.set(parent.type.name, parent.type.properties);
         const properties = surface.objectTypes.map((t) => {
             const names = new Set(types.get(t.name)?.map((p) => p.name));
             return [t.name, t.properties.filter((p) => names.has(p.name)).map((p) => p.name)] as const;

@@ -1880,6 +1880,9 @@ importers:
       '@party-stack/ontology-backend':
         specifier: workspace:*
         version: link:../ontology-backend
+      '@party-stack/ontology-host':
+        specifier: workspace:*
+        version: link:../ontology-host
       '@party-stack/ontology-replica':
         specifier: workspace:*
         version: link:../ontology-replica
@@ -1926,9 +1929,6 @@ importers:
       '@party-stack/build-config':
         specifier: workspace:*
         version: link:../build-config
-      '@party-stack/ontology-host':
-        specifier: workspace:*
-        version: link:../ontology-host
       '@party-stack/ontology-seed':
         specifier: workspace:*
         version: link:../ontology-seed
@@ -2385,6 +2385,9 @@ importers:
       '@party-stack/ontology-spec':
         specifier: workspace:*
         version: link:../ontology-spec
+      semver:
+        specifier: ^7.8.6
+        version: 7.8.6
       temporal-polyfill:
         specifier: ^0.3.0
         version: 0.3.0
@@ -2395,6 +2398,9 @@ importers:
       '@party-stack/build-config':
         specifier: workspace:*
         version: link:../build-config
+      '@types/semver':
+        specifier: ^7.7.1
+        version: 7.7.1
       effect:
         specifier: 4.1.7
         version: 4.1.7

@@ -1,7 +1,7 @@
 import * as PgClient from "@effect/sql-pg/PgClient";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
-import { makeHost } from "@party-stack/ontology-host";
-import { defineModule, schema as s, type OntologyReference } from "@party-stack/ontology-spec";
+import { makeHost, type BoundOntology } from "@party-stack/ontology-host";
+import { defineModule, provide, schema as s, type OntologyReference } from "@party-stack/ontology-spec";
 import { createOntology } from "@party-stack/ontology-spec/program";
 import { sub, selectField, field } from "@party-stack/ontology-spec/query/ir";
 import { build, generateMigration } from "@party-stack/ontology-storage/module";
@@ -30,23 +30,51 @@ const definition = (v2: boolean) =>
             }),
         }),
     });
-const params = { pad: s.string() };
 const first = definition(false),
     second = definition(true);
-const v1 = build(defineModule({ ontology: first, key: ["tenant"], params }));
+const directory = s.ontology({
+    id: "directory",
+    context: { type: s.struct({ tenant: s.string(), user: s.string() }), partition: [["tenant"]] },
+    objectTypes: {
+        Page: s.objectType({
+            primaryKey: "id",
+            properties: { id: s.string(), pad: s.ontologyReference(first) },
+        }),
+    },
+    actionTypes: ({ createObject }) => ({
+        add: s.actionType({
+            parameters: { id: s.string() },
+            program: ({ id }) => [createObject("Page", { id, pad: createOntology(first) })],
+        }),
+    }),
+});
+const home = defineModule({ ontology: directory });
+const v1 = build(provide(home, { pad: defineModule({ ontology: first }) }));
 const v2 = build(
-    defineModule({
-        ontology: second,
-        key: ["tenant"],
-        params,
-        migrations: [generateMigration(first, second)],
-        indexes: ({ ordered }) => ({ byBody: ordered("Entry", (entry) => [entry.body]) }),
+    provide(home, {
+        pad: defineModule({
+            ontology: second,
+            migrations: [generateMigration(first, second)],
+            indexes: ({ ordered }) => ({ byBody: ordered("Entry", (entry) => [entry.body]) }),
+        }),
     })
 );
+const openPad = Effect.fnUntraced(function* (root: BoundOntology, id: string, create = false) {
+    if (create) yield* root.backend.applyAction({ name: "add", id, parameters: { id } });
+    const result = yield* root.backend.query({
+        select: [
+            sub("pages", {
+                from: { source: { objectType: "Page" }, binding: "p" },
+                select: ["id", "pad"].map((fieldName) => selectField(fieldName, field("p", fieldName))),
+            }),
+        ],
+    });
+    const ref = (result.pages as { id: string; pad: OntologyReference }[]).find((row) => row.id === id)!.pad;
+    return yield* root.ontologies.open(ref);
+});
 const rows = objectSubset("Entry");
 const user = (tenant: string) => ({ tenant, user: "sam" });
 const entry = (body: string) => ({ name: "add", id: "save", parameters: { id: "1", body } });
-const approvals = { authorize: () => Effect.succeed(true) };
 
 const tenants = Effect.fnUntraced(function* () {
     const scope = crypto.randomUUID();
@@ -102,20 +130,21 @@ test("tenant logins isolate resumed deployments, action receipts and native inde
             Effect.gen(function* () {
                 const { admin, platform, opens, pools } = yield* tenants();
                 const firstRun = Effect.gen(function* () {
-                    const host = yield* makeHost(approvals);
+                    const host = yield* makeHost();
                     yield* host.deploy("journal", v1);
-                    const app = yield* host.bind("journal", { ontology: first, params });
-                    const main = { pad: "main" };
-                    const a = yield* app.get(user("alpha"), main);
-                    const b = yield* app.get(user("beta"), main);
-                    const another = yield* app.get(user("alpha"), { pad: "other" });
+                    const app = yield* host.bind("journal", directory);
+                    const red = yield* app.get(user("alpha"));
+                    const blue = yield* app.get(user("beta"));
+                    const a = yield* openPad(red, "main", true);
+                    const b = yield* openPad(blue, "main", true);
+                    const another = yield* openPad(red, "other", true);
                     const save = (view: typeof a, body: string) => view.backend.applyAction(entry(body));
                     yield* Effect.all([save(a, "red"), save(b, "blue"), save(another, "yellow")], {
                         concurrency: "unbounded",
                     });
                     expect(pools).toHaveLength(3); // control plane + two active tenants
-                    expect(opens).toHaveLength(4);
-                    const [, alpha, beta, other] = opens;
+                    expect(opens).toHaveLength(6); // catalog, two directories, three pads
+                    const [, , , alpha, beta, other] = opens;
                     expect(alpha!.schema).not.toBe(beta!.schema);
                     expect(other!.schema).toBe(alpha!.schema);
                     expect(other!.prefix).not.toBe(alpha!.prefix);
@@ -124,8 +153,8 @@ test("tenant logins isolate resumed deployments, action receipts and native inde
                     }>`SELECT has_schema_privilege(${alpha!.schema}::name,${beta!.schema}::text,'USAGE') AS allowed`;
                     expect(grants[0]?.allowed).toBe(false);
                     yield* host.deploy("journal", v2, { expected: 1 });
-                    const next = yield* host.bind("journal", { ontology: second, params });
-                    const upgraded = yield* next.get(user("alpha"), main);
+                    const next = yield* host.bind("journal", directory);
+                    const upgraded = yield* openPad(yield* next.get(user("alpha")), "main");
                     expect((yield* upgraded.backend.query(rows)).rows).toMatchObject([
                         { value: { body: "red" } },
                     ]);
@@ -139,14 +168,14 @@ test("tenant logins isolate resumed deployments, action receipts and native inde
                 // No deploy call on restart. The second tenant skipped the rollout
                 // entirely, so this first read must finish its own upgrade.
                 yield* Effect.gen(function* () {
-                    const host = yield* makeHost(approvals);
-                    const app = yield* host.bind("journal", { ontology: second, params });
+                    const host = yield* makeHost();
+                    const app = yield* host.bind("journal", directory);
                     for (const [tenant, pad, value] of [
                         ["beta", "main", "blue"],
                         ["alpha", "main", "red"],
                         ["alpha", "other", "yellow"],
                     ] as const) {
-                        const { backend } = yield* app.get(user(tenant), { pad });
+                        const { backend } = yield* openPad(yield* app.get(user(tenant)), pad);
                         expect((yield* backend.query(rows)).rows).toEqual([
                             { key: "1", value: { id: "1", body: value } },
                         ]);
@@ -182,29 +211,7 @@ test("rejects missing or unscoped PostgreSQL routing before creating application
 });
 
 test("a stored reference reopens the right pad after closing every host, runtime and tenant pool", async () => {
-    const directory = s.ontology({
-        id: "directory",
-        context: { type: s.struct({ tenant: s.string(), user: s.string() }) },
-        objectTypes: {
-            Page: s.objectType({
-                primaryKey: "id",
-                properties: { id: s.string(), pad: s.ontologyReference(first) },
-            }),
-        },
-        actionTypes: ({ createObject }) => ({
-            add: s.actionType({
-                parameters: { id: s.string() },
-                program: ({ id }) => [createObject("Page", { id, pad: createOntology(first) })],
-            }),
-        }),
-    });
-    const release = build(
-        defineModule({
-            ontology: directory,
-            key: ["tenant"],
-            references: [defineModule({ ontology: first })],
-        })
-    );
+    const release = v1;
     const query = {
         select: [
             sub("pages", {
@@ -218,7 +225,7 @@ test("a stored reference reopens the right pad after closing every host, runtime
             Effect.gen(function* () {
                 const { platform, pools, opens } = yield* tenants();
                 const firstOpen = yield* Effect.gen(function* () {
-                    const host = yield* makeHost(approvals);
+                    const host = yield* makeHost();
                     yield* host.deploy("docs", release);
                     const home = yield* (yield* host.bind("docs", directory)).get(user("one"));
                     yield* home.backend.applyAction({ id: "create", name: "add", parameters: { id: "a" } });
@@ -234,7 +241,7 @@ test("a stored reference reopens the right pad after closing every host, runtime
                     return ref;
                 }).pipe(Effect.scoped, Effect.provide(platform()));
                 yield* Effect.gen(function* () {
-                    const host = yield* makeHost(approvals);
+                    const host = yield* makeHost();
                     const group = yield* host.bind("docs", directory);
                     const home = yield* group.get(user("one"));
                     const result = yield* home.backend.query(query);

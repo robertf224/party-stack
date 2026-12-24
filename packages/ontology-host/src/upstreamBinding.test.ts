@@ -15,7 +15,7 @@ import { build, decodeGraph, encodeGraph } from "@party-stack/ontology-storage/m
 import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
 import { Effect } from "effect";
 import { expect } from "vite-plus/test";
-import { makeHost, moduleBindings, type Provider } from "./index.js";
+import { makeHost, moduleContext, type Provider } from "./index.js";
 
 const parameters = { id: s.string(), text: s.string() };
 const document = s.ontology({
@@ -35,7 +35,7 @@ const editor = s.ontology({
 });
 const workspace = s.ontology({
     id: "workspace",
-    context: { type: s.struct({ tenant: s.string() }) },
+    context: { type: s.struct({ tenant: s.string() }), partition: [["tenant"]] },
     objectTypes: {
         Page: s.objectType({
             primaryKey: "id",
@@ -56,24 +56,26 @@ const cached = provide(replicated(document), { upstream: defineModule({ ontology
 const editing = defineModule({
     ontology: editor,
     imports: { upstream: document },
-    provider: { name: "editing", version: "1" },
+    external: true,
 });
-const app = defineModule({
-    ontology: workspace,
-    key: ["tenant"],
-    references: [provide(editing, { upstream: cached })],
+const app = provide(defineModule({ ontology: workspace }), {
+    editor: provide(editing, { upstream: cached }),
 });
 const lines = (backend: OntologyBackendService) =>
     backend.query(objectSubset("Line")).pipe(Effect.map(({ rows }) => rows.map((row) => row.value.text)));
 const provider: Provider = {
     version: "1",
-    open: ({ partition, bindings }) =>
+    open: ({ partition }) =>
         Effect.gen(function* () {
-            expect(yield* Effect.isFailure(moduleBindings({ imports: { sibling: document } }))).toBe(true);
-            expect(Object.keys(yield* moduleBindings(editing))).toEqual(["upstream"]);
-            // A caller cannot pass another selector, even without the TS types.
-            expect(yield* Effect.isFailure(bindings.upstream!.get({ id: "other" }))).toBe(true);
-            const upstream = Effect.flatMap(moduleBindings(editing), ({ upstream }) => upstream.get());
+            expect(yield* Effect.isFailure(moduleContext({ imports: { sibling: document } }))).toBe(true);
+            const { context, imports, ontologies } = yield* moduleContext(editing);
+            expect(Object.keys(context)).toEqual([]);
+            expect(imports.upstream.ontology).toBe("document");
+            // Serialized references and caller-constructed IDs never carry private access.
+            expect(yield* Effect.isFailure(ontologies.open({ ...imports.upstream }))).toBe(true);
+            const upstream = Effect.flatMap(moduleContext(editing), ({ imports, ontologies }) =>
+                ontologies.open(imports.upstream)
+            );
             return makeOntologyBackend({
                 ir: editor,
                 name: "editor",
@@ -89,14 +91,11 @@ const provider: Provider = {
 };
 
 it("checks instance binding contracts and dependency closure at build time", () => {
-    const partial = defineModule({
-        ...app,
-        references: [provide(editing, { upstream: replicated(document) })],
+    const partial = provide(defineModule({ ontology: workspace }), {
+        editor: provide(editing, { upstream: replicated(document) }),
     });
     expect(requirements(partial)).toEqual([["editor", "upstream", "upstream"]]);
     expect(requirements(app)).toEqual([]);
-    const named = defineModule({ ontology: document, params: { name: s.string() } });
-    expect(() => build(provide(editing, { upstream: named }))).toThrow(/Incompatible/);
     expect(() =>
         build(provide(editing, { upstream: defineModule({ ontology: s.ontology({ id: "other" }) }) }))
     ).toThrow(/Incompatible/);
@@ -106,15 +105,16 @@ it.live(
     "a referenced editor can use a private replicated upstream without any instance selectors",
     () =>
         Effect.gen(function* () {
-            const acquired: unknown[] = [];
-            const host = yield* makeHost({
-                authorize: (request) =>
-                    Effect.sync(() => {
-                        if (request.ontology.id === "document") acquired.push(request.reference?.id);
-                        return true;
-                    }),
-                providers: { editing: provider },
-            });
+            const platform = yield* Runtimes;
+            const acquired = new Set<string>();
+            const host = yield* makeHost({ providers: { editor: provider } }).pipe(
+                Effect.provideService(Runtimes, {
+                    acquire: (partition) => {
+                        acquired.add(partition.namespace);
+                        return platform.acquire(partition);
+                    },
+                })
+            );
             yield* host.deploy("office", decodeGraph(encodeGraph(build(app))));
             const home = yield* (yield* host.bind("office", workspace)).get({ tenant: "one" });
             for (const id of ["a", "b"])
@@ -132,18 +132,21 @@ it.live(
             });
             const pages = rows as { id: string; editor: OntologyReference }[];
             const ref = (id: string) => pages.find((p) => p.id === id)!.editor;
+            acquired.clear();
             const a = yield* home.ontologies.open(ref("a"));
             const b = yield* home.ontologies.open(ref("b"));
-            expect(acquired).toEqual([]);
+            expect(acquired.size).toBe(0);
+            expect(a.context).toEqual({});
+            expect(yield* Effect.isFailure(moduleContext(editing))).toBe(true);
             yield* a.backend.applyAction({
                 name: "append",
                 id: "write",
                 parameters: { id: "1", text: "hello" },
             });
             expect(yield* a.backend.executeFunction("preview", {})).toEqual(["hello"]);
-            expect(new Set(acquired)).toEqual(new Set([ref("a").id]));
+            expect(acquired.size).toBe(2); // One cache and one authority.
             expect(yield* b.backend.executeFunction("preview", {})).toEqual([]);
-            expect(new Set(acquired)).toEqual(new Set([ref("a").id, ref("b").id]));
+            expect(acquired.size).toBe(4);
         }).pipe(
             Effect.scoped,
             Effect.provide(Runtimes.layer(MemoryRuntime.layer)),

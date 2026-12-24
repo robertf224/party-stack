@@ -11,6 +11,7 @@ import {
     build,
     buildModule,
     contractId,
+    lockfile,
     decodeGraph,
     encodeGraph,
     nodeContract,
@@ -19,7 +20,7 @@ import {
 
 const home = s.ontology({
     id: "workspace",
-    context: { type: s.struct({ tenant: s.string(), user: s.string() }) },
+    context: { type: s.struct({ tenant: s.string(), user: s.string() }), partition: [["tenant"]] },
 });
 const data = s.ontology({
     id: "directory",
@@ -38,9 +39,29 @@ const directory = defineModule({
     functions: { audit: { javascript: "export const audit = () => 12" } },
 });
 const api = exportedOntology(data, fields);
-const app = defineModule({ ontology: home, key: ["tenant"], imports: { primary: api, secondary: api } });
+const app = defineModule({ ontology: home, imports: { primary: api, secondary: api } });
 const both = provide(app, { primary: directory, secondary: directory });
 const sharedOffice = shared("staff", directory);
+
+test("a shallow freeze or a getter cannot pin a stale import contract", () => {
+    const objects = [...data.objectTypes];
+    const shallow = Object.freeze({ ...data, objectTypes: objects });
+    const original = contractId(shallow);
+    objects.length = 0;
+    expect(contractId(shallow)).not.toBe(original);
+
+    let exposed = true;
+    const dynamic = Object.freeze({
+        ...directory.ontology,
+        get objectTypes() {
+            return exposed ? directory.ontology.objectTypes : [];
+        },
+    });
+    expect(contractId(dynamic)).toBe(original);
+    exposed = false;
+    expect(contractId(dynamic)).toBe(contractId(shallow));
+    expect(contractId(directory.ontology)).toBe(original);
+});
 
 test("isolates instances from artifact deduplication, binds the entire graph, and survives a wire round trip", () => {
     const graph = build(both);
@@ -78,24 +99,22 @@ test("a packaged implementation keeps its digest when selections, exports and ed
     const { exports: selection, ...source } = directory;
     const release = buildModule(source);
     const leaf = defineModule({ release, exports: selection });
-    const parent = buildModule({ ontology: home });
-    const root = defineModule({ release: parent, key: ["tenant"], imports: app.imports });
+    const parent = buildModule({ ontology: home, imports: app.imports });
+    const root = defineModule({ release: parent });
     const graph = build(provide(root, { primary: leaf, secondary: leaf }));
     expect(graph).toEqual(build(both));
     expect(Object.keys(graph.releases)).toHaveLength(2);
     expect(graph.releases[release.id]).toEqual(release);
-    const keyed = build(defineModule({ release, params: { document: s.string() }, exports: selection }));
-    expect(nodeContract(keyed).id).toBe(contractId({ ontology: api, params: { document: s.string() } }));
-    expect(keyed.releases[release.id]).toEqual(release);
-    // @ts-expect-error A packaged module gets key types from its release.
-    defineModule({ release: parent, key: ["unknown"] });
+    expect(nodeContract(build(leaf)).id).toBe(contractId(api));
+    // @ts-expect-error The packaged module already pins its dependencies.
+    expect(() => build(defineModule({ release: parent, imports: {} }))).toThrow(/packaged release/);
     // @ts-expect-error Can't override an immutable leaf's implementation.
     expect(() => build(defineModule({ release, functions: {} }))).toThrow(/packaged release/);
     // @ts-expect-error Exports must exist on the packaged ontology.
     defineModule({ release, exports: { functions: ["unknown"] } });
 });
 
-test("rejects unresolved, wider, differently named, or differently parameterized implementations", () => {
+test("rejects unresolved, wider, differently named, or incorrectly partitioned implementations", () => {
     expect(() => build(provide(app, { secondary: directory }))).toThrow(/root.primary/);
     expect(() =>
         build(provide(app, { primary: { ...directory, exports: undefined }, secondary: directory }))
@@ -109,30 +128,67 @@ test("rejects unresolved, wider, differently named, or differently parameterized
         )
     ).toThrow(/Incompatible/);
     expect(() =>
-        build(
-            provide(app, { primary: { ...directory, params: { owner: s.integer() } }, secondary: directory })
-        )
-    ).toThrow(/Incompatible/);
-    expect(() => build({ ...app, bindings: both.bindings, key: ["missing"] })).toThrow(/instance key/);
-    expect(() => build({ ...app, bindings: both.bindings, key: ["user", "user"] })).toThrow(/distinct/);
+        build({ ...both, ontology: { ...home, context: { ...home.context!, partition: [["missing"]] } } })
+    ).toThrow(/Unknown context field "missing"/);
+});
+
+test("packages dependency ranges and locks the complete selection without freezing the root", () => {
+    const accounts = s.ontology({ id: "accounts" });
+    const importSpec = { team: { ontology: accounts, version: "^2.1.0" } };
+    const middle = buildModule({ ontology: home, version: "1.0.0", imports: importSpec });
+    expect(middle.manifest.imports?.team).toEqual({ version: "^2.1.0", contract: contractId(accounts) });
+    const make = (version: string, rev = "stable", childRev = "stable") =>
+        provide(
+            defineModule({
+                ontology: s.ontology({ id: "root" }),
+                revision: rev,
+                imports: { workspace: { ontology: home, version: "~1.0.0" } },
+            }),
+            {
+                workspace: provide(defineModule({ release: middle }), {
+                    team: defineModule({ ontology: accounts, version, revision: childRev }),
+                }),
+            }
+        );
+    const graph = build(make("2.1.2"));
+    const lock = JSON.parse(JSON.stringify(lockfile(graph)));
+    expect(lock.packages[JSON.stringify(["root", "workspace", "team"])]).toMatchObject({
+        ontology: "accounts",
+        version: "2.1.2",
+    });
+    expect(build(make("2.1.2"), { lock })).toEqual(graph);
+    expect(build(make("2.1.2", "edited"), { lock }).id).not.toEqual(graph.id);
+    expect(() => build(make("2.2.0"), { lock })).toThrow(/lockfile/);
+    expect(() => build(make("2.1.2", "stable", "rebuilt"), { lock })).toThrow(/lockfile/);
+    expect(() => build(make("3.0.0"))).toThrow(/Unsatisfied version/);
+    expect(() => build(make("2.2.0-alpha"))).toThrow(/Unsatisfied version/);
+    expect(() => build(make("bad"))).toThrow(/semantic module version/);
+    expect(() =>
+        buildModule({ ontology: home, imports: { team: { ontology: accounts, version: "not a range" } } })
+    ).toThrow();
+    expect(() =>
+        build(provide(defineModule({ release: middle }), { team: defineModule({ ontology: accounts }) }))
+    ).toThrow(/Unsatisfied version/);
+    const other = buildModule({
+        ontology: home,
+        version: "1.0.0",
+        imports: { team: { ontology: accounts, version: "^1.0.0" } },
+    });
+    expect(other.id).not.toBe(middle.id);
 });
 
 test("verifies pinned remote and replica implementations independently from local releases", () => {
-    const contract = { ontology: api, params: { doc: s.integer() } };
-    const remote = { ...contract, provider: { name: "files", version: "v1" } };
+    const contract = api;
+    const remote = defineModule({ ontology: api, external: true, version: "1.0.0" });
     const cache = provide(replicated(contract), { upstream: remote });
     expect(() => build({ ...remote, migrations: [] })).toThrow(/Unexpected implementation/);
     expect(() => build({ ...cache, indexes: [] })).toThrow(/Unexpected implementation/);
-    const mixed = { ...remote, provider: { ...remote.provider, kind: "owned" } };
-    expect(() => build(mixed)).toThrow(/kind/);
     const transitive = build(
         provide(defineModule({ ontology: home, imports: { editor: contract } }), { editor: cache })
     );
     expect(decodeGraph(encodeGraph(transitive))).toEqual(transitive);
     expect(Object.keys(transitive.releases)).toHaveLength(1);
-    expect(build(remote).id).not.toEqual(
-        build({ ...remote, provider: { ...remote.provider, version: "v2" } }).id
-    );
+    expect(build(remote).id).not.toEqual(build({ ...remote, version: "2.0.0" }).id);
     const compiled = buildModule({ ontology: home });
     expect(build(compiled)).toEqual(build(defineModule({ ontology: home })));
     expect(() => build({ ...cache, ontology: home })).toThrow(/upstream/);
@@ -147,13 +203,13 @@ test("verifies source bytes, reachability, acyclic bindings and paths even befor
     });
     const leaf = parent.imports.primary!.target;
     expect(() => verifyGraph(replace(leaf, { imports: { cycle: parent.imports.primary } }))).toThrow(
-        /Cyclic/
+        /Cyclic|does not match/
     );
-    expect(() => verifyGraph(replace(graph.root, { imports: {} }))).toThrow(/Unreachable/);
+    expect(() => verifyGraph(replace(graph.root, { imports: {} }))).toThrow(/Missing module import/);
     expect(() =>
         verifyGraph(replace(graph.root, { imports: { wrong: { target: graph.root, contract: "x" } } }))
-    ).toThrow(/path/);
-    expect(() => verifyGraph(replace(graph.root, { key: [["user"]] }))).toThrow(/digest/);
+    ).toThrow(/path|does not match/);
+    expect(() => verifyGraph(replace(graph.root, { exports: {} }))).toThrow(/digest/);
     expect(() => verifyGraph(replace(graph.root, { secret: "invalid" }))).toThrow(/secret/);
     const bundle = Object.values(graph.releases).find((r) => Object.keys(r.artifacts).length)!;
     expect(() =>

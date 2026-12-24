@@ -2,19 +2,26 @@ import { it } from "@effect/vitest";
 import { makeOntologyBackend, type OntologyBackendService } from "@party-stack/ontology-backend";
 import { executeQuery } from "@party-stack/ontology-backend/query";
 import { compileObjectSubset, objectSubset } from "@party-stack/ontology-backend/subset";
-import { defineModule, provide, replicated, schema as s, shared } from "@party-stack/ontology-spec";
+import {
+    defineModule,
+    provide,
+    replicated,
+    schema as s,
+    shared,
+    type OntologyReference,
+} from "@party-stack/ontology-spec";
+import { createOntology } from "@party-stack/ontology-spec/program";
 import { eq, field, selectField, sub } from "@party-stack/ontology-spec/query/ir";
 import { evaluateQuery } from "@party-stack/ontology-storage";
 import { build } from "@party-stack/ontology-storage/module";
 import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
 import { Effect } from "effect";
 import { expect } from "vite-plus/test";
-import { bindingReader, makeHost, moduleBindings, type Provider } from "./index.js";
+import { type BoundOntology, bindingReader, makeHost, moduleContext, type Provider } from "./index.js";
 
-const context = { type: s.struct({ tenant: s.string(), user: s.string() }) };
+const context = { type: s.struct({ tenant: s.string(), user: s.string() }), partition: [["tenant"]] };
 const caller = { tenant: "one", user: "alice" };
 const memory = Runtimes.layer(MemoryRuntime.layer);
-const allow = () => Effect.succeed(true);
 const parameters = { id: s.string(), points: s.integer() };
 const scores = s.ontology({
     id: "scores",
@@ -34,28 +41,35 @@ const round = s.ontology({
     actionTypes: { record: s.actionType({ parameters }) },
     functions: { standings: s.functionSignature({ parameters: {}, returnType: s.unknown() }) },
 });
-const match = { ontology: round, params: { match: s.string() } };
 const game = defineModule({
-    ...match,
-    provider: { name: "game", version: "1" },
+    ontology: round,
+    version: "1.2.0",
+    external: true,
     imports: { events: scores, board: scores },
 });
 const lobby = s.ontology({
     id: "lobby",
     context,
-    actionTypes: { play: s.actionType({ parameters: { ...parameters, match: s.string() } }) },
-    functions: {
-        standings: s.functionSignature({ parameters: { match: s.string() }, returnType: s.unknown() }),
-        totals: s.functionSignature({ parameters: {}, returnType: s.unknown() }),
+    objectTypes: {
+        Match: s.objectType({
+            primaryKey: "id",
+            properties: { id: s.string(), play: s.ontologyReference(round) },
+        }),
     },
+    actionTypes: ({ createObject }) => ({
+        start: s.actionType({
+            parameters: { id: s.string() },
+            program: ({ id }) => [createObject("Match", { id, play: createOntology(round) })],
+        }),
+    }),
+    functions: { totals: s.functionSignature({ parameters: {}, returnType: s.unknown() }) },
 });
 const home = defineModule({
     ontology: lobby,
-    key: ["tenant"],
-    provider: { name: "lobby", version: "1" },
-    imports: { round: match, board: scores },
+    imports: { board: scores, match: { ontology: round, version: "^1.0.0" } },
+    functions: { totals: { external: "totals", version: "1" } },
 });
-const application = provide(home, { round: provide(game, { events, board }), board });
+const application = provide(home, { match: provide(game, { events, board }), board });
 const scoreRows = objectSubset("Score");
 const points = (backend: OntologyBackendService) =>
     backend
@@ -64,7 +78,7 @@ const points = (backend: OntologyBackendService) =>
 
 const games: Provider = {
     version: "1",
-    open: ({ ontology, partition, params }) =>
+    open: ({ ontology, partition, reference }) =>
         Effect.succeed(
             makeOntologyBackend({
                 ir: ontology,
@@ -76,15 +90,15 @@ const games: Provider = {
                 applyAction: (invocation) =>
                     Effect.scoped(
                         Effect.gen(function* () {
-                            const imports = yield* moduleBindings(game);
-                            const local = yield* imports.events.get();
-                            const global = yield* imports.board.get();
+                            const { imports, ontologies } = yield* moduleContext(game);
+                            const local = yield* ontologies.open(imports.events);
+                            const global = yield* ontologies.open(imports.board);
                             // Separate idempotent submissions. Retry the same pair after any partial success.
                             const receipt = yield* local.backend.applyAction({
                                 ...invocation,
                                 name: "score",
                             });
-                            const id = JSON.stringify([params.match, invocation.id]);
+                            const id = JSON.stringify([reference!.id, invocation.id]);
                             yield* global.backend.applyAction({
                                 id,
                                 name: "score",
@@ -96,90 +110,122 @@ const games: Provider = {
                 executeFunction: () =>
                     Effect.scoped(
                         Effect.gen(function* () {
-                            const { events, board } = yield* moduleBindings(game);
+                            const { imports, ontologies } = yield* moduleContext(game);
                             return {
-                                here: yield* points((yield* events.get()).backend),
-                                all: yield* points((yield* board.get()).backend),
+                                here: yield* points((yield* ontologies.open(imports.events)).backend),
+                                all: yield* points((yield* ontologies.open(imports.board)).backend),
                             };
                         })
                     ),
             })
         ),
 };
-const lobbies: Provider = {
-    version: "1",
-    open: ({ ontology, partition }) =>
-        Effect.succeed(
-            makeOntologyBackend({
-                ir: ontology,
-                name: "lobby",
-                sourceId: partition.namespace,
-                networks: [],
-                supportsIdempotency: true,
-                scan: () => Effect.succeed({ rows: [], complete: true }),
-                applyAction: (invocation) =>
-                    Effect.scoped(
-                        Effect.gen(function* () {
-                            const { round } = yield* moduleBindings(home);
-                            const { match, ...parameters } = invocation.parameters;
-                            const local = yield* round.get({ match: String(match) });
-                            return yield* local.backend.applyAction({
-                                ...invocation,
-                                name: "record",
-                                parameters,
-                            });
-                        })
-                    ),
-                executeFunction: (name, parameters) =>
-                    Effect.scoped(
-                        Effect.gen(function* () {
-                            const { round, board } = yield* moduleBindings(home);
-                            if (name === "totals") return yield* points((yield* board.get()).backend);
-                            const local = yield* round.get({ match: String(parameters.match) });
-                            return yield* local.backend.executeFunction("standings", {});
-                        })
-                    ),
-            })
-        ),
-};
+const matchRef = Effect.fnUntraced(function* (view: BoundOntology, id: string) {
+    const { rows } = yield* view.backend.query({
+        select: [
+            sub("rows", {
+                from: { source: { objectType: "Match" }, binding: "m" },
+                select: ["id", "play"].map((key) => selectField(key, field("m", key))),
+            }),
+        ],
+    });
+    const ref = (rows as { id: string; play: OntologyReference }[]).find((row) => row.id === id)?.play;
+    return ref;
+});
+const openMatch = Effect.fnUntraced(function* (view: BoundOntology, id: string) {
+    const ref = yield* matchRef(view, id);
+    // Even a guessed ID and syntactically valid source must have a backing row.
+    return yield* view.ontologies.open(
+        ref ?? { ontology: "match", id, source: { objectType: "Match", primaryKey: id, property: "play" } }
+    );
+});
 
 it.live(
     "one lobby has private per-match replicas and a shared leaderboard within each tenant",
     () =>
         Effect.gen(function* () {
+            const ids: string[] = [];
+            let source: OntologyReference | undefined;
+            let escaped: Effect.Effect<boolean> | undefined;
+            const totals = () =>
+                Effect.scoped(
+                    Effect.gen(function* () {
+                        const { context, imports, ontologies } = yield* moduleContext(home);
+                        expect(context.tenant).toBe(caller.tenant);
+                        // @ts-expect-error A version constraint does not create a private access path.
+                        expect(imports.match).toBeUndefined();
+                        expect(JSON.parse(JSON.stringify(context))).toEqual(caller);
+                        ids.push(imports.board.id);
+                        const global = yield* ontologies.open(imports.board);
+                        const round = yield* ontologies.open(source!);
+                        expect(yield* round.backend.executeFunction("standings", {})).toEqual({
+                            here: [4],
+                            all: [4, 8],
+                        });
+                        const handler = yield* moduleContext({ ontology: lobby });
+                        expect(
+                            yield* Effect.isFailure(handler.ontologies.open({ ...source!, id: "forged" }))
+                        ).toBe(true);
+                        expect((yield* handler.ontologies.open(source!)).backend.sourceId).toBe(
+                            round.backend.sourceId
+                        );
+                        const saved = ontologies.open(imports.board);
+                        escaped = Effect.scoped(Effect.isFailure(saved));
+                        return yield* points(global.backend);
+                    })
+                );
             const host = yield* makeHost({
-                authorize: ({ params }) => Effect.succeed(params.match !== "blocked"),
-                providers: { game: games, lobby: lobbies },
+                providers: {
+                    match: {
+                        ...games,
+                        open: (input) =>
+                            Effect.gen(function* () {
+                                const { imports } = yield* moduleContext(game);
+                                ids.push(imports.board.id);
+                                return yield* games.open(input);
+                            }),
+                    },
+                },
+                functions: { externalFunctions: { totals: { version: "1", run: totals } } },
             });
             yield* host.deploy("play", build(application));
             const binding = yield* host.bind("play", lobby);
-            const { backend, ir } = yield* binding.get(caller);
-            expect(ir.objectTypes).toHaveLength(0);
-            const play = (match: string, points: number) =>
-                backend.applyAction({
-                    name: "play",
+            const view = yield* binding.get(caller);
+            const { backend } = view;
+            for (const id of ["a", "b"])
+                yield* backend.applyAction({ name: "start", id, parameters: { id } });
+            const a = yield* openMatch(view, "a");
+            const b = yield* openMatch(view, "b");
+            const play = (match: BoundOntology, points: number) =>
+                match.backend.applyAction({
+                    name: "record",
                     id: "turn-1",
-                    parameters: { id: "player", points, match },
+                    parameters: { id: "player", points },
                 });
-            yield* play("a", 4);
-            yield* play("b", 8);
-            yield* play("a", 4);
+            yield* play(a, 4);
+            yield* play(b, 8);
+            yield* play(a, 4);
+            source = yield* matchRef(view, "a");
+            expect(source?.source?.primaryKey).toBe("a");
             expect(yield* backend.executeFunction("totals", {})).toEqual([4, 8]);
-            expect(yield* backend.executeFunction("standings", { match: "a" })).toEqual({
-                here: [4],
-                all: [4, 8],
-            });
+            expect(yield* escaped!).toBe(true);
+            expect(ids.length).toBeGreaterThan(2);
+            expect(new Set(ids).size).toBe(1);
+            expect(yield* a.backend.executeFunction("standings", {})).toEqual({ here: [4], all: [4, 8] });
             const peer = yield* binding.get({ ...caller, user: "blair" });
-            expect(yield* peer.backend.executeFunction("standings", { match: "b" })).toEqual({
+            expect(yield* (yield* openMatch(peer, "b")).backend.executeFunction("standings", {})).toEqual({
                 here: [8],
                 all: [4, 8],
             });
-            expect(yield* Effect.isFailure(play("blocked", 10))).toBe(true);
+            expect(yield* Effect.isFailure(openMatch(view, "blocked"))).toBe(true);
             const other = yield* binding.get({ ...caller, tenant: "two" });
-            expect(yield* other.backend.executeFunction("standings", { match: "a" })).toEqual({
+            expect(yield* Effect.isFailure(openMatch(other, "a"))).toBe(true);
+            yield* other.backend.applyAction({ name: "start", id: "a", parameters: { id: "a" } });
+            expect(yield* (yield* openMatch(other, "a")).backend.executeFunction("standings", {})).toEqual({
                 here: [],
                 all: [],
             });
+            expect(new Set(ids).size).toBe(2);
             expect(yield* Effect.isFailure(backend.query(scoreRows))).toBe(true);
             expect(yield* Effect.isFailure(host.bind("play", scores))).toBe(true);
         }).pipe(Effect.scoped, Effect.provide(memory), Effect.timeout("10 seconds")),
@@ -192,18 +238,19 @@ it.live(
         Effect.gen(function* () {
             const directory = s.ontology({
                 id: "directory",
-                context,
+                context: {
+                    ...context,
+                    type: s.struct({ tenant: s.string(), user: s.string(), east: s.string() }),
+                },
                 functions: { compare: s.functionSignature({ parameters: {}, returnType: s.unknown() }) },
             });
             const module = defineModule({
                 ontology: directory,
-                key: ["tenant"],
                 imports: { east: scores, west: scores },
                 functions: { compare: { external: "compare", version: "1" } },
             });
-            const site = (name: string) =>
-                defineModule({ ontology: scores, provider: { name, version: "1" } });
-            const graph = build(provide(module, { east: site("east"), west: site("west") }));
+            const site = defineModule({ ontology: scores, external: true });
+            const graph = build(provide(module, { east: site, west: site }));
             const siteProvider = (points: number): Provider => ({
                 version: "1",
                 open: () =>
@@ -244,8 +291,15 @@ it.live(
                 ],
             };
             const host = yield* makeHost({
-                authorize: allow,
-                providers: { east: siteProvider(12), west: siteProvider(40) },
+                providers: {
+                    scores: {
+                        version: "1",
+                        open: (request) =>
+                            siteProvider(
+                                request.node === graph.nodes[graph.root]!.imports.east!.target ? 12 : 40
+                            ).open(request),
+                    },
+                },
                 functions: {
                     externalFunctions: {
                         compare: {
@@ -253,16 +307,18 @@ it.live(
                             run: () =>
                                 Effect.scoped(
                                     Effect.gen(function* () {
-                                        const subset = yield* moduleBindings({ imports: { east: scores } });
-                                        expect(Object.keys(subset)).toEqual(["east"]);
+                                        const subset = yield* moduleContext({ imports: { east: scores } });
+                                        expect(subset.context).toEqual({ ...caller, east: "region" });
+                                        expect(Object.keys(subset.imports)).toEqual(["east"]);
+                                        expect(subset.imports.east.ontology).toBe("scores");
                                         expect(
                                             yield* Effect.isFailure(
-                                                moduleBindings({ imports: { west: lobby } })
+                                                moduleContext({ imports: { west: lobby } })
                                             )
                                         ).toBe(true);
-                                        const sources = yield* moduleBindings(module);
-                                        const east = yield* sources.east.get();
-                                        const west = yield* sources.west.get();
+                                        const { imports, ontologies } = yield* moduleContext(module);
+                                        const east = yield* ontologies.open(imports.east);
+                                        const west = yield* ontologies.open(imports.west);
                                         const options = {
                                             reader: bindingReader(east),
                                             sources: { west: bindingReader(west) },
@@ -282,7 +338,7 @@ it.live(
             });
             yield* host.deploy("compare", graph);
             const binding = yield* host.bind("compare", directory);
-            const { backend } = yield* binding.get(caller);
+            const { backend } = yield* binding.get({ ...caller, east: "region" });
             expect(yield* backend.executeFunction("compare", {})).toEqual({
                 scores: [{ points: 12, other: [{ points: 40 }] }],
             });

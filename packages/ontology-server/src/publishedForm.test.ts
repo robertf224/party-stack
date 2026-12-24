@@ -1,7 +1,15 @@
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { makeHost } from "@party-stack/ontology-host";
-import { defineModule, exportedOntology, provide, replicated, schema as s } from "@party-stack/ontology-spec";
-import { context, eq, field, selectField, sub } from "@party-stack/ontology-spec/query/ir";
+import {
+    defineModule,
+    exportedOntology,
+    provide,
+    replicated,
+    schema as s,
+    type OntologyReference,
+} from "@party-stack/ontology-spec";
+import { createOntology, updateObject } from "@party-stack/ontology-spec/program";
+import { context, eq, or, literal, field, selectField, sub } from "@party-stack/ontology-spec/query/ir";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { build } from "@party-stack/ontology-storage/module";
 import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
@@ -32,10 +40,48 @@ const published = { objectTypes: { Listing: ["id", "title"] } } as const;
 const view = exportedOntology(catalog, published);
 const remote = defineModule({
     ontology: catalog,
-    provider: { name: "connection", version: "1" },
+    external: true,
     exports: published,
 });
-const form = provide({ ...replicated(view), key: ["tenant"] }, { upstream: remote });
+const form = provide(replicated(view), { upstream: remote });
+const authorOnly = eq(context("reader"), literal("author"));
+const forms = s.ontology({
+    id: "forms",
+    context: { type: s.struct({ tenant: s.string(), reader: s.string() }), partition: [["tenant"]] },
+    objectTypes: {
+        Form: s.objectType({
+            primaryKey: "id",
+            properties: {
+                id: s.string(),
+                published: s.boolean(),
+                data: s.ontologyReference(view),
+            },
+        }),
+    },
+    actionTypes: ({ createObject, objectReference }) => ({
+        publish: s.actionType({
+            parameters: { id: s.string() },
+            program: ({ id }) => [createObject("Form", { id, published: true, data: createOntology(view) })],
+        }),
+        withdraw: s.actionType({
+            parameters: { form: objectReference("Form") },
+            program: ({ form }) => [updateObject(form, { published: false })],
+        }),
+    }),
+    policy: {
+        objects: {
+            select: [
+                sub("available", {
+                    from: { source: { objectType: "Form" }, binding: "f" },
+                    where: or(authorOnly, eq(field("f", "published"), literal(true))),
+                    select: ["id", "data"].map((name) => selectField(name, field("f", name))),
+                }),
+            ],
+        },
+        actions: ["publish", "withdraw"].map((actionType) => ({ actionType, check: authorOnly })),
+    },
+});
+const app = provide(defineModule({ ontology: forms }), { catalog: form });
 const query = {
     select: [
         sub("data", {
@@ -71,13 +117,10 @@ test("one published form binding follows the verified preview identity and revoc
                         });
                     })
                 );
-                let revoked = false;
                 let opens = 0;
                 const host = yield* makeHost({
-                    authorize: ({ node, principal }) =>
-                        Effect.succeed(node === graph.root || !revoked || principal.reader !== "gateway"),
                     providers: {
-                        connection: {
+                        catalog: {
                             version: "1",
                             open: () =>
                                 Effect.sync(() => {
@@ -87,17 +130,30 @@ test("one published form binding follows the verified preview identity and revoc
                         },
                     },
                 });
-                const graph = build(form);
+                const graph = build(app);
                 yield* host.deploy("published", graph);
-                const binding = yield* host.bind("published", view);
+                const binding = yield* host.bind("published", forms);
                 const gateway = { tenant: "one", reader: "gateway" };
-                const preview = yield* binding.get(gateway);
-                const author = yield* binding.get({ ...gateway, reader: "author" });
+                const admin = yield* binding.get({ ...gateway, reader: "author" });
+                yield* admin.backend.applyAction({ id: "p", name: "publish", parameters: { id: "demo" } });
+                const { rows } = yield* admin.backend.query({
+                    select: [
+                        sub("rows", {
+                            from: { source: { objectType: "Form" }, binding: "f" },
+                            select: [selectField("data", field("f", "data"))],
+                        }),
+                    ],
+                });
+                const ref = (rows as { data: OntologyReference }[])[0]!.data;
+                const openPreview = () =>
+                    Effect.flatMap(binding.get(gateway), (site) => site.ontologies.open(ref));
+                const preview = yield* openPreview();
+                const author = yield* admin.ontologies.open(ref);
                 expect(yield* preview.backend.query(query)).toEqual({ data: [{ title: "public" }] });
                 expect(yield* author.backend.query(query)).toEqual({ data: [{ title: "draft" }] });
                 // A published URL chooses the verified deployment identity. User-controlled
                 // headers and transport addresses have no power to change it.
-                const server = yield* makeOntologyServer({ bind: () => binding.get(gateway) });
+                const server = yield* makeOntologyServer({ bind: openPreview });
                 const handle = yield* makeOntologyHttpHandler(server);
                 const client = yield* makeOntologyHttpClient({ url: "https://forms.test/rpc" }).pipe(
                     Effect.provide(FetchHttpClient.layer),
@@ -111,9 +167,9 @@ test("one published form binding follows the verified preview identity and revoc
                 expect(JSON.stringify(endpoint.ir)).not.toMatch(/notes|private|secret/);
                 expect(yield* endpoint.backend.query(query)).toEqual({ data: [{ title: "public" }] });
                 expect(opens).toBe(2);
-                revoked = true;
+                yield* admin.backend.applyAction({ id: "u", name: "withdraw", parameters: { form: "demo" } });
                 expect(yield* Effect.isFailure(preview.backend.query(query))).toBe(true);
-                expect(yield* Effect.isFailure(binding.get(gateway))).toBe(true);
+                expect(yield* Effect.isFailure(openPreview())).toBe(true);
                 expect(yield* Effect.isFailure(endpoint.backend.query(query))).toBe(true);
                 expect(yield* author.backend.query(query)).toEqual({ data: [{ title: "draft" }] });
                 expect(opens).toBe(2);

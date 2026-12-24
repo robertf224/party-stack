@@ -31,6 +31,7 @@ interface Head {
     journalFloor?: number;
     generation?: number;
     capture?: string;
+    watchOnly?: true;
     /** Private physical retention. Public cursors still honor the configured bounds. */
     retained?: { operationId: string; after: number };
 }
@@ -83,6 +84,14 @@ export const openHistory = Effect.fnUntraced(function* (
     const metadata = heads(namespace);
     const installed = yield* tables.get(metadata, "head");
     const source = installed?.source ?? `${namespace}:${crypto.randomUUID()}`;
+    // Never let a restart silently punch a hole in an existing feed, or
+    // resume a cursor from before changes were no longer being recorded.
+    const watchOnly = maxCommits === 0;
+    if ((installed && !!installed.watchOnly !== watchOnly) || (watchOnly && options.capture))
+        return yield* fault(
+            "InvalidConfiguration",
+            "Cannot change history mode for an existing source or disable native capture."
+        );
     const capture = yield* resolveCapture(options, installed, source);
     const journal = Table.make<Entry>({
         name: JSON.stringify(["backend", namespace, "journal"]),
@@ -91,7 +100,7 @@ export const openHistory = Effect.fnUntraced(function* (
             decode: (value) => Schema.decodeUnknownSync(JournalSchema)(value) as Entry,
         },
     });
-    if (!capture) {
+    if (!capture && !watchOnly) {
         yield* tables.ensureIndex(journal, { name: "revision", field: field("revision"), unique: true });
         yield* tables.ensureIndex(journal, { name: "committedAt", field: field("committedAt") });
     }
@@ -118,12 +127,13 @@ export const openHistory = Effect.fnUntraced(function* (
     // need not update one shared MVCC row. A native log records a small watermark
     // transactionally so a database snapshot can always name its exact position.
     const current = Effect.gen(function* () {
-        const last = capture
-            ? []
-            : yield* tables.query(journal, {
-                  orderBy: [{ field: field("revision"), direction: "desc" }],
-                  limit: 1,
-              });
+        const last =
+            capture || watchOnly
+                ? []
+                : yield* tables.query(journal, {
+                      orderBy: [{ field: field("revision"), direction: "desc" }],
+                      limit: 1,
+                  });
         return Math.max(last[0]?.value.revision ?? 0, (yield* tables.get(metadata, "head"))?.revision ?? 0);
     });
     const initialRevision = yield* current;
@@ -133,6 +143,7 @@ export const openHistory = Effect.fnUntraced(function* (
             revision: initialRevision,
             ...(generation && { generation, journalFloor: initialRevision }),
             ...(capture && { capture: capture.id }),
+            ...(watchOnly && { watchOnly: true }),
         });
 
     const dirty = Effect.fnUntraced(function* (after: number, head: number) {
@@ -343,7 +354,7 @@ export const openHistory = Effect.fnUntraced(function* (
         return retained ? and(or(...conditions), lte(field("revision"), retained.after)) : or(...conditions);
     };
     const hasGarbage = Effect.fnUntraced(function* (now: number) {
-        if (capture) return false;
+        if (capture || watchOnly) return false;
         return (
             (yield* tables.query(journal, {
                 where: expiredEntries(now, yield* current, (yield* tables.get(metadata, "head"))?.retained),
@@ -352,7 +363,7 @@ export const openHistory = Effect.fnUntraced(function* (
         );
     });
     const collect = Effect.fnUntraced(function* (now: number) {
-        if (capture) return;
+        if (capture || watchOnly) return;
         const revision = yield* current;
         const head = yield* tables.get(metadata, "head");
         const expired = yield* tables.query(journal, {

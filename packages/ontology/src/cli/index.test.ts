@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { decodeRelease } from "@party-stack/ontology-storage/module";
+import { decodeRelease, decodeGraph } from "@party-stack/ontology-storage/module";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
 const execFileAsync = promisify(execFile);
@@ -193,3 +193,77 @@ describe("ontology CLI", () => {
         expect(await readFile(before, "utf8")).toBe(broken);
     }, 60_000);
 });
+
+it("locks a complete application and deploys the verified graph across processes", async () => {
+    const root = fileURLToPath(new URL("../../", import.meta.url));
+    const cwd = await mkdtemp(resolve(root, ".test-release-"));
+    directories.push(cwd);
+    const command = (...args: string[]) =>
+        execFileAsync(process.execPath, [resolve(root, "lib/cli/index.js"), ...args], { cwd });
+    const read = (name: string) => readFile(resolve(cwd, name), "utf8");
+    const source = (version: string, label: string) =>
+        writeFile(
+            resolve(cwd, "src/ontology/module.ts"),
+            [
+                'import {schema as s} from "@party-stack/ontology";',
+                'import {provide,defineModule} from "@party-stack/ontology/module";',
+                'const invoices=s.ontology({id:"invoices"});',
+                'const billing=defineModule({ontology:s.ontology({id:"billing"}),version:"1.2.0",imports:{ledger:{ontology:invoices,version:"~2.1.0"}}});',
+                'const home=defineModule({ontology:s.ontology({id:"home",description:' +
+                    JSON.stringify(label) +
+                    '}),imports:{billing:{ontology:billing.ontology,version:"^1.0.0"}}});',
+                "export default provide(home,{billing:provide(billing,{ledger:defineModule({ontology:invoices,version:" +
+                    JSON.stringify(version) +
+                    "})})});",
+            ].join("\n")
+        );
+    await mkdir(resolve(cwd, "src/ontology"), { recursive: true });
+    await writeFile(
+        resolve(cwd, "src/ontology/config.ts"),
+        [
+            'import {localTarget} from "@party-stack/ontology/module/node";',
+            'export default {targets:{demo:localTarget({deployment:"test",dataDirectory:"./demo"})}};',
+        ].join("\n")
+    );
+    await source("2.1.1", "one");
+    const build = (out: string, ...flags: string[]) => command("build", "--out", out, ...flags);
+    await expect(build("one.json", "--frozen-lockfile")).rejects.toThrow("Missing ontology.lock");
+    await build("one.json");
+    const graph = decodeGraph(await read("one.json"));
+    const original = await read("ontology.lock");
+    expect(JSON.parse(original).packages[JSON.stringify(["root", "billing", "ledger"])]).toMatchObject({
+        version: "2.1.1",
+    });
+    await source("2.1.1", "two");
+    await build("two.json", "--frozen-lockfile");
+    expect(decodeGraph(await read("two.json")).id).not.toBe(graph.id);
+    await source("2.1.2", "two");
+    await expect(build("changed.json", "--frozen-lockfile")).rejects.toThrow("lockfile");
+    expect(await read("ontology.lock")).toBe(original);
+    await expect(read("changed.json")).rejects.toMatchObject({ code: "ENOENT" });
+    await build("changed.json", "--update-lockfile");
+    expect(await read("ontology.lock")).not.toBe(original);
+    const deploy = () => command("deploy", "--release", "one.json", "--target", "demo", "--expect", graph.id);
+    expect((await deploy()).stdout).toContain("Deployed " + graph.id);
+    expect((await deploy()).stdout).toContain("Already installed " + graph.id);
+
+    // A dependency disappearing must be checked even if the source would now
+    // fit in a standalone release. The explicit update keeps this a deployment.
+    await writeFile(
+        resolve(cwd, "src/ontology/module.ts"),
+        [
+            'import {schema as s} from "@party-stack/ontology";',
+            'import {defineModule} from "@party-stack/ontology/module";',
+            'export default defineModule({ontology:s.ontology({id:"home",description:"one"})});',
+        ].join("\n")
+    );
+    await expect(build("single.json", "--frozen-lockfile")).rejects.toThrow("lockfile");
+    await expect(read("single.json")).rejects.toMatchObject({ code: "ENOENT" });
+    await build("single.json", "--update-lockfile");
+    const single = decodeGraph(await read("single.json"));
+    expect(Object.keys(single.nodes)).toEqual([single.root]);
+    await build("single.json", "--frozen-lockfile");
+    expect((await command("deploy", "--release", "single.json", "--target", "demo")).stdout).toContain(
+        "Deployed " + single.id
+    );
+}, 60000);

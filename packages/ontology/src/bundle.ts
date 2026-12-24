@@ -1,11 +1,11 @@
 import { readFile } from "node:fs/promises";
 import { basename, dirname, resolve } from "node:path";
-import { buildModule } from "@party-stack/ontology-storage/module";
+import { build as link, buildModule, type ModuleLock } from "@party-stack/ontology-storage/module";
 import { Effect } from "effect";
 import { build } from "esbuild";
 import { createJiti } from "jiti";
 import { Node, Project, SyntaxKind, VariableDeclarationKind } from "ts-morph";
-import type { FunctionSource, OntologyModule } from "@party-stack/ontology-spec";
+import type { FunctionSource, ModuleNode } from "@party-stack/ontology-spec";
 import type { SourceFile } from "ts-morph";
 
 // Resolve the literal backing a named/default module. Do not stringify runtime closures:
@@ -16,7 +16,10 @@ function literal(source: SourceFile, node: Node | undefined) {
         seen.add(node);
         if (Node.isObjectLiteralExpression(node)) return node;
         if (Node.isIdentifier(node)) node = source.getVariableDeclaration(node.getText())?.getInitializer();
-        else if (Node.isCallExpression(node) && node.getExpression().getText() === "defineModule")
+        else if (
+            Node.isCallExpression(node) &&
+            ["defineModule", "provide"].includes(node.getExpression().getText())
+        )
             node = node.getArguments()[0];
         else if (
             Node.isSatisfiesExpression(node) ||
@@ -150,22 +153,25 @@ function entries(path: string, text: string) {
 const buildError = (cause: unknown) =>
     cause instanceof Error ? cause : new Error("Module build failed", { cause });
 
-/** Build a trusted local TypeScript entry point. Each inline function is its own
- * dependency graph. A replica needs only the resulting manifest. */
-export const bundleModule = Effect.fn("Module.bundle")(function* (entry: string) {
+/** Source is trusted local TypeScript. Only the selected functions and
+ * serializable module data are allowed to enter a built release. */
+const loadEntry = Effect.fnUntraced(function* (entry: string) {
     const path = resolve(entry);
     const input = yield* Effect.tryPromise({
         catch: buildError,
         try: async () => {
             const { default: mod } = await createJiti(import.meta.url, { moduleCache: false }).import<{
-                default?: OntologyModule;
+                default?: ModuleNode;
             }>(path);
             if (!mod) throw new Error("Expected a default export from " + path);
             return mod;
         },
     });
-    if (!Object.values(input.functions ?? {}).some((value) => typeof value === "function"))
-        return yield* Effect.try({ try: () => buildModule(input), catch: buildError });
+    if (
+        !("functions" in input) ||
+        !Object.values(input.functions ?? {}).some((value) => typeof value === "function")
+    )
+        return input;
     const sources: Record<string, FunctionSource> = Object.create(null);
     let select: ReturnType<typeof entries> | undefined;
     for (const [name, value] of Object.entries(input.functions ?? {})) {
@@ -206,5 +212,39 @@ export const bundleModule = Effect.fn("Module.bundle")(function* (entry: string)
         });
         sources[name] = { javascript: source, export: "default" };
     }
-    return yield* Effect.try({ try: () => buildModule({ ...input, functions: sources }), catch: buildError });
+    return { ...input, functions: sources };
+});
+
+/** Build a single distributable module with its dependency requirements. */
+export const bundleModule = Effect.fn("Module.bundle")(function* (entry: string) {
+    const input = yield* loadEntry(entry);
+    if (!("ontology" in input)) return yield* Effect.fail(new Error("Expected a source module."));
+    return yield* Effect.try({ try: () => buildModule(input), catch: buildError });
+});
+
+/** An assembled application has concrete dependency choices. Its build result
+ * includes every release, so deploy never needs a registry or a lockfile. */
+export const bundleDeployment = Effect.fn("Module.package")(function* (
+    entry: string,
+    lock?: ModuleLock | "update"
+) {
+    const input = yield* loadEntry(entry);
+    // A locked app remains a graph even after its last dependency is removed.
+    // Otherwise a change to a standalone entry could skip lock verification.
+    if (
+        lock !== undefined ||
+        input.bindings ||
+        input.exports ||
+        "release" in input ||
+        "compose" in input ||
+        "external" in input ||
+        "replica" in input ||
+        "source" in input ||
+        "storage" in input
+    )
+        return yield* Effect.try({
+            try: () => link(input, lock === undefined || lock === "update" ? undefined : { lock }),
+            catch: buildError,
+        });
+    return yield* Effect.try({ try: () => buildModule(input), catch: buildError });
 });

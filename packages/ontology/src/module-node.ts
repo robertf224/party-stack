@@ -1,7 +1,9 @@
 import { Buffer } from "node:buffer";
-import { layer } from "@party-stack/node-runtime";
+import { layer, nodeRuntime } from "@party-stack/node-runtime";
 import { BackendError } from "@party-stack/ontology-backend";
 import { deploy } from "@party-stack/ontology-backend/owned";
+import { makeHost, type HostOptions } from "@party-stack/ontology-host";
+import { requirements } from "@party-stack/ontology-spec";
 import { RuntimePartition } from "@party-stack/runtime";
 import { Effect, Redacted } from "effect";
 import type { OntologyTarget } from "./OntologyPullConfig.js";
@@ -25,23 +27,41 @@ export const loadTrustedJavaScript: NonNullable<FunctionResolvers["loadJavaScrip
             }),
     });
 
-/** Bind deployment to one SQLite-backed Node runtime. Loading code requires
- * an explicit loader even on a local target. A deployment never starts a server. */
+/** A leaf installs into a single partition. A linked graph needs an
+ * installation name and a host to resolve its partitions on demand. */
 export function localTarget(
-    options: {
-        readonly owner: string;
-        readonly namespace: string;
-        readonly dataDirectory?: string;
-    } & FunctionResolvers
+    options: { readonly dataDirectory?: string } & (
+        | ({ readonly owner: string; readonly namespace: string } & FunctionResolvers)
+        | { readonly deployment: string; readonly host?: HostOptions }
+    )
 ): Required<Pick<OntologyTarget, "deploy">> {
-    const { owner, namespace, dataDirectory, ...bindings } = options;
     return {
-        deploy: (release) =>
-            deploy(release, bindings).pipe(
+        deploy: (release) => {
+            if ("deployment" in options && "nodes" in release)
+                return Effect.gen(function* () {
+                    const host = yield* makeHost(options.host);
+                    const installed = yield* host.deploy(options.deployment, release);
+                    return { id: installed.release, changed: installed.changed };
+                }).pipe(Effect.provide(nodeRuntime({ dataDirectory: options.dataDirectory })));
+            if ("deployment" in options || "nodes" in release)
+                return Effect.fail(
+                    new Error(
+                        "A linked application requires a deployment target. A single module requires an owner and namespace."
+                    )
+                );
+            if (requirements(release).length)
+                return Effect.fail(
+                    new Error(
+                        "Unresolved ontology imports. Supply them with provide and deploy the assembled application."
+                    )
+                );
+            const { owner, namespace, dataDirectory, ...bindings } = options;
+            return deploy(release, bindings).pipe(
                 Effect.provide(layer({ dataDirectory })),
                 Effect.provideService(RuntimePartition, { owner, namespace }),
                 Effect.map(({ id, changed }) => ({ id, changed }))
-            ),
+            );
+        },
     };
 }
 

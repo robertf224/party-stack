@@ -40,7 +40,7 @@ import { field, inArray, containsOntologyReference } from "@party-stack/ontology
 import { attachmentByteSource, collectAttachments } from "@party-stack/ontology-storage/blobs";
 import { Table } from "@party-stack/ontology-storage/tables";
 import { Cause, Effect, Exit, Schema, Scope, Stream } from "effect";
-import { boundOntology } from "./binding.js";
+import { boundOntology, type ReferenceSnapshot } from "./binding.js";
 import { projectOntologyDefinition } from "./definitionProjection.js";
 import { errorContext, projectValidationReport } from "./errorProjection.js";
 import { withExports } from "./exports.js";
@@ -61,6 +61,9 @@ export interface OntologyProjectionOptions {
     /** A compiled public surface can further restrict an existing policy. */
     readonly surface?: OntologyIR;
     readonly guard?: {
+        /** The trusted caller may have more fields than a child contract
+         * sees. Receipt isolation must survive that projection. */
+        readonly receiptScope?: string;
         readonly check: Effect.Effect<void, BackendError>;
         readonly run: <A, R>(
             operation: Effect.Effect<A, BackendError, R>
@@ -455,7 +458,7 @@ const project = Effect.fnUntraced(function* (
                           );
                     const receipt = yield* backend.applyAction({ ...request, parameters }).pipe(
                         Effect.provideService(CurrentActionAuthorization, {
-                            scope: partition,
+                            scope: input.guard?.receiptScope ?? partition,
                             parameterSchemas: publicSchemas.actionParameterSchemas,
                             apply: actionHook,
                         }),
@@ -622,17 +625,19 @@ const project = Effect.fnUntraced(function* (
         refresh: watches.refresh,
     };
     const sourceRow = Effect.fnUntraced(function* (
-        source: { objectType: string; primaryKey: string | number; property: string } | undefined
+        source: { objectType: string; primaryKey: string | number; property: string } | undefined,
+        snapshot?: ReferenceSnapshot
     ) {
         const object = ir.objectTypes.find((t) => t.name === source?.objectType);
         const property = object?.properties.find((p) => p.name === source?.property);
         if (!source || !object || !property) return yield* unavailable("property.read");
-        const value = yield* withRead((reader) =>
+        const get = (reader: QueryReader) =>
             policyView(reader, context).pipe(
                 Effect.flatMap((view) => view.tx.get(object.name, source.primaryKey))
-            )
-        );
-        if (!value || !Object.hasOwn(value, property.name)) return yield* unavailable("property.read");
+            );
+        const value = yield* snapshot ? snapshot(boundIr) : withRead(get);
+        if (!value || value[object.primaryKey] !== source.primaryKey || !Object.hasOwn(value, property.name))
+            return yield* unavailable("property.read");
         return { value: value[property.name], property, record: value };
     });
     const attachments = backend.attachments && {
@@ -763,8 +768,8 @@ const project = Effect.fnUntraced(function* (
     // Check the published, policy-filtered row on every use. A source may be a
     // nested reference, but it must still belong to this exact visible property.
     const verify = Effect.fnUntraced(
-        function* (ref: OntologyReference) {
-            const row = yield* sourceRow(ref.source);
+        function* (ref: OntologyReference, snapshot?: ReferenceSnapshot) {
+            const row = yield* sourceRow(ref.source, snapshot);
             if (!containsOntologyReference(ir, row.property.type, row.value, ref))
                 return yield* unavailable("ontology.open");
             return row.record;

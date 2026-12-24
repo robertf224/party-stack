@@ -1,19 +1,20 @@
 import { it } from "@effect/vitest";
+import { makeOntologyBackend } from "@party-stack/ontology-backend";
 import { objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { defineModule, exportedOntology, provide, schema as s } from "@party-stack/ontology-spec";
 import { context, field, eq, selectField, sub, literal } from "@party-stack/ontology-spec/query/ir";
 import { build, generateMigration } from "@party-stack/ontology-storage/module";
 import { MemoryRuntime, Runtime, Runtimes } from "@party-stack/runtime";
-import { Effect, Layer, Stream, Fiber } from "effect";
+import { Effect, Layer, Stream, Fiber, Scope, Exit } from "effect";
 import { TestClock } from "effect/testing";
 import { expect } from "vite-plus/test";
-import { makeHost } from "./index.js";
+import { makeHost, makeDeployments } from "./index.js";
 
 const principal = { tenant: "a", user: "alice" };
 const notes = s.ontology({
     id: "notes",
-    context: { type: s.struct({ tenant: s.string(), user: s.string() }), partition: [["tenant"], ["user"]] },
+    context: { type: s.struct({ tenant: s.string(), user: s.string() }), partition: [["tenant"]] },
     objectTypes: {
         Note: s.objectType({
             primaryKey: "id",
@@ -52,24 +53,23 @@ const notes = s.ontology({
     },
 });
 const exports = { objectTypes: { Note: ["id", "title"] }, actionTypes: ["post"] } as const;
-const module = defineModule({ ontology: notes, exports, key: ["tenant"] });
+const module = defineModule({ ontology: notes, exports });
 const api = exportedOntology(notes, exports);
 const graph = build(module);
 const request = { id: "same", name: "post", parameters: { id: "1", title: "first" } };
 const rows = objectSubset("Note");
 const memory = Runtimes.layer(MemoryRuntime.layer);
-const allow = () => Effect.succeed(true);
 
 it.live(
     "keeps private fields and bound inputs out of the definition, queries, change feed and live frames",
     () =>
         Effect.gen(function* () {
-            let revoked = false;
-            const host = yield* makeHost({ authorize: () => Effect.succeed(!revoked) });
+            const host = yield* makeHost();
+            const session = yield* Scope.fork(yield* Effect.scope);
             yield* host.deploy("writing", graph);
             expect(yield* Effect.isFailure(host.bind("writing", notes))).toBe(true);
             const binding = yield* host.bind("writing", api);
-            const alice = yield* binding.get(principal);
+            const alice = yield* Scope.provide(binding.get(principal), session);
             expect(alice.ir.objectTypes[0]!.properties.map((p) => p.name)).toEqual(["id", "title"]);
             expect(alice.ir.actionTypes.map((a) => a.name)).toEqual(["post"]);
             expect(alice.ir.actionTypes[0]!.parameters.map((p) => p.name)).toEqual(["id", "title"]);
@@ -96,6 +96,13 @@ it.live(
             expect(JSON.stringify(frame)).not.toMatch(/private payload|internal/);
             const bob = yield* binding.get({ ...principal, user: "bob" });
             expect((yield* bob.backend.query(rows)).rows).toEqual([]);
+            // Two newly connected clients can both submit operation "same".
+            // Sharing a tenant never shares a caller's idempotency key.
+            const post = { ...request, parameters: { id: "2", title: "second" } };
+            yield* bob.backend.applyAction(post);
+            yield* bob.backend.applyAction(post);
+            expect(yield* Effect.isFailure(alice.backend.applyAction(post))).toBe(true);
+            expect((yield* alice.backend.query(rows)).rows).toEqual([{ key: "1", value: row }]);
             expect(
                 yield* Effect.isFailure(
                     bob.backend.query({
@@ -108,15 +115,15 @@ it.live(
                     })
                 )
             ).toBe(true);
-            revoked = true;
+            yield* Scope.close(session, Exit.void);
             expect(yield* Effect.isFailure(alice.backend.changes!.pull({}))).toBe(true);
             expect(yield* Effect.isFailure(alice.backend.query(rows))).toBe(true);
-            expect(yield* Effect.isFailure(binding.get(principal))).toBe(true);
+            expect((yield* bob.backend.query(rows)).rows).toEqual([{ key: "2", value: post.parameters }]);
         }).pipe(Effect.scoped, Effect.provide(memory))
 );
 
 it.effect(
-    "validates parameters before activation, shares concurrent opens, isolates storage and scopes",
+    "validates the context partition before activation, shares concurrent opens, isolates storage and scopes",
     () =>
         Effect.gen(function* () {
             let opens = 0;
@@ -133,34 +140,35 @@ it.effect(
                 )
             );
             yield* Effect.gen(function* () {
-                const host = yield* makeHost({
-                    authorize: ({ params }) => Effect.succeed(params.document !== "denied"),
-                });
-                const params = { document: s.string() };
-                const release = build({ ...module, params });
+                const host = yield* makeHost();
+                const scoped = {
+                    ...notes,
+                    context: {
+                        type: s.struct({ tenant: s.string(), user: s.string(), document: s.string() }).ir,
+                        partition: [["tenant"], ["document"]],
+                    },
+                };
+                const release = build({ ...module, ontology: scoped });
                 yield* host.deploy("editing", release);
-                const binding = yield* host.bind("editing", { ontology: api, params });
+                const binding = yield* host.bind("editing", exportedOntology(scoped, exports));
                 expect(opens).toBe(1);
-                // @ts-expect-error This selector is required by the import.
                 expect(yield* Effect.isFailure(binding.get(principal))).toBe(true);
-                // @ts-expect-error Selector type must agree with the contract.
-                expect(yield* Effect.isFailure(binding.get(principal, { document: 42 }))).toBe(true);
-                expect(yield* Effect.isFailure(binding.get(principal, { document: "denied" }))).toBe(true);
+                expect(yield* Effect.isFailure(binding.get({ ...principal, document: 42 }))).toBe(true);
                 expect(opens).toBe(1);
-                const alpha = { document: "one" };
+                const alpha = { ...principal, document: "one" };
                 const all = yield* Effect.all(
-                    Array.from({ length: 12 }, () => binding.get(principal, alpha)),
+                    Array.from({ length: 12 }, () => binding.get(alpha)),
                     { concurrency: "unbounded" }
                 );
                 expect(opens).toBe(2);
                 yield* all[0]!.backend.applyAction(request);
                 expect((yield* all[11]!.backend.query(rows)).rows).toHaveLength(1);
-                const otherDoc = yield* binding.get(principal, { document: "two" });
-                const otherTenant = yield* binding.get({ ...principal, tenant: "b" }, alpha);
+                const otherDoc = yield* binding.get({ ...principal, document: "two" });
+                const otherTenant = yield* binding.get({ ...alpha, tenant: "b" });
                 expect((yield* otherDoc.backend.query(rows)).rows).toEqual([]);
                 expect((yield* otherTenant.backend.query(rows)).rows).toEqual([]);
                 expect(otherTenant.backend.sourceId).not.toBe(all[0]!.backend.sourceId);
-                const closed = yield* Effect.scoped(binding.get(principal, alpha));
+                const closed = yield* Effect.scoped(binding.get(alpha));
                 expect(yield* Effect.isFailure(closed.backend.query(rows))).toBe(true);
                 expect(opens).toBe(4);
             }).pipe(Effect.scoped, Effect.provide(tracked));
@@ -169,7 +177,7 @@ it.effect(
 
 it.effect("rolls compatible updates through a stable binding, rejects stale operations and key changes", () =>
     Effect.gen(function* () {
-        const host = yield* makeHost({ authorize: allow });
+        const host = yield* makeHost();
         const digest = yield* host.publish(graph);
         expect(yield* Effect.isFailure(host.bind("writing", api))).toBe(true);
         const first = yield* host.deploy("writing", digest, { expected: null });
@@ -178,9 +186,17 @@ it.effect("rolls compatible updates through a stable binding, rejects stale oper
         const binding = yield* host.bind("writing", api);
         const old = yield* binding.get(principal);
         yield* old.backend.applyAction(request);
-        expect(yield* Effect.isFailure(host.deploy("writing", build({ ...module, key: ["user"] })))).toBe(
-            true
-        );
+        expect(
+            yield* Effect.isFailure(
+                host.deploy(
+                    "writing",
+                    build({
+                        ...module,
+                        ontology: { ...notes, context: { ...notes.context!, partition: [["user"]] } },
+                    })
+                )
+            )
+        ).toBe(true);
         const ontology = { ...notes, description: "updated" };
         expect(yield* Effect.isFailure(host.deploy("writing", build({ ...module, ontology })))).toBe(true);
         expect((yield* old.backend.query(rows)).rows).toHaveLength(1);
@@ -199,9 +215,21 @@ it.effect("rolls compatible updates through a stable binding, rejects stale oper
 it.effect("deployment drains in-flight reads and cuts over under uninterrupted new demand", () =>
     Effect.gen(function* () {
         let busy = false;
+        const runtimes = yield* Runtimes;
+        const store = yield* runtimes.acquire({ owner: "test", namespace: "deployment" });
+        const catalog = makeDeployments(store.tables);
         const host = yield* makeHost({
-            authorize: ({ ontology }) =>
-                busy && ontology.description !== "new" ? Effect.as(Effect.sleep(5), true) : allow(),
+            deployments: {
+                ...catalog,
+                current: (name) =>
+                    catalog
+                        .current(name)
+                        .pipe(
+                            Effect.tap((head) =>
+                                busy && head.generation === 1 ? Effect.sleep(5) : Effect.void
+                            )
+                        ),
+            },
         });
         yield* host.deploy("notes", graph);
         const binding = yield* host.bind("notes", api);
@@ -230,7 +258,9 @@ it.effect("deployment drains in-flight reads and cuts over under uninterrupted n
         const rollout = yield* Effect.forkScoped(host.deploy("notes", release, { expected: 1 }));
         yield* TestClock.adjust(2);
         expect(rollout.pollUnsafe()).toBeUndefined();
-        yield* TestClock.adjust(50);
+        // Give the queued readers a bounded number of quanta. A single
+        // large jump can precede the readers scheduling their next sleep.
+        for (let step = 0; step < 10 && !rollout.pollUnsafe(); step++) yield* TestClock.adjust(5);
         expect(rollout.pollUnsafe()).toBeDefined();
         expect((yield* Fiber.join(rollout)).generation).toBe(2);
         // Advancing virtual time does not guarantee that the readers have
@@ -245,7 +275,7 @@ it.effect("the same authority rechecks function access per principal and snapsho
     Effect.gen(function* () {
         const ontology = s.ontology({
             id: "team",
-            context: { type: s.struct({ tenant: s.string(), user: s.string() }) },
+            context: { type: s.struct({ tenant: s.string(), user: s.string() }), partition: [["tenant"]] },
             functions: { report: s.functionSignature({ parameters: {}, returnType: s.string() }) },
             policy: {
                 objects: { select: [] },
@@ -255,13 +285,11 @@ it.effect("the same authority rechecks function access per principal and snapsho
         const graph = build(
             defineModule({
                 ontology,
-                key: ["tenant"],
                 functions: { report: { external: "report", version: "1" } },
             })
         );
         let calls = 0;
         const host = yield* makeHost({
-            authorize: allow,
             functions: {
                 externalFunctions: {
                     report: {
@@ -294,7 +322,7 @@ it.effect("the same authority rechecks function access per principal and snapsho
 
 it.effect("rejects new graphs before replacing a working head when a dependency cannot be deployed", () =>
     Effect.gen(function* () {
-        const host = yield* makeHost({ authorize: allow });
+        const host = yield* makeHost();
         yield* host.deploy("writing", graph, { expected: null });
         const binding = yield* host.bind("writing", api);
         const active = yield* binding.get(principal);
@@ -308,7 +336,7 @@ it.effect("rejects new graphs before replacing a working head when a dependency 
         const other = s.ontology({ id: "other" });
         const unresolved = build(
             provide(defineModule({ ...module, imports: { other } }), {
-                other: defineModule({ ontology: other, provider: { name: "absent", version: "1" } }),
+                other: defineModule({ ontology: other, external: true }),
             })
         );
         const id = yield* host.publish(unresolved);
@@ -319,19 +347,36 @@ it.effect("rejects new graphs before replacing a working head when a dependency 
     }).pipe(Effect.provide(memory))
 );
 
-it.effect("malformed untyped callers never reach admission, even with an empty context contract", () =>
+it.effect("malformed untyped callers never reach a provider, even with an empty context contract", () =>
     Effect.gen(function* () {
         let checks = 0;
-        const host = yield* makeHost({
-            authorize: () =>
-                Effect.sync(() => {
-                    checks++;
-                    return true;
-                }),
-        });
         const welcome = s.ontology({ id: "welcome" });
-        yield* host.deploy("site", build(defineModule({ ontology: welcome })));
+        const host = yield* makeHost({
+            providers: {
+                welcome: {
+                    version: "1",
+                    open: () =>
+                        Effect.sync(() => {
+                            checks++;
+                            return makeOntologyBackend({
+                                name: "welcome",
+                                ir: welcome,
+                                sourceId: "welcome",
+                                supportsIdempotency: false,
+                                scan: () => Effect.succeed({ rows: [], complete: true }),
+                                applyAction: () => Effect.die("unexpected action"),
+                                executeFunction: () => Effect.die("unexpected function"),
+                            });
+                        }),
+                },
+            },
+        });
+        yield* host.deploy("site", build(defineModule({ ontology: welcome, external: true })));
         const site = yield* host.bind("site", welcome);
+        // @ts-expect-error Do not silently discard a retired access policy on an untyped host.
+        expect(yield* Effect.isFailure(makeHost({ authorize: () => Effect.void }))).toBe(true);
+        // @ts-expect-error Old instance selectors must never fall through to a shared root.
+        expect(yield* Effect.isFailure(site.get({}, { document: "other" }))).toBe(true);
         for (const caller of [[], false, 42, null, new Map(), new Date(), undefined]) {
             expect(
                 yield* Effect.result(site.get(caller as unknown as Record<string, unknown>))
@@ -342,5 +387,66 @@ it.effect("malformed untyped callers never reach admission, even with an empty c
         }
         expect(checks).toBe(0);
         expect((yield* site.get({})).context).toEqual({});
+        expect(checks).toBe(1);
+    }).pipe(Effect.provide(memory))
+);
+
+it.effect("pins the driver on the deployment independently of the portable release", () =>
+    Effect.gen(function* () {
+        const external = s.ontology({ id: "directory" });
+        const graph = build(defineModule({ ontology: external, external: true, version: "1.0.0" }));
+        const catalog = makeDeployments(
+            (yield* (yield* Runtimes).acquire({ namespace: "site", owner: "deployments" })).tables
+        );
+        const opened: string[] = [];
+        const start = (version: string) =>
+            makeHost({
+                deployments: catalog,
+                providers: {
+                    directory: {
+                        version,
+                        open: () =>
+                            Effect.sync(() => {
+                                opened.push(version);
+                                return makeOntologyBackend({
+                                    name: "directory",
+                                    ir: external,
+                                    sourceId: "directory",
+                                    supportsIdempotency: false,
+                                    scan: () => Effect.succeed({ rows: [], complete: true }),
+                                    applyAction: () => Effect.die("unexpected action"),
+                                    executeFunction: () => Effect.die("unexpected function"),
+                                });
+                            }),
+                    },
+                },
+            });
+        const one = yield* start("driver-1");
+        const initial = yield* one.deploy("site", graph);
+        expect(initial).toMatchObject({ changed: true, generation: 1, providers: { directory: "driver-1" } });
+        expect(yield* Effect.isFailure(one.bind("site", { ontology: external, version: "^2.0.0" }))).toBe(
+            true
+        );
+        const binding = yield* one.bind("site", { ontology: external, version: "^1.0.0" });
+        const active = yield* binding.get({});
+        const two = yield* start("driver-2");
+        const fresh = yield* two.bind("site", external);
+        expect(yield* Effect.isFailure(fresh.get({}))).toBe(true);
+        expect(opened).toEqual(["driver-1"]);
+        const next = yield* two.deploy("site", graph, { expected: 1 });
+        expect(next).toMatchObject({
+            changed: true,
+            release: initial.release,
+            generation: 2,
+            providers: { directory: "driver-2" },
+        });
+        expect((yield* two.deploy("site", graph, { expected: 2 })).changed).toBe(false);
+        expect(yield* Effect.isFailure(binding.get({}))).toBe(true);
+        expect(yield* Effect.result(active.backend.query({ select: [] }))).toMatchObject({
+            _tag: "Failure",
+            failure: { kind: "ViewReplaced" },
+        });
+        yield* fresh.get({});
+        expect(opened).toEqual(["driver-1", "driver-2"]);
     }).pipe(Effect.provide(memory))
 );

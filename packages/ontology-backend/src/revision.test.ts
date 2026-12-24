@@ -2,7 +2,7 @@ import { it } from "@effect/vitest";
 import { inputPath, Expression, Type, recordExpression } from "@party-stack/ontology-spec";
 import { make as memory } from "@party-stack/ontology-storage/memory/tables";
 import { readModuleState, retireLayouts } from "@party-stack/ontology-storage/module";
-import { field, gt } from "@party-stack/ontology-storage/tables";
+import { Table, field, gt } from "@party-stack/ontology-storage/tables";
 import { notesUpgradeFixture } from "@party-stack/ontology-storage/testing";
 import { Effect, Stream } from "effect";
 import { expect } from "vitest";
@@ -168,7 +168,7 @@ it.effect(
             yield* first.applyAction(create);
             expect(
                 (yield* Effect.flip(
-                    ownedFixture({ ...options, module: contentAndPins, history: { maxCommits: 0 } })
+                    ownedFixture({ ...options, module: contentAndPins, history: { maxCommits: -1 } })
                 )).kind
             ).toBe("InvalidConfiguration");
             expect((yield* readModuleState(options.tables, namespace))?.revision).toBe("1");
@@ -188,4 +188,38 @@ it.effect(
             expect((yield* Effect.flip(older.backend.applyAction(edit))).kind).toBe("SchemaMismatch");
             expect(calls).toBe(0);
         })
+);
+
+it.effect("a watch-only store invalidates queries without publishing cursors or recording a journal", () =>
+    Effect.gen(function* () {
+        const tables = yield* memory();
+        const options = { namespace, tables, module: v1, history: { maxCommits: 0 } };
+        const store = yield* ownedFixture(options);
+        const watch = yield* store.watch!(objectDocument(all))!;
+        expect(store.changes).toBeUndefined();
+        expect(store.liveQuery).toBeUndefined();
+        expect(store.acknowledgeDelivery).toBeUndefined();
+        expect(store.storage.projectReplication).toBeUndefined();
+        const changes = yield* Stream.toPull(watch);
+        const receipt = yield* store.applyAction(create);
+        expect(receipt.cursor).toBeUndefined();
+        expect(yield* changes).toEqual([undefined]);
+        expect((yield* store.query(all)).cursor).toBeUndefined();
+        yield* store.storage.transaction((tx) => tx.put("Note", { id: "a", body: "edited" }));
+        expect(yield* changes).toEqual([undefined]);
+        const reopened = yield* ownedFixture(options);
+        expect((yield* reopened.query(all)).rows[0]?.value.body).toBe("edited");
+        const journal = Table.make<unknown>({ name: JSON.stringify(["backend", namespace, "journal"]) });
+        expect(yield* tables.query(journal, {})).toEqual([]);
+        expect((yield* Effect.flip(ownedFixture({ ...options, history: { maxCommits: 1 } }))).kind).toBe(
+            "InvalidConfiguration"
+        );
+        const durable = yield* ownedFixture({ ...options, namespace: "log", history: { maxCommits: 2 } });
+        const cursor = (yield* durable.applyAction(create)).cursor;
+        expect(cursor).toBeDefined();
+        expect((yield* Effect.flip(ownedFixture({ ...options, namespace: "log" }))).kind).toBe(
+            "InvalidConfiguration"
+        );
+        expect((yield* durable.changes!.pull({ cursor })).commits).toEqual([]);
+    })
 );

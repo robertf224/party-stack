@@ -1,7 +1,9 @@
-import { functionId, immutableDefinition } from "@party-stack/ontology-spec";
+import { exportedOntology, functionId, immutableDefinition } from "@party-stack/ontology-spec";
 import { OntologyIRSchema, ExpressionSchema } from "@party-stack/ontology-spec/effect";
 import { Schema } from "effect";
+import { satisfies, valid, validRange } from "semver";
 import { digestBytesSync } from "../blobs/bytes.js";
+import { ontologyDefinitionContractSignature } from "../definition.js";
 import { decodeValue, encodeValue } from "../storage/values.js";
 import { named, requireKeys, typeIdentity } from "./fields.js";
 import { fingerprint } from "./identity.js";
@@ -9,6 +11,7 @@ import { moduleIdentity } from "./layout.js";
 import { revisionOf } from "./migration.js";
 import { compileUpgradePlan } from "./plan.js";
 import type {
+    ModuleContract,
     FunctionBinding,
     FunctionDef,
     ModuleRelease,
@@ -42,7 +45,44 @@ const projections = Schema.optional(
     Schema.Record(Schema.String, Schema.Union([Schema.Literal(false), ExpressionSchema]))
 );
 const revision = { ontology: OntologyIRSchema, revision: text };
+export const packageVersion = text.check(
+    Schema.makeFilter((version) => valid(version) === version || "Expected a semantic module version.")
+);
+export const versionRange = text.check(
+    Schema.makeFilter(
+        (range) =>
+            (range.trim() === range && validRange(range) !== null) || "Expected a semantic version range."
+    )
+);
+/** An unconstrained import can bind an unversioned module. An explicit
+ * range (including "*") requires a published semantic version. */
+export function satisfiesModuleVersion(version: string | undefined, range: string | undefined) {
+    return range === undefined || (version !== undefined && satisfies(version, range));
+}
+// Module handlers check their imports on every invocation. Projecting and
+// hashing a large schema dominates that check. Only reuse plain frozen data,
+// since caller-supplied contracts can have mutable children or live getters.
+const contracts = new WeakMap<OntologyIR, string>();
+function frozenData(value: unknown): boolean {
+    if (value === null || typeof value !== "object") return typeof value !== "function";
+    if (!Object.isFrozen(value)) return false;
+    const prototype = Object.getPrototypeOf(value);
+    if (prototype !== Object.prototype && prototype !== Array.prototype && prototype !== null) return false;
+    return Object.keys(value).every((key) => {
+        const property = Object.getOwnPropertyDescriptor(value, key);
+        return property !== undefined && "value" in property && frozenData(property.value);
+    });
+}
+export function contractId(contract: ModuleContract) {
+    const ir = "ontology" in contract ? contract.ontology : contract;
+    const known = contracts.get(ir);
+    if (known !== undefined) return known;
+    const id = fingerprint(ontologyDefinitionContractSignature(exportedOntology(ir)));
+    if (frozenData(ir)) contracts.set(ir, id);
+    return id;
+}
 const common = {
+    version: Schema.optional(packageVersion),
     indexes: Schema.optional(
         Schema.Array(
             Schema.Union([
@@ -74,6 +114,15 @@ const common = {
     ),
 };
 const moduleSchema = Schema.Struct({
+    imports: Schema.optional(
+        Schema.Record(
+            text,
+            Schema.Union([
+                OntologyIRSchema,
+                Schema.Struct({ ontology: OntologyIRSchema, version: versionRange }),
+            ])
+        )
+    ),
     ...common,
     ontology: OntologyIRSchema,
     revision: Schema.optional(text),
@@ -87,6 +136,15 @@ const moduleSchema = Schema.Struct({
 const releaseSchema = Schema.Struct({
     id: text,
     manifest: Schema.Struct({
+        imports: Schema.optional(
+            Schema.Record(
+                text,
+                Schema.Struct({
+                    contract: text,
+                    version: Schema.optional(versionRange),
+                })
+            )
+        ),
         ...common,
         ...revision,
         implementation: Schema.Struct({ id: text, functions }),
@@ -125,6 +183,19 @@ export function buildModule<IR extends OntologyIR>(input: OntologyModule<IR>): M
     const functions = Object.fromEntries(bindings);
     const manifest = {
         ...revisionOf(module),
+        ...(module.version && { version: module.version }),
+        ...(module.imports &&
+            Object.keys(module.imports).length && {
+                imports: Object.fromEntries(
+                    Object.entries(module.imports).map(([name, contract]) => [
+                        name,
+                        {
+                            contract: contractId(contract),
+                            ...("ontology" in contract && { version: contract.version }),
+                        },
+                    ])
+                ),
+            }),
         ...(migrations?.length && { migrations }),
         ...(indexes?.length && { indexes }),
         implementation: { id: fingerprint(functions), functions },

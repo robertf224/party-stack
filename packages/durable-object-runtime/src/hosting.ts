@@ -1,10 +1,12 @@
 import { BackendError } from "@party-stack/ontology-backend";
 import { deploy, type FunctionResolvers } from "@party-stack/ontology-backend/owned";
-import { CurrentModuleBindings, projectOntologyBackend } from "@party-stack/ontology-host/projection";
+import { CurrentInvocation, projectOntologyBackend } from "@party-stack/ontology-host/projection";
 import { makeOntologyServer } from "@party-stack/ontology-server";
 import { makeOntologyHttpHandler } from "@party-stack/ontology-server/rpc/http";
+import { immutableDefinition, type ModuleRelease } from "@party-stack/ontology-spec";
+import { referenceTargets } from "@party-stack/ontology-spec/utils";
 import { exclusiveOwnerLiveness } from "@party-stack/ontology-storage/blobs";
-import { contractId } from "@party-stack/ontology-storage/module";
+import { contractId, satisfiesModuleVersion } from "@party-stack/ontology-storage/module";
 import { Table } from "@party-stack/ontology-storage/tables";
 import { Runtime } from "@party-stack/runtime";
 import { Context, Effect } from "effect";
@@ -12,24 +14,26 @@ import {
     openRpc,
     serveImports,
     receiveImports,
+    type Follow,
     type Imports,
     type RemoteImports,
 } from "./hostingBindings.js";
 import { claimDurableObjectOntology } from "./identity.js";
 import { makeDurableObjectRuntime, type DurableObjectRuntimeOptions } from "./runtime.js";
-import type { Provider } from "@party-stack/ontology-host";
-import type { ModuleRelease } from "@party-stack/ontology-spec";
+import type { Provider, BoundOntology } from "@party-stack/ontology-host";
 
 /** Only the hosting Worker can call the object. Never reconstruct this envelope
  * from caller headers. The request body remains a streaming ontology RPC. */
-type Invocation<I> = {
+type Invocation<I, F = Follow> = {
     readonly objectId: string;
     readonly release: string;
     readonly contract: string;
     readonly context: string;
+    readonly receiptScope: string;
     readonly imports?: I;
+    readonly follow?: F;
 };
-export type ObjectInvocation = Invocation<RemoteImports>;
+export type ObjectInvocation = Invocation<RemoteImports, Rpc.Stub<Follow>>;
 interface ObjectNamespace {
     readonly getByName: (name: string) => {
         readonly id: { toString(): string };
@@ -50,18 +54,21 @@ const mismatch = () =>
         actionOutcome: "not-committed",
     });
 
-/** Pin a provider to a deployed release. The host already authorized
+/** Pin a provider to a deployed release. The host already resolved
  * this key. Reuse the regular backend protocol including streaming transfers. */
 export const durableObjectProvider = (namespace: ObjectNamespace, version: string): Provider => ({
     version,
-    open: Effect.fn("DurableObject.provider")(function* ({ partition, context, bindings, ontology }) {
+    open: Effect.fn("DurableObject.provider")(function* ({ partition, context, ontology }) {
+        const handler = yield* CurrentInvocation;
+        if (!handler) return yield* mismatch();
         const stub = namespace.getByName(partition.namespace);
         const invocation: Invocation<Imports> = {
             objectId: stub.id.toString(),
+            receiptScope: handler.receiptScope,
             release: version,
             contract: yield* Effect.try({ try: () => contractId(ontology), catch: mismatch }),
             context: codec.encode(context),
-            imports: yield* serveImports(bindings),
+            ...(yield* serveImports()),
         };
         return (yield* openRpc((request) => stub.ontology(request, invocation))).backend;
     }),
@@ -87,6 +94,9 @@ export const makeDurableObjectEndpoint = Effect.fn("DurableObject.endpoint")(fun
     const ir = release.manifest.ontology;
     if (!ir.id || !objectId) return yield* mismatch();
     const contract = yield* Effect.try({ try: () => contractId(ir), catch: mismatch });
+    const sourced = referenceTargets(ir);
+    const declared = new Map(Object.entries(release.manifest.imports ?? {}));
+    const expected = [...new Set([...sourced, ...declared.keys()])];
     const runtime = yield* makeDurableObjectRuntime({
         ...options,
         owner: objectId,
@@ -107,20 +117,47 @@ export const makeDurableObjectEndpoint = Effect.fn("DurableObject.endpoint")(fun
                     !invocation ||
                     invocation.objectId !== objectId ||
                     invocation.release !== installed.id ||
-                    invocation.contract !== contract
+                    !invocation.receiptScope ||
+                    invocation.contract !== contract ||
+                    Object.keys(invocation.imports ?? {}).length !== expected.length ||
+                    expected.some((slot) => {
+                        const requirement = declared.get(slot);
+                        const actual =
+                            invocation.imports &&
+                            Object.hasOwn(invocation.imports, slot) &&
+                            invocation.imports[slot];
+                        return (
+                            !actual ||
+                            (actual.fixed === undefined) !== sourced.has(slot) ||
+                            (requirement !== undefined && actual.contractId !== requirement.contract) ||
+                            !satisfiesModuleVersion(actual.version, requirement?.version)
+                        );
+                    })
                 )
                     return yield* mismatch();
                 const context = yield* Effect.try({
-                    try: () => codec.decode(invocation.context),
+                    try: () => immutableDefinition(codec.decode(invocation.context)),
                     catch: mismatch,
                 });
-                const imports = invocation.imports ? yield* receiveImports(invocation.imports) : undefined;
-                return yield* projectOntologyBackend(
+                const { receiptScope } = invocation;
+                let view: BoundOntology;
+                const bindings = yield* receiveImports(
+                    invocation.imports ?? {},
+                    () => view,
+                    invocation.follow
+                );
+                view = yield* projectOntologyBackend(
                     {
                         backend,
                         guard: {
                             check: Effect.void,
-                            run: (work) => Effect.provideService(work, CurrentModuleBindings, imports),
+                            receiptScope,
+                            run: (work) =>
+                                Effect.provideService(work, CurrentInvocation, {
+                                    context,
+                                    ...bindings,
+                                    receiptScope,
+                                }),
                         },
                         context,
                         ir,
@@ -128,6 +165,7 @@ export const makeDurableObjectEndpoint = Effect.fn("DurableObject.endpoint")(fun
                     },
                     "owned"
                 );
+                return view;
             }),
     });
     const handle = yield* makeOntologyHttpHandler(server);

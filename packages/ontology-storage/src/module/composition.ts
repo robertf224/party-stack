@@ -3,19 +3,16 @@ import { referenceTargets } from "@party-stack/ontology-spec/utils";
 import { ontologyDefinitionContractSignature } from "../definition.js";
 import type { OntologyIR } from "@party-stack/ontology-spec";
 
-/** Each public member has one owner. A null owner is the readable object
- * containing this reference, projected to the declared columns. */
+/** Each public member has one owner, which is an ordinary import slot. */
 export interface CompositionPlan {
-    readonly objects: Readonly<Record<string, string | null>>;
+    readonly objects: Readonly<Record<string, string>>;
     readonly actions: Readonly<Record<string, string>>;
     readonly functions: Readonly<Record<string, string>>;
 }
 
 export function planComposition(
     ir: OntologyIR,
-    imports: readonly (readonly [string, OntologyIR])[],
-    fromParent?: string,
-    parent?: OntologyIR
+    imports: readonly (readonly [string, OntologyIR])[]
 ): CompositionPlan {
     // Match the calls made by the composition. Its own policy can bind
     // additional arguments before forwarding the call to a source.
@@ -41,28 +38,7 @@ export function planComposition(
         });
         return { slots, actual };
     };
-    const local = expected.objectTypes.filter((t) => t.name !== fromParent);
-    const objects = owners(local, (ir) => ir.objectTypes);
-    const objectOwners = new Map<string, string | null>(objects.slots);
-    if (fromParent !== undefined) {
-        const projection = expected.objectTypes.find((o) => o.name === fromParent);
-        if (
-            !parent ||
-            !projection ||
-            imports.some(([, source]) => source.objectTypes.some((o) => o.name === fromParent))
-        )
-            throw new TypeError("A parent projection requires an unambiguous reference source.");
-        const original = parent.objectTypes.find((t) => t.name === fromParent);
-        if (!original || !ir.id || !referenceTargets({ ...parent, objectTypes: [original] }).has(ir.id))
-            throw new TypeError("The parent object does not reference this ontology.");
-        const projected = exportedOntology(parent, {
-            objectTypes: { [fromParent]: projection.properties.map((f) => f.name) },
-        });
-        if (referenceTargets(projected).size)
-            throw new TypeError("A parent projection cannot re-export an ontology reference.");
-        objects.actual.push(projected.objectTypes[0]!);
-        objectOwners.set(fromParent, null);
-    }
+    const objects = owners(expected.objectTypes, (ir) => ir.objectTypes);
     const actions = owners(expected.actionTypes, (ir) => ir.actionTypes);
     const functions = owners(expected.functions, (ir) => ir.functions);
     // Compare the same public signatures used for ordinary module imports.
@@ -79,10 +55,7 @@ export function planComposition(
     // Compare a source's named types together, without walking the whole
     // definition once per referenced type.
     if (expected.types.length)
-        for (const [slot, source] of [
-            ...imports,
-            ...(parent && fromParent ? [["parent", parent] as const] : []),
-        ]) {
+        for (const [slot, source] of imports) {
             const types = new Map(source.types.map((type) => [type.name, type]));
             if (!expected.types.some((t) => types.has(t.name))) continue;
             if (
@@ -94,8 +67,38 @@ export function planComposition(
                 throw new TypeError("Incompatible named types in " + slot);
         }
     return Object.freeze({
-        objects: Object.freeze(Object.fromEntries(objectOwners)),
+        objects: Object.freeze(Object.fromEntries(objects.slots)),
         actions: Object.freeze(Object.fromEntries(actions.slots)),
         functions: Object.freeze(Object.fromEntries(functions.slots)),
     });
+}
+
+export interface ReferenceOrigin {
+    readonly ontology: OntologyIR;
+    readonly target: string;
+}
+
+/** A provider of the opening row is valid only on a known reference path.
+ * In particular a shared dependency cannot inherit a caller's private grant. */
+export function verifyReferenceSource(ir: OntologyIR, origin?: ReferenceOrigin) {
+    const object = ir.objectTypes[0];
+    if (
+        !origin ||
+        !object ||
+        ir.objectTypes.length !== 1 ||
+        ir.policy ||
+        ir.actionTypes.length ||
+        ir.functions.length ||
+        ir.linkTypes.length ||
+        referenceTargets(ir).size
+    )
+        throw new TypeError("A reference source requires a single read-only object on a reference path.");
+    const parent = origin.ontology;
+    const type = parent.objectTypes.find((t) => t.name === object.name);
+    if (!type || !referenceTargets({ ...parent, objectTypes: [type] }).has(origin.target))
+        throw new TypeError("The selected object must contain the opening reference.");
+    const projected = exportedOntology(parent, {
+        objectTypes: { [type.name]: object.properties.map((f) => f.name) },
+    });
+    planComposition(ir, [["source", projected]]);
 }

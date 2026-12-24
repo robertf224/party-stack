@@ -11,9 +11,10 @@ RPC definition can run over worker ports.
 ## Serve a host binding
 
 A binding already selects a deployment and checks its contract. The [host](../ontology-host/README.md)
-owns runtime acquisition, storage, migrations and authorization. The server owns
-the transport, including request and stream scopes. Given the `documents`
-contract in the host example, expose one document or several logical addresses.
+owns runtime acquisition, storage, migrations and policy enforcement. The server
+owns transport and the request or stream scope. For the `library` in the host
+example, expose a single root. Clients query entries and follow their editor
+references through that endpoint.
 
 ```ts
 import { makeOntologyServer } from "@party-stack/ontology-server";
@@ -23,27 +24,17 @@ import type { OntologyBinding } from "@party-stack/ontology-host";
 
 type Verify = (request?: Request) => Effect.Effect<{ tenant: string; user: string }, BackendError>;
 
-export const publishEditor = (editor: OntologyBinding<typeof documents>, verify: Verify) =>
+export const publishLibrary = (books: OntologyBinding<typeof library>, verify: Verify) =>
     makeOntologyServer({
-        bind: (request) =>
-            Effect.flatMap(verify(request), (caller) => editor.get(caller, { document: "draft" })),
-    });
-
-export const publishDocuments = (editor: OntologyBinding<typeof documents>, verify: Verify) =>
-    makeOntologyServer({
-        routes: {
-            "editing/:id": {
-                bind: ({ id }, request) =>
-                    Effect.flatMap(verify(request), (caller) => editor.get(caller, { document: id })),
-            },
-        },
+        bind: (request) => Effect.flatMap(verify(request), (caller) => books.get(caller)),
     });
 ```
 
 The application supplies `verify` and must reject an absent or invalid session.
-A request selects a document. Only the trusted verifier supplies the tenant
-and actor. A hosted endpoint accepts a projected view and exposes public
-operations only. To serve an existing backend directly, use one of the roles below.
+Only the trusted verifier supplies the tenant and actor. Use `routes` for distinct
+public addresses. Each route must verify access before using a URL parameter
+to construct trusted context. A hosted endpoint exposes the projected view.
+To serve an existing backend directly, use one of the roles below.
 
 ## Server roles
 

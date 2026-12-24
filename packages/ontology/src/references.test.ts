@@ -7,7 +7,7 @@ import { Deferred, Effect, Layer } from "effect";
 import { expect, expectTypeOf, test } from "vite-plus/test";
 import { createOntologyReplica, type ReferencedReplica } from "./live/OntologyReplica.js";
 import { localClient } from "./local.js";
-import { build, defineModule } from "./module.js";
+import { build, defineModule, provide } from "./module.js";
 import { createOntology, deleteObject } from "./program.js";
 
 const run = { id: s.string(), text: s.string() };
@@ -40,7 +40,7 @@ const workspace = s.ontology({
         }),
     }),
 });
-const app = defineModule({ ontology: workspace, references: [defineModule({ ontology: editor })] });
+const app = provide(defineModule({ ontology: workspace }), { editor: defineModule({ ontology: editor }) });
 const documents = queryBuilder<typeof workspace.Type>()
     .from({ d: "Document" })
     .select(({ d }) => ({ editor: d.editor }));
@@ -64,9 +64,7 @@ const open = (runtime?: RuntimesLayer, beforeSubmit: Effect.Effect<void> = Effec
         client: localClient(
             Effect.gen(function* () {
                 const platform = yield* Layer.build(Runtimes.layer(MemoryRuntime.layer));
-                const host = yield* makeHost({ authorize: () => Effect.succeed(true) }).pipe(
-                    Effect.provideContext(platform)
-                );
+                const host = yield* makeHost().pipe(Effect.provideContext(platform));
                 yield* host.deploy("docs", build(app));
                 const root = yield* host.bind("docs", workspace);
                 return yield* makeOntologyServer({ bind: () => root.get({}) });

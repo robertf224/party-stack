@@ -3,6 +3,8 @@ import { describe, expect, expectTypeOf, it } from "vitest";
 import { Type, Expression } from "../ir/index.js";
 import * as raw from "./ir.js";
 import {
+    add,
+    literal,
     and,
     caseWhen,
     compileQuery,
@@ -1030,4 +1032,11 @@ describe("typed queries", () => {
         // @ts-expect-error Comparing a string property with a number.
         from({ task: "Task" }).where(({ task }) => eq(task.status, 1));
     });
+});
+
+it("arithmetic on required numeric parameters can populate a required field", () => {
+    expectTypeOf(add(literal(2), 1)).toEqualTypeOf<Expr<number>>();
+    const optional = literal<number | undefined>(2);
+    expectTypeOf(add(optional, 1)).toEqualTypeOf<Expr<number | undefined>>();
+    expectTypeOf(add(1, optional)).toEqualTypeOf<Expr<number | undefined>>();
 });

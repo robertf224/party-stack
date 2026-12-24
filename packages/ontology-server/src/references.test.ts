@@ -4,7 +4,7 @@ import { makeOntologyBackend } from "@party-stack/ontology-backend";
 import { objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { makeHost, makeReplicaHost } from "@party-stack/ontology-host";
-import { defineModule, schema as s, type OntologyReference } from "@party-stack/ontology-spec";
+import { defineModule, provide, schema as s, type OntologyReference } from "@party-stack/ontology-spec";
 import { createOntology, deleteObject } from "@party-stack/ontology-spec/program";
 import { field, selectField, sub } from "@party-stack/ontology-spec/query/ir";
 import { contextPartition } from "@party-stack/ontology-spec/utils";
@@ -44,7 +44,7 @@ const album = s.ontology({
 });
 const library = s.ontology({
     id: "library",
-    context: { type: s.struct({ tenant: s.string(), user: s.string() }) },
+    context: { type: s.struct({ tenant: s.string(), user: s.string() }), partition: [["tenant"]] },
     objectTypes: {
         Entry: s.objectType({
             primaryKey: "id",
@@ -66,9 +66,9 @@ const library = s.ontology({
         }),
     }),
 });
-const storage = defineModule({ ontology: media, provider: { name: "store", version: "1" } });
-const albums = defineModule({ ontology: album, references: [storage] });
-const app = defineModule({ ontology: library, key: ["tenant"], references: [albums] });
+const storage = defineModule({ ontology: media, external: true });
+const albums = provide(defineModule({ ontology: album }), { media: storage });
+const app = provide(defineModule({ ontology: library }), { album: albums });
 const data = (objectType: string) => ({
     select: [
         sub("rows", {
@@ -90,9 +90,8 @@ test.each(["http", "local", "worker"])(
                 Effect.gen(function* () {
                     const calls: unknown[] = [];
                     const host = yield* makeHost({
-                        authorize: () => Effect.succeed(true),
                         providers: {
-                            store: {
+                            media: {
                                 version: "1",
                                 open: ({ partition, reference, principal }) =>
                                     Effect.sync(() => {
@@ -230,8 +229,7 @@ test("a device reopens offline and may change its authorized route without chang
             Effect.gen(function* () {
                 const account = { tenant: "red", user: "alice" };
                 const host = yield* makeHost({
-                    authorize: () => Effect.succeed(true),
-                    providers: { store: { version: "1", open: () => Effect.die("no media should open") } },
+                    providers: { media: { version: "1", open: () => Effect.die("no media should open") } },
                 });
                 yield* host.deploy("photos", build(app));
                 const binding = yield* host.bind("photos", library);

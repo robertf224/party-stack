@@ -35,6 +35,8 @@ export interface Deployment {
     readonly name: string;
     readonly generation: number;
     readonly release: string;
+    /** Provider versions belong to the installation and are pinned across host restarts. */
+    readonly providers?: Readonly<Record<string, string>>;
 }
 // A partition can sleep through any number of deployments. Every admitted owned
 // revision needs a path to the current one until an explicit retirement proves otherwise.
@@ -83,7 +85,7 @@ export function makeDeployments(tables: TablesService) {
     const current = Effect.fnUntraced(function* (name: string): Effect.fn.Return<Deployment, BackendError> {
         const head = yield* protect(tables.get(heads, name));
         if (!head) return yield* failure("NotFound", "Unknown deployment.");
-        return { name, release: head.release, generation: head.generation };
+        return { ...head, ...(head.providers && { providers: Object.freeze(head.providers) }) };
     });
     const check = Effect.fnUntraced(function* (deployment: Deployment) {
         const head = yield* current(deployment.name);
@@ -93,7 +95,8 @@ export function makeDeployments(tables: TablesService) {
     const activate = Effect.fn("Deployment.activate")(function* (
         name: string,
         release: string,
-        expected?: number | null
+        expected?: number | null,
+        providers?: Readonly<Record<string, string>>
     ) {
         if (!name.trim()) return yield* failure("InvalidConfiguration", "Expected a deployment name.");
         const graph = yield* resolve(release);
@@ -108,19 +111,16 @@ export function makeDeployments(tables: TablesService) {
                 const plan = compositionPlan(node);
                 for (const kind of ["objects", "actions", "functions"] as const)
                     for (const [member, slot] of Object.entries(plan[kind]))
-                        identities.set(
-                            "composition:" + kind + ":" + member,
-                            slot === null ? "parent" : node.imports[slot]!.target
-                        );
+                        identities.set("composition:" + kind + ":" + member, node.imports[slot]!.target);
             }
             return {
                 id,
                 key: identity([
                     ir.id,
                     impl.kind,
-                    impl.kind === "external" ? impl.name : undefined,
-                    node.key,
-                    node.params,
+                    undefined,
+                    ir.context?.partition ?? [],
+                    {},
                     ...(impl.kind === "owned" && impl.storage ? [impl.storage] : []),
                 ]),
                 revision: manifest?.revision,
@@ -133,8 +133,11 @@ export function makeDeployments(tables: TablesService) {
                     const previous = yield* tx.get(heads, name, { forUpdate: true });
                     if (expected !== undefined && expected !== (previous?.generation ?? null))
                         return yield* failure("Conflict", "Deployment generation changed.");
-                    if (previous?.release === release)
-                        return { name, release, generation: previous.generation, changed: false };
+                    if (
+                        previous?.release === release &&
+                        identity([previous.providers]) === identity([providers])
+                    )
+                        return { ...previous, changed: false };
                     for (const { id, key, revision, identities } of shapes) {
                         const path = JSON.stringify([name, id]);
                         const history = yield* tx.get(histories, path, { forUpdate: true });
@@ -171,11 +174,11 @@ export function makeDeployments(tables: TablesService) {
                         });
                     }
                     const generation = (previous?.generation ?? 0) + 1;
-                    const next = { name, release, generation };
+                    const next = { name, release, generation, ...(providers && { providers }) };
                     if (previous) yield* tx.put(heads, name, next);
                     else if (!(yield* tx.insert(heads, name, next)))
                         return yield* failure("Conflict", "Deployment already exists.");
-                    return { name, release, generation, changed: true };
+                    return { ...next, changed: true };
                 })
             )
         );

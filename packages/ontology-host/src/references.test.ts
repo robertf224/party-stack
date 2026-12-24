@@ -43,7 +43,7 @@ const handle = s.ontologyReference(editor);
 const fields = { id: s.string(), owner: s.string() };
 const documents = s.ontology({
     id: "workspace",
-    context: { type: s.struct({ tenant: s.string(), user: s.string() }), partition: [["tenant"], ["user"]] },
+    context: { type: s.struct({ tenant: s.string(), user: s.string() }), partition: [["tenant"]] },
     objectTypes: {
         Document: s.objectType({
             primaryKey: "id",
@@ -94,8 +94,8 @@ const documents = s.ontology({
         ],
     },
 });
-const workspace = defineModule({ ontology: documents, key: ["tenant"] });
-const app = defineModule({ ...workspace, references: [editing] });
+const workspace = defineModule({ ontology: documents });
+const app = provide(workspace, { editor: editing });
 const graph = decodeGraph(encodeGraph(build(app)));
 const add = (id: string) => ({
     name: "add",
@@ -112,24 +112,29 @@ const handles = Effect.fnUntraced(function* (view: BoundOntology) {
     return value.documents as { id: string; editor: OntologyReference<"editor">; decoy: OntologyReference }[];
 });
 const memory = Runtimes.layer(MemoryRuntime.layer);
-const allow = () => Effect.succeed(true);
 
 it("the property declares a reference without giving the application a selector for arbitrary instances", () => {
     expectTypeOf<typeof handle.Type>().toEqualTypeOf<OntologyReference<"editor">>();
     expect(requirements(workspace)).toEqual([["editor"]]);
     expect(requirements(app)).toEqual([]);
-    expect(graph.nodes[graph.root]!.imports).toEqual({});
-    expect(() => build(workspace)).toThrow(/Missing reference target/);
+    expect(graph.nodes[graph.root]!.imports.editor?.reference).toBe(true);
+    // An implementation-only field must never turn a required version into a fixed grant.
+    const hidden = provide(defineModule({ ontology: documents, exports: {}, imports: { editor } }), {
+        editor: editing,
+    });
+    const hiddenGraph = build(hidden);
+    expect(hiddenGraph.nodes[hiddenGraph.root]!.imports.editor?.reference).toBe(true);
+    expect(() => build(workspace)).toThrow(/Missing module import/);
     const ordinary = provide(defineModule({ ...workspace, imports: { singleton: editor } }), {
         singleton: editing,
     });
-    expect(() => build(ordinary)).toThrow(/Missing reference target/);
-    const restricted = defineModule({ ontology: editor, params: { id: s.oneOf(["only"]) } });
-    expect(() => build({ ...workspace, references: [restricted] })).toThrow(/without extra parameters/);
-    expect(() => build({ ...workspace, references: [editing, editing] })).toThrow(
-        /duplicate reference target/
-    );
-    expect(() => build({ ...editing, references: [editing] })).toThrow(/Unexpected reference target/);
+    expect(() => build(ordinary)).toThrow(/Missing module import/);
+    // @ts-expect-error The declared reference slot is already satisfied.
+    expect(() => provide(app, { editor: editing })).toThrow(/Already provided/);
+    // @ts-expect-error An ordinary module without references has no editor slot.
+    expect(() => provide(editing, { editor: editing })).toThrow(/Unknown import/);
+    const other = defineModule({ ontology: s.ontology({ id: "other" }) });
+    expect(() => build(provide(workspace, { editor: other }))).toThrow(/Unexpected reference target/);
 });
 
 it.effect(
@@ -149,7 +154,7 @@ it.effect(
             )
         );
         return Effect.gen(function* () {
-            const host = yield* makeHost({ authorize: allow });
+            const host = yield* makeHost();
             yield* host.deploy("files", graph);
             const root = yield* host.bind("files", documents);
             const alice = yield* root.get(principal);
@@ -219,8 +224,8 @@ it.effect(
 
 it.live("forwards a reference across a read-through replica and rechecks its authority", () =>
     Effect.gen(function* () {
-        const host = yield* makeHost({ authorize: allow });
-        const cached = provide({ ...replicated(documents), key: ["tenant"] }, { upstream: app });
+        const host = yield* makeHost();
+        const cached = provide(replicated(documents), { upstream: app });
         yield* host.deploy("cache", build(cached));
         const root = yield* host.bind("cache", documents);
         const alice = yield* root.get(principal);
@@ -241,17 +246,21 @@ it.effect.prop(
         Effect.gen(function* () {
             const entered = yield* Deferred.make<void>();
             const resume = yield* Deferred.make<void>();
-            let delayed: string | undefined;
-            const host = yield* makeHost({
-                authorize: ({ reference }) =>
-                    Effect.gen(function* () {
-                        if (delayed && reference?.id === delayed) {
-                            yield* Deferred.succeed(entered, undefined);
-                            yield* Deferred.await(resume);
-                        }
-                        return true;
-                    }),
-            });
+            let delayed = false;
+            const platform = yield* Runtimes;
+            const host = yield* makeHost().pipe(
+                Effect.provideService(Runtimes, {
+                    acquire: (partition) =>
+                        Effect.gen(function* () {
+                            if (delayed) {
+                                delayed = false;
+                                yield* Deferred.succeed(entered, undefined);
+                                yield* Deferred.await(resume);
+                            }
+                            return yield* platform.acquire(partition);
+                        }),
+                })
+            );
             yield* host.deploy("files", graph);
             const root = yield* (yield* host.bind("files", documents)).get(principal);
             yield* root.backend.applyAction(add("changing"));
@@ -259,7 +268,7 @@ it.effect.prop(
             const rows = yield* handles(root);
             const ref = rows.find((r) => r.id === "changing")!.editor;
             const stable = rows.find((r) => r.id === "stable")!.editor;
-            delayed = ref.id;
+            delayed = true;
             const opening = yield* Effect.forkScoped(Effect.result(root.ontologies.open(ref)));
             yield* Deferred.await(entered);
             yield* root.backend.applyAction({
@@ -288,7 +297,7 @@ it.live(
     "revocation fences journal reads and the very next frame of an existing delivery",
     () =>
         Effect.gen(function* () {
-            const host = yield* makeHost({ authorize: allow });
+            const host = yield* makeHost();
             yield* host.deploy("files", graph);
             const root = yield* (yield* host.bind("files", documents)).get(principal);
             yield* root.backend.applyAction(add("a"));
@@ -322,8 +331,8 @@ it.effect("an untyped action parameter cannot turn guessed data into a grant", (
         const unsafe = structuredClone(documents);
         const share = unsafe.actionTypes.find((action) => action.name === "share")!;
         share.parameters.find((p) => p.name === "editor")!.type = { kind: "unknown", value: {} };
-        const root = defineModule({ ontology: unsafe, key: ["tenant"], references: [editing] });
-        const host = yield* makeHost({ authorize: allow });
+        const root = provide(defineModule({ ontology: unsafe }), { editor: editing });
+        const host = yield* makeHost();
         yield* host.deploy("files", build(root));
         const home = yield* host.bind("files", unsafe);
         const alice = yield* home.get(principal);
@@ -344,9 +353,15 @@ it.effect("an untyped action parameter cannot turn guessed data into a grant", (
 
 it.effect("a redeployment cannot silently redirect saved references to a new store", () =>
     Effect.gen(function* () {
-        const host = yield* makeHost({ authorize: allow });
+        const host = yield* makeHost();
         yield* host.deploy("files", graph);
-        const moved = build({ ...app, references: [defineModule({ ontology: editor, key: ["user"] })] });
+        const moved = build(
+            provide(workspace, {
+                editor: defineModule({
+                    ontology: { ...editor, context: { ...editor.context!, partition: [["user"]] } },
+                }),
+            })
+        );
         expect(yield* Effect.result(host.deploy("files", moved))).toMatchObject({
             _tag: "Failure",
             failure: { kind: "Conflict" },
@@ -359,7 +374,8 @@ it.effect("a redeployment cannot silently redirect saved references to a new sto
         yield* current.backend.applyAction(append);
         // The target's durable address is independent of incidental import names.
         const health = s.ontology({ id: "health" });
-        const next = provide(defineModule({ ...app, imports: { health } }), {
+        const next = provide(defineModule({ ...workspace, imports: { health } }), {
+            editor: editing,
             health: defineModule({ ontology: health }),
         });
         yield* host.deploy("files", build(next));
@@ -373,10 +389,10 @@ it.live(
     "a reference may itself target a replica, with separate callers and one shared authority",
     () =>
         Effect.gen(function* () {
-            const host = yield* makeHost({ authorize: allow });
+            const host = yield* makeHost();
             yield* host.deploy(
                 "review",
-                build({ ...workspace, references: [provide(replicated(editor), { upstream: editing })] })
+                build(provide(workspace, { editor: provide(replicated(editor), { upstream: editing }) }))
             );
             const root = yield* host.bind("review", documents);
             const authors = yield* root.get(principal);

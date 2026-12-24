@@ -15,9 +15,9 @@
 "@party-stack/salesforce-ontology": patch
 ---
 
-Declare an `ontologyReference(editor)` property and register its module with `references: [editing]`. `createOntology(editor)` in an action allocates an ID. The host starts the instance on first open. Read the property through a query and call `replica.ontologies.open(reference, editor)` to get a typed view. Release the view with `cleanup()` or use the scoped Effect API. The host rechecks the readable property and the target's own policy when serving requests and live frames.
+Declare an `ontologyReference(editor)` property and supply its module with `provide(workspace, { editor: editing })`. `createOntology(editor)` in an action allocates an ID. The host starts the instance on first open. Read the property through a query and call `replica.ontologies.open(reference, editor)` to get a typed view. Release the view with `cleanup()` or use the scoped Effect API. The host rechecks the readable property and the target's own policy when serving requests and live frames.
 
-Each instance has its own private dependencies. Providers get the enclosing `reference` separately from explicitly selected `params`. Durable Object handlers can use the same declared imports through request-scoped RPC bindings. Call `moduleBindings(module)` to resolve dependencies inside a handler.
+Fixed imports are private ontology references on the module's execution context. Use `const { imports, ontologies } = yield* moduleContext(module)` followed by `yield* ontologies.open(imports.catalog)`. Authenticated fields stay in `context`. Stored references must come from a readable property. Durable Object handlers receive private imports through request-scoped RPC capabilities checked against their release manifest.
 
 Import `connectSchema` from `@party-stack/connect/spec` to compose connection records into an application's schema. Supply authorization and credential handling at the owning backend.
 
@@ -25,4 +25,6 @@ Keep the current query's demand alive in a cached proxy until the live query clo
 
 Save the `address` of an opened reference to register its replica with a device worker. The worker can reopen pinned rows offline and sync them later. If a different readable property leads to the same instance, verify that route online before reusing the account's existing download.
 
-Use `compose({ ontology, imports, fromParent: "Document" })` for an editor that reads fields of the document holding its reference alongside text and presence. Each imported backend enforces its own policy and owns its writes. An owned module with `storage: "memory"` keeps its state only for the lifetime of the host instance. This controls host storage, not what a separate client chooses to pin.
+Use `referenceSource(document)` to supply a read-only import containing selected fields of the row holding an editor reference. Combine it with text and presence using `compose`. Each backend owns its writes. An owned module with `storage: "memory"` keeps its state for the lifetime of the host instance and supports watches without a replay journal. Choose client pins separately. Owned backends can also opt into this history mode at creation with `history: { maxCommits: 0 }`.
+
+An action that creates an object from matching parameters can pass the whole parameter record to `createObject`.

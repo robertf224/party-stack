@@ -1,13 +1,20 @@
 import { it } from "@effect/vitest";
-import { makeOntologyBackend } from "@party-stack/ontology-backend";
+import { BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
 import { compileObjectSubset, objectSubset } from "@party-stack/ontology-backend/subset";
-import { defineModule, provide, replicated, schema as s } from "@party-stack/ontology-spec";
+import {
+    defineModule,
+    provide,
+    replicated,
+    schema as s,
+    type OntologyReference,
+} from "@party-stack/ontology-spec";
+import { eq, field, literal, sub, selectField } from "@party-stack/ontology-spec/query/ir";
 import { evaluateQuery } from "@party-stack/ontology-storage";
 import { build } from "@party-stack/ontology-storage/module";
 import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
 import { Effect } from "effect";
 import { expect } from "vite-plus/test";
-import { makeHost, moduleBindings, type Provider } from "./index.js";
+import { makeHost, moduleContext, type Provider } from "./index.js";
 
 const coordinates = { x: s.integer(), y: s.integer(), zoom: s.integer() };
 const tile = s.ontology({
@@ -16,22 +23,65 @@ const tile = s.ontology({
         Marker: s.objectType({ primaryKey: "id", properties: { id: s.string(), ...coordinates } }),
     },
 });
-const tiles = { ontology: tile, params: coordinates };
+const atlas = s.ontology({
+    id: "atlas",
+    objectTypes: {
+        Cell: s.objectType({
+            primaryKey: "id",
+            properties: { id: s.string(), tile: s.ontologyReference(tile) },
+        }),
+    },
+});
 const world = s.ontology({
     id: "world",
-    context: { type: s.struct({ tenant: s.string(), player: s.string() }) },
+    context: { type: s.struct({ tenant: s.string(), player: s.string() }), partition: [["tenant"]] },
     functions: { around: s.functionSignature({ parameters: coordinates, returnType: s.unknown() }) },
 });
 const map = defineModule({
     ontology: world,
-    key: ["tenant"],
-    imports: { tiles },
+    imports: { atlas },
     functions: { around: { external: "around", version: "1" } },
 });
-const cached = provide(replicated(tiles), {
-    upstream: defineModule({ ...tiles, provider: { name: "terrain", version: "1" } }),
-});
-const graph = build(provide(map, { tiles: cached }));
+const cached = provide(replicated(tile), { upstream: defineModule({ ontology: tile, external: true }) });
+const graph = build(
+    provide(map, { atlas: provide(defineModule({ ontology: atlas, external: true }), { tile: cached }) })
+);
+const cells = [
+    { x: 0, y: 2, zoom: 3 },
+    { x: 1, y: 2, zoom: 3 },
+    { x: 2, y: 2, zoom: 3 },
+    { x: 0, y: 1, zoom: 2 },
+    { x: 8, y: 2, zoom: 3 },
+    { x: 4, y: 1, zoom: 2 },
+];
+const idFor = ({ x, y, zoom }: (typeof cells)[number]) => [x, y, zoom].join("/");
+const directory: Provider = {
+    version: "1",
+    open: ({ partition }) =>
+        Effect.succeed(
+            makeOntologyBackend({
+                ir: atlas,
+                name: "atlas",
+                supportsIdempotency: false,
+                sourceId: partition.namespace,
+                scan: (selection) =>
+                    compileObjectSubset(atlas, selection).pipe(
+                        Effect.map(({ query }) => ({
+                            complete: true,
+                            rows: evaluateQuery(
+                                cells.map((point) => {
+                                    const id = idFor(point);
+                                    return { key: id, value: { id, tile: { ontology: "tile", id } } };
+                                }),
+                                query ?? {}
+                            ),
+                        }))
+                    ),
+                applyAction: () => Effect.die("unexpected action"),
+                executeFunction: () => Effect.die("unexpected function"),
+            })
+        ),
+};
 const markers = objectSubset("Marker");
 
 it.live(
@@ -41,10 +91,11 @@ it.live(
             const opened: string[] = [];
             const terrain: Provider = {
                 version: "1",
-                open: ({ partition, params }) =>
+                open: ({ partition, reference }) =>
                     Effect.sync(() => {
                         opened.push(partition.namespace);
-                        const row = { key: "pin", value: { id: "pin", ...params } };
+                        const coords = cells.find((c) => idFor(c) === reference?.id)!;
+                        const row = { key: "pin", value: { id: "pin", ...coords } };
                         return makeOntologyBackend({
                             name: "terrain",
                             sourceId: partition.namespace,
@@ -64,8 +115,7 @@ it.live(
                     }),
             };
             const host = yield* makeHost({
-                authorize: ({ params }) => Effect.succeed(params.x !== 9),
-                providers: { terrain },
+                providers: { tile: terrain, atlas: directory },
                 functions: {
                     externalFunctions: {
                         around: {
@@ -76,7 +126,8 @@ it.live(
                                         const x = Number(params.x),
                                             y = Number(params.y),
                                             zoom = Number(params.zoom);
-                                        const { tiles } = yield* moduleBindings(map);
+                                        const { imports, ontologies } = yield* moduleContext(map);
+                                        const index = yield* ontologies.open(imports.atlas);
                                         // A finite neighborhood selected at runtime. Neighboring
                                         // views can overlap without cyclic package imports.
                                         return yield* Effect.forEach(
@@ -91,7 +142,37 @@ it.live(
                                             ],
                                             (coordinate) =>
                                                 Effect.gen(function* () {
-                                                    const view = yield* tiles.get(coordinate);
+                                                    const result = yield* index.backend.query({
+                                                        select: [
+                                                            sub("rows", {
+                                                                from: {
+                                                                    source: { objectType: "Cell" },
+                                                                    binding: "cell",
+                                                                },
+                                                                where: eq(
+                                                                    field("cell", "id"),
+                                                                    literal(idFor(coordinate))
+                                                                ),
+                                                                select: [
+                                                                    selectField(
+                                                                        "tile",
+                                                                        field("cell", "tile")
+                                                                    ),
+                                                                ],
+                                                            }),
+                                                        ],
+                                                    });
+                                                    const ref = (
+                                                        result.rows as { tile: OntologyReference }[]
+                                                    )[0]?.tile;
+                                                    if (!ref)
+                                                        return yield* new BackendError({
+                                                            kind: "NotFound",
+                                                            operation: "around",
+                                                            message: "Missing tile.",
+                                                            retryable: false,
+                                                        });
+                                                    const view = yield* index.ontologies.open(ref);
                                                     return (yield* view.backend.query(markers)).rows[0]!
                                                         .value;
                                                 }),

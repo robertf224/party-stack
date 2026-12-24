@@ -1,4 +1,4 @@
-import { defineModule, objectTypeId, validate } from "@party-stack/ontology-spec";
+import { immutableDefinition, objectTypeId, validate } from "@party-stack/ontology-spec";
 import { compileEffectSchemas } from "@party-stack/ontology-spec/effect";
 import {
     resolveQuerySources,
@@ -183,7 +183,7 @@ export interface UpgradePlan {
 /** Dry-run the entire lineage. A revision name is insufficient evidence of ancestry.
  * The retained definition must agree, including identities omitted by a wire-only hash. */
 export function compileUpgradePlan(request: ReleaseManifest, installed: OntologyRevision): UpgradePlan {
-    const module = defineModule(request);
+    const module = immutableDefinition(request);
     const edges = module.migrations ?? [];
     const revisions = [
         ...edges.map((edge) => edge.from),

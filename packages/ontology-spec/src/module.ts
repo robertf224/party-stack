@@ -1,7 +1,7 @@
 import { cloneDefinition } from "./ir/clone.js";
 import { inputReferences, exprIr, type Expr, type Ref } from "./query/typed.js";
 import type { TypedOntology } from "./author.js";
-import type { ExternalModule, ModuleComposition, PackagedModule } from "./composition.js";
+import type { ExternalModule, ModuleComposition, ModuleImports, PackagedModule } from "./composition.js";
 import type { OntologyIR, Expression } from "./ir/index.js";
 import type { OntologyDefinition } from "./model.js";
 import type { RecordExpression } from "./records.js";
@@ -87,6 +87,8 @@ export type FunctionSource =
       };
 
 export interface OntologyModule<IR extends OntologyIR = OntologyIR> {
+    readonly imports?: ModuleImports;
+    readonly version?: string;
     readonly ontology: IR;
     /** Optional schema identifier for existing installations. Derived by default. */
     readonly revision?: string;
@@ -111,6 +113,10 @@ export type FunctionBinding =
 /** Deployment pins code independently from the schema. A release can change either.
  * External requirements are resolved by the host. The definition stays portable. */
 export interface ReleaseManifest extends OntologyRevision {
+    /** Logical package versions and contract fingerprints. The lockfile
+     * selects exact releases independently of installation and storage. */
+    readonly version?: string;
+    readonly imports?: Readonly<Record<string, { readonly contract: string; readonly version?: string }>>;
     readonly migrations?: readonly OntologyMigration[];
     readonly indexes?: readonly ModuleIndex[];
     readonly implementation?: {
@@ -150,7 +156,7 @@ type SourceModule<IR extends OntologyIR> = ModuleComposition<IR> & { readonly re
               /** For presence and other transient data. Lifetime is one active
                * host instance, including its configured idle retention. */
               readonly storage?: "memory";
-              readonly provider?: never;
+              readonly external?: never;
               readonly replica?: never;
               readonly indexes?: readonly ModuleIndex[] | IndexFactory<IR>;
               readonly functions?: Sources<IR>;
@@ -174,7 +180,20 @@ export function defineModule<const IR extends OntologyIR, const M extends Packag
         Record<Exclude<keyof M, keyof PackagedModule>, never>
 ): M;
 export function defineModule<const IR extends OntologyIR, const M extends SourceModule<NoInfer<IR>>>(
-    module: { readonly ontology: IR } & M
+    module: { readonly ontology: IR } & M &
+        Record<
+            Exclude<
+                keyof M,
+                | keyof SourceModule<IR>
+                | "external"
+                | "functions"
+                | "storage"
+                | "revision"
+                | "indexes"
+                | "migrations"
+            >,
+            never
+        >
 ): DefinedModule<M> & { readonly ontology: IR };
 export function defineModule<IR extends OntologyIR>(module: ModuleInput<IR>) {
     if ("release" in module) return immutableDefinition(module);

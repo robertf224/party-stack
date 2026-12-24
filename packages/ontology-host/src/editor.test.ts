@@ -6,11 +6,24 @@ import {
     compose,
     defineModule,
     provide,
+    referenceSource,
     schema as s,
     type OntologyReference,
 } from "@party-stack/ontology-spec";
 import { createOntology, deleteObject, updateObject } from "@party-stack/ontology-spec/program";
-import { context, field, eq, selectField, sub, literal } from "@party-stack/ontology-spec/query/ir";
+import { add } from "@party-stack/ontology-spec/query";
+import {
+    context,
+    field,
+    eq,
+    selectField,
+    sub,
+    literal,
+    input,
+    and,
+    exists,
+    ilike,
+} from "@party-stack/ontology-spec/query/ir";
 import { collectByteBlob } from "@party-stack/ontology-storage/blobs";
 import { build, decodeGraph, encodeGraph } from "@party-stack/ontology-storage/module";
 import { MemoryRuntime, Runtimes, RuntimePartition } from "@party-stack/runtime";
@@ -20,6 +33,7 @@ import { makeHost, type BoundOntology } from "./index.js";
 
 const id = s.string();
 const summary = { id, title: s.string() };
+const checkpoint = { ...summary, content: s.string(), revision: s.integer() };
 const position = { runId: s.string(), offset: s.integer() };
 const text = { id, text: s.string() };
 const TextRun = s.objectType({ primaryKey: "id", properties: text });
@@ -68,22 +82,27 @@ const cursors = s.ontology({
 // document by key, supply another user's identity or see private document fields.
 const editor = s.ontology({
     id: "editor",
-    objectTypes: { Document: s.objectType({ primaryKey: "id", properties: summary }), TextRun, Presence },
+    objectTypes: { Document: s.objectType({ primaryKey: "id", properties: checkpoint }), TextRun, Presence },
     actionTypes: { append: s.actionType({ parameters: text }), join: s.actionType({ parameters: position }) },
 });
-const editing = compose({ ontology: editor, fromParent: "Document", imports: { writing, cursors } });
+const document = s.ontology({
+    id: "document",
+    objectTypes: { Document: s.objectType({ primaryKey: "id", properties: checkpoint }) },
+});
+const editing = compose({ ontology: editor, imports: { document, writing, cursors } });
 const session = provide(editing, {
+    document: referenceSource(document),
     writing: defineModule({ ontology: writing }),
     cursors: defineModule({ ontology: cursors, storage: "memory" }),
 });
 const handle = s.ontologyReference(editor);
 const workspace = s.ontology({
     id: "workspace",
-    context: { type: s.struct({ tenant: s.string(), user: s.string() }) },
+    context: { type: s.struct({ tenant: s.string(), user: s.string() }), partition: [["tenant"]] },
     objectTypes: {
         Document: s.objectType({
             primaryKey: "id",
-            properties: { ...summary, editor: handle, privateNote: s.string() },
+            properties: { ...checkpoint, editor: handle, privateNote: s.string() },
         }),
     },
     actionTypes: ({ createObject, objectReference }) => ({
@@ -94,6 +113,8 @@ const workspace = s.ontology({
                     id,
                     title,
                     privateNote: "hidden",
+                    content: "",
+                    revision: 0,
                     editor: createOntology(editor),
                 }),
             ],
@@ -101,7 +122,20 @@ const workspace = s.ontology({
         copy: s.actionType({
             parameters: { ...summary, editor: handle },
             program: ({ id, title, editor }) => [
-                createObject("Document", { id, title, privateNote: "copy", editor }),
+                createObject("Document", {
+                    id,
+                    title,
+                    content: "",
+                    revision: 0,
+                    privateNote: "copy",
+                    editor,
+                }),
+            ],
+        }),
+        save: s.actionType({
+            parameters: { doc: objectReference("Document"), expected: s.integer(), content: s.string() },
+            program: ({ doc, expected, content }) => [
+                updateObject(doc, { content, revision: add(expected, 1) }),
             ],
         }),
         rename: s.actionType({
@@ -113,8 +147,37 @@ const workspace = s.ontology({
             program: ({ doc }) => [deleteObject(doc)],
         }),
     }),
+    policy: {
+        objects: {
+            select: [
+                sub("documents", {
+                    from: { source: { objectType: "Document" }, binding: "d" },
+                    select: [...Object.keys(checkpoint), "editor", "privateNote"].map((key) =>
+                        selectField(key, field("d", key))
+                    ),
+                }),
+            ],
+        },
+        actions: [
+            ...["create", "copy", "rename", "close"].map((actionType) => ({
+                actionType,
+                check: literal(true),
+            })),
+            // Owned actions check the revision inside the same transaction as the write.
+            {
+                actionType: "save",
+                check: exists({
+                    from: { source: { objectType: "Document" }, binding: "d" },
+                    where: and(
+                        eq(field("d", "id"), input("doc")),
+                        eq(field("d", "revision"), input("expected"))
+                    ),
+                }),
+            },
+        ],
+    },
 });
-const app = defineModule({ ontology: workspace, key: ["tenant"], references: [session] });
+const app = provide(defineModule({ ontology: workspace }), { editor: session });
 const readEditor = {
     select: [
         sub("document", {
@@ -159,7 +222,6 @@ const onDevice = (view: BoundOntology) =>
         Effect.provideService(RuntimePartition, { owner: "alice", namespace: "offline" })
     );
 const alice = { tenant: "company", user: "alice" };
-const allow = () => Effect.succeed(true);
 const write = { name: "append", id: "write", parameters: { id: "r", text: "draft" } };
 const cursor = { name: "join", id: "here", parameters: { runId: "r", offset: 2 } };
 const initial = { document: [{ title: "Contract" }], runs: [] };
@@ -170,7 +232,7 @@ it.live(
     "a document, durable runs and transient cursors participate in the same live query",
     () =>
         Effect.gen(function* () {
-            const host = yield* makeHost({ authorize: allow });
+            const host = yield* makeHost();
             yield* host.deploy("docs", decodeGraph(encodeGraph(build(app))));
             const root = yield* host.bind("docs", workspace);
             const home = yield* root.get(alice);
@@ -185,7 +247,7 @@ it.live(
             const a = yield* home.ontologies.open(ref);
             const b = yield* peer.ontologies.open(yield* getRef(peer, "one"));
             expect((yield* a.backend.query(objectSubset("Document"))).rows).toEqual([
-                { key: "one", value: { id: "one", title: "Contract" } },
+                { key: "one", value: { id: "one", title: "Contract", content: "", revision: 0 } },
             ]);
             const device = yield* onDevice(a);
             // Keep this mixed live view in the observer. Acquire offline
@@ -268,7 +330,7 @@ it.live(
                     return Scope.provide(platform.acquire(partition), disk);
                 },
             });
-            const start = makeHost({ authorize: allow, idleRetentionMs: 0 }).pipe(
+            const start = makeHost({ idleRetentionMs: 0 }).pipe(
                 Effect.provideService(Runtimes, retainStorage)
             );
             const ref = yield* Effect.scoped(
@@ -304,26 +366,27 @@ it.live(
                     expect((yield* view.backend.query(objectSubset("Presence"))).rows).toEqual([]);
                     // The deployment cannot accidentally turn temporary state into a permanent store.
                     const persisted = provide(editing, {
+                        document: referenceSource(document),
                         writing: defineModule({ ontology: writing }),
                         cursors: defineModule({ ontology: cursors }),
                     });
                     const result = yield* Effect.flip(
-                        host.deploy("docs", build({ ...app, references: [persisted] }))
+                        host.deploy("docs", build({ ...app, bindings: { editor: persisted } }))
                     );
                     expect(result.kind).toBe("Conflict");
                     const renamed = provide(
                         compose({
                             ontology: editor,
-                            fromParent: "Document",
-                            imports: { savedText: writing, cursors },
+                            imports: { document, savedText: writing, cursors },
                         }),
                         {
+                            document: referenceSource(document),
                             savedText: defineModule({ ontology: writing }),
                             cursors: defineModule({ ontology: cursors, storage: "memory" }),
                         }
                     );
                     const moved = yield* Effect.flip(
-                        host.deploy("docs", build({ ...app, references: [renamed] }))
+                        host.deploy("docs", build({ ...app, bindings: { editor: renamed } }))
                     );
                     expect(moved.kind).toBe("Conflict");
                     expect(yield* view.backend.query(readEditor)).toEqual(written);
@@ -363,11 +426,15 @@ it.live(
                 },
             };
             const restricted = provide(editing, {
+                document: referenceSource(document),
                 writing: defineModule({ ontology: writing }),
                 cursors: defineModule({ ontology: limited, storage: "memory" }),
             });
-            const host = yield* makeHost({ authorize: allow });
-            yield* host.deploy("private", build({ ...app, ontology: docs, references: [restricted] }));
+            const host = yield* makeHost();
+            yield* host.deploy(
+                "private",
+                build(provide(defineModule({ ontology: docs }), { editor: restricted }))
+            );
             const root = yield* host.bind("private", docs);
             const home = yield* root.get(alice);
             yield* home.backend.applyAction({
@@ -430,9 +497,12 @@ it.effect("a parent attachment can only be read through the projected document a
                 }),
             }),
         });
-        const viewer = compose({ ontology: preview, imports: {}, fromParent: "Document" });
-        const host = yield* makeHost({ authorize: allow });
-        yield* host.deploy("library", build(defineModule({ ontology: library, references: [viewer] })));
+        const viewer = referenceSource(preview);
+        const host = yield* makeHost();
+        yield* host.deploy(
+            "library",
+            build(provide(defineModule({ ontology: library }), { editor: viewer }))
+        );
         const root = yield* (yield* host.bind("library", library)).get({});
         for (const id of ["a", "b"]) {
             const cover = { id: id + "-cover" };
@@ -464,28 +534,96 @@ it.effect("a parent attachment can only be read through the projected document a
 );
 
 it("rejects missing, ambiguous and incompatible composition sources before deployment", () => {
-    expect(() => build(session)).toThrow(/parent projection/);
+    expect(() => build(session)).toThrow(/reference path/);
     const ambiguous = provide(
         compose({
             ontology: editor,
-            fromParent: "Document",
-            imports: { first: writing, second: writing, cursors },
+            imports: { document, first: writing, second: writing, cursors },
         }),
         {
+            document: referenceSource(document),
             first: defineModule({ ontology: writing }),
             second: defineModule({ ontology: writing }),
             cursors: defineModule({ ontology: cursors }),
         }
     );
-    expect(() => build({ ...app, references: [ambiguous] })).toThrow(/Ambiguous/);
-    const missing = provide(compose({ ontology: editor, fromParent: "Document", imports: { writing } }), {
+    expect(() => build({ ...app, bindings: { editor: ambiguous } })).toThrow(/Ambiguous/);
+    const missing = provide(compose({ ontology: editor, imports: { document, writing } }), {
+        document: referenceSource(document),
         writing: defineModule({ ontology: writing }),
     });
-    expect(() => build({ ...app, references: [missing] })).toThrow(/Missing composed member/);
+    expect(() => build({ ...app, bindings: { editor: missing } })).toThrow(/Missing composed member/);
     const changed = structuredClone(editor);
     changed.objectTypes.find((o) => o.name === "Document")!.properties.find((p) => p.name === "title")!.type =
         s.integer().ir;
-    expect(() => build({ ...app, references: [{ ...session, ontology: changed }] })).toThrow(
+    expect(() => build({ ...app, bindings: { editor: { ...session, ontology: changed } } })).toThrow(
         /does not match/
     );
 });
+
+it.live(
+    "the workspace indexes saved content, while competing editors cannot replace a newer checkpoint",
+    () =>
+        Effect.gen(function* () {
+            const host = yield* makeHost();
+            yield* host.deploy("docs", build(app));
+            const library = yield* host.bind("docs", workspace);
+            const home = yield* library.get(alice);
+            const peer = yield* library.get({ ...alice, user: "bob" });
+            yield* home.backend.applyAction({
+                name: "create",
+                id: "new",
+                parameters: { id: "one", title: "Contract" },
+            });
+            const view = yield* home.ontologies.open(yield* getRef(home, "one"));
+            const search = {
+                select: [
+                    sub("matches", {
+                        from: { source: { objectType: "Document" }, binding: "d" },
+                        where: ilike(field("d", "content"), literal("%DRAFT%")),
+                        select: ["id", "content", "revision"].map((name) =>
+                            selectField(name, field("d", name))
+                        ),
+                    }),
+                ],
+            };
+            yield* view.backend.applyAction(write);
+            expect(yield* home.backend.query(search)).toEqual({ matches: [] });
+            const { runs } = yield* view.backend.query(readEditor);
+            const content = (runs as { text: string }[]).map((run) => run.text).join("");
+            const save = (id: string, expected: number, content: string) => ({
+                name: "save",
+                id,
+                parameters: { doc: "one", expected, content },
+            });
+            const first = save("checkpoint", 0, content);
+            yield* home.backend.applyAction(first);
+            // A retry of the original action is safe even after its precondition stopped matching.
+            yield* home.backend.applyAction(first);
+            const expected = { matches: [{ id: "one", content: "draft", revision: 1 }] };
+            expect(yield* peer.backend.query(search)).toEqual(expected);
+            expect(yield* view.backend.query(search)).toEqual(expected);
+            expect(yield* Effect.isFailure(peer.backend.applyAction(save("stale", 0, "older")))).toBe(true);
+
+            const attempts = yield* Effect.all(
+                [
+                    Effect.result(home.backend.applyAction(save("mine", 1, "draft A"))),
+                    Effect.result(peer.backend.applyAction(save("theirs", 1, "draft B"))),
+                ],
+                { concurrency: "unbounded" }
+            );
+            expect(attempts.filter((result) => result._tag === "Success")).toHaveLength(1);
+            const winner = {
+                matches: [
+                    {
+                        id: "one",
+                        content: attempts[0]._tag === "Success" ? "draft A" : "draft B",
+                        revision: 2,
+                    },
+                ],
+            };
+            expect(yield* home.backend.query(search)).toEqual(winner);
+            expect(yield* view.backend.query(search)).toEqual(winner);
+            expect(yield* Effect.isFailure(view.backend.applyAction(save("direct", 2, "bad")))).toBe(true);
+        }).pipe(Effect.scoped, Effect.provide(Runtimes.layer(MemoryRuntime.layer)))
+);

@@ -100,6 +100,7 @@
         "@party-stack/connect": "workspace:*",
         "@party-stack/node-runtime": "workspace:*",
         "@party-stack/ontology-backend": "workspace:*",
+        "@party-stack/ontology-host": "workspace:*",
         "@party-stack/ontology-replica": "workspace:*",
         "@party-stack/ontology-server": "workspace:*",
         "@party-stack/ontology-spec": "workspace:*",
@@ -117,7 +118,6 @@
     "devDependencies": {
         "@effect/vitest": "^4.1.7",
         "@party-stack/build-config": "workspace:*",
-        "@party-stack/ontology-host": "workspace:*",
         "@party-stack/ontology-seed": "workspace:*",
         "@types/node": "^24.10.1",
         "better-sqlite3": "^12.9.0",

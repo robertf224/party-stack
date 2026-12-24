@@ -1,9 +1,9 @@
 import { linkTypeId, validate, type OntologyIR, type TypeDef } from "./ir/index.js";
-import { referenceTarget } from "./ir/ontologyReference.js";
 import { immutableDefinition, type OntologyModule, type ModuleRelease } from "./module.js";
 import { referenceTargets } from "./utils/handleTypes.js";
-import type { TypedOntology, Value } from "./author.js";
+import type { TypedOntology } from "./author.js";
 import type { OntologyDefinition } from "./model.js";
+import type { OntologyReference } from "./utils/values.js";
 
 type Model<IR> = IR extends TypedOntology<infer O extends OntologyDefinition> ? O : OntologyDefinition;
 type Objects<IR> = Model<IR>["objectTypes"];
@@ -21,40 +21,33 @@ export interface ModuleExports<IR extends OntologyIR = OntologyIR> {
     readonly types?: readonly (IR extends TypedOntology<OntologyDefinition, infer T> ? Keys<T> : string)[];
 }
 
-export type ModuleParameters = Readonly<Record<string, Value<string | number | boolean>>>;
 export type ModuleContract<IR extends OntologyIR = OntologyIR> =
     | IR
-    | { readonly ontology: IR; readonly params: ModuleParameters };
-export type ContractIR<C extends ModuleContract> = C extends {
-    readonly ontology: infer IR extends OntologyIR;
-}
-    ? IR
+    | { readonly ontology: IR; readonly version: string };
+export type ContractIR<C extends ModuleContract> = C extends { readonly ontology: infer I extends OntologyIR }
+    ? I
     : C;
-export type ContractParams<C> = C extends { readonly params: infer P extends ModuleParameters }
-    ? { readonly [K in keyof P]: P[K]["Type"] }
-    : never;
 export type ModuleImports = Readonly<Record<string, ModuleContract>>;
-type ContextKey<IR> = Keys<NonNullable<Model<IR>["context"]>>;
 
-/** The context key determines durable ownership. Params select additional instances within it. */
+/** Ordinary imports and reference targets are supplied together. A stored
+ * reference declares a lazy requirement named by its target ontology ID. */
 export interface ModuleComposition<IR extends OntologyIR = OntologyIR> {
     readonly imports?: ModuleImports;
-    /** Implement the targets of ontologyReference properties by ontology ID.
-     * The handle itself selects the instance. No selector or named import is needed. */
-    readonly references?: readonly (ModuleNode | ModuleRelease)[];
     readonly exports?: ModuleExports<IR>;
-    readonly key?: readonly (ContextKey<IR> | readonly [ContextKey<IR>, ...string[]])[];
-    readonly params?: ModuleParameters;
+    readonly version?: string;
 }
 
-/** External implementations are selected by the operator, never by client-supplied locations. */
+/** The implementation must be supplied by the host. No provider location,
+ * credentials or deployment-specific driver version enters the package. */
 export interface ExternalModule<IR extends OntologyIR = OntologyIR> extends ModuleComposition<IR> {
     readonly ontology: IR;
-    readonly provider: { readonly name: string; readonly version: string };
+    readonly external: true;
 }
-/** Attach instance selection and visibility to an already packaged implementation.
- * These belong to the graph. The content-addressed leaf stays unchanged. */
-export interface PackagedModule<IR extends OntologyIR = OntologyIR> extends ModuleComposition<IR> {
+
+export interface PackagedModule<IR extends OntologyIR = OntologyIR> extends Pick<
+    ModuleComposition<IR>,
+    "exports"
+> {
     readonly release: ModuleRelease<IR>;
     readonly storage?: "memory";
 }
@@ -65,25 +58,24 @@ export interface ReplicaModule extends ModuleComposition {
 }
 export interface ComposedModule extends ModuleComposition {
     readonly ontology: OntologyIR;
-    readonly compose: { readonly fromParent?: string };
+    readonly compose: true;
 }
-/** Serve a public contract from disjoint, already authorized imports. A
- * referenced view may also expose selected fields from the single object
- * holding the reference. No lookup by an arbitrary parent key is available. */
-export function compose<const IR extends OntologyIR, const I extends Readonly<Record<string, OntologyIR>>>({
+/** Serve one public contract from disjoint, already authorized imports. */
+export function compose<const IR extends OntologyIR, const I extends ModuleImports>({
     ontology,
     imports,
-    fromParent,
 }: {
     readonly ontology: IR;
     readonly imports: I;
-    readonly fromParent?: Keys<Objects<NoInfer<IR>>>;
 }) {
-    return immutableDefinition({
-        ontology,
-        imports,
-        compose: { ...(fromParent !== undefined && { fromParent }) },
-    });
+    return immutableDefinition({ ontology, imports, compose: true as const });
+}
+
+/** Satisfy a read-only import with the row that granted access. The contract
+ * selects its columns. Code consuming the import can equally use an ordinary
+ * backend, without knowledge of how this instance was opened. */
+export function referenceSource<const IR extends OntologyIR>(ontology: IR) {
+    return immutableDefinition({ ontology, source: "reference" as const });
 }
 export type ModuleNode = (
     | (OntologyModule & { readonly storage?: "memory" })
@@ -91,6 +83,7 @@ export type ModuleNode = (
     | PackagedModule
     | ReplicaModule
     | ComposedModule
+    | ReturnType<typeof referenceSource>
 ) &
     ModuleComposition & {
         readonly bindings?: Readonly<Record<string, ModuleProvider>>;
@@ -107,9 +100,44 @@ export function shared<const M extends ModuleNode | ModuleRelease>(name: string,
     return immutableDefinition({ shared: name, module });
 }
 
-type Unbound<M> = M extends { readonly imports: infer I }
-    ? Exclude<Keys<I>, M extends { readonly bindings: infer B } ? Keys<B> : never>
-    : never;
+type ReferenceIds<T, Depth extends 1[] = []> =
+    T extends OntologyReference<infer Id>
+        ? Id
+        : Depth["length"] extends 6
+          ? never
+          : T extends ReadonlyArray<infer V>
+            ? ReferenceIds<V, [1, ...Depth]>
+            : T extends object
+              ? { [P in keyof T]: ReferenceIds<T[P], [1, ...Depth]> }[keyof T]
+              : never;
+/** Ontology IDs declared by reference-valued properties, including nested records. */
+export type OntologyReferenceTargets<I> =
+    I extends TypedOntology<infer O extends OntologyDefinition>
+        ? {
+              [K in keyof O["objectTypes"]]: ReferenceIds<O["objectTypes"][K]["properties"]>;
+          }[keyof O["objectTypes"]]
+        : string;
+type Slots<M> =
+    | (M extends { readonly imports: infer I } ? Keys<I> : never)
+    | (M extends ReplicaModule | ComposedModule
+          ? never
+          : M extends { readonly release: ModuleRelease }
+            ? string
+            : M extends { readonly ontology: infer O }
+              ? OntologyReferenceTargets<O>
+              : never);
+type Unbound<M> = Exclude<Slots<M>, M extends { readonly bindings: infer P } ? Keys<P> : never>;
+
+/** The same slot map drives partial provision, resolution and the loader.
+ * An inferred slot can also carry an explicit version/contract. */
+export function moduleSlots(node: ModuleNode) {
+    const ir = "release" in node ? node.release.manifest.ontology : node.ontology;
+    // Exports narrow what callers can see, never the implementation's dependencies.
+    const targets = "replica" in node || "compose" in node ? new Set<string>() : referenceTargets(ir);
+    const imports = "release" in node ? node.release.manifest.imports : node.imports;
+    return { targets, slots: new Set([...Object.keys(imports ?? {}), ...targets]) };
+}
+
 type Provided<M, B> = Omit<M, "bindings"> & {
     readonly bindings: (M extends { readonly bindings: infer P } ? P : {}) & B;
 };
@@ -119,8 +147,9 @@ export function provide<const M extends ModuleNode, const B extends Readonly<Rec
     module: M,
     bindings: B & Record<Exclude<keyof B, Unbound<M>>, never>
 ): Provided<M, B> {
+    const { slots } = moduleSlots(module);
     for (const slot of Object.keys(bindings)) {
-        if (!Object.hasOwn(module.imports ?? {}, slot)) throw new TypeError("Unknown import " + slot);
+        if (!slots.has(slot)) throw new TypeError("Unknown import " + slot);
         if (Object.hasOwn(module.bindings ?? {}, slot)) throw new TypeError("Already provided " + slot);
     }
     return immutableDefinition({
@@ -137,12 +166,11 @@ export function replicated<const C extends ModuleContract>(contract: C) {
         ontology: value.ontology,
         replica: "cache" as const,
         imports: { upstream: contract },
-        ...("params" in value && { params: value.params }),
     }) as {
         readonly ontology: ContractIR<C>;
         readonly replica: "cache";
         readonly imports: { readonly upstream: C };
-    } & (C extends { readonly params: infer P } ? { readonly params: P } : {});
+    };
 }
 
 /** A module may be given a provider which itself has outstanding requirements. */
@@ -152,31 +180,15 @@ export function requirements(module: ModuleProvider): readonly (readonly string[
     function visit(provider: ModuleProvider, path: string[]) {
         const node = "shared" in provider ? provider.module : provider;
         if ("manifest" in node) {
-            for (const id of referenceTargets(node.manifest.ontology)) paths.push([...path, id]);
+            for (const id of moduleSlots({ release: node }).slots) paths.push([...path, id]);
             return;
         }
         if (active.has(node)) throw new TypeError("Cyclic module dependency at " + path.join("."));
         active.add(node);
-        for (const slot of Object.keys(node.imports ?? {}).sort()) {
+        for (const slot of [...moduleSlots(node).slots].sort()) {
             const supplied = Object.hasOwn(node.bindings ?? {}, slot) && node.bindings?.[slot];
             if (supplied) visit(supplied, [...path, slot]);
             else paths.push([...path, slot]);
-        }
-        if (!("replica" in node) && !("compose" in node)) {
-            const ir = "release" in node ? node.release.manifest.ontology : node.ontology;
-            const needed = referenceTargets(node.exports ? exportedOntology(ir, node.exports) : ir);
-            for (const target of node.references ?? []) {
-                const id = referenceTarget(
-                    "manifest" in target
-                        ? target.manifest.ontology
-                        : "release" in target
-                          ? target.release.manifest.ontology
-                          : target.ontology
-                );
-                if (!needed.delete(id)) throw new TypeError("Unexpected or duplicate reference target " + id);
-                visit(target, [...path, id]);
-            }
-            for (const id of needed) paths.push([...path, id]);
         }
         active.delete(node);
     }

@@ -15,7 +15,10 @@ import { makeOntologyLocalClient } from "./rpcLocal.js";
 const fields = { id: s.string(), text: s.string() };
 const document = s.ontology({
     id: "document",
-    context: { type: s.struct({ tenant: s.string(), user: s.string() }) },
+    context: {
+        type: s.struct({ tenant: s.string(), user: s.string(), document: s.string() }),
+        partition: [["tenant"], ["document"]],
+    },
     objectTypes: { Run: s.objectType({ primaryKey: "id", properties: fields }) },
     actionTypes: ({ createObject }) => ({
         append: s.actionType({
@@ -24,9 +27,8 @@ const document = s.ontology({
         }),
     }),
 });
-const editing = { ontology: document, params: { document: s.string() } };
-const child = defineModule({ ...editing, key: ["tenant"] });
-const cache = provide({ ...replicated(editing), key: ["tenant"] }, { upstream: child });
+const child = defineModule({ ontology: document });
+const cache = provide(replicated(document), { upstream: child });
 const runs = {
     select: [
         sub("runs", {
@@ -40,12 +42,9 @@ test("a hosted editing route resolves each caller and document without granting 
     await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
-                const host = yield* makeHost({
-                    authorize: ({ principal, params }) =>
-                        Effect.succeed(principal.user !== "guest" && params.document !== "private"),
-                });
+                const host = yield* makeHost();
                 yield* host.deploy("editor", build(cache));
-                const editor = yield* host.bind("editor", editing);
+                const editor = yield* host.bind("editor", document);
                 const server = yield* makeOntologyServer({
                     enableRealtime: true,
                     routes: {
@@ -54,7 +53,7 @@ test("a hosted editing route resolves each caller and document without granting 
                                 expectTypeOf(id).toEqualTypeOf<string>();
                                 const user = request?.headers.get("x-test-user");
                                 const tenant = request?.headers.get("x-test-tenant");
-                                if (!tenant || !user)
+                                if (!tenant || !user || user === "guest")
                                     return Effect.fail(
                                         new BackendError({
                                             operation: "editor",
@@ -63,7 +62,16 @@ test("a hosted editing route resolves each caller and document without granting 
                                             retryable: false,
                                         })
                                     );
-                                return editor.get({ user, tenant }, { document: id });
+                                if (id === "private")
+                                    return Effect.fail(
+                                        new BackendError({
+                                            operation: "editor",
+                                            kind: "NotFound",
+                                            message: "Unknown route.",
+                                            retryable: false,
+                                        })
+                                    );
+                                return editor.get({ user, tenant, document: id });
                             },
                         },
                     },
@@ -115,13 +123,10 @@ test("a hosted endpoint rejects a raw backend even when it has the same fields a
     await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
-                const host = yield* makeHost({ authorize: () => Effect.succeed(true) });
+                const host = yield* makeHost();
                 yield* host.deploy("editor", build(child));
-                const editor = yield* host.bind("editor", editing);
-                const { backend, ir, context } = yield* editor.get(
-                    { user: "a", tenant: "b" },
-                    { document: "c" }
-                );
+                const editor = yield* host.bind("editor", document);
+                const { backend, ir, context } = yield* editor.get({ user: "a", tenant: "b", document: "c" });
                 const server = yield* makeOntologyServer({
                     // @ts-expect-error Only a projected binding is safe to publish.
                     bind: () => Effect.succeed({ backend, ir, context }),
@@ -141,7 +146,7 @@ test("a chunked function upload remains bound to the same view across independen
             Effect.gen(function* () {
                 const media = s.ontology({
                     id: "media",
-                    context: { type: s.struct({ tenant: s.string() }) },
+                    context: { type: s.struct({ tenant: s.string() }), partition: [["tenant"]] },
                     functions: {
                         size: s.functionSignature({
                             parameters: { file: s.attachment() },
@@ -151,9 +156,8 @@ test("a chunked function upload remains bound to the same view across independen
                 });
                 let binds = 0;
                 const host = yield* makeHost({
-                    authorize: () => Effect.succeed(true),
                     providers: {
-                        files: {
+                        media: {
                             version: "1",
                             open: ({ partition }) =>
                                 Effect.succeed(
@@ -179,8 +183,7 @@ test("a chunked function upload remains bound to the same view across independen
                     build(
                         defineModule({
                             ontology: media,
-                            key: ["tenant"],
-                            provider: { name: "files", version: "1" },
+                            external: true,
                         })
                     )
                 );

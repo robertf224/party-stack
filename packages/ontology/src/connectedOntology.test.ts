@@ -27,7 +27,7 @@ const crm = s.ontology({
 // ontology is opened separately. No session material is part of the handle.
 const workspace = s.ontology({
     id: "workspace",
-    context: { type: s.struct({ tenant: s.string(), user: s.string() }) },
+    context: { type: s.struct({ tenant: s.string(), user: s.string() }), partition: [["tenant"]] },
     objectTypes: {
         ...connectSchema.objectTypes,
         ExternalSessionConnection: s.objectType({
@@ -73,13 +73,8 @@ const workspace = s.ontology({
         },
     },
 });
-const accounts = defineModule({ ontology: crm, provider: { name: "crm", version: "1" } });
-const application = defineModule({
-    ontology: workspace,
-    key: ["tenant"],
-    references: [accounts],
-    provider: { name: "workspace", version: "1" },
-});
+const accounts = defineModule({ ontology: crm, external: true });
+const application = provide(defineModule({ ontology: workspace, external: true }), { crm: accounts });
 
 const query = queryBuilder<typeof workspace.Type>();
 const forms = query.from({ form: "Form" }).select(({ form }) => ({
@@ -151,7 +146,6 @@ test.each([
             Effect.gen(function* () {
                 const platform = yield* Layer.build(Runtimes.layer(MemoryRuntime.layer));
                 const host = yield* makeHost({
-                    authorize: () => Effect.succeed(true),
                     providers: { workspace: provider, crm: provider },
                 }).pipe(Effect.provideContext(platform));
                 yield* host.deploy("app", build(module));

@@ -6,8 +6,47 @@ import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
 import { Effect } from "effect";
 import { expect, test } from "vite-plus/test";
 import { bundleModule } from "./bundle.js";
-import { loadTrustedJavaScript } from "./module-node.js";
-import { build as buildGraph, defineModule, exportedOntology, resolveRelease } from "./module.js";
+import { loadTrustedJavaScript, localTarget } from "./module-node.js";
+import {
+    build as buildGraph,
+    buildModule,
+    defineModule,
+    exportedOntology,
+    resolveRelease,
+} from "./module.js";
+
+test("standalone installation rejects unresolved imports and row targets", async () => {
+    const library = s.ontology({ id: "library" });
+    const pending = [
+        buildModule({ ontology: s.ontology({ id: "app" }), imports: { library } }),
+        buildModule({
+            ontology: s.ontology({
+                id: "reader",
+                objectTypes: {
+                    Entry: s.objectType({
+                        primaryKey: "id",
+                        properties: { id: s.string(), book: s.ontologyReference(library) },
+                    }),
+                },
+            }),
+        }),
+    ];
+    const directory = await mkdtemp(resolve(import.meta.dirname, "../.test-deploy-"));
+    try {
+        const target = localTarget({ owner: "test", namespace: "app", dataDirectory: directory });
+        for (const release of pending) {
+            await expect(
+                Effect.runPromise(
+                    Effect.scoped(target.deploy(release)).pipe(
+                        Effect.provide(Runtimes.layer(MemoryRuntime.layer))
+                    )
+                )
+            ).rejects.toThrow(/unresolved/i);
+        }
+    } finally {
+        await rm(directory, { recursive: true, force: true });
+    }
+});
 
 const tasks = s.ontology({
     functions: {
@@ -43,7 +82,7 @@ test("the source build bundles just the code each handler reaches and rejects dy
                     kind + ' suffix = "!";',
                     "function format(n: number) {return prefix + n + suffix}",
                     "const signature = s.functionSignature({parameters:{priority:s.integer()},returnType:s.string()});",
-                    'const ontology=s.ontology({id:"labels",context:{type:s.struct({tenant:s.string()})},functions:{label:signature,other:signature}});',
+                    'const ontology=s.ontology({id:"labels",context:{type:s.struct({tenant:s.string()}), partition:[["tenant"]]},functions:{label:signature,other:signature}});',
                     "export default defineModule({ontology, functions:{label:" + handler + ", other}});",
                 ].join("\n")
             );
@@ -76,12 +115,11 @@ test("the source build bundles just the code each handler reaches and rejects dy
         // label function is exported, and code changes keep the same address.
         const surface = { functions: ["label"] } as const;
         const packageGraph = (release: typeof first) =>
-            buildGraph(defineModule({ release, key: ["tenant"], exports: surface }));
+            buildGraph(defineModule({ release, exports: surface }));
         await Effect.runPromise(
             Effect.scoped(
                 Effect.gen(function* () {
                     const host = yield* makeHost({
-                        authorize: () => Effect.succeed(true),
                         functions: { loadJavaScript: loadTrustedJavaScript },
                     });
                     yield* host.deploy("labels", packageGraph(first));

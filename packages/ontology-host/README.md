@@ -1,57 +1,81 @@
 # @party-stack/ontology-host
 
-Run an ontology in the same process, behind a transport, or through another
-provider. The host chooses an implementation and owns its lifetime. A binding
-gives application code access to one deployment. A server can expose that
-binding over HTTP or a worker port.
+Build a complete application, deploy it once, and give the server a binding to
+the root ontology. A binding opens a caller's view. From there, the same
+`ontologies.open(reference)` operation follows a reference on a row or a
+private dependency supplied to a handler.
 
 ## One deployment, many documents
 
-Each tenant gets its own storage owner. Editors of the same document share an
-authority. A different document has its own rows, action receipts and scheduler.
-The same code can serve both.
+A library has one set of entries per tenant. Each entry holds a reference to an
+editor. The entry's action creates an ID. The first open starts the editor.
+Here all members of a tenant can read and edit its documents. The
+[policy example](src/references.test.ts) restricts rows by owner.
 
 ```ts
 import { makeHost } from "@party-stack/ontology-host";
-import { defineModule, schema as s } from "@party-stack/ontology-spec";
+import { defineModule, provide, schema as s, type OntologyReference } from "@party-stack/ontology-spec";
+import { createOntology } from "@party-stack/ontology-spec/program";
+import { field, selectField, sub } from "@party-stack/ontology-spec/query/ir";
 import { build } from "@party-stack/ontology-storage/module";
 import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
 import { Effect } from "effect";
 
 const fields = { id: s.string(), text: s.string() };
-const document = s.ontology({
-    id: "example.document",
-    context: { type: s.struct({ tenant: s.string(), user: s.string() }) },
+const editor = s.ontology({
+    id: "editor",
     objectTypes: { Line: s.objectType({ primaryKey: "id", properties: fields }) },
     actionTypes: ({ createObject }) => ({
         append: s.actionType({
             parameters: fields,
-            program: ({ id, text }) => [createObject("Line", { id, text })],
+            program: (values) => [createObject("Line", values)],
         }),
     }),
 });
-const documents = { ontology: document, params: { document: s.string() } };
-const module = defineModule({ ...documents, key: ["tenant"] });
-const graph = build(module);
+const library = s.ontology({
+    id: "library",
+    context: {
+        type: s.struct({ tenant: s.string(), user: s.string() }),
+        partition: [["tenant"]],
+    },
+    objectTypes: {
+        Entry: s.objectType({
+            primaryKey: "id",
+            properties: { id: s.string(), draft: s.ontologyReference(editor) },
+        }),
+    },
+    actionTypes: ({ createObject }) => ({
+        add: s.actionType({
+            parameters: { id: s.string() },
+            program: ({ id }) => [createObject("Entry", { id, draft: createOntology(editor) })],
+        }),
+    }),
+});
+
+const app = provide(defineModule({ ontology: library }), {
+    editor: defineModule({ ontology: editor, version: "1.0.0" }),
+});
+const graph = build(app);
 
 const program = Effect.gen(function* () {
-    const host = yield* makeHost({
-        // A fixed grant for this example. Use the authenticated session and
-        // your actual document permissions in a service.
-        authorize: ({ principal, params }) =>
-            Effect.succeed(
-                principal.tenant === "team" && principal.user === "sam" && params.document === "draft"
-            ),
-    });
-    // Typically invoked once by trusted deployment code.
-    const digest = yield* host.publish(graph);
-    yield* host.deploy("editor", digest, { expected: null });
+    const host = yield* makeHost();
+    yield* host.deploy("books", graph, { expected: null });
+    const books = yield* host.bind("books", library);
 
-    // Give the application only this binding. Each get checks the current
-    // release, the verified caller, and the validated document selector.
-    const editor = yield* host.bind("editor", documents);
-    const view = yield* editor.get({ tenant: "team", user: "sam" }, { document: "draft" });
-    return yield* view.backend.applyAction({
+    // In a server, supply these values from a verified session.
+    const view = yield* books.get({ tenant: "team", user: "sam" });
+    yield* view.backend.applyAction({ name: "add", id: "create-1", parameters: { id: "intro" } });
+    const { entries } = yield* view.backend.query({
+        select: [
+            sub("entries", {
+                from: { source: { objectType: "Entry" }, binding: "e" },
+                select: [selectField("draft", field("e", "draft"))],
+            }),
+        ],
+    });
+    const [entry] = entries as { draft: OntologyReference<"editor"> }[];
+    const draft = yield* view.ontologies.open(entry!.draft);
+    return yield* draft.backend.applyAction({
         name: "append",
         id: "write-1",
         parameters: { id: "line-1", text: "Hello" },
@@ -61,157 +85,128 @@ const program = Effect.gen(function* () {
 await Effect.runPromise(program.pipe(Effect.scoped, Effect.provide(Runtimes.layer(MemoryRuntime.layer))));
 ```
 
-Keep the host's scope open for the service lifetime. Use a shorter scope for
-each request, stream or background job. A released view rejects further use.
-The host retains idle instances for 60 seconds by default. A memory runtime
-loses its data when released. Use persistent storage for offline work or durable
-deployments.
+The server authenticates the caller before `get`. Never copy a caller's identity
+from query arguments or a route parameter. The host checks the context shape
+and applies ontology policies within the public exports. Without a policy, a
+caller with access to the instance gets its exported surface. The source row
+and property must remain readable for the lifetime of the opened view. A copied
+reference on another row grants a separate path to the same instance. A guessed
+ID grants nothing.
 
-The **key** comes from trusted context. The **params** select an instance inside
-that ownership boundary. Both accept strings, booleans and integers. For a nested
-key use `key: [["account", "tenant"]]`. Omitting both creates one root authority
-per deployment. A replica also includes the original principal in its cache key.
-The ontology's `context.partition` remains the data partition used by downstream
-replicas. Never accept the principal from a route parameter or a query body.
+The host uses `context.partition` to separate storage. Omitting it creates one
+root authority per deployment. Children inherit the enclosing address and may
+subdivide it with their own partitions. Callers sharing rows keep separate
+action receipts and replica caches. A child receives only the context fields
+its contract declares.
 
-## Open an instance through a property
+Keep the host's scope open while serving. Open a shorter scope for each request
+or stream. A released view rejects further use. The local host retains idle
+instances for 60 seconds by default. A memory runtime loses data on release.
+Use persistent storage for durable deployments.
 
-When access follows a row, put an `ontologyReference` on that row. Here a
-library owns the entries and each entry can open its own document. The
-`document` definition above supplies the type and implementation.
+## Private dependencies in handlers
 
-```ts
-import { createOntology } from "@party-stack/ontology-spec/program";
-
-const library = s.ontology({
-    id: "example.library",
-    context: { type: s.struct({ tenant: s.string(), user: s.string() }) },
-    objectTypes: {
-        Entry: s.objectType({
-            primaryKey: "id",
-            properties: { id: s.string(), draft: s.ontologyReference(document) },
-        }),
-    },
-    actionTypes: ({ createObject }) => ({
-        add: s.actionType({
-            parameters: { id: s.string() },
-            program: ({ id }) => [createObject("Entry", { id, draft: createOntology(document) })],
-        }),
-    }),
-});
-const catalog = defineModule({
-    ontology: library,
-    key: ["tenant"],
-    references: [defineModule({ ontology: document })],
-});
-```
-
-The action allocates an ID. The first `view.ontologies.open(entry.draft)`
-starts the document. Pass the reference from a query so the host can verify
-the exact property under the current principal. Apply the library's read
-policy to the entries and authorize both modules. Copying a readable handle
-to another entry shares the document within that library. Losing access to
-one entry invalidates that path even if the other stays readable.
-
-[The editor example](src/editor.test.ts) uses `compose` to read selected
-fields of the containing document via `fromParent`, durable text from one
-import and cursors from another. A query can span these sources. Each action
-runs on one source. `storage: "memory"` discards cursors when the host
-instance exits. Use a committed live query for presence and request offline
-coverage for text separately if the device should never cache cursors.
-
-## Supply a dependency
-
-A module imports a contract. The caller decides whether to provide local storage,
-a versioned provider or a read cache. Only the root needs a public endpoint.
+A fixed dependency has no row selecting an instance. Declare it in `imports`,
+supply it with `provide`, then open it through the handler's `imports`.
+For example, a publishing module can read the same catalog for every book.
 
 ```ts
-import { provide, replicated, requirements, shared } from "@party-stack/ontology-spec";
+import { moduleContext } from "@party-stack/ontology-host";
 
-const workspace = defineModule({
+const publishing = defineModule({
     ontology: s.ontology({
-        id: "example.workspace",
-        context: { type: s.struct({ tenant: s.string(), user: s.string() }) },
+        id: "publishing",
+        context: {
+            type: s.struct({ tenant: s.string(), user: s.string() }),
+            partition: [["tenant"]],
+        },
+        functions: { entryIds: s.functionSignature({ parameters: {}, returnType: s.list(s.string()) }) },
     }),
-    key: ["tenant"],
-    imports: { writer: documents, preview: documents },
+    imports: { catalog: { ontology: library, version: "^1.0.0" } },
+    functions: { entryIds: { external: "entryIds", version: "1" } },
 });
+const complete = provide(publishing, { catalog: { ...app, version: "1.1.0" } });
 
-const authority = shared("documents", module);
-const preview = provide(replicated(documents), { upstream: authority });
-const app = provide(workspace, { writer: authority, preview });
-const outstanding = requirements(app); // []
-const release = build(app);
+const entryIds = () =>
+    Effect.scoped(
+        Effect.gen(function* () {
+            const { imports, ontologies } = yield* moduleContext(publishing);
+            const catalog = yield* ontologies.open(imports.catalog);
+            const { entries } = yield* catalog.backend.query({
+                select: [
+                    sub("entries", {
+                        from: { source: { objectType: "Entry" }, binding: "e" },
+                        select: [selectField("id", field("e", "id"))],
+                    }),
+                ],
+            });
+            return (entries as { id: string }[]).map((row) => row.id);
+        })
+    );
+
+const install = Effect.gen(function* () {
+    const host = yield* makeHost({
+        functions: { externalFunctions: { entryIds: { version: "1", run: entryIds } } },
+    });
+    return yield* host.deploy("publishing", build(complete));
+});
 ```
 
-`provide` can fill a subset of imports. `requirements` lists unfilled paths,
-including those below a supplied module. `build` requires the whole graph. It
-rejects cycles, changed parameter types and incompatible exports. It compares
-exact public signatures including ontology identity. Use
-`exports: { objectTypes: { Line: ["id", "text"] }, actionTypes: ["append"] }`
-to publish only those members. Include primary keys and referenced object types.
-`exportedOntology(ir, selection)` derives the contract and omits policy,
-action implementation and bound inputs.
+The handler's `context` contains the authenticated fields declared by its ontology.
+Its `imports` contains private references supplied by the host. The two can use
+the same names independently. A private reference belongs to that invocation. It cannot be reconstructed
+by copying its fields, sent to another caller, or used after leaving that
+invocation. A reference-valued property already declares a dependency by
+ontology ID. Adding an import with that ID can specify a contract and version
+range, but access still requires a readable property.
 
-A provider implements a module with `provider: { name, version }`. Supply matching
-`providers[name]` to the host. Its `open(request)` receives the verified caller,
-selected instance, storage partition and bindings for declared imports. It returns
-an ontology backend in the caller's scope. An implementation that owns expensive
-local resources can use `makeInstancePool` to share them by a trusted key.
-External providers must implement the contract they advertise and isolate any
-caller-specific state. Credentials and provider configuration stay at the host.
+[Game sessions](src/composition.test.ts) show a handler opening both kinds.
+Use `shared("leaderboard", scores)` to share an instance across games in one
+root partition. Using the same code twice otherwise creates independent state.
+`replicated(contract)` adds a read cache with upstream-confirmed writes.
+`bindingReader(view)` lets the planner query several authorized views.
 
-Native handlers can use the same bindings without passing a host through every call.
+## Combining sources
 
-```ts
-import { objectSubset } from "@party-stack/ontology-backend/subset";
-import { moduleBindings } from "@party-stack/ontology-host";
+The [document editor](src/editor.test.ts) presents one public ontology using
+`compose({ ontology: editor, imports: { document, writing, cursors } })`.
+Supply `document: referenceSource(document)` to read selected fields from the
+exact row holding the editor reference. The editor cannot select another
+document. The other imports own text runs and cursor positions. Each action
+runs on one source. A separate, revision-checked save writes searchable content
+to the library. Coordinate retries explicitly when a workflow crosses sources.
 
-const readDraft = Effect.scoped(
-    Effect.gen(function* () {
-        const { preview } = yield* moduleBindings(workspace);
-        const draft = yield* preview.get({ document: "draft" });
-        return yield* draft.backend.query(objectSubset("Line"));
-    })
-);
-```
-
-The child inherits the caller. Each call checks the parent and child permissions.
-An instance grant allows the published surface if the ontology has no policy.
-With a policy the visible fields and actions are the intersection of its grants
-and the exports. A narrower schema is useful even for a trusted caller. Policy
-can further restrict rows and fields per caller. A cache hit still checks access.
-`bindingReader(view)` lets the query planner join multiple authorized sources.
-
-A use of a module normally gets its own storage under its parent. Reusing source
-code or a release digest does not combine state. `shared("documents", module)`
-explicitly roots both uses at the deployment's tenant, including when an
-intermediate module selects a document. Selectors on the shared module still
-apply. Changing a shared name or moving an import changes the storage address.
-Plan data movement before renaming either.
-
-`replicated(contract)` is a read-through cache with upstream-confirmed writes.
-An offline device needs a local replica with its own outbox. A call across two
-authorities is two operations. Use stable invocation IDs for retries and account
-for partial completion.
+Use `storage: "memory"` on the cursor module for presence that expires when
+the local instance exits. It supports querying and watching without a replay
+journal. This controls the host's storage. Configure offline pins separately.
 
 ## Build and roll out
 
 - Use `buildModule` to package one owned leaf. `build` accepts modules and packaged
   leaves and deduplicates identical bundles in a verified graph. Package inline
   TypeScript as a leaf before composing it. Use
-  `defineModule({ release, key: ["tenant"], exports: { functions: ["label"] } })`
-  to mount a packaged release with instance keys or a smaller public contract.
+  `defineModule({ release, exports: { functions: ["label"] } })` to expose
+  a smaller public contract from a packaged release. Exports never change the
+  dependencies the implementation needs. An unexported reference field cannot
+  become a fixed import by narrowing the public schema.
   The [bundler test](../ontology/src/bundle.test.ts) changes code in place
   while retaining the instance address. `encodeGraph` and `decodeGraph` carry
   releases between trusted processes. Every published ontology needs an ID.
+- A module may declare a semantic `version` and require versions of its imports.
+  Supply concrete dependency choices with `provide`. The [CLI](../ontology/README.md#pull-build-and-deploy)
+  records them in `ontology.lock`. For programmatic builds, use `lockfile(graph)`
+  and `build(app, { lock })`. Deployment uses the exact verified graph.
+- Declare an external implementation with `defineModule({ ontology, external: true })`.
+  Configure `makeHost({ providers: { [ontology.id]: driver } })` on the target.
+  The host pins the driver's version when you deploy. Changing that version
+  requires another deployment even if the portable graph is unchanged.
 - `host.publish(graph)` stores an immutable graph. `host.deploy(name, graphOrDigest)`
   checks providers and function resolvers, then advances the active generation.
   Configure JavaScript loading only for trusted artifacts. Keep the full graph
   private. It contains implementations, history and private definitions.
 - Set `expected` to `null` for a new installation or to the generation returned
-  by `host.current(name)` for a conditional update. Reapplying the current release
-  leaves its generation alone. A new version must support migrations from older
+  by `host.current(name)` for a conditional update. Reapplying the same release with the same
+  drivers leaves its generation alone. A new version must support migrations from older
   deployed revisions, including for dormant instances.
 - The first acquisition of each partition installs the selected release and
   starts its scheduler. New requests follow a compatible rollout. Stale handles
@@ -276,4 +271,6 @@ private device controls to explicitly trusted peers.
 - [Document editing](../ontology-server/src/hosted.test.ts) exercises encoded document IDs and caller isolation.
 - [Form previews](../ontology-server/src/publishedForm.test.ts) use a separate gateway identity and test revocation.
 - After building this package, run `node packages/ontology-host/bench/bind.ts`
-  to measure hosted lookups with a synthetic provider, outside database and network time.
+  to measure hosted lookups with a synthetic provider. The `moduleContext`
+  measurement isolates repeated import checks inside a handler and excludes
+  the first call, database reads and network time.

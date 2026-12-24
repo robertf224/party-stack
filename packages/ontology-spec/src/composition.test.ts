@@ -8,43 +8,52 @@ import {
     requirements,
     schema as s,
     shared,
-    type ContractParams,
+    type ContractIR,
 } from "./index.js";
 
 const home = s.ontology({
     id: "home",
     context: { type: s.struct({ tenant: s.string(), user: s.string() }) },
 });
-const contract = { ontology: board, params: { match: s.integer() } };
-const game = defineModule({ ontology: home, key: ["tenant"], imports: { score: board, play: contract } });
+const contract = { ontology: board, version: "^1.0.0" };
+const game = defineModule({ ontology: home, imports: { score: board, play: contract } });
 
 it("retains outstanding imports through nested and partial provision", () => {
     const cache = replicated(contract);
     const partial = provide(game, { play: cache });
     expect(requirements(partial)).toEqual([["play", "upstream"], ["score"]]);
+    const scoreboard = defineModule({ ontology: board });
+    // The board's editor reference is itself a dependency, even without a declared import.
+    expect(requirements(provide(partial, { score: shared("leaderboard", scoreboard) }))).toEqual([
+        ["play", "upstream"],
+        ["score", "editor"],
+    ]);
     const editor = defineModule({ ontology: s.ontology({ id: "editor" }) });
-    const score = shared("leaderboard", defineModule({ ontology: board, references: [editor] }));
+    const score = shared("leaderboard", provide(scoreboard, { editor }));
     expect(requirements(provide(partial, { score }))).toEqual([["play", "upstream"]]);
     expect(requirements(game)).toEqual([["play"], ["score"]]);
-    expectTypeOf<ContractParams<typeof game.imports.play>>().toEqualTypeOf<{ readonly match: number }>();
+    expectTypeOf<ContractIR<typeof game.imports.play>>().toEqualTypeOf<typeof board>();
     // @ts-expect-error Typo in a binding name.
     expect(() => provide(game, { scores: score })).toThrow(/Unknown import/);
     // @ts-expect-error A resolved requirement cannot be provided twice.
     expect(() => provide(partial, { play: score })).toThrow(/Already provided/);
-    // @ts-expect-error Unknown context path.
+    // @ts-expect-error Instance identity comes from the contract, never a second module key.
     defineModule({ ontology: home, key: ["group"] });
     // @ts-expect-error Unknown member.
     defineModule({ ontology: board, exports: { objectTypes: { Task: ["secret"] } } });
-    // @ts-expect-error A provider needs a pinned version.
+    // @ts-expect-error Physical providers belong to the host.
     defineModule({ ontology: home, provider: { name: "gateway" } });
     // @ts-expect-error Only an owned implementation can manage local indexes.
-    defineModule({ ontology: home, provider: { name: "gateway", version: "1" }, indexes: [] });
+    defineModule({ ontology: home, external: true, indexes: [] });
     // @ts-expect-error Unknown call.
     defineModule({ ontology: board, exports: { actionTypes: ["publish"] } });
 });
 
 it("exports a closed signature, including referenced value types without implicit object exports", () => {
-    const api = exportedOntology(board, { objectTypes: { Task: ["id", "address"] } });
+    const selection = { objectTypes: { Task: ["id", "address"] } } as const;
+    // Narrowing the public API cannot change how the implementation is linked.
+    expect(requirements(defineModule({ ontology: board, exports: selection }))).toEqual([["editor"]]);
+    const api = exportedOntology(board, selection);
     expect(api.types.map((t) => t.name)).toEqual(["Address"]);
     expect(api.objectTypes.map((t) => t.name)).toEqual(["Task"]);
     expect(api.linkTypes).toEqual([]);

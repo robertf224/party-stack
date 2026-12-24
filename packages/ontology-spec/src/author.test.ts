@@ -216,6 +216,23 @@ describe("schema authoring", () => {
     });
 });
 
+it("accepts the whole action parameter record when it already matches the created object", () => {
+    const parameters = { id: s.string(), text: s.string() };
+    const ir = s.ontology({
+        objectTypes: { Line: s.objectType({ primaryKey: "id", properties: parameters }) },
+        actionTypes: ({ createObject }) => ({
+            whole: s.actionType({ parameters, program: (values) => [createObject("Line", values)] }),
+            fields: s.actionType({
+                parameters,
+                program: ({ id, text }) => [createObject("Line", { id, text })],
+            }),
+        }),
+    });
+    expect(validate(ir).kind).toBe("ok");
+    expect(ir.actionTypes[0]!.logic).toEqual(ir.actionTypes[1]!.logic);
+    expect(ir.actionTypes[0]!.logic).toHaveLength(1);
+});
+
 it("compiles typed action programs with numeric named keys and literal lists", async () => {
     const { updateObject, deleteObject } = await import("./program.js");
     const { cast } = await import("./expression.js");

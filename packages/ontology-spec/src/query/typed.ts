@@ -153,7 +153,7 @@ const arithmetic =
     <const L extends AnyOperand<number | Nullish>, const R extends AnyOperand<number | Nullish>>(
         left: L,
         right: R
-    ): Expr<number | undefined, ScopeOf<L> | ScopeOf<R>, InputsOf<L> | InputsOf<R>> =>
+    ): Expr<Converted<ValueOf<L> | ValueOf<R>, number>, ScopeOf<L> | ScopeOf<R>, InputsOf<L> | InputsOf<R>> =>
         expr(IRExpression[kind]({ left: lower(left), right: lower(right) }), left, right);
 const variadic =
     (kind: "and" | "or") =>
@@ -880,10 +880,12 @@ export function projectRecord<Row>(
     select: (row: Ref<Row>) => Record<string, unknown>
 ) {
     const row = inputReferences<Row>(fields.map((f) => f.name));
-    const inputs = new Map<string, FieldDef>();
-    const selection = select(row as unknown as Ref<Row>);
-    if (isExpr(selection)) throw new Error("Select a record of fields.");
-    const projection = struct(selection, inputs);
+    const selection = select(row);
+    // A complete action input is already a closed struct. Keep its named
+    // assignments intact, while still rejecting scalar and open expressions.
+    const inputs = inputsOf(selection);
+    const projection = isExpr(selection) ? selection[exprIr] : struct(selection, inputs);
+    if (projection.kind !== "struct") throw new Error("Select a record of fields.");
     if (inputs.size) throw new Error("A record projection cannot require external query inputs.");
     return projection;
 }

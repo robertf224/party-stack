@@ -1,4 +1,4 @@
-import { defineModule, objectTypeId } from "@party-stack/ontology-spec";
+import { immutableDefinition, objectTypeId } from "@party-stack/ontology-spec";
 import { compileEffectSchemas } from "@party-stack/ontology-spec/effect";
 import { Effect, Schema } from "effect";
 import { ontologyDefinitionSignature } from "../definition.js";
@@ -74,6 +74,9 @@ export function moduleIdentity(module: ReleaseManifest) {
         module.implementation,
         module.indexes ?? [],
         module.migrations ?? [],
+        ...(module.version !== undefined || module.imports !== undefined
+            ? [module.version, module.imports]
+            : []),
     ]);
     return { definition, release };
 }
@@ -192,7 +195,7 @@ export const prepareInstallation = Effect.fn("Module.prepare")(function* (
     request: ModuleRequest
 ) {
     const { namespace, expected } = request;
-    const module = yield* checked(() => defineModule(request.module));
+    const module = yield* checked(() => immutableDefinition(request.module));
     const previous = yield* tx.get(catalog(namespace), "active");
     const legacyTarget = yield* portableModel(namespace, module.ontology);
     const stamp = (yield* tx.get(compiledModel(legacyTarget).stamp, "definition"))?.signature;
