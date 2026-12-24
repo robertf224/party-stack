@@ -1,26 +1,16 @@
-import { fileURLToPath } from "node:url";
-import { chromium } from "playwright";
-import { createServer } from "vite";
 import { expect, test } from "vite-plus/test";
+import { browserFixture } from "./browserFixture.js";
+
+const browser = browserFixture("provider");
 
 test.each([false, true])(
     "provider owns late acquisitions and selection cleanup (direct backend: %s)",
     async (construction) => {
-        const server = await createServer({
-            root: fileURLToPath(new URL("../", import.meta.url)),
-            cacheDir: "node_modules/.vite/provider.browser.test",
-            server: { host: "127.0.0.1", port: 0 },
-            logLevel: "error",
-        });
-        const browser = await chromium.launch();
+        const page = await browser.newPage();
         try {
-            await server.listen();
-            const page = await browser.newPage();
             const errors: string[] = [];
             page.on("pageerror", (error) => errors.push(error.message));
-            await page.goto(
-                `${server.resolvedUrls!.local[0]}e2e/provider.html${construction ? "?construction" : ""}`
-            );
+            await page.goto(`${browser.origin}e2e/provider.html${construction ? "?construction" : ""}`);
             const requests = () =>
                 page.evaluate(() =>
                     (
@@ -67,27 +57,18 @@ test.each([false, true])(
             await expect.poll(async () => (await requests())[3]!.closed).toBe(1);
             expect(errors).toEqual([]);
         } finally {
-            await browser.close();
-            await server.close();
+            await page.close();
         }
     },
     30_000
 );
 
 test("a parent Suspense boundary preserves the provider owner through StrictMode startup", async () => {
-    const server = await createServer({
-        root: fileURLToPath(new URL("../", import.meta.url)),
-        cacheDir: "node_modules/.vite/provider.browser.test",
-        server: { host: "127.0.0.1", port: 0 },
-        logLevel: "error",
-    });
-    const browser = await chromium.launch();
+    const page = await browser.newPage();
     try {
-        await server.listen();
-        const page = await browser.newPage();
         const errors: string[] = [];
         page.on("pageerror", (error) => errors.push(error.message));
-        await page.goto(`${server.resolvedUrls!.local[0]}e2e/provider.html?construction&strict`);
+        await page.goto(`${browser.origin}e2e/provider.html?construction&strict`);
         const rows = () =>
             page.evaluate(() =>
                 (Reflect.get(window, "fixture") as { requests(): { closed: number }[] }).requests()
@@ -104,23 +85,14 @@ test("a parent Suspense boundary preserves the provider owner through StrictMode
         await expect.poll(async () => (await rows()).map((row) => row.closed)).toEqual([1]);
         expect(errors).toEqual([]);
     } finally {
-        await browser.close();
-        await server.close();
+        await page.close();
     }
 }, 30_000);
 
 test("the environment owns one transport across selection changes and closes it on unmount", async () => {
-    const server = await createServer({
-        root: fileURLToPath(new URL("../", import.meta.url)),
-        cacheDir: "node_modules/.vite/provider.browser.test",
-        server: { host: "127.0.0.1", port: 0 },
-        logLevel: "error",
-    });
-    const browser = await chromium.launch();
+    const page = await browser.newPage();
     try {
-        await server.listen();
-        const page = await browser.newPage();
-        await page.goto(`${server.resolvedUrls!.local[0]}e2e/provider.html?owned&strict`);
+        await page.goto(`${browser.origin}e2e/provider.html?owned&strict`);
         const state = () =>
             page.evaluate(() =>
                 (
@@ -148,25 +120,16 @@ test("the environment owns one transport across selection changes and closes it 
         await expect.poll(state).toEqual({ opened: 1, closed: 1 });
         await expect.poll(async () => (await requests()).map((r) => r.closed)).toEqual([1, 1]);
     } finally {
-        await browser.close();
-        await server.close();
+        await page.close();
     }
 }, 30_000);
 
 test("Connect owns its command facade and view, runs auth commands directly and releases both", async () => {
-    const server = await createServer({
-        root: fileURLToPath(new URL("../", import.meta.url)),
-        cacheDir: "node_modules/.vite/provider.browser.test",
-        server: { host: "127.0.0.1", port: 0 },
-        logLevel: "error",
-    });
-    const browser = await chromium.launch();
+    const page = await browser.newPage();
     try {
-        await server.listen();
-        const page = await browser.newPage();
         const errors: string[] = [];
         page.on("pageerror", (error) => errors.push(error.message));
-        await page.goto(`${server.resolvedUrls!.local[0]}e2e/provider.html?owned&strict&connect`);
+        await page.goto(`${browser.origin}e2e/provider.html?owned&strict&connect`);
         const requests = () =>
             page.evaluate(() =>
                 (Reflect.get(window, "fixture") as { requests(): { closed: number }[] }).requests()
@@ -189,8 +152,7 @@ test("Connect owns its command facade and view, runs auth commands directly and 
         await expect.poll(async () => (await requests()).map((r) => r.closed)).toEqual([1, 1]);
         expect(errors).toEqual([]);
     } finally {
-        await browser.close();
-        await server.close();
+        await page.close();
     }
 }, 30_000);
 
@@ -207,20 +169,12 @@ type StartupFixture = {
 test.each(["ready", "strict", "unmount", "replace", "fail", "unused-error"])(
     "a pending shared transport composes with child acquisition (%s)",
     async (mode) => {
-        const server = await createServer({
-            root: fileURLToPath(new URL("../", import.meta.url)),
-            cacheDir: "node_modules/.vite/provider.browser.test",
-            server: { host: "127.0.0.1", port: 0 },
-            logLevel: "error",
-        });
-        const browser = await chromium.launch();
+        const page = await browser.newPage();
         try {
-            await server.listen();
-            const page = await browser.newPage();
             const errors: string[] = [];
             page.on("pageerror", (error) => errors.push(error.message));
             await page.goto(
-                `${server.resolvedUrls!.local[0]}e2e/provider.html?owned&held&${mode === "unused-error" ? "fail&unused" : mode}`
+                `${browser.origin}e2e/provider.html?owned&held&${mode === "unused-error" ? "fail&unused" : mode}`
             );
             const state = () =>
                 page.evaluate(() => {
@@ -278,27 +232,18 @@ test.each(["ready", "strict", "unmount", "replace", "fail", "unused-error"])(
             }
             expect(errors).toEqual([]);
         } finally {
-            await browser.close();
-            await server.close();
+            await page.close();
         }
     },
     30_000
 );
 
 test("an owned view reopens under the new definition once the old one has closed", async () => {
-    const server = await createServer({
-        root: fileURLToPath(new URL("../", import.meta.url)),
-        cacheDir: "node_modules/.vite/provider.browser.test",
-        server: { host: "127.0.0.1", port: 0 },
-        logLevel: "error",
-    });
-    const browser = await chromium.launch();
+    const page = await browser.newPage();
     try {
-        await server.listen();
-        const page = await browser.newPage();
         const errors: string[] = [];
         page.on("pageerror", (error) => errors.push(error.message));
-        await page.goto(`${server.resolvedUrls!.local[0]}e2e/reopen.html`);
+        await page.goto(`${browser.origin}e2e/reopen.html`);
         const events = () =>
             page.evaluate(() => (Reflect.get(window, "fixture") as { events(): string[] }).events());
         await expect.poll(() => page.getByTestId("types").textContent(), { timeout: 10_000 }).toBe("Item");
@@ -310,7 +255,6 @@ test("an owned view reopens under the new definition once the old one has closed
         expect(await events()).toEqual(["open 1", "close 1", "open 2"]);
         expect(errors).toEqual([]);
     } finally {
-        await browser.close();
-        await server.close();
+        await page.close();
     }
 }, 30_000);

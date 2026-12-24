@@ -1,9 +1,9 @@
-import { fileURLToPath } from "node:url";
 import babel from "@rolldown/plugin-babel";
 import react, { reactCompilerPreset } from "@vitejs/plugin-react";
-import { chromium } from "playwright";
-import { createServer } from "vite";
 import { expect, test } from "vite-plus/test";
+import { browserFixture } from "./browserFixture.js";
+
+const browser = browserFixture("readiness", [react(), babel({ presets: [reactCompilerPreset()] })]);
 
 type Fixture = {
     records: { id: string; fallback?: number; commit?: number }[];
@@ -14,20 +14,11 @@ type Fixture = {
 test.each(["cold", "cold&strict", "preload", "preload&strict"])(
     "native detail queries release old demand, preserve focus and reuse ready data (%s)",
     async (mode) => {
-        const server = await createServer({
-            root: fileURLToPath(new URL("../", import.meta.url)),
-            cacheDir: "node_modules/.vite/readiness.browser.test",
-            server: { host: "127.0.0.1", port: 0 },
-            logLevel: "error",
-            plugins: [react(), babel({ presets: [reactCompilerPreset()] })],
-        });
-        const browser = await chromium.launch();
+        const page = await browser.newPage();
         try {
-            await server.listen();
-            const page = await browser.newPage();
             const errors: string[] = [];
             page.on("pageerror", (error) => errors.push(error.message));
-            await page.goto(`${server.resolvedUrls!.local[0]}e2e/ready-latency.html?${mode}`);
+            await page.goto(`${browser.origin}e2e/ready-latency.html?${mode}`);
             for (let i = 0; i < 5; i++) {
                 await page.getByRole("button", { name: "Select row" }).click();
                 const title = page.getByRole("textbox", { name: "Item title" });
@@ -48,8 +39,7 @@ test.each(["cold", "cold&strict", "preload", "preload&strict"])(
             expect(await active()).toBe(0);
             expect(errors).toEqual([]);
         } finally {
-            await browser.close();
-            await server.close();
+            await page.close();
         }
     },
     30_000

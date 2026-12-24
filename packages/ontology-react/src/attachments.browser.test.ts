@@ -1,8 +1,8 @@
-import { fileURLToPath } from "node:url";
-import { chromium } from "playwright";
-import { createServer } from "vite";
 import { expect, test } from "vite-plus/test";
+import { browserFixture } from "./browserFixture.js";
 import type { Page } from "playwright";
+
+const browser = browserFixture("attachments");
 
 type Fixture = {
     state(): {
@@ -15,27 +15,18 @@ type Fixture = {
     reject(index: number): void;
 };
 async function withAttachments(run: (page: Page) => Promise<void>) {
-    const server = await createServer({
-        root: fileURLToPath(new URL("../", import.meta.url)),
-        cacheDir: "node_modules/.vite/attachments.browser.test",
-        server: { host: "127.0.0.1", port: 0 },
-        logLevel: "error",
-    });
-    const browser = await chromium.launch();
+    const page = await browser.newPage();
     try {
-        await server.listen();
-        const page = await browser.newPage();
         const errors: string[] = [];
         page.on("pageerror", (error) => errors.push(error.message));
         page.on("console", (message) => {
             if (message.text().includes("uncached promise")) errors.push(message.text());
         });
-        await page.goto(`${server.resolvedUrls!.local[0]}e2e/attachments.html`);
+        await page.goto(`${browser.origin}e2e/attachments.html`);
         await run(page);
         expect(errors).toEqual([]);
     } finally {
-        await browser.close();
-        await server.close();
+        await page.close();
     }
 }
 const state = (page: Page) =>
