@@ -1,6 +1,7 @@
 import { Expression as IRExpression, QuerySelection as IRQuerySelection } from "../ir/generated/builders.js";
 import { referenceTarget } from "../ir/ontologyReference.js";
-import { ContentSelection } from "../slice.js";
+import { isContentSelection, type ContentSelection } from "../slice.js";
+import { queryBrand } from "./brand.js";
 import { resolveQuerySource } from "./sources.js";
 import type { Value } from "../author.js";
 import type {
@@ -27,8 +28,8 @@ import type { ObjectQuerySource } from "./ir.js";
 export type ExprScope = "row" | "group";
 
 /** Where a typed expression keeps its IR. A symbol, so it never hides a property of that name. */
-export const exprIr: unique symbol = Symbol("party-stack.query.ir");
-const exprInputs: unique symbol = Symbol("party-stack.query.inputs");
+export const exprIr: unique symbol = Symbol.for("@party-stack/ontology-spec/query/v1/ir");
+const exprInputs: unique symbol = Symbol.for("@party-stack/ontology-spec/query/v1/inputs");
 /** Phantom keys: they exist only in types. */
 export declare const exprType: unique symbol;
 export declare const exprScope: unique symbol;
@@ -68,7 +69,7 @@ class TypedExpr {
         this[exprInputs] = inputs;
     }
 }
-const isExpr = (value: unknown): value is TypedExpr => value instanceof TypedExpr;
+const isExpr = queryBrand(TypedExpr.prototype, "expression");
 const mergeInput = (inputs: Map<string, FieldDef>, name: string, definition: FieldDef) => {
     const existing = inputs.get(name);
     if (existing && JSON.stringify(existing) !== JSON.stringify(definition))
@@ -599,7 +600,17 @@ class SelectCase {
         readonly otherwise?: Record<string, unknown>
     ) {}
 }
-let selectCases = 0;
+const isSelectCase = queryBrand(SelectCase.prototype, "case");
+// Each spread needs a unique key, including when the spreads originate in
+// separate bundles. Only anonymous cases use symbols in a selection.
+const casesOf = (record: Record<string, unknown>) => {
+    const cases: SelectCase[] = [];
+    for (const key of Object.getOwnPropertySymbols(record)) {
+        const value: unknown = Object.getOwnPropertyDescriptor(record, key)?.value;
+        if (isSelectCase(value)) cases.push(value);
+    }
+    return cases;
+};
 type SelectBranch = { readonly when: AnyOperand<boolean | Nullish>; readonly then: Selection<ExprScope> };
 type SelectElse = { readonly else: Selection<ExprScope> };
 type SelectArgs = readonly SelectBranch[] | readonly [...SelectBranch[], SelectElse];
@@ -645,14 +656,14 @@ type SelectOperands<P> = P extends SelectBranch ? P["when"] : never;
  * ```
  *
  * Its type is the arms' fields, as a union, so spreads combine like any object spread. At runtime
- * it is one hidden key, as TanStack DB spreads a row.
+ * each spread contributes a unique symbol. Cases compile in spread order after named fields.
  */
 export const selectCase = <const A extends SelectArgs>(
     ...args: A
 ): SelectArms<A, ScopeOf<SelectOperands<A[number]>>, InputsOf<SelectOperands<A[number]>>> => {
     const { branches, otherwise } = caseArgs<SelectBranch, SelectElse>(args, "selectCase");
     return {
-        [`~selectCase${++selectCases}`]: new SelectCase(
+        [Symbol("selectCase")]: new SelectCase(
             branches.map((branch) => [branch.when, branch.then] as const),
             otherwise?.else
         ),
@@ -849,14 +860,13 @@ const struct = (
     value: Record<string, unknown>,
     inputs: Map<string, FieldDef>
 ): import("../records.js").RecordExpression => {
+    if (casesOf(value).length) throw new Error("selectCase goes in a query's selection, not in a struct.");
     return IRExpression.struct({
         fields: Object.entries(value).map(([name, field]) => {
-            if (field instanceof Builder)
+            if (isBuilder(field))
                 throw new Error("A struct field cannot be a query; select the query itself.");
-            if (field instanceof ContentSelection)
+            if (isContentSelection(field))
                 throw new Error("ensureContent must be a terminal query selection.");
-            if (field instanceof SelectCase)
-                throw new Error("selectCase goes in a query's selection, not in a struct.");
             if (isPlain(field) || Array.isArray(field))
                 return { name, value: IRExpression.literal({ value: field }) };
             if (!isExpr(field)) return { name, value: struct(field as Record<string, unknown>, inputs) };
@@ -894,9 +904,9 @@ const selections = (
     scope: Aliases,
     inputs: Map<string, FieldDef>,
     ir?: OntologyIR
-): QuerySelection[] =>
-    Object.entries(selection).map(([name, value]) => {
-        if (value instanceof Builder) {
+): QuerySelection[] => {
+    const fields = Object.entries(selection).map(([name, value]): QuerySelection => {
+        if (isBuilder(value)) {
             const compiled = value.compile(scope, ir);
             for (const [input, definition] of compiled.inputs) mergeInput(inputs, input, definition);
             return IRQuerySelection.sub({
@@ -905,16 +915,7 @@ const selections = (
                 cardinality: value.cardinality === "many" ? "many" : "one",
             });
         }
-        if (value instanceof SelectCase)
-            return IRQuerySelection.selectCase({
-                branches: value.branches.map(([condition, select]) => {
-                    for (const [input, definition] of inputsOf(condition))
-                        mergeInput(inputs, input, definition);
-                    return { condition: lower(condition), select: selections(select, scope, inputs, ir) };
-                }),
-                ...(value.otherwise ? { else: selections(value.otherwise, scope, inputs, ir) } : {}),
-            });
-        if (value instanceof ContentSelection) {
+        if (isContentSelection(value)) {
             const file = value.value;
             if (!isExpr(file))
                 return IRQuerySelection.field({
@@ -935,6 +936,19 @@ const selections = (
         for (const [input, definition] of value[exprInputs]) mergeInput(inputs, input, definition);
         return IRQuerySelection.field({ name, expression: value[exprIr] });
     });
+    for (const value of casesOf(selection))
+        fields.push(
+            IRQuerySelection.selectCase({
+                branches: value.branches.map(([condition, select]) => {
+                    for (const [input, definition] of inputsOf(condition))
+                        mergeInput(inputs, input, definition);
+                    return { condition: lower(condition), select: selections(select, scope, inputs, ir) };
+                }),
+                ...(value.otherwise ? { else: selections(value.otherwise, scope, inputs, ir) } : {}),
+            })
+        );
+    return fields;
+};
 
 /**
  * What every callback reads next to its rows: the declared inputs and the session's context. The
@@ -1133,6 +1147,8 @@ class Builder {
     }
 }
 
+const isBuilder = queryBrand(Builder.prototype, "builder");
+
 /**
  * True when the inner query has at least one row. Its filters can refer to the
  * enclosing row. Pass a query before selecting or grouping its results.
@@ -1162,7 +1178,7 @@ export const exists = <
     rows: From<O, A, N, I, E, Order>,
     options: { readonly flip?: boolean } = {}
 ): Expr<boolean, "row", I> => {
-    if (!(rows instanceof Builder) || rows.selection || rows.state.groupBy || rows.cardinality !== "many")
+    if (!isBuilder(rows) || rows.selection || rows.state.groupBy || rows.cardinality !== "many")
         throw new TypeError("Pass a row query to exists before selecting or grouping results.");
     // An empty projection keeps the same predicate valid for entity reads such as pins.
     const builder: Builder = rows;
@@ -1173,11 +1189,11 @@ export const exists = <
 
 /** Whether a value is a typed query, or a record of them, rather than a plain `QueryDocument`. */
 export const isTypedQuery = (value: unknown): value is AnyTypedQuery | Record<string, AnyTypedQuery> =>
-    value instanceof Builder ||
+    isBuilder(value) ||
     (typeof value === "object" &&
         value !== null &&
         Object.values(value).length > 0 &&
-        Object.values(value).every((query) => query instanceof Builder));
+        Object.values(value).every(isBuilder));
 
 /** The hidden name an unselected query selects its whole row under; unwrapping removes it. */
 const wholeRow = "~row";
@@ -1244,7 +1260,7 @@ export const compileQuery = (
     readonly single: boolean;
     readonly unwrap: (result: Record<string, unknown>) => unknown;
 } => {
-    const single = query instanceof Builder;
+    const single = isBuilder(query);
     const inputs = new Map<string, FieldDef>();
     const compiled = selections(
         (single ? { [resultName]: query } : query) as Record<string, unknown>,

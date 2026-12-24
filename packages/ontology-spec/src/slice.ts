@@ -1,3 +1,4 @@
+import { queryBrand } from "./query/brand.js";
 import type { Expr, ExprScope } from "./query/typed.js";
 import type { attachment } from "./utils/values.js";
 
@@ -35,6 +36,7 @@ export class ContentSelection<T> {
     declare private readonly terminal: true;
     constructor(readonly value: T) {}
 }
+export const isContentSelection = queryBrand(ContentSelection.prototype, "content");
 
 /** Ask the consuming replica to cache these bytes before delivering the selected value. */
 export function ensureContent<T extends FileExpression | AttachmentSlice<FileExpression>>(file: T) {

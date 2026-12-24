@@ -1,5 +1,5 @@
 import { Temporal } from "temporal-polyfill";
-import { describe, expect, expectTypeOf, it } from "vitest";
+import { describe, expect, expectTypeOf, it, vi } from "vitest";
 import { Type, Expression } from "../ir/index.js";
 import * as raw from "./ir.js";
 import {
@@ -31,7 +31,7 @@ import {
     type QueryResult,
 } from "./index.js";
 import type { OntologyIR, TypeDef } from "../ir/generated/types.js";
-import type { date, timestamp } from "../utils/values.js";
+import type { attachment, date, timestamp } from "../utils/values.js";
 
 const property = (name: string, type: TypeDef) => ({ name, displayName: name, type });
 const objectType = (name: string, properties: ReturnType<typeof property>[]) => ({
@@ -1039,4 +1039,54 @@ it("arithmetic on required numeric parameters can populate a required field", ()
     const optional = literal<number | undefined>(2);
     expectTypeOf(add(optional, 1)).toEqualTypeOf<Expr<number | undefined>>();
     expectTypeOf(add(1, optional)).toEqualTypeOf<Expr<number | undefined>>();
+});
+
+it("compiles queries and expressions from separate copies of the builder", async () => {
+    // An app and its SDK can load independent bundles in the same browser.
+    vi.resetModules();
+    const other = await import("./index.js");
+    expect(other.queryBuilder).not.toBe(queryBuilder);
+    const build = (api: Pick<typeof other, "queryBuilder" | "eq">) => {
+        const tasks = api.queryBuilder<TrackerOntology>()({ inputs: { status: Type.string({}) } });
+        return tasks
+            .from({ task: "Task" })
+            .where(({ task, $inputs }) => eq(task.status, $inputs.status))
+            .select(({ task }) => ({
+                id: task.id,
+                ...selectCase({ when: api.eq(task.status, "Done"), then: { done: true } }),
+                projects: from({ project: related(task, "project") }),
+            }));
+    };
+    const app = build(other);
+    expect(isTypedQuery(app)).toBe(true);
+    expect(isTypedQuery({ app })).toBe(true);
+    const single = compileQuery(app);
+    expect(single.single).toBe(true);
+    expect(single.document).toEqual(compileQuery(build({ queryBuilder, eq })).document);
+    const { document } = compileQuery({ app });
+    valid(document);
+    expect(isTypedQuery(document)).toBe(false);
+    expect(isTypedQuery({ ...app })).toBe(false);
+    type WithFile = TrackerOntology & {
+        objectTypes: { File: { primaryKey: "id"; properties: { id: string; data: attachment } } };
+    };
+    const files = queryBuilder<WithFile>()
+        .from({ file: "File" })
+        .select(({ file }) => ({
+            preview: other.ensureContent(other.slice(file.data, { length: 64 })),
+        }));
+    expect(files.ir.select).toMatchObject([{ value: { name: "preview", ensureContent: true } }]);
+});
+
+it("keeps both conditional selections when two independent bundles contribute their first case", async () => {
+    vi.resetModules();
+    const a = await import("./index.js");
+    vi.resetModules();
+    const b = await import("./index.js");
+    const q = from({ task: "Task" }).select(({ task }) => ({
+        ...a.selectCase({ when: eq(task.status, "Done"), then: { done: true } }),
+        ...b.selectCase({ when: ne(task.estimate, undefined), then: { estimate: task.estimate } }),
+    }));
+    expect(q.ir.select.map((item) => item.kind)).toEqual(["selectCase", "selectCase"]);
+    valid(compileQuery(q).document);
 });
