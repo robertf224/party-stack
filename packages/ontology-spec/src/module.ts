@@ -147,6 +147,9 @@ type Sources<IR extends OntologyIR> =
 /** Functions may be authored inline in a source module. Only compiled sources can enter a release. */
 type SourceModule<IR extends OntologyIR> = ModuleComposition<IR> & { readonly release?: never } & (
         | (Omit<OntologyModule<IR>, "functions" | "indexes"> & {
+              /** For presence and other transient data. Lifetime is one active
+               * host instance, including its configured idle retention. */
+              readonly storage?: "memory";
               readonly provider?: never;
               readonly replica?: never;
               readonly indexes?: readonly ModuleIndex[] | IndexFactory<IR>;
@@ -154,6 +157,7 @@ type SourceModule<IR extends OntologyIR> = ModuleComposition<IR> & { readonly re
           })
         | (ExternalModule<IR> & {
               readonly replica?: never;
+              readonly storage?: never;
               readonly revision?: never;
               readonly migrations?: never;
               readonly indexes?: never;

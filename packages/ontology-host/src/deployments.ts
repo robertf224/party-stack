@@ -1,6 +1,7 @@
 import { BackendError, classifyBackendFailure } from "@party-stack/ontology-backend";
 import { digestBytesSync } from "@party-stack/ontology-storage/blobs";
 import {
+    compositionPlan,
     moduleLineage,
     decodeGraph,
     encodeGraph,
@@ -101,6 +102,17 @@ export function makeDeployments(tables: TablesService) {
             const { implementation: impl } = node;
             const manifest = impl.kind === "owned" ? graph.releases[impl.release]!.manifest : undefined;
             const identities = new Map(manifest && moduleLineage(manifest));
+            if (impl.kind === "composed") {
+                // A slot rename selects a different physical store even when
+                // both versions satisfy the same structural contract.
+                const plan = compositionPlan(node);
+                for (const kind of ["objects", "actions", "functions"] as const)
+                    for (const [member, slot] of Object.entries(plan[kind]))
+                        identities.set(
+                            "composition:" + kind + ":" + member,
+                            slot === null ? "parent" : node.imports[slot]!.target
+                        );
+            }
             return {
                 id,
                 key: identity([
@@ -109,6 +121,7 @@ export function makeDeployments(tables: TablesService) {
                     impl.kind === "external" ? impl.name : undefined,
                     node.key,
                     node.params,
+                    ...(impl.kind === "owned" && impl.storage ? [impl.storage] : []),
                 ]),
                 revision: manifest?.revision,
                 identities,
@@ -145,8 +158,8 @@ export function makeDeployments(tables: TablesService) {
                             if (Object.hasOwn(recorded, entry) && recorded[entry] !== value)
                                 return yield* failure(
                                     "Conflict",
-                                    entry.startsWith("reference:")
-                                        ? "Changing an installed reference target requires an explicit move."
+                                    entry.startsWith("composition:")
+                                        ? "Changing a composed member’s owner requires an explicit move."
                                         : "An immutable module identity changed at " + id
                                 );
                             recorded[entry] = value;

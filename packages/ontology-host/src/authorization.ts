@@ -633,7 +633,7 @@ const project = Effect.fnUntraced(function* (
             )
         );
         if (!value || !Object.hasOwn(value, property.name)) return yield* unavailable("property.read");
-        return { value: value[property.name], property };
+        return { value: value[property.name], property, record: value };
     });
     const attachments = backend.attachments && {
         read: (
@@ -767,8 +767,16 @@ const project = Effect.fnUntraced(function* (
             const row = yield* sourceRow(ref.source);
             if (!containsOntologyReference(ir, row.property.type, row.value, ref))
                 return yield* unavailable("ontology.open");
+            return row.record;
         },
         Effect.mapError((error) => projectFailure("ontology.open", error))
     );
-    return { view: { backend: visibleBackend, ir, context: definition.context }, verify };
+    return {
+        view: { backend: visibleBackend, ir, context: definition.context },
+        verify,
+        // The descendant already owns admission and rechecks the full grant.
+        // Only forward invalidations for the parent's readable source.
+        watchSource: (name: string) => watches.watch(objectSubset(name)),
+        refreshSource: (name: string) => watches.refresh(objectSubset(name)),
+    };
 });

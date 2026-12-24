@@ -24,3 +24,5 @@ Import `connectSchema` from `@party-stack/connect/spec` to compose connection re
 Keep the current query's demand alive in a cached proxy until the live query closes or replaces it. Notify subscribers when an upstream change becomes visible locally, including when the provider only supports version checks.
 
 Save the `address` of an opened reference to register its replica with a device worker. The worker can reopen pinned rows offline and sync them later. If a different readable property leads to the same instance, verify that route online before reusing the account's existing download.
+
+Use `compose({ ontology, imports, fromParent: "Document" })` for an editor that reads fields of the document holding its reference alongside text and presence. Each imported backend enforces its own policy and owns its writes. An owned module with `storage: "memory"` keeps its state only for the lifetime of the host instance. This controls host storage, not what a separate client chooses to pin.

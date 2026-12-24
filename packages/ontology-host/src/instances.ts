@@ -1,4 +1,4 @@
-import { Runtimes, type RuntimePartition, type RuntimeService } from "@party-stack/runtime";
+import { MemoryRuntime, Runtimes, RuntimePartition, type RuntimeService } from "@party-stack/runtime";
 import { Effect, Exit, Scope, Semaphore } from "effect";
 import { failure, protect, type Deployment } from "./deployments.js";
 import { makeInstancePool } from "./pool.js";
@@ -21,8 +21,8 @@ export const makeInstances = Effect.fnUntraced(function* (idleRetentionMs: numbe
     const runtimes = yield* Runtimes;
     const slots = yield* makeInstancePool(
         Effect.fnUntraced(function* (key: string) {
-            const partition = JSON.parse(key) as RuntimePartition["Service"];
-            const runtime = yield* protect(runtimes.acquire(partition));
+            const [partition, memory] = JSON.parse(key) as [RuntimePartition["Service"], boolean];
+            const persistent = memory ? undefined : yield* protect(runtimes.acquire(partition));
             const owner = yield* Effect.scope;
             const gate = yield* Semaphore.make(1);
             let active: { scope: Scope.Closeable; generation: number; instance: Instance } | undefined;
@@ -41,6 +41,13 @@ export const makeInstances = Effect.fnUntraced(function* (idleRetentionMs: numbe
                             const instance = yield* restore(
                                 Scope.provide(
                                     Effect.gen(function* () {
+                                        // A memory-only module shares one activation. It never opens a
+                                        // persistent store and cannot recover on another process.
+                                        const runtime =
+                                            persistent ??
+                                            (yield* MemoryRuntime.make().pipe(
+                                                Effect.provideService(RuntimePartition, partition)
+                                            ));
                                         const opened = yield* start(runtime);
                                         yield* protect(runtime.scheduler.start);
                                         return opened;
@@ -63,9 +70,10 @@ export const makeInstances = Effect.fnUntraced(function* (idleRetentionMs: numbe
     return Effect.fnUntraced(function* (
         deployment: Deployment,
         partition: RuntimePartition["Service"],
-        start: Start
+        start: Start,
+        storage?: "memory"
     ) {
-        const activate = yield* slots.get(JSON.stringify(partition));
+        const activate = yield* slots.get(JSON.stringify([partition, storage === "memory"]));
         return yield* activate(deployment, start);
     });
 });

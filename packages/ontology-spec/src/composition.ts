@@ -56,13 +56,42 @@ export interface ExternalModule<IR extends OntologyIR = OntologyIR> extends Modu
  * These belong to the graph. The content-addressed leaf stays unchanged. */
 export interface PackagedModule<IR extends OntologyIR = OntologyIR> extends ModuleComposition<IR> {
     readonly release: ModuleRelease<IR>;
+    readonly storage?: "memory";
 }
 export interface ReplicaModule extends ModuleComposition {
     readonly ontology: OntologyIR;
     readonly replica: "cache";
     readonly imports: { readonly upstream: ModuleContract };
 }
-export type ModuleNode = (OntologyModule | ExternalModule | PackagedModule | ReplicaModule) &
+export interface ComposedModule extends ModuleComposition {
+    readonly ontology: OntologyIR;
+    readonly compose: { readonly fromParent?: string };
+}
+/** Serve a public contract from disjoint, already authorized imports. A
+ * referenced view may also expose selected fields from the single object
+ * holding the reference. No lookup by an arbitrary parent key is available. */
+export function compose<const IR extends OntologyIR, const I extends Readonly<Record<string, OntologyIR>>>({
+    ontology,
+    imports,
+    fromParent,
+}: {
+    readonly ontology: IR;
+    readonly imports: I;
+    readonly fromParent?: Keys<Objects<NoInfer<IR>>>;
+}) {
+    return immutableDefinition({
+        ontology,
+        imports,
+        compose: { ...(fromParent !== undefined && { fromParent }) },
+    });
+}
+export type ModuleNode = (
+    | (OntologyModule & { readonly storage?: "memory" })
+    | ExternalModule
+    | PackagedModule
+    | ReplicaModule
+    | ComposedModule
+) &
     ModuleComposition & {
         readonly bindings?: Readonly<Record<string, ModuleProvider>>;
     };
@@ -133,7 +162,7 @@ export function requirements(module: ModuleProvider): readonly (readonly string[
             if (supplied) visit(supplied, [...path, slot]);
             else paths.push([...path, slot]);
         }
-        if (!("replica" in node)) {
+        if (!("replica" in node) && !("compose" in node)) {
             const ir = "release" in node ? node.release.manifest.ontology : node.ontology;
             const needed = referenceTargets(node.exports ? exportedOntology(ir, node.exports) : ir);
             for (const target of node.references ?? []) {

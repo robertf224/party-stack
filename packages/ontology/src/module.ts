@@ -1,5 +1,7 @@
 export {
     defineModule,
+    compose,
+    type ComposedModule,
     exportedOntology,
     shared,
     provide,

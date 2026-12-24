@@ -42,7 +42,10 @@ export {
     decodeGraph,
     nodeOntology,
     nodeContract,
+    compositionPlan,
     contractId,
     type ReleaseGraph,
     type ReleaseNode,
 } from "./graph.js";
+
+export type { CompositionPlan } from "./composition.js";

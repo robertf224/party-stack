@@ -74,6 +74,52 @@ per deployment. A replica also includes the original principal in its cache key.
 The ontology's `context.partition` remains the data partition used by downstream
 replicas. Never accept the principal from a route parameter or a query body.
 
+## Open an instance through a property
+
+When access follows a row, put an `ontologyReference` on that row. Here a
+library owns the entries and each entry can open its own document. The
+`document` definition above supplies the type and implementation.
+
+```ts
+import { createOntology } from "@party-stack/ontology-spec/program";
+
+const library = s.ontology({
+    id: "example.library",
+    context: { type: s.struct({ tenant: s.string(), user: s.string() }) },
+    objectTypes: {
+        Entry: s.objectType({
+            primaryKey: "id",
+            properties: { id: s.string(), draft: s.ontologyReference(document) },
+        }),
+    },
+    actionTypes: ({ createObject }) => ({
+        add: s.actionType({
+            parameters: { id: s.string() },
+            program: ({ id }) => [createObject("Entry", { id, draft: createOntology(document) })],
+        }),
+    }),
+});
+const catalog = defineModule({
+    ontology: library,
+    key: ["tenant"],
+    references: [defineModule({ ontology: document })],
+});
+```
+
+The action allocates an ID. The first `view.ontologies.open(entry.draft)`
+starts the document. Pass the reference from a query so the host can verify
+the exact property under the current principal. Apply the library's read
+policy to the entries and authorize both modules. Copying a readable handle
+to another entry shares the document within that library. Losing access to
+one entry invalidates that path even if the other stays readable.
+
+[The editor example](src/editor.test.ts) uses `compose` to read selected
+fields of the containing document via `fromParent`, durable text from one
+import and cursors from another. A query can span these sources. Each action
+runs on one source. `storage: "memory"` discards cursors when the host
+instance exits. Use a committed live query for presence and request offline
+coverage for text separately if the device should never cache cursors.
+
 ## Supply a dependency
 
 A module imports a contract. The caller decides whether to provide local storage,
@@ -211,6 +257,13 @@ store and `forget(name)` to remove local data even after credentials expire.
 Keep a device's trusted address table scoped to one account or include the
 account in the address. A scope separates inventories and storage namespaces.
 Keep existing names and scope when migrating an app.
+
+For a referenced ontology, save the opened SDK replica's `address` and pass
+it as `upstream.ontology`. It identifies how to reach the target and contains
+no credentials. Use the same device name for a saved download. Another path
+to the same instance requires an online check of its source and caller before
+the device can reuse the download. Already downloaded data remains available
+offline until the device removes it.
 
 Use [the server](../ontology-server/README.md) only for clients crossing an RPC
 boundary. Public bindings take a verified caller, while `replicaResolver` exposes

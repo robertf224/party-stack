@@ -4,6 +4,7 @@ import { referenceTargets, resolveType } from "@party-stack/ontology-spec/utils"
 import { Schema } from "effect";
 import { ontologyDefinitionContractSignature } from "../definition.js";
 import { decodeValue, encodeValue } from "../storage/values.js";
+import { planComposition, type CompositionPlan } from "./composition.js";
 import { fingerprint } from "./identity.js";
 import { buildModule, verifyRelease } from "./release.js";
 import type {
@@ -27,7 +28,16 @@ const surface = Schema.Struct({
 });
 const instance = Schema.Struct({
     implementation: Schema.Union([
-        Schema.Struct({ kind: Schema.Literal("owned"), release: text }),
+        Schema.Struct({
+            kind: Schema.Literal("owned"),
+            release: text,
+            storage: Schema.optional(Schema.Literal("memory")),
+        }),
+        Schema.Struct({
+            kind: Schema.Literal("composed"),
+            ontology: OntologyIRSchema,
+            fromParent: Schema.optional(text),
+        }),
         Schema.Struct({
             kind: Schema.Literal("external"),
             name: text,
@@ -66,6 +76,13 @@ export interface ReleaseGraph {
     readonly nodes: Readonly<Record<string, ReleaseNode>>;
     readonly releases: Readonly<Record<string, ModuleRelease>>;
 }
+const plans = new WeakMap<ReleaseNode, CompositionPlan>();
+export function compositionPlan(node: ReleaseNode): CompositionPlan {
+    const plan = plans.get(node);
+    if (!plan) throw new TypeError("Expected a verified composition.");
+    return plan;
+}
+
 const root = JSON.stringify(["root"]);
 const parameters = (params?: ModuleParameters) =>
     Object.fromEntries(Object.entries(params ?? {}).map(([name, field]) => [name, field.ir]));
@@ -161,7 +178,7 @@ export function verifyGraph(input: unknown, expectedId?: string): ReleaseGraph {
     const used = new Set<string>();
     const done = new Map<string, Contract>();
     const active = new Set<string>();
-    function verify(id: string): string {
+    function verify(id: string, parent?: OntologyIR): string {
         if (active.has(id)) throw new TypeError("Cyclic module import " + id);
         const checked = done.get(id);
         if (checked) return checked.id;
@@ -197,12 +214,24 @@ export function verifyGraph(input: unknown, expectedId?: string): ReleaseGraph {
             if (verify(edge.target) !== edge.contract)
                 throw new TypeError("Incompatible module contract for " + slot + " at " + id);
         }
-        // Replicas resolve references through the authority which owns the namespace.
-        const expected = impl.kind === "replica" ? new Set<string>() : referenceTargets(contract.ontology);
+        if (impl.kind === "composed") {
+            const inputs = Object.entries(node.imports).map(([name, edge]) => {
+                const input = done.get(edge.target)!;
+                if (Object.keys(input.params).length)
+                    throw new TypeError("A source must select one instance.");
+                return [name, input.ontology] as const;
+            });
+            plans.set(node, planComposition(ir, inputs, impl.fromParent, parent));
+        }
+        // Replicas and compositions follow the source which owns the property.
+        const expected =
+            impl.kind === "replica" || impl.kind === "composed"
+                ? new Set<string>()
+                : referenceTargets(contract.ontology);
         for (const [ontology, target] of Object.entries(node.references ?? {})) {
             if (!expected.delete(ontology) || target !== JSON.stringify(referencePath(path, ontology)))
                 throw new TypeError("Unexpected reference target " + ontology);
-            verify(target);
+            verify(target, contract.ontology);
             const child = done.get(target)!;
             if (child.ontology.id !== ontology || Object.keys(child.params).length)
                 throw new TypeError(
@@ -228,10 +257,10 @@ export function build(module: ModuleNode | ModuleRelease): ReleaseGraph {
     const nodes = new Map<string, ReleaseNode>();
     const releases = new Map<string, ModuleRelease>();
     const active = new Set<ModuleNode>();
-    function owned(input: ModuleRelease): ReleaseNode["implementation"] {
+    function owned(input: ModuleRelease, storage?: "memory"): ReleaseNode["implementation"] {
         const release = verifyRelease(input);
         releases.set(release.id, release);
-        return { kind: "owned", release: release.id };
+        return { kind: "owned", release: release.id, ...(storage !== undefined && { storage }) };
     }
     function visit(provider: ModuleProvider, path: NodePath): string {
         const current = "shared" in provider ? ["shared", provider.shared] : path;
@@ -243,7 +272,16 @@ export function build(module: ModuleNode | ModuleRelease): ReleaseGraph {
         } else {
             if (active.has(value)) throw new TypeError("Cyclic module import " + id);
             active.add(value);
-            const { imports, bindings, references, key, params, exports: selection, ...source } = value;
+            const {
+                imports,
+                bindings,
+                references,
+                key,
+                params,
+                exports: selection,
+                storage,
+                ...source
+            } = value as ModuleNode & { storage?: "memory" };
             const targets = new Map<string, string>();
             for (const child of references ?? []) {
                 const ir =
@@ -270,10 +308,18 @@ export function build(module: ModuleNode | ModuleRelease): ReleaseGraph {
             if ("release" in source) {
                 if (Object.keys(source).some((k) => k !== "release"))
                     throw new TypeError("Unexpected implementation options for a packaged release.");
-                implementation = owned(source.release);
+                implementation = owned(source.release, storage);
+            } else if ("compose" in source) {
+                if (
+                    storage !== undefined ||
+                    Object.keys(source).some((k) => k !== "ontology" && k !== "compose") ||
+                    Object.keys(source.compose).some((k) => k !== "fromParent")
+                )
+                    throw new TypeError("Unexpected options for a composition.");
+                implementation = { kind: "composed", ontology: source.ontology, ...source.compose };
             } else if ("provider" in source || "replica" in source) {
                 const kind = "provider" in source ? "provider" : "replica";
-                if (Object.keys(source).some((k) => k !== "ontology" && k !== kind))
+                if (storage !== undefined || Object.keys(source).some((k) => k !== "ontology" && k !== kind))
                     throw new TypeError("Unexpected implementation options for " + kind);
                 if ("provider" in source) {
                     implementation = {
@@ -285,7 +331,7 @@ export function build(module: ModuleNode | ModuleRelease): ReleaseGraph {
                     if (source.replica !== "cache") throw new TypeError("Unknown replica mode.");
                     implementation = { kind: "replica", ontology: source.ontology };
                 }
-            } else implementation = owned(buildModule(source));
+            } else implementation = owned(buildModule(source), storage);
             node = {
                 implementation,
                 key: (key ?? []).map((k) => (typeof k === "string" ? [k] : k)),
