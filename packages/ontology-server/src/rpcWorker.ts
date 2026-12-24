@@ -175,15 +175,15 @@ export const makeOntologyWorkerClient = Effect.fn("OntologyServerClient.worker")
             const rpc = yield* makeOntologyRpcClient.pipe(Effect.provideContext(transport));
             return withReferences(
                 Effect.fn("OntologyServerClient.select")(function* (
-                    selected?: string,
+                    name?: string,
                     clientOptions?: OntologyEndpointOptions,
                     path?: string
                 ) {
-                    const name = selected ?? options?.ontology;
                     const client = selectOntology(rpc, name, path);
                     // A worker or message port is on the same device: no network to wait on.
                     return yield* makeOntologyProtocolClient(client, { ...clientOptions, networks: [] });
-                })
+                }),
+                options?.ontology
             );
         }),
         connectionScope

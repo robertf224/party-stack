@@ -211,11 +211,10 @@ export const makeOntologyHttpClient = Effect.fn("OntologyServerClient.http")(fun
     return withReferences(
         Effect.fn("OntologyServerClient.select")(
             function* (
-                selected?: string,
+                name?: string,
                 clientOptions?: OntologyEndpointOptions,
                 path?: string
             ): Effect.fn.Return<OntologyEndpoint, BackendError, HttpClient.HttpClient | Scope.Scope> {
-                const name = selected ?? options.ontology;
                 const client = yield* makeOntologyProtocolClient(
                     selectOntology(rpc, name, path),
                     clientOptions
@@ -277,7 +276,8 @@ export const makeOntologyHttpClient = Effect.fn("OntologyServerClient.http")(fun
                 };
             },
             Effect.provideService(HttpClient.HttpClient, http)
-        )
+        ),
+        options.ontology
     );
 });
 

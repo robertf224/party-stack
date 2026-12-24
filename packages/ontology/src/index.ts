@@ -25,6 +25,8 @@ export type {
     OntologyServerClient,
     OntologyEndpoint,
     OntologyEndpointOptions,
+    OntologyAddress,
+    ReferenceAddress,
     OntologyDescription,
     OntologyEndpointDefinition,
     OntologyEndpointDefinitionStatus,

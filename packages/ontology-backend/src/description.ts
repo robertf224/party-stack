@@ -1,5 +1,18 @@
+import { SourcedOntologyReference } from "@party-stack/ontology-spec/effect";
 import { Schema, SchemaGetter } from "effect";
 import { protocolValueCodec } from "./protocol.js";
+
+/** Persist the route and readable properties, never the credentials or an
+ * authorization decision. Each remote operation checks the whole path. */
+export const ReferencePath = Schema.Array(
+    Schema.Struct({ parent: Schema.NonEmptyString, reference: SourcedOntologyReference })
+).check(Schema.isMinLength(1), Schema.isMaxLength(16));
+export const ReferenceAddress = Schema.Struct({
+    root: Schema.optional(Schema.String),
+    path: ReferencePath,
+});
+export type ReferenceAddress = typeof ReferenceAddress.Type;
+export type OntologyAddress = string | ReferenceAddress;
 
 /** The authenticated binding and capabilities needed to reopen a protocol client. The definition
  * itself is served as meta ontology rows on the `meta` resource; the hashes identify it. */

@@ -16,6 +16,7 @@ import type {
     OntologyReplica,
     OntologyDefinition,
     ReferenceContract,
+    ReferencedReplica,
     OntologyEffects,
     EffectOntologyReplica,
 } from "../live/OntologyReplica.js";
@@ -91,7 +92,18 @@ export const makeOntologyResource = Effect.fn("Ontology.acquire")(function* <
                 retryable: false,
                 message: "Client context differs from the authenticated server context.",
             });
-        const ontologyId = opts.id ?? (client ? JSON.stringify(["source", client.sourceId]) : "default");
+        const ontologyId =
+            opts.id ??
+            (client?.address
+                ? "ontology-" +
+                  digestBytesSync(
+                      new TextEncoder().encode(
+                          identity.encode([client.address, client.sourceId, client.context])
+                      )
+                  )
+                : client
+                  ? JSON.stringify(["source", client.sourceId])
+                  : "default");
         const context = (client?.context ?? opts.context ?? {}) as Context;
         const owner = yield* Effect.try({
             try: () => contextPartition(ir, context),
@@ -252,7 +264,11 @@ const makeReferenceViews = Effect.fnUntraced(function* (
     >(
         ref: OntologyReference<Id>,
         contract?: ReferenceContract<Id, Model>
-    ): Effect.fn.Return<EffectOntologyReplica<Model>, BackendError, Scope.Scope> {
+    ): Effect.fn.Return<
+        EffectOntologyReplica<Model> & { readonly view: ReferencedReplica<Model> },
+        BackendError,
+        Scope.Scope
+    > {
         if (owner.state._tag === "Closed") return yield* unavailable("SessionExpired");
         const key = yield* Schema.encodeUnknownEffect(referenceKey)(ref).pipe(
             Effect.mapError(() => unavailable("NotFound"))
@@ -273,8 +289,9 @@ const makeReferenceViews = Effect.fnUntraced(function* (
                 return yield* unavailable("SchemaMismatch");
             const view = {
                 ...(yield* child.view),
+                address: child.target.address,
                 cleanup: () => Effect.runPromise(Scope.close(lease, Exit.void)),
-            } as unknown as OntologyReplica<Model>;
+            } as unknown as ReferencedReplica<Model>;
             return { ...view.effect, view };
         }).pipe(
             Effect.mapError((error) => classifyBackendFailure("ontology.open", error)),

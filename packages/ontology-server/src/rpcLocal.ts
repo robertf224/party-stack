@@ -32,11 +32,10 @@ export const makeOntologyLocalClient = Effect.fn("OntologyServerClient.local")(f
     const context = yield* Effect.context<R>();
     return withReferences(
         Effect.fn("OntologyServerClient.select")(function* (
-            selected?: string,
+            name?: string,
             clientOptions?: OntologyEndpointOptions,
             path?: string
         ) {
-            const name = selected ?? options?.ontology;
             return yield* makeTrustedOntologyProtocolClient(selectOntology(rpc, name, path), {
                 ...clientOptions,
                 // The same process: no network to wait on.
@@ -52,6 +51,7 @@ export const makeOntologyLocalClient = Effect.fn("OntologyServerClient.local")(f
                     Effect.provideContext(context)
                 ),
             });
-        })
+        }),
+        options?.ontology
     );
 });

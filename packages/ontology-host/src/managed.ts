@@ -12,7 +12,9 @@ import { upstreamReplicaRegistration, type UpstreamReplicaRegistration } from ".
 import type { ReplicaService, PinRecord } from "@party-stack/ontology-replica";
 import type { Runtimes } from "@party-stack/runtime";
 
-export type ManagedReplica = Omit<ReplicaRegistration, "source" | "bootstrap"> | UpstreamReplicaRegistration;
+export type ManagedReplica =
+    | Omit<ReplicaRegistration, "source" | "bootstrap" | "referenceKey">
+    | UpstreamReplicaRegistration;
 type Load<R> = Effect.Effect<ManagedReplica, BackendError, R | Scope.Scope>;
 type Declaration<R, Path extends string> =
     | ManagedReplica

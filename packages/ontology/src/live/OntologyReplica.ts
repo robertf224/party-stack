@@ -185,6 +185,10 @@ export type LiveTypedOptions<Q> = [QueryInputs<Q>] extends [never]
 
 export type OntologyReplicaDecrypt = <A>(value: Encrypted<A>, options?: DecryptOptions) => Promise<A>;
 
+export type ReferencedReplica<O extends OntologyDefinition> = OntologyReplica<O> & {
+    /** A serializable route back through the original readable properties. */
+    readonly address: import("@party-stack/ontology-backend/description").ReferenceAddress;
+};
 /** Pass the public contract to type a child and verify its signature.
  * Without one, the client uses the authenticated target definition. */
 export type ReferenceContract<Id extends string, Model extends OntologyDefinition> = OntologyIR & {
@@ -241,7 +245,7 @@ export interface OntologyReplica<Ontology extends OntologyDefinition = OntologyD
         readonly open: <const Id extends string, Model extends OntologyDefinition = OntologyDefinition>(
             reference: OntologyReference<Id>,
             contract?: ReferenceContract<Id, Model>
-        ) => Promise<OntologyReplica<Model>>;
+        ) => Promise<ReferencedReplica<Model>>;
     };
     attachments: OntologyReplicaAttachments<Ontology>;
     /** Explicit decryption of a top-level encrypted property handle. Ordinary queries never decrypt.
@@ -315,7 +319,7 @@ interface ClientOntologyOptions<
         | OntologyServerClient
         | Effect.Effect<OntologyEndpoint | OntologyServerClient, BackendError, Scope.Scope>;
     /** Select a target on a shared server client; omission selects a single-ontology endpoint. */
-    ontology?: string;
+    ontology?: import("@party-stack/ontology-backend/description").OntologyAddress;
     backend?: never;
 }
 export type OntologyReplicaOptions<Context extends Record<string, unknown> = Record<string, unknown>> =

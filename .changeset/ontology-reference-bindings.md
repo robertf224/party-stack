@@ -7,6 +7,7 @@
 "@party-stack/ontology-replica": minor
 "@party-stack/ontology-server": minor
 "@party-stack/ontology": minor
+"@party-stack/ontology-react": minor
 "@party-stack/connect": minor
 "@party-stack/ontology-seed": patch
 "@party-stack/ontology-devtools": patch
@@ -21,3 +22,5 @@ Each instance has its own private dependencies. Providers get the enclosing `ref
 Import `connectSchema` from `@party-stack/connect/spec` to compose connection records into an application's schema. Supply authorization and credential handling at the owning backend.
 
 Keep the current query's demand alive in a cached proxy until the live query closes or replaces it. Notify subscribers when an upstream change becomes visible locally, including when the provider only supports version checks.
+
+Save the `address` of an opened reference to register its replica with a device worker. The worker can reopen pinned rows offline and sync them later. If a different readable property leads to the same instance, verify that route online before reusing the account's existing download.

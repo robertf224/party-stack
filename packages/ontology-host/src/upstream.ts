@@ -1,15 +1,20 @@
 import { BackendError, queryHandler } from "@party-stack/ontology-backend";
+import {
+    ReferenceAddress,
+    type OntologyDescription,
+    type OntologyAddress,
+} from "@party-stack/ontology-backend/description";
+import { immutableDefinition, type OntologyIR } from "@party-stack/ontology-spec";
 import { ontologyDefinitionContractHash } from "@party-stack/ontology-storage";
 import { Table } from "@party-stack/ontology-storage/tables";
-import { Effect, Option, Ref, Scope, Stream, SynchronizedRef } from "effect";
+import { Effect, Option, Ref, Schema, Scope, Stream, SynchronizedRef } from "effect";
+import { failure, identity } from "./deployments.js";
 import type { OntologyBackendService } from "@party-stack/ontology-backend";
-import type { OntologyDescription } from "@party-stack/ontology-backend/description";
 import type {
     ReplicaRegistration,
     ReplicaRegistrationCommon,
     makeReplicaPartitionCatalog,
 } from "@party-stack/ontology-replica/registry";
-import type { OntologyIR } from "@party-stack/ontology-spec";
 
 /** Only these capabilities are needed to reopen a remote replica. A server client
  * already satisfies the interface, as can an in-process provider. */
@@ -21,7 +26,7 @@ interface UpstreamEndpoint {
 export interface UpstreamAddress {
     readonly client: {
         readonly ontology: (
-            name?: string,
+            name?: OntologyAddress,
             options?: {
                 readonly resource?: "meta";
                 readonly description?: OntologyDescription;
@@ -30,7 +35,7 @@ export interface UpstreamAddress {
             }
         ) => Effect.Effect<UpstreamEndpoint, BackendError, Scope.Scope>;
     };
-    readonly ontology?: string;
+    readonly ontology?: OntologyAddress;
 }
 
 export type UpstreamReplicaRegistration = Omit<ReplicaRegistrationCommon, "context"> & {
@@ -113,10 +118,46 @@ export const upstreamReplicaRegistration = Effect.fn("Host.upstreamReplica")(fun
     declaration: UpstreamReplicaRegistration,
     catalog: Effect.Success<ReturnType<typeof makeReplicaPartitionCatalog>>
 ): Effect.fn.Return<ReplicaRegistration, BackendError, Scope.Scope> {
-    const { upstream, ir: contract, ...registration } = declaration;
+    const { upstream: address, ir: contract, ...registration } = declaration;
+    const upstream: UpstreamAddress = {
+        client: address.client,
+        ontology:
+            typeof address.ontology === "object"
+                ? immutableDefinition(
+                      yield* Schema.decodeUnknownEffect(ReferenceAddress, { onExcessProperty: "error" })(
+                          address.ontology
+                      ).pipe(Effect.mapError(() => failure("InvalidRequest", "Invalid reference address.")))
+                  )
+                : address.ontology,
+    };
     const stored = yield* catalog.lookup(ontology);
+    // The principal and logical instances identify a download. A readable
+    // property is a way to reach it. Authorize a new path online and verify
+    // the same source/context before it can take over a retained replica.
+    const referenceKey =
+        typeof upstream.ontology === "object"
+            ? {
+                  instance: identity([
+                      declaration.context,
+                      upstream.ontology.path.map(({ parent, reference }) => [
+                          parent,
+                          reference.ontology,
+                          reference.id,
+                      ]),
+                  ]),
+                  route: identity(upstream.ontology),
+              }
+            : undefined;
+    if (stored && stored.referenceKey?.instance !== referenceKey?.instance)
+        return yield* failure(
+            "SourceMismatch",
+            "This download belongs to a different account or ontology reference."
+        );
     const retained =
-        stored?.bootstrap && (stored.context === undefined || sameValue(stored.context, declaration.context))
+        stored?.bootstrap &&
+        (referenceKey
+            ? stored.referenceKey?.route === referenceKey.route
+            : stored.context === undefined || sameValue(stored.context, declaration.context))
             ? stored.bootstrap
             : undefined;
     const initial =
@@ -175,6 +216,7 @@ export const upstreamReplicaRegistration = Effect.fn("Host.upstreamReplica")(fun
             : { kind: "dynamic", meta: yield* lazyMetaBackend(upstream, initial.sourceId) },
         backend: connect,
         bootstrap: initial,
+        referenceKey,
     } satisfies ReplicaRegistration;
 });
 

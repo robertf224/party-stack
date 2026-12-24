@@ -23,6 +23,9 @@ export interface ReplicaRegistrationCommon extends Omit<ReplicaConfiguration, "i
     readonly namespace?: string;
 }
 export type ReplicaRegistration = ReplicaRegistrationCommon & {
+    /** Identifies a retained grant path and local account when the remote source
+     * alone is insufficient to distinguish two views of the same instance. */
+    readonly referenceKey?: { readonly instance: string; readonly route: string };
     /** Accepted protocol binding for the first definition, retained for an offline restart. */
     readonly bootstrap?: OntologyDescription;
     /**
@@ -41,6 +44,7 @@ export interface RegisteredReplica {
     readonly traces?: TraceStore;
 }
 export interface StoredReplicaPartition {
+    readonly referenceKey?: { readonly instance: string; readonly route: string };
     readonly ontology: string;
     readonly partition: RuntimePartition["Service"];
     /** The context the partition was opened for. Reopening with the same context reuses the
@@ -77,6 +81,9 @@ export const makeReplicaPartitionCatalog = Effect.fn("ReplicaPartitions.make")(f
         ontology: Schema.NonEmptyString,
         partition: Schema.Struct({ owner: Schema.String, namespace: Schema.NonEmptyString }),
         context: Schema.optional(protocolValueCodec(Schema.Record(Schema.String, Schema.Unknown))),
+        referenceKey: Schema.optional(
+            Schema.Struct({ instance: Schema.NonEmptyString, route: Schema.NonEmptyString })
+        ),
         bootstrap: Schema.optional(OntologyDescriptionCodec),
         definition: Schema.optional(
             Schema.Struct({
@@ -177,6 +184,13 @@ export const makeReplicaPartitionCatalog = Effect.fn("ReplicaPartitions.make")(f
                 const definition = configuration.definition;
                 const context = configuration.context ?? {};
                 const stored = yield* protect(metadata.tables.get(table, ontology));
+                if (stored && stored.referenceKey?.instance !== configuration.referenceKey?.instance)
+                    return yield* new BackendError({
+                        operation: "replica.bootstrap",
+                        kind: "SourceMismatch",
+                        retryable: false,
+                        message: "This download belongs to a different account or ontology reference.",
+                    });
                 const namespace = partitionNamespace(configuration.namespace ?? ontology);
                 // The partition this context was opened in before. A dynamic replica reopens in
                 // it without reading its definition: its metadata replica, stored there, has it,
@@ -228,7 +242,10 @@ export const makeReplicaPartitionCatalog = Effect.fn("ReplicaPartitions.make")(f
                     })
                 );
                 if (configuration.bootstrap) {
-                    yield* checkBootstrap(configuration.bootstrap, known);
+                    yield* checkBootstrap(
+                        configuration.bootstrap,
+                        configuration.referenceKey ? stored : known
+                    );
                     if (
                         typeof configuration.backend !== "function" &&
                         configuration.bootstrap.sourceId !== configuration.backend.sourceId
@@ -263,6 +280,7 @@ export const makeReplicaPartitionCatalog = Effect.fn("ReplicaPartitions.make")(f
                     stored.partition.owner === partition.owner &&
                     stored.partition.namespace === partition.namespace &&
                     sameContext(stored.context, context) &&
+                    stored.referenceKey?.route === configuration.referenceKey?.route &&
                     stored.bootstrap === configuration.bootstrap;
                 if (!unchanged)
                     yield* protect(
@@ -270,6 +288,7 @@ export const makeReplicaPartitionCatalog = Effect.fn("ReplicaPartitions.make")(f
                             ontology,
                             partition,
                             context,
+                            ...(configuration.referenceKey && { referenceKey: configuration.referenceKey }),
                             ...(configuration.bootstrap ? { bootstrap: configuration.bootstrap } : {}),
                         })
                     );

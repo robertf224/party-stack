@@ -5,7 +5,7 @@ import { queryBuilder } from "@party-stack/ontology-spec/query";
 import { MemoryRuntime, Runtime, Runtimes, type RuntimesLayer } from "@party-stack/runtime";
 import { Deferred, Effect, Layer } from "effect";
 import { expect, expectTypeOf, test } from "vite-plus/test";
-import { createOntologyReplica, type OntologyReplica } from "./live/OntologyReplica.js";
+import { createOntologyReplica, type ReferencedReplica } from "./live/OntologyReplica.js";
 import { localClient } from "./local.js";
 import { build, defineModule } from "./module.js";
 import { createOntology, deleteObject } from "./program.js";
@@ -100,7 +100,9 @@ test("a replicated reference opens a shared typed child whose grants are recheck
             root.ontologies.open(ref, editor),
             root.ontologies.open(ref, editor),
         ]);
-        expectTypeOf(a).toEqualTypeOf<OntologyReplica<typeof editor.Type>>();
+        expectTypeOf(a).toEqualTypeOf<ReferencedReplica<typeof editor.Type>>();
+        expect(a.address.path.map((hop) => hop.reference)).toEqual([ref]);
+        expect(JSON.parse(JSON.stringify(a.address))).toEqual(b.address);
         expect(a.replica).toBe(b.replica);
         await a.cleanup();
         const value = { id: "1", text: "hello" };

@@ -70,6 +70,7 @@ const setups = Object.fromEntries(
 const clients: OntologyServerClient = {
     ontology: (ontology = "alice") =>
         Effect.gen(function* () {
+            if (typeof ontology !== "string") return yield* Effect.die("This fixture only has named roots.");
             const setup = setups[ontology === "connect" ? "alice" : ontology]!;
             const backend = yield* setup.backend;
             return {

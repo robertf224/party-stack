@@ -16,6 +16,7 @@ import type { AttachmentPromiseCache } from "./attachmentPromiseCache.js";
 import type { OntologyViewOptions } from "./options.js";
 import type {
     CreateOntologyReplicaOpts,
+    OntologyAddress,
     OntologyReplica,
     OntologyDefinition,
     OntologyIR,
@@ -112,7 +113,7 @@ export function useOntologyEnvironment() {
 type ConstructedOntologyOptions =
     | CreateOntologyReplicaOpts
     | (OntologyViewOptions & {
-          readonly ontology?: string;
+          readonly ontology?: OntologyAddress;
           readonly ir?: OntologyIR;
           readonly client?: never;
           readonly backend?: never;
@@ -128,7 +129,7 @@ export type OntologyProviderProps<Definition extends OntologyDefinition> = {
 export function OntologyProvider<Definition extends OntologyDefinition>(
     props: OntologyProviderProps<Definition>
 ) {
-    if (props.ontology && typeof props.ontology !== "string")
+    if (props.ontology && typeof props.ontology !== "string" && !("path" in props.ontology))
         return <BorrowedViewProvider ontology={props.ontology}>{props.children}</BorrowedViewProvider>;
     return (
         <ConstructedProvider<Definition> {...(props as ConstructedOntologyOptions)}>

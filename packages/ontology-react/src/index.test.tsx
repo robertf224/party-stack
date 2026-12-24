@@ -53,6 +53,23 @@ test("server rendering an environment opens neither transport nor selected views
         >
             <OntologyProvider ontology="connect" />
             <OntologyProvider ontology="issues" />
+            <OntologyProvider
+                ontology={{
+                    root: "issues",
+                    path: [
+                        {
+                            parent: "tenant",
+                            reference: {
+                                id: "draft",
+                                ontology: "editor",
+                                source: { objectType: "Issue", primaryKey: "1", property: "editor" },
+                            },
+                        },
+                    ],
+                }}
+            >
+                <span>A saved address still needs to open.</span>
+            </OntologyProvider>
         </OntologyEnvironmentProvider>
     );
     expect(html).toBe("");

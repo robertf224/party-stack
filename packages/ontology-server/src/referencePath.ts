@@ -1,5 +1,10 @@
 import { BackendError } from "@party-stack/ontology-backend";
-import { SourcedOntologyReference } from "@party-stack/ontology-spec/effect";
+import {
+    ReferenceAddress,
+    ReferencePath,
+    type OntologyAddress,
+} from "@party-stack/ontology-backend/description";
+import { immutableDefinition } from "@party-stack/ontology-spec";
 import { digestBytesSync } from "@party-stack/ontology-storage/blobs";
 import { Effect, Schema } from "effect";
 import { expectedBindingHeaders } from "./bindingFence.js";
@@ -10,9 +15,6 @@ import type { Scope } from "effect";
 /** RPC metadata also travels on the HTTP upload side channel. No user,
  * provider name, deployment name or credentials are accepted from the path. */
 export const referenceHeader = "x-party-stack-ontology-references";
-const pathSchema = Schema.Array(
-    Schema.Struct({ parent: Schema.NonEmptyString, reference: SourcedOntologyReference })
-).check(Schema.isMinLength(1), Schema.isMaxLength(16));
 const pathLimit = 8192;
 const invalid = () =>
     new BackendError({
@@ -28,7 +30,8 @@ const changed = () =>
         retryable: false,
         message: "The parent ontology binding changed.",
     });
-const validate = Schema.decodeUnknownEffect(pathSchema, { onExcessProperty: "error" });
+const validate = Schema.decodeUnknownEffect(ReferencePath, { onExcessProperty: "error" });
+const decodeAddress = Schema.decodeUnknownEffect(ReferenceAddress, { onExcessProperty: "error" });
 const parent = (sourceId: string, context: Record<string, unknown> | undefined) =>
     digestBytesSync(new TextEncoder().encode(JSON.stringify(expectedBindingHeaders({ sourceId, context }))));
 
@@ -57,27 +60,39 @@ type Select = (
 
 /** All transports keep one root selection. A child gets a fresh Describe and
  * its own definition fence, including for metadata and subsequent uploads. */
-export function withReferences(select: Select): OntologyServerClient {
+export function withReferences(select: Select, defaultName?: string): OntologyServerClient {
     const open = Effect.fn("OntologyServerClient.open")(function* (
-        name?: string,
-        options?: OntologyEndpointOptions,
-        path: typeof pathSchema.Type = []
+        address?: OntologyAddress,
+        options?: OntologyEndpointOptions
     ): Effect.fn.Return<OntologyEndpoint, BackendError, Scope.Scope> {
-        const encoded = path.length ? encodeURIComponent(JSON.stringify(path)) : undefined;
+        const nested =
+            address !== undefined && typeof address !== "string"
+                ? yield* decodeAddress(address).pipe(Effect.mapError(invalid))
+                : undefined;
+        const name = typeof address === "string" ? address : nested ? nested.root : defaultName;
+        const path = nested?.path ?? [];
+        const encoded = nested ? encodeURIComponent(JSON.stringify(path)) : undefined;
         if (encoded && encoded.length > pathLimit) return yield* invalid();
         const client = yield* select(name, options, encoded);
-        if (path.length && client.ir?.id !== path[path.length - 1]!.reference.ontology)
+        if (nested && !options?.resource && client.ir?.id !== path[path.length - 1]!.reference.ontology)
             return yield* changed();
         return {
             ...client,
+            ...(nested && { address: immutableDefinition(nested) }),
             ontologies: {
                 open: (reference) =>
                     validate([...path, { parent: parent(client.sourceId, client.context), reference }]).pipe(
                         Effect.mapError(invalid),
-                        Effect.flatMap((next) => open(name, undefined, next))
+                        Effect.flatMap((hops) => {
+                            const next = immutableDefinition({
+                                ...(name !== undefined && { root: name }),
+                                path: hops,
+                            });
+                            return open(next).pipe(Effect.map((child) => ({ ...child, address: next })));
+                        })
                     ),
             },
         };
     });
-    return { ontology: (name, options) => open(name, options) };
+    return { ontology: open };
 }

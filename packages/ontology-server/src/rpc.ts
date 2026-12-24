@@ -168,7 +168,12 @@ export const makeTracedRpcClientNoSerialization = <Rpcs extends Rpc.Any, E>(
 
 export const makeOntologyRpcClient = makeTracedRpcClient(OntologyRpcs);
 
-export type { OntologyDescription } from "@party-stack/ontology-backend/description";
+import type { OntologyAddress, ReferenceAddress } from "@party-stack/ontology-backend/description";
+export type {
+    OntologyAddress,
+    ReferenceAddress,
+    OntologyDescription,
+} from "@party-stack/ontology-backend/description";
 export interface OntologyEndpointOptions {
     /** @internal The networks the transport reaches the server on, for the client's backends
      * (`OntologyBackendService.networks`). A transport on the same device is on none. */
@@ -204,18 +209,24 @@ export interface OntologyEndpointDefinition {
 /** One transport shared by independently scoped, ontology-bound handles. */
 export interface OntologyServerClient {
     readonly ontology: (
-        name?: string,
+        name?: OntologyAddress,
         options?: OntologyEndpointOptions
     ) => Effect.Effect<OntologyEndpoint, BackendError, Scope.Scope>;
 }
 
 /** One route resolved for a concrete address and authenticated caller. */
 export interface OntologyEndpoint {
+    /** Present on clients opened through a reference. */
+    readonly address?: ReferenceAddress;
     /** Open a reference through this same authenticated root. No child route is exposed. */
     readonly ontologies: {
         readonly open: (
             ref: import("@party-stack/ontology-spec").OntologyReference
-        ) => Effect.Effect<OntologyEndpoint, BackendError, Scope.Scope>;
+        ) => Effect.Effect<
+            OntologyEndpoint & { readonly address: ReferenceAddress },
+            BackendError,
+            Scope.Scope
+        >;
     };
     /** The accepted description used to construct this binding's fixed capabilities. */
     readonly description: OntologyDescription;

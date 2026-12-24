@@ -1,10 +1,13 @@
 import * as BrowserWorker from "@effect/platform-browser/BrowserWorker";
 import * as BrowserWorkerRunner from "@effect/platform-browser/BrowserWorkerRunner";
 import { makeOntologyBackend } from "@party-stack/ontology-backend";
-import { makeHost } from "@party-stack/ontology-host";
+import { objectDocument } from "@party-stack/ontology-backend/query";
+import { objectSubset } from "@party-stack/ontology-backend/subset";
+import { makeHost, makeReplicaHost } from "@party-stack/ontology-host";
 import { defineModule, schema as s, type OntologyReference } from "@party-stack/ontology-spec";
 import { createOntology, deleteObject } from "@party-stack/ontology-spec/program";
 import { field, selectField, sub } from "@party-stack/ontology-spec/query/ir";
+import { contextPartition } from "@party-stack/ontology-spec/utils";
 import { collectByteBlob } from "@party-stack/ontology-storage/blobs";
 import { build } from "@party-stack/ontology-storage/module";
 import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
@@ -52,6 +55,10 @@ const library = s.ontology({
         add: s.actionType({
             parameters: { id: s.string() },
             program: ({ id }) => [createObject("Entry", { id, target: createOntology(album) })],
+        }),
+        alias: s.actionType({
+            parameters: { id: s.string(), target: s.ontologyReference(album) },
+            program: ({ id, target }) => [createObject("Entry", { id, target })],
         }),
         remove: s.actionType({
             parameters: { entry: objectReference("Entry") },
@@ -175,6 +182,10 @@ test.each(["http", "local", "worker"])(
                     }
                     const middle = yield* root.ontologies.open(first);
                     expect(middle.ir?.id).toBe("album");
+                    const address = JSON.parse(JSON.stringify(middle.address));
+                    expect(address.root).toBe("files/red");
+                    expect((yield* client.ontology(address)).sourceId).toBe(middle.sourceId);
+                    expect((yield* client.ontology(address, { resource: "meta" })).ir?.id).not.toBe("album");
                     yield* middle.backend.applyAction(add);
                     const second = yield* row(middle, "Item");
                     expect(yield* Effect.isFailure(root.ontologies.open(second))).toBe(true);
@@ -212,3 +223,174 @@ test.each(["http", "local", "worker"])(
     },
     20000
 );
+
+test("a device reopens offline and may change its authorized route without changing the download", async () => {
+    await Effect.runPromise(
+        Effect.scoped(
+            Effect.gen(function* () {
+                const account = { tenant: "red", user: "alice" };
+                const host = yield* makeHost({
+                    authorize: () => Effect.succeed(true),
+                    providers: { store: { version: "1", open: () => Effect.die("no media should open") } },
+                });
+                yield* host.deploy("photos", build(app));
+                const binding = yield* host.bind("photos", library);
+                const server = yield* makeOntologyServer({ bind: () => binding.get(account) });
+                const handler = yield* makeOntologyHttpHandler(server);
+                let online = true;
+                const connect = makeOntologyHttpClient({ url: "https://example.test/rpc" }).pipe(
+                    Effect.provide(FetchHttpClient.layer),
+                    Effect.provideService(FetchHttpClient.Fetch, (input, init) =>
+                        online ? handler(new Request(input, init)) : Promise.reject(new TypeError("offline"))
+                    )
+                );
+                const root = yield* (yield* connect).ontology();
+                const add = (id: string) => ({ id, name: "add", parameters: { id } });
+                yield* root.backend.applyAction(add("one"));
+                const ref = yield* row(root, "Entry");
+                const target = yield* root.ontologies.open(ref);
+                yield* target.backend.applyAction(add("first"));
+                const saved = JSON.stringify(target.address);
+                expect(
+                    (yield* Effect.flip((yield* connect).ontology({ ...target.address, path: [] }))).kind
+                ).toBe("InvalidRequest");
+                const runtimes = yield* Runtimes;
+                // Keep only the device's disk between starts. The workers, HTTP
+                // clients, host, definition and replica are rebuilt from scratch.
+                yield* runtimes.acquire({ owner: "replica-registry", namespace: "default" });
+                yield* runtimes.acquire({ owner: contextPartition(album, {}), namespace: "photos" });
+                const open = (user = "alice", address: typeof target.address = JSON.parse(saved)) =>
+                    Effect.gen(function* () {
+                        const client = yield* connect;
+                        return yield* makeReplicaHost({
+                            resolve: {
+                                photos: {
+                                    upstream: { client, ontology: address },
+                                    context: { ...account, user },
+                                    live: false,
+                                },
+                            },
+                        });
+                    });
+                const items = objectSubset("Item");
+                const ids = (rows: readonly { key: string | number }[]) => rows.map((r) => r.key).sort();
+                yield* Effect.scoped(
+                    Effect.gen(function* () {
+                        const device = yield* open();
+                        const local = yield* device.get("photos");
+                        yield* local.replica.demand.pins.set({
+                            name: "album",
+                            query: objectDocument(items, ["id", "target"]),
+                        });
+                        expect((yield* device.syncOnce("photos")).pins).toMatchObject([
+                            { name: "album", ready: true },
+                        ]);
+                        expect(ids(yield* local.replica.readSubset(items))).toEqual(["first"]);
+                    })
+                );
+                online = false;
+                // A plain open still checks the remote grant.
+                expect(yield* Effect.isFailure(root.ontologies.open(ref))).toBe(true);
+                yield* Effect.scoped(
+                    Effect.gen(function* () {
+                        const device = yield* open();
+                        const local = yield* device.get("photos");
+                        expect(yield* local.replica.demand.pins.list).toMatchObject([{ name: "album" }]);
+                        expect(ids(yield* local.replica.readSubset(items))).toEqual(["first"]);
+                    })
+                );
+                const changed = {
+                    path: target.address.path.map((hop) => ({
+                        ...hop,
+                        reference: {
+                            ...hop.reference,
+                            source: { ...hop.reference.source, primaryKey: "two" },
+                        },
+                    })),
+                };
+                const otherEditor = {
+                    path: target.address.path.map((hop) => ({
+                        ...hop,
+                        reference: { ...hop.reference, id: "other" },
+                    })),
+                };
+                for (const other of [open("bob"), open("alice", otherEditor)]) {
+                    const rejected = yield* Effect.flip(
+                        Effect.scoped(Effect.flatMap(other, (device) => device.get("photos")))
+                    );
+                    expect(rejected.kind).toBe("SourceMismatch");
+                }
+                // A different property is not a new identity, but an unverified
+                // route cannot take over the retained replica while offline.
+                expect(
+                    yield* Effect.isFailure(
+                        Effect.scoped(Effect.flatMap(open("alice", changed), (d) => d.get("photos")))
+                    )
+                ).toBe(true);
+                online = true;
+                yield* root.backend.applyAction({
+                    name: "alias",
+                    id: "link",
+                    parameters: { id: "two", target: ref },
+                });
+                yield* target.backend.applyAction(add("second"));
+                yield* Effect.scoped(
+                    Effect.gen(function* () {
+                        const address = JSON.parse(saved);
+                        const device = yield* open("alice", address);
+                        // A background job can start cold with no foreground reader.
+                        expect((yield* device.syncOnce("photos", { revalidate: true })).pins).toMatchObject([
+                            { name: "album", ready: true },
+                        ]);
+                        const local = yield* device.get("photos");
+                        address.path[0].reference.id = "another";
+                        yield* target.backend.applyAction(add("third"));
+                        expect((yield* device.syncOnce("photos", { revalidate: true })).pins).toMatchObject([
+                            { name: "album", ready: true },
+                        ]);
+                        expect(ids(yield* local.replica.readSubset(items))).toEqual([
+                            "first",
+                            "second",
+                            "third",
+                        ]);
+                        yield* root.backend.applyAction({
+                            name: "remove",
+                            id: "gone",
+                            parameters: { entry: "one" },
+                        });
+                        expect(yield* Effect.isFailure(local.backend.query(items))).toBe(true);
+                    })
+                );
+                // The original property is gone. Another readable one targets
+                // the same instance, so the worker retains its pins and rows.
+                const viaB = yield* root.ontologies.open(yield* row(root, "Entry"));
+                expect(viaB.sourceId).toBe(target.sourceId);
+                expect(viaB.address).toEqual(changed);
+                yield* viaB.backend.applyAction(add("fourth"));
+                yield* Effect.scoped(
+                    Effect.gen(function* () {
+                        const device = yield* open("alice", viaB.address);
+                        expect((yield* device.syncOnce("photos", { revalidate: true })).pins).toMatchObject([
+                            { name: "album", ready: true },
+                        ]);
+                        const local = yield* device.get("photos");
+                        expect(ids(yield* local.replica.readSubset(items))).toEqual([
+                            "first",
+                            "fourth",
+                            "second",
+                            "third",
+                        ]);
+                    })
+                );
+                online = false;
+                yield* Effect.scoped(
+                    Effect.gen(function* () {
+                        const device = yield* open("alice", viaB.address);
+                        const local = yield* device.get("photos");
+                        expect(ids(yield* local.replica.readSubset(items))).toContain("fourth");
+                    })
+                );
+            })
+        ).pipe(Effect.provide(Runtimes.layer(MemoryRuntime.layer)), Effect.timeout("15 seconds"))
+    );
+}, 20000);

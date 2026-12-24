@@ -52,7 +52,13 @@ export interface OntologyEffects<O extends OntologyDefinition = OntologyDefiniti
         readonly open: <const Id extends string, Model extends OntologyDefinition = OntologyDefinition>(
             reference: OntologyReference<Id>,
             contract?: ReferenceContract<Id, Model>
-        ) => Effect.Effect<EffectOntologyReplica<Model>, BackendError, Scope.Scope>;
+        ) => Effect.Effect<
+            EffectOntologyReplica<Model> & {
+                readonly view: import("./OntologyReplica.js").ReferencedReplica<Model>;
+            },
+            BackendError,
+            Scope.Scope
+        >;
     };
     readonly attachments: ReplicaService["attachments"];
     readonly outbox: ReplicaService["outbox"];
