@@ -1,11 +1,15 @@
 // After building the package, run node packages/ontology-host/bench/bind.ts.
 // This isolates binding costs from database queries, transport and provider startup.
 import { makeOntologyBackend } from "@party-stack/ontology-backend";
-import { makeHost } from "@party-stack/ontology-host";
 import { defineModule, schema as s } from "@party-stack/ontology-spec";
 import { build } from "@party-stack/ontology-storage/module";
 import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
 import { Effect } from "effect";
+
+// Type-check against source before the first build. Measure the same compiled entry as consumers.
+const { makeHost }: typeof import("../src/index.js") = await import(
+    new URL("../lib/index.js", import.meta.url).href
+);
 
 for (const [types, fields] of [
     [1, 4],
