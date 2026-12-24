@@ -12,6 +12,10 @@
     "type": "module",
     "sideEffects": false,
     "exports": {
+        "./postgres-tenancy": {
+            "types": "./lib/postgres-tenancy.d.ts",
+            "default": "./lib/postgres-tenancy.js"
+        },
         "./postgres-migrations": {
             "types": "./lib/postgres-migrations.d.ts",
             "default": "./lib/postgres-migrations.js"
@@ -35,6 +39,7 @@
     },
     "dependencies": {
         "@party-stack/ontology-storage": "workspace:*",
+        "@party-stack/runtime": "workspace:*",
         "postgres-array": "^3.0.4"
     },
     "devDependencies": {
@@ -44,6 +49,7 @@
         "@effect/vitest": "^4.1.7",
         "@party-stack/build-config": "workspace:*",
         "@party-stack/ontology-backend": "workspace:*",
+        "@party-stack/ontology-host": "workspace:*",
         "@party-stack/ontology-spec": "workspace:*",
         "@testcontainers/postgresql": "^12.2.1",
         "effect": "^4.1.7",

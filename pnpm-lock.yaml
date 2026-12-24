@@ -2634,6 +2634,9 @@ importers:
       '@party-stack/ontology-storage':
         specifier: workspace:*
         version: link:../ontology-storage
+      '@party-stack/runtime':
+        specifier: workspace:*
+        version: link:../runtime
       postgres-array:
         specifier: ^3.0.4
         version: 3.0.4
@@ -2656,6 +2659,9 @@ importers:
       '@party-stack/ontology-backend':
         specifier: workspace:*
         version: link:../ontology-backend
+      '@party-stack/ontology-host':
+        specifier: workspace:*
+        version: link:../ontology-host
       '@party-stack/ontology-spec':
         specifier: workspace:*
         version: link:../ontology-spec

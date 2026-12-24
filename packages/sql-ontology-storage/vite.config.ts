@@ -24,14 +24,14 @@ export default defineLibraryConfig(
                     test: {
                         name: "unit",
                         include: ["src/**/*.test.ts"],
-                        exclude: ["src/postgres.test.ts"],
+                        exclude: ["src/postgres.test.ts", "src/postgres-tenancy.test.ts"],
                     },
                 },
                 {
                     extends: true,
                     test: {
                         name: "postgres",
-                        include: ["src/postgres.test.ts"],
+                        include: ["src/postgres.test.ts", "src/postgres-tenancy.test.ts"],
                         globalSetup: ["src/postgres.setup.ts"],
                     },
                 },

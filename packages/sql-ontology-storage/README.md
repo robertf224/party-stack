@@ -85,3 +85,33 @@ indexes and rename them in the same transaction that records the module.
 Cancellation drops staged indexes outside that transaction, including after a
 lost reply. See [managed changes](../ontology-storage/MIGRATIONS.md#giving-a-provider-the-operation)
 for restart and cancellation semantics.
+
+## Tenant schemas
+
+Use `postgresRuntimes` from `@party-stack/sql-ontology-storage/postgres-tenancy`
+as the `Runtimes` layer for a [host](../ontology-host/README.md). Keep `scope`
+stable and unique per environment. The host derives an owner from the deployment
+and trusted root key. One active owner uses one schema and one shared connection
+pool. Each module instance in it has a separate table prefix. The default
+deployment catalog also needs a dedicated owner. Changing a scope or key changes
+where the host looks for existing data.
+
+Provision schemas and credentials independently of application requests.
+`postgresPartition(scope, { owner, namespace })` computes the same opaque
+`schema` and `prefix` for a provisioner. Have `connect({ owner, schema })`
+return a tenant-scoped SQL layer such as
+`PgClient.layer({ url, startupParameters: { search_path: schema } })`. Use a
+restricted login that can create objects in its own schema. The layer checks
+the current schema, search path and basic role attributes before use. Verify
+grants and inherited privileges separately. A
+[PostgreSQL search path](https://www.postgresql.org/docs/current/ddl-schemas.html#DDL-SCHEMAS-PATH)
+only selects names. The role's grants enforce isolation.
+
+Use `resources({ owner, namespace, schema, prefix })` to supply partition-scoped
+blob storage, encryption keys and any durable alarm. Scope bucket paths to the
+same partition as the tables. Budget pools across active owners. Keep one
+active runtime owner per partition when scaling to multiple processes.
+
+The [PostgreSQL integration test](src/postgres-tenancy.test.ts) provisions
+independent logins, reuses one tenant's pool across documents and exercises
+upgrades after a restart. Its administrator login is for test provisioning only.
