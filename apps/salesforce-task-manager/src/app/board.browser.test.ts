@@ -58,10 +58,13 @@ test("the board, its edit dialog and the visible window match a replayable task 
                     : route.abort()
             );
             try {
+                // Vite may still be compiling the module graph on a cold run.
+                // Allow the existing board assertion to decide readiness.
                 await page.goto(
                     url +
                         "e2e/board.html?" +
-                        new URLSearchParams({ seed: String(seed), count: String(count) })
+                        new URLSearchParams({ seed: String(seed), count: String(count) }),
+                    { waitUntil: "commit" }
                 );
                 const tasks: Task[] = [...rows.rows("Task")].reverse();
                 // Compute a fresh result without the planner, live query or UI implementation.

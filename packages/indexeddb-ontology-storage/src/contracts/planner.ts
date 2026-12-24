@@ -165,7 +165,8 @@ export const checkPlanner = () =>
                 yield* check({ where: and(gte(field("n"), 0), eq(field("category"), 42)) }, 10);
                 expect(indexKeys.mock.calls).toHaveLength(1);
                 yield* check({ where: gte(field("n"), 0) }, 1000);
-                expect(requests()).toBeGreaterThan(0);
+                expect(projections().map(([, limit]) => limit)).toEqual(Array(8).fill(128));
+                expect(requests()).toBe(0);
                 // A discriminating leading sort can read one bounded prefix,
                 // without enumerating the predicate and secondary index maps.
                 yield* check(
@@ -368,7 +369,14 @@ export const checkCursorFallback = () =>
                 cursors.mockClear();
                 const compact = { where: gte(field("other"), 1) };
                 expect(yield* tables.query(table, compact)).toEqual(applyQuery(rows, compact));
-                expect(cursors.mock.calls.length).toBeGreaterThan(1);
+                expect(cursors.mock.calls).toHaveLength(0);
+                const reversed: Query = {
+                    ...compact,
+                    orderBy: [{ field: field("other"), direction: "desc" }],
+                    limit: 10,
+                };
+                expect(yield* tables.query(table, reversed)).toEqual(applyQuery(rows, reversed));
+                expect(cursors.mock.calls.length).toBeGreaterThan(0);
             } finally {
                 cursors.mockRestore();
                 pages?.mockRestore();

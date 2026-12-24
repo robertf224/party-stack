@@ -206,7 +206,16 @@ export function indexOperations(
     ) {
         if (range.limit === 0) return [];
         const equal = range.lower !== undefined && range.lower === range.upper;
-        if (range.direction !== "desc" && range.hydrate) {
+        const logical = index.startsWith(folded) ? index.slice(folded.length) : index;
+        const count = range.limit;
+        const compact =
+            count !== undefined &&
+            count <= INDEX_BACKFILL_BATCH_SIZE &&
+            auxiliary.get(table)?.get(logical) === "scalar";
+        // A compact scalar record already contains its index value and row
+        // key. An ascending getAll avoids also cloning the composite index key
+        // and primary key for each result. Equality needs only primary keys.
+        if (range.direction !== "desc" && (range.hydrate || (!equal && compact))) {
             // For a membership lookup the equality bound identifies the
             // matching key. Only scalar indexes can ask for an ordered window.
             const rows = yield* run(
@@ -229,24 +238,16 @@ export function indexOperations(
                 value: range.lower!,
             }));
         }
-        // A late scalar index lives in compact records separate from the row.
-        // Get its full page (including direction and exact continuation keys)
-        // in one request. Inline or array indexes would also clone each payload
-        // or an entire array per membership, so keep their key-only cursors.
-        const logical = index.startsWith(folded) ? index.slice(folded.length) : index;
-        const count = range.limit;
-        if (
-            count !== undefined &&
-            count <= INDEX_BACKFILL_BATCH_SIZE &&
-            auxiliary.get(table)?.get(logical) === "scalar"
-        ) {
+        // Reverse pages need direction support. Use key-only cursors for
+        // inline and array indexes to avoid cloning a payload per match.
+        if (compact && range.direction === "desc") {
             const dbIndex = source();
             if (typeof dbIndex.getAllRecords === "function") {
                 const page = yield* run(() =>
                     dbIndex.getAllRecords!({
                         query: bounds(table, index, range),
                         count,
-                        direction: range.direction === "desc" ? "prev" : "next",
+                        direction: "prev",
                     })
                 );
                 return page.map((record): Entry => {
