@@ -1,9 +1,10 @@
 import { cloneDefinition } from "@party-stack/ontology-spec";
 import { compileEffectSchemas, compileEffectStruct } from "@party-stack/ontology-spec/effect";
-import { hasAttachments } from "@party-stack/ontology-spec/utils";
+import { hasAttachments, hasOntologyReferences } from "@party-stack/ontology-spec/utils";
 import { Effect, Predicate, Schema } from "effect";
 import { configurationError, type OntologyStorageError } from "../errors.js";
 import { Table, type Key, type ReadTable } from "../model.js";
+import { mapSources } from "./references.js";
 import type { ObjectTypeDef, OntologyIR, TypeDef } from "@party-stack/ontology-spec";
 
 export type ObjectCodecs = Readonly<
@@ -203,6 +204,10 @@ export const makeStorageModel = Effect.fnUntraced(function* <
                         throw new TypeError(`Missing primary key property for ${definition.name}.`);
                     const key = Schema.decodeUnknownSync(primaryKeySchema(ir, primaryKey.type));
                     const core = Schema.decodeUnknownSync(Schema.toEncoded(schema));
+                    const encode = Schema.encodeUnknownSync(schema);
+                    const references = definition.properties.filter(({ type }) =>
+                        hasOntologyReferences(type, types)
+                    );
                     const object = Object.freeze({
                         name: definition.name,
                         definition,
@@ -262,7 +267,16 @@ export const makeStorageModel = Effect.fnUntraced(function* <
                             readers.set(id, reader);
                             return reader;
                         },
-                        encode: Schema.encodeUnknownSync(schema),
+                        encode: references.length
+                            ? (value) => {
+                                  const row = { ...encode(value) };
+                                  for (const { name, type } of references) {
+                                      if (Object.hasOwn(row, name))
+                                          row[name] = mapSources(ir, type, row[name]);
+                                  }
+                                  return row;
+                              }
+                            : encode,
                         decode: Schema.decodeUnknownSync(schema),
                     });
                     return [definition.name, object];

@@ -480,6 +480,7 @@ export type TypeDef = v.Union<{
     reference: ReferenceTypeDef;
     attachment: AttachmentTypeDef;
     objectReference: ObjectReferenceTypeDef;
+    ontologyReference: OntologyReferenceTypeDef;
     unknown: UnknownTypeDef;
 }>;
 
@@ -531,6 +532,12 @@ export type AttachmentConstraint = {
 export type AttachmentTypeDef = {
     constraint?: AttachmentConstraint;
     meta?: Record<string, unknown>;
+};
+
+/** An opaque reference to an instance of the named ontology within this deployment. */
+export type OntologyReferenceTypeDef = {
+    /** The logical ontology ID, independent of the implementation. */
+    ontology: string;
 };
 
 /** A reference to an ontology object type. */
@@ -652,6 +659,7 @@ export type Expression = v.Union<{
     related: RelatedExpression;
     struct: StructExpression;
     map: MapExpression;
+    createOntology: OntologyReferenceTypeDef;
     uuid: UuidExpression;
     now: NowExpression;
     literal: LiteralExpression;

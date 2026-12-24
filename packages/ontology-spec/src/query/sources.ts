@@ -83,6 +83,7 @@ export function resolveQuerySources(
             case "literal":
             case "contextReference":
             case "localReference":
+            case "createOntology":
             case "uuid":
             case "now":
                 return e;

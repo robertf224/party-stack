@@ -6,6 +6,7 @@ import {
 import { makeReplica } from "@party-stack/ontology-replica";
 import { makeCachedProxy } from "@party-stack/ontology-replica/infrastructure";
 import { immutableDefinition } from "@party-stack/ontology-spec";
+import { SourcedOntologyReference } from "@party-stack/ontology-spec/effect";
 import { contextPartition, resolveType } from "@party-stack/ontology-spec/utils";
 import {
     contractId,
@@ -17,10 +18,10 @@ import {
     type ReleaseNode,
 } from "@party-stack/ontology-storage/module";
 import { Runtime, Runtimes } from "@party-stack/runtime";
-import { Effect, RcMap, Scope } from "effect";
+import { Effect, RcMap, Schema, Scope } from "effect";
 import { makeAdmission, type Admission } from "./admission.js";
 import { makeHostProjector } from "./authorization.js";
-import { CurrentInvocation } from "./binding.js";
+import { boundOntology, CurrentModuleBindings, type FollowReference } from "./binding.js";
 import {
     attempt,
     failure,
@@ -32,14 +33,7 @@ import {
 } from "./deployments.js";
 import { makeInstances } from "./instances.js";
 import { validateContext } from "./policyDefinition.js";
-import type {
-    BoundOntology,
-    Invocation,
-    ModuleBindings,
-    OntologyBinding,
-    Provider,
-    ProviderRequest,
-} from "./binding.js";
+import type { BoundOntology, Invocation, OntologyBinding, Provider, ProviderRequest } from "./binding.js";
 import type { BackendError, OntologyBackendService } from "@party-stack/ontology-backend";
 import type { ModuleContract, OntologyIR } from "@party-stack/ontology-spec";
 
@@ -100,12 +94,15 @@ interface Path {
     readonly node: string;
     readonly principal: Values;
     readonly params?: Values;
+    readonly reference?: Invocation["reference"];
+    /** Only crossing a reference introduces a new address. Imports inherit it. */
+    readonly viaReference?: boolean;
     readonly rootOwner?: string;
     readonly inherited?: string;
     readonly lock: Admission;
     readonly parentAccess?: Effect.Effect<void, BackendError>;
 }
-const address = (path: Path, node: ReleaseNode, invocation: Invocation) => {
+const address = (path: Path, node: ReleaseNode, invocation: Invocation, shared: boolean) => {
     const { deployment, context, params } = invocation;
     const key = node.key.length
         ? contextPartition({ context: { partition: node.key.map((p) => [...p]) } }, context)
@@ -115,10 +112,12 @@ const address = (path: Path, node: ReleaseNode, invocation: Invocation) => {
     const rootOwner = path.rootOwner ?? identity([deployment.name, key]);
     // A named shared import is rooted at the deployment's partition, never at an
     // untrusted selector of an intervening child. Ordinary children inherit all keys.
-    const parts = JSON.parse(path.node) as string[];
-    const parent = parts.length === 2 && parts[0] === "shared" ? rootOwner : (path.inherited ?? rootOwner);
-    const owner =
-        key !== undefined || Object.keys(node.params).length ? identity([parent, key, params]) : parent;
+    const parent = shared ? rootOwner : (path.inherited ?? rootOwner);
+    const owner = path.viaReference
+        ? identity([parent, path.reference!.id, key])
+        : key !== undefined || Object.keys(node.params).length
+          ? identity([parent, key, params])
+          : parent;
     // A replica contains the authorized view and may also contain private queued
     // work. Two principals cannot reuse it merely because they share an authority.
     const partitionOwner = node.implementation.kind === "replica" ? identity([owner, path.principal]) : owner;
@@ -174,7 +173,7 @@ export const makeHost = Effect.fn("Host.make")(function* (
     const open = Effect.fn("Host.get")(function* (
         path: Path
     ): Effect.fn.Return<
-        { view: BoundOntology; check: Effect.Effect<void, BackendError> },
+        { view: BoundOntology; check: Effect.Effect<void, BackendError>; follow: FollowReference },
         BackendError,
         Scope.Scope
     > {
@@ -186,6 +185,9 @@ export const makeHost = Effect.fn("Host.make")(function* (
         );
         const params = immutableDefinition(yield* paramsFor(ir, node, path.params));
         const actor = path.node === graph.root ? context : principal;
+        const parts = JSON.parse(path.node) as (string | null)[];
+        const shared = parts.length === 2 && parts[0] === "shared";
+        const reference = shared ? undefined : path.reference;
         const invocation: Invocation = Object.freeze({
             node: path.node,
             deployment,
@@ -193,6 +195,7 @@ export const makeHost = Effect.fn("Host.make")(function* (
             principal: actor,
             ontology: ir,
             params,
+            ...(reference && { reference }),
         });
         let live = true;
         yield* Effect.addFinalizer(() =>
@@ -202,25 +205,24 @@ export const makeHost = Effect.fn("Host.make")(function* (
         );
         let dependency: Effect.Effect<void, BackendError> | undefined;
         const access = Effect.gen(function* () {
+            if (!running || !live)
+                return yield* failure("SessionExpired", "This ontology binding has been released.");
             if (path.parentAccess) yield* path.parentAccess;
             if (!(yield* options.authorize(invocation)))
                 return yield* failure("Forbidden", "Access to this instance was denied.");
             if (dependency) yield* dependency;
         });
-        const check = Effect.gen(function* () {
-            if (!running || !live)
-                return yield* failure("SessionExpired", "This ontology binding has been released.");
-            yield* catalog.check(deployment);
-            yield* access;
-        });
+        // Each path belongs to one generation. Fence it once per operation,
+        // then verify the whole chain of grants in the same admission.
+        const check = catalog.check(deployment).pipe(Effect.andThen(access));
         yield* check;
-        const { owner, rootOwner, partition } = address(path, node, invocation);
-        const bindings: ModuleBindings = Object.fromEntries(
+        const { owner, rootOwner, partition } = address(path, node, invocation, shared);
+        const bindings: ProviderRequest["bindings"] = Object.fromEntries(
             Object.entries(node.imports).map(([slot, edge]) => [
                 slot,
                 Object.freeze({
                     contractId: edge.contract,
-                    get: (params?: Values) =>
+                    get: (selector?: Values) =>
                         check.pipe(
                             Effect.andThen(
                                 open({
@@ -229,8 +231,9 @@ export const makeHost = Effect.fn("Host.make")(function* (
                                     node: edge.target,
                                     lock,
                                     parentAccess: access,
-                                    params,
+                                    params: selector,
                                     principal: actor,
+                                    reference,
                                     rootOwner,
                                     inherited: owner,
                                 })
@@ -249,17 +252,24 @@ export const makeHost = Effect.fn("Host.make")(function* (
             check,
             run: <A, R>(eff: Effect.Effect<A, BackendError, R>) =>
                 lock.read(
-                    check.pipe(Effect.andThen(eff), Effect.provideService(CurrentInvocation, request)),
+                    check.pipe(
+                        Effect.andThen(eff),
+                        Effect.provideService(CurrentModuleBindings, request.bindings)
+                    ),
                     path.node !== graph.root
                 ),
         };
         const impl = node.implementation;
         let backend: OntologyBackendService;
         let source = ir;
+        let upstreamFollow: FollowReference | undefined;
         if (impl.kind === "external") {
             const provider = providerFor(impl.name, impl.version);
             if (!provider) return yield* failure("InvalidConfiguration", "Pinned provider unavailable.");
-            backend = yield* provider.open(request);
+            // A provider starting inside another handler must see only its own imports.
+            backend = yield* provider
+                .open(request)
+                .pipe(Effect.provideService(CurrentModuleBindings, request.bindings));
         } else if (impl.kind === "owned") {
             const instance = yield* activate(deployment, partition, (runtime) =>
                 Effect.gen(function* () {
@@ -283,13 +293,18 @@ export const makeHost = Effect.fn("Host.make")(function* (
                     // The first request can end long before this cache is evicted.
                     // Retain the installation lock for as long as the upstream is live.
                     const upstreamLock = yield* RcMap.get(locks, deployment.name);
-                    const { view, check: checkUpstream } = yield* open({
+                    const {
+                        view,
+                        check: checkUpstream,
+                        follow,
+                    } = yield* open({
                         graph,
                         lock: upstreamLock,
                         deployment,
                         node: upstream.target,
-                        params: Object.keys(params).length ? params : undefined,
                         principal: actor,
+                        params: Object.keys(params).length ? params : undefined,
+                        reference,
                         inherited: owner,
                         rootOwner,
                     });
@@ -300,12 +315,13 @@ export const makeHost = Effect.fn("Host.make")(function* (
                         onDefinitionChange: "reset",
                     });
                     const cache = yield* makeCachedProxy({ replica, backend: view.backend });
-                    return { backend: cache, ir: view.ir, check: checkUpstream };
+                    return { backend: cache, ir: view.ir, check: checkUpstream, follow };
                 }).pipe(Effect.provideService(Runtime, runtime))
             );
             backend = cached.backend;
             source = cached.ir;
             dependency = cached.check;
+            upstreamFollow = cached.follow;
             yield* check;
         }
         const surface = node.exports
@@ -313,12 +329,54 @@ export const makeHost = Effect.fn("Host.make")(function* (
             : source.policy
               ? undefined
               : source;
-        const view = yield* projectOntologyBackend(
+        const projected = yield* projectOntologyBackend(
             { backend, ir: source, surface, context, guard },
             impl.kind === "owned" ? "owned" : "upstream"
         );
         yield* check;
-        return { view, check };
+        const follow: FollowReference = (ref, outer) => {
+            // Each hop keeps its own invocation and grant. Never consult an
+            // idle cache alone when deciding whether a handle is still valid.
+            const grant = Effect.gen(function* () {
+                if (outer) yield* outer;
+                yield* access;
+                yield* projected.verify(ref);
+            }).pipe(Effect.provideService(CurrentModuleBindings, request.bindings));
+            if (upstreamFollow) return upstreamFollow(ref, grant);
+            return Effect.gen(function* () {
+                // open checks the parent grant both before allocating and
+                // after activation, even if the target is already warm.
+                const targets = node.references ?? {};
+                const target = Object.hasOwn(targets, ref.ontology) && targets[ref.ontology];
+                if (!target) return yield* failure("NotFound", "Resource not found.");
+                const child = yield* open({
+                    graph,
+                    deployment,
+                    node: target,
+                    lock,
+                    principal: actor,
+                    parentAccess: grant,
+                    viaReference: true,
+                    reference: Object.freeze({ ontology: ref.ontology, id: ref.id }),
+                    rootOwner,
+                    inherited: owner,
+                });
+                return child.view;
+            });
+        };
+        const view = boundOntology({
+            ...projected.view,
+            ontologies: Object.freeze({
+                open: (value) =>
+                    guard.run(
+                        Schema.decodeUnknownEffect(SourcedOntologyReference)(value).pipe(
+                            Effect.mapError(() => failure("NotFound", "Resource not found.")),
+                            Effect.flatMap((ref) => follow(immutableDefinition(ref)))
+                        )
+                    ),
+            }),
+        });
+        return { view, check, follow };
     });
 
     const bind = <const C extends ModuleContract>(name: string, contract: C) =>

@@ -1,4 +1,5 @@
 import { Expression as IRExpression, QuerySelection as IRQuerySelection } from "../ir/generated/builders.js";
+import { referenceTarget } from "../ir/ontologyReference.js";
 import { ContentSelection } from "../slice.js";
 import { resolveQuerySource } from "./sources.js";
 import type { Value } from "../author.js";
@@ -14,7 +15,7 @@ import type {
     TimeBucketExpression,
 } from "../ir/generated/types.js";
 import type { OntologyDefinition } from "../model.js";
-import type { date, timestamp } from "../utils/values.js";
+import type { date, timestamp, OntologyReference } from "../utils/values.js";
 import type { CastSource, CastTarget, Scalar } from "./conversions.js";
 import type { ObjectQuerySource } from "./ir.js";
 
@@ -298,6 +299,10 @@ export const caseWhen = <const A extends CaseArgs>(
 };
 /** A literal value, for when a plain value would be ambiguous. */
 export const now = (): Expr<timestamp> => expr(IRExpression.now());
+/** Allocate a logical identity in an action. No child is started by this expression. */
+export const createOntology = <const Id extends string>(
+    target: Id | (OntologyIR & { readonly id?: Id })
+): Expr<OntologyReference<Id>> => expr(IRExpression.createOntology(referenceTarget(target)));
 export const uuid = (): Expr<string> => expr(IRExpression.uuid());
 export const literal = <const T>(value: T): Expr<T> => expr(IRExpression.literal({ value }));
 /**

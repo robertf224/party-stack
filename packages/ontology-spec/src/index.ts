@@ -8,6 +8,7 @@ export type { OntologyDefinition, OntologyObject, ObjectOf, PrimaryKeyOf, Parame
 export { certain, uncertain, type Uncertain } from "./utils/uncertain.js";
 export type { ValidationIssue } from "./utils/validation.js";
 export * as schema from "./author.js";
+export type { OntologyReference } from "./utils/values.js";
 export type { TypedOntology } from "./author.js";
 
 export { ensureContent, slice, validByteRange, type AttachmentSlice, type ByteRange } from "./slice.js";

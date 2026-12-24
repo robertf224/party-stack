@@ -1,5 +1,5 @@
-import { resolveType } from "@party-stack/ontology-spec/utils";
 import { Predicate } from "effect";
+import { collectReferences } from "../ontology/references.js";
 import type { AttachmentTypeDef, OntologyIR, TypeDef } from "@party-stack/ontology-spec";
 import type { attachment } from "@party-stack/ontology-spec/values";
 
@@ -14,43 +14,11 @@ export function collectAttachments(
     definition: TypeDef,
     value: unknown
 ): AttachmentReference[] {
-    if (value === null || value === undefined) return [];
-    const type = resolveType(ir, definition);
-    switch (type.kind) {
-        case "attachment":
-            return Predicate.isObject(value) && typeof value.id === "string"
-                ? [{ attachment: value as attachment, target: type.value }]
-                : [];
-        case "optional":
-            return collectAttachments(ir, type.value.type, value);
-        case "list":
-            return Array.isArray(value)
-                ? value.flatMap((item) => collectAttachments(ir, type.value.elementType, item))
-                : [];
-        case "map":
-            return Predicate.isObject(value)
-                ? Object.values(value).flatMap((item) => collectAttachments(ir, type.value.valueType, item))
-                : [];
-        case "struct":
-            return Predicate.isObject(value)
-                ? type.value.fields.flatMap((field) => collectAttachments(ir, field.type, value[field.name]))
-                : [];
-        case "union": {
-            if (!Predicate.isObject(value)) return [];
-            const variant = type.value.variants.find((variant) => variant.name === value.kind);
-            return variant ? collectAttachments(ir, variant.type, value.value) : [];
-        }
-        case "result":
-            return Predicate.isObject(value) && (value.kind === "ok" || value.kind === "err")
-                ? collectAttachments(
-                      ir,
-                      value.kind === "ok" ? type.value.okType : type.value.errType,
-                      value.value
-                  )
-                : [];
-        default:
-            return [];
-    }
+    return collectReferences(ir, definition, value, (type, item) =>
+        type.kind === "attachment" && Predicate.isObject(item) && typeof item.id === "string"
+            ? { attachment: item as attachment, target: type.value }
+            : undefined
+    );
 }
 
 export function collectActionAttachments(

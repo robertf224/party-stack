@@ -1,5 +1,7 @@
 import { linkTypeId, validate, type OntologyIR, type TypeDef } from "./ir/index.js";
+import { referenceTarget } from "./ir/ontologyReference.js";
 import { immutableDefinition, type OntologyModule, type ModuleRelease } from "./module.js";
+import { referenceTargets } from "./utils/handleTypes.js";
 import type { TypedOntology, Value } from "./author.js";
 import type { OntologyDefinition } from "./model.js";
 
@@ -37,6 +39,9 @@ type ContextKey<IR> = Keys<NonNullable<Model<IR>["context"]>>;
 /** The context key determines durable ownership. Params select additional instances within it. */
 export interface ModuleComposition<IR extends OntologyIR = OntologyIR> {
     readonly imports?: ModuleImports;
+    /** Implement the targets of ontologyReference properties by ontology ID.
+     * The handle itself selects the instance. No selector or named import is needed. */
+    readonly references?: readonly (ModuleNode | ModuleRelease)[];
     readonly exports?: ModuleExports<IR>;
     readonly key?: readonly (ContextKey<IR> | readonly [ContextKey<IR>, ...string[]])[];
     readonly params?: ModuleParameters;
@@ -117,13 +122,32 @@ export function requirements(module: ModuleProvider): readonly (readonly string[
     const active = new Set<ModuleNode>();
     function visit(provider: ModuleProvider, path: string[]) {
         const node = "shared" in provider ? provider.module : provider;
-        if ("manifest" in node) return;
+        if ("manifest" in node) {
+            for (const id of referenceTargets(node.manifest.ontology)) paths.push([...path, id]);
+            return;
+        }
         if (active.has(node)) throw new TypeError("Cyclic module dependency at " + path.join("."));
         active.add(node);
         for (const slot of Object.keys(node.imports ?? {}).sort()) {
             const supplied = Object.hasOwn(node.bindings ?? {}, slot) && node.bindings?.[slot];
             if (supplied) visit(supplied, [...path, slot]);
             else paths.push([...path, slot]);
+        }
+        if (!("replica" in node)) {
+            const ir = "release" in node ? node.release.manifest.ontology : node.ontology;
+            const needed = referenceTargets(node.exports ? exportedOntology(ir, node.exports) : ir);
+            for (const target of node.references ?? []) {
+                const id = referenceTarget(
+                    "manifest" in target
+                        ? target.manifest.ontology
+                        : "release" in target
+                          ? target.release.manifest.ontology
+                          : target.ontology
+                );
+                if (!needed.delete(id)) throw new TypeError("Unexpected or duplicate reference target " + id);
+                visit(target, [...path, id]);
+            }
+            for (const id of needed) paths.push([...path, id]);
         }
         active.delete(node);
     }

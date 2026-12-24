@@ -14,10 +14,16 @@ import type {
     LiveTypedOptions,
     OntologyReplica,
     OntologyReplicaWrites,
+    ReferenceContract,
 } from "./OntologyReplica.js";
 import type { ActionReceipt } from "@party-stack/ontology-backend";
 import type { ReplicaService } from "@party-stack/ontology-replica";
-import type { OntologyDefinition, OntologyIR, QueryDocument } from "@party-stack/ontology-spec";
+import type {
+    OntologyDefinition,
+    OntologyIR,
+    OntologyReference,
+    QueryDocument,
+} from "@party-stack/ontology-spec";
 import type { AnyTypedQuery, QueryResult } from "@party-stack/ontology-spec/query";
 import type { Encrypted } from "@party-stack/ontology-spec/values";
 
@@ -42,6 +48,12 @@ type Action<C extends OntologyDefinition["actionTypes"][string]> = {
  * A submitted action remains in the outbox until reconciled or explicitly removed. */
 export interface OntologyEffects<O extends OntologyDefinition = OntologyDefinition> {
     readonly replica: ReplicaService;
+    readonly ontologies: {
+        readonly open: <const Id extends string, Model extends OntologyDefinition = OntologyDefinition>(
+            reference: OntologyReference<Id>,
+            contract?: ReferenceContract<Id, Model>
+        ) => Effect.Effect<EffectOntologyReplica<Model>, BackendError, Scope.Scope>;
+    };
     readonly attachments: ReplicaService["attachments"];
     readonly outbox: ReplicaService["outbox"];
     readonly actions: { [N in keyof O["actionTypes"]]: Action<O["actionTypes"][N]> };
@@ -107,7 +119,8 @@ export function makeOperations(
     replica: ReplicaService,
     owner: Scope.Scope,
     live: OntologyReplica["liveQuery"],
-    writes?: OntologyReplicaWrites
+    writes?: OntologyReplicaWrites,
+    ontologies?: OntologyEffects["ontologies"]
 ): OntologyEffects {
     const returns = compileEffectSchemas(ir).actionReturnSchemas;
     const owned = <A>(work: () => Operation<A>): Operation<A> =>
@@ -178,6 +191,17 @@ export function makeOperations(
     );
     return {
         replica,
+        ontologies: ontologies ?? {
+            open: () =>
+                Effect.fail(
+                    new BackendError({
+                        operation: "ontology.open",
+                        kind: "NotImplemented",
+                        retryable: false,
+                        message: "Opening a reference requires a hosted ontology client.",
+                    })
+                ),
+        },
         attachments: replica.attachments,
         outbox: replica.outbox,
         actions,

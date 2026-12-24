@@ -15,7 +15,7 @@ import {
     prepareQuery,
     queryExecutor as executor,
 } from "@party-stack/ontology-storage/query";
-import { Effect, Stream, Predicate } from "effect";
+import { Context, Effect, Exit, Scope, Stream, Predicate } from "effect";
 import { BackendError } from "./errors.js";
 import { acquirePoll } from "./poll.js";
 import { checkedResults, waitForProgress, resultChanges, type LiveQueryBatch } from "./queryChanges.js";
@@ -641,6 +641,16 @@ export function liveQuery(
     });
 }
 
+const activeRead = Context.Reference<Scope.Scope | undefined>("@party-stack/ontology-backend/ActiveRead", {
+    defaultValue: () => undefined,
+});
+
+/** A watch may cover more data than the query reads. Keep the physical
+ * reads of a maintained snapshot live, never the watch's broader filter.
+ * A one-shot read uses the caller's ordinary operation scope. */
+export const retainQueryDemand = <A, E>(demand: Effect.Effect<A, E, Scope.Scope>) =>
+    Effect.flatMap(activeRead, (scope) => (scope ? Scope.provide(demand, scope) : demand));
+
 /** Acquire all wakeups before the first read so writes during that read
  * are buffered. A wake re-evaluates every root in one snapshot. */
 function invalidatedReads(
@@ -653,11 +663,28 @@ function invalidatedReads(
     if (!registration) return Stream.fail(unsupported("Cannot observe all query dependencies."));
     const diff = resultChanges();
     return Stream.unwrap(
-        Effect.map(registration, (events) => Stream.concat(Stream.make(undefined), events))
-    ).pipe(
-        Stream.mapEffect(() => backend.query(document, settings)),
-        Stream.map((result) => diff(result)),
-        Stream.filter((batch) => batch.reset || Object.keys(batch.roots).length > 0)
+        Effect.gen(function* () {
+            const events = yield* registration;
+            const owner = yield* Effect.scope;
+            let previous: Scope.Closeable | undefined;
+            // Overlap one evaluation. A change in join keys may need different
+            // rows. Release obsolete leases as soon as the new read succeeds.
+            const read = Effect.gen(function* () {
+                const next = yield* Scope.fork(owner);
+                const result = yield* Effect.provideService(
+                    backend.query(document, settings),
+                    activeRead,
+                    next
+                );
+                if (previous) yield* Scope.close(previous, Exit.void);
+                previous = next;
+                return diff(result);
+            });
+            return Stream.concat(Stream.make(undefined), events).pipe(
+                Stream.mapEffect(() => read),
+                Stream.filter((batch) => batch.reset || Object.keys(batch.roots).length > 0)
+            );
+        })
     );
 }
 

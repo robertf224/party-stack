@@ -196,6 +196,7 @@ test("automatic client namespaces separate sources under the declared context ow
             id,
             client: Effect.succeed({
                 description,
+                ontologies: { open: () => Effect.die("No hosted references.") },
                 definition: {
                     get: Effect.succeed({ status: "current" as const, refreshing: false }),
                     changes: Stream.empty,

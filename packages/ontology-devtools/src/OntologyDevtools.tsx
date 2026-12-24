@@ -429,6 +429,7 @@ function typeIcon(type: TypeDef): ComponentType<{ "aria-hidden"?: boolean; class
             return ListBulletIcon;
         case "map":
             return Squares2X2Icon;
+        case "ontologyReference":
         case "objectReference":
             return LinkIcon;
         case "string":
@@ -720,6 +721,7 @@ function defaultColumnSize(ir: OntologyIR, type: TypeDef): number {
         case "attachment":
         case "list":
             return 150;
+        case "ontologyReference":
         case "objectReference":
             return 200;
         case "string":

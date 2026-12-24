@@ -381,6 +381,7 @@ export function queryExecutor<E>(options: QueryExecutionOptions<E>) {
                     return yield* fail("To-one relationship returned multiple rows.", "InvalidResponse");
                 return certain(rows[0]?.value);
             }
+            case "createOntology":
             case "uuid":
             case "now":
                 return yield* fail("Non-deterministic expressions require an action execution context.");
@@ -967,6 +968,7 @@ export function queryExecutor<E>(options: QueryExecutionOptions<E>) {
                 case "inputReference":
                 case "contextReference":
                 case "localReference":
+                case "createOntology":
                 case "uuid":
                 case "now":
                     return;

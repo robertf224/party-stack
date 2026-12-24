@@ -1,1 +1,6 @@
-export { updateObject, deleteObject, type ObjectParameter } from "@party-stack/ontology-spec/program";
+export {
+    createOntology,
+    updateObject,
+    deleteObject,
+    type ObjectParameter,
+} from "@party-stack/ontology-spec/program";

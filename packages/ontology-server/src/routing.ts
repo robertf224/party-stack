@@ -11,6 +11,7 @@ import { authorizePublic } from "./authorization.js";
 import { contractHash } from "./bindingFence.js";
 import { prepareOntologyServer, bindOntologyServer } from "./composition.js";
 import { errorProjectionLayer, errorContext, OntologyErrorProjection } from "./errorProjection.js";
+import { followPath, referenceHeader } from "./referencePath.js";
 import { OntologyRpcs, ontologyRpcHandlers } from "./rpc.js";
 import type { OntologyAuthenticate, OntologyBindingOptions, OntologyInternalAccess } from "./composition.js";
 import type { ErrorProjectionOptions } from "./errorProjection.js";
@@ -39,7 +40,12 @@ export interface OntologyResolver<T, R = never> {
 }
 
 /** Select a target before Describe; the server may resolve that name dynamically. */
-export function selectOntology(client: OntologyRpcClient, ontology: string): OntologyRpcClient {
+export function selectOntology(
+    client: OntologyRpcClient,
+    ontology?: string,
+    path?: string
+): OntologyRpcClient {
+    if (ontology === undefined && path === undefined) return client;
     return Object.fromEntries(
         [...OntologyRpcs.requests.keys()].map((tag) => [
             tag,
@@ -48,7 +54,11 @@ export function selectOntology(client: OntologyRpcClient, ontology: string): Ont
                     payload,
                     {
                         ...settings,
-                        headers: { ...settings?.headers, [ontologyHeader]: ontology },
+                        headers: {
+                            ...settings?.headers,
+                            ...(ontology !== undefined && { [ontologyHeader]: ontology }),
+                            ...(path !== undefined && { [referenceHeader]: path }),
+                        },
                     },
                 ]),
         ])
@@ -143,10 +153,25 @@ export const OntologyTransportBinding = Context.Reference<
 >("@party-stack/ontology-server/TransportBinding", { defaultValue: () => undefined });
 type Rpcs = RpcGroup.Rpcs<typeof OntologyRpcs>;
 interface BoundEndpoint<R> {
+    readonly follow?: (encoded: string) => Effect.Effect<BoundEndpoint<R>, BackendError, Scope.Scope | R>;
     readonly options: OntologyRpcServerOptions<R>;
     readonly handlers: Context.Context<Rpc.ToHandler<Rpcs> | OntologyErrorProjection>;
     readonly executionContext: Record<string, unknown> | undefined;
 }
+
+export const followReferences = <R>(root: BoundEndpoint<R>, path: string | undefined) =>
+    path === undefined
+        ? Effect.succeed(root)
+        : root.follow
+          ? root.follow(path)
+          : Effect.fail(
+                new BackendError({
+                    operation: "ontology.open",
+                    kind: "NotFound",
+                    retryable: false,
+                    message: "Resource not found.",
+                })
+            );
 
 /** A transport-neutral dispatcher. The surrounding Scope owns its endpoint bindings. */
 export interface OntologyServer<R = never> extends ErrorProjectionOptions {
@@ -351,31 +376,40 @@ const constructServer = Effect.fn("OntologyServer.make")(function* <R = never>(
                     message: "Expected a projected ontology binding.",
                     retryable: false,
                 });
-            const { backend, ir, context } = session;
-            const key = contextIdentity.encode([
-                route?.key,
-                backend.sourceId,
-                context,
-                yield* contractHash(ir),
-            ]);
-            const configuration: OntologyRpcServerOptions<R> = {
-                ir,
-                context,
-                backend,
-                errors: "projected",
-                authorize: authorizePublic(backend),
-                enableRealtime: enableRealtime ?? settings.enableRealtime ?? false,
-                delivery,
-                deliveryStrategy,
-                attachmentTransfers: withUploadRegistry(attachmentTransfers, yield* RcMap.get(uploads, key)),
-            };
+            const prepare = Effect.fnUntraced(function* (view: BoundOntology) {
+                const { backend, ir, context } = view;
+                const key = contextIdentity.encode([
+                    route?.key,
+                    backend.sourceId,
+                    context,
+                    yield* contractHash(ir),
+                ]);
+                const configuration: OntologyRpcServerOptions<R> = {
+                    ir,
+                    context,
+                    backend,
+                    errors: "projected",
+                    authorize: authorizePublic(backend),
+                    enableRealtime: enableRealtime ?? settings.enableRealtime ?? false,
+                    delivery,
+                    deliveryStrategy,
+                    attachmentTransfers: withUploadRegistry(
+                        attachmentTransfers,
+                        yield* RcMap.get(uploads, key)
+                    ),
+                };
+                return {
+                    options: configuration,
+                    handlers: yield* Layer.buildWithScope(
+                        ontologyRpcHandlers(configuration),
+                        yield* Effect.scope
+                    ),
+                    executionContext: undefined,
+                };
+            });
             return {
-                options: configuration,
-                handlers: yield* Layer.buildWithScope(
-                    ontologyRpcHandlers(configuration),
-                    yield* Effect.scope
-                ),
-                executionContext: undefined,
+                ...(yield* prepare(session)),
+                follow: (encoded: string) => followPath(session, encoded).pipe(Effect.flatMap(prepare)),
             };
         }
         if (route && !("bind" in route.factory)) {
@@ -462,10 +496,11 @@ export const ontologyServerDispatch = <R = never>(router: OntologyServer<R>) => 
                     const ontology =
                         request.headers[ontologyHeader] ?? (yield* OntologyTransportTarget) ?? "";
                     const existing = yield* OntologyTransportBinding;
-                    const bound =
+                    const root =
                         existing?.ontology === ontology
                             ? (existing.bound as BoundEndpoint<R>)
                             : yield* router.bind(ontology, yield* OntologyTransportRequest);
+                    const bound = yield* followReferences(root, request.headers[referenceHeader]);
                     const handler = yield* OntologyRpcs.accessHandler(tag as Rpcs["_tag"]).pipe(
                         Effect.provideContext(bound.handlers)
                     );

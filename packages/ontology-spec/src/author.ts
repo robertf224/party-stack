@@ -1,4 +1,5 @@
 import { TypeDef as IRType, StringConstraint, AttachmentContentConstraint } from "./ir/generated/builders.js";
+import { referenceTarget } from "./ir/ontologyReference.js";
 import { validate } from "./ir/validate.js";
 import { createFor, type ObjectParameter } from "./program.js";
 import { exprIr, inputReferences, type Expr, type Ref } from "./query/typed.js";
@@ -69,6 +70,11 @@ export const image = <const M extends ImageMediaType>(mediaTypes: readonly [M, .
             constraint: { content: AttachmentContentConstraint.image({ mediaTypes: [...mediaTypes] }) },
         })
     );
+
+/** Reference an instance by its target's logical ID. A module supplies the matching implementation. */
+export const ontologyReference = <const Id extends string>(
+    target: Id | (OntologyIR & { readonly id?: Id })
+) => value<v.OntologyReference<Id>>(IRType.ontologyReference(referenceTarget(target)));
 
 export function objectReference(object: string, key?: "string"): Value<string>;
 export function objectReference(object: string, key: "integer"): Value<number>;
@@ -296,7 +302,12 @@ type Links<L extends readonly LinkTypeDef[], K> = {
     };
 };
 
-export type TypedOntology<O = OntologyDefinition, Named = unknown> = OntologyIR & {
+export type TypedOntology<
+    O = OntologyDefinition,
+    Named = unknown,
+    Id extends string = string,
+> = OntologyIR & {
+    readonly id?: Id;
     /** Type-only witness for clients. The emitted object is plain, portable IR. */
     readonly Type: O;
     readonly Types: Named;
@@ -368,7 +379,7 @@ export function ontology<
     policy?: OntologyIR["policy"];
     displayName?: string;
     description?: string;
-}): TypedOntology<Definition<B, A, F, L, C>, { [K in keyof T]: Referred<T[K], "Type", Id, K & string> }> {
+}): TypedOntology<Definition<B, A, F, L, C>, { [K in keyof T]: Referred<T[K], "Type", Id, K & string> }, Id> {
     const {
         types: declared = {} as T,
         objectTypes,
@@ -459,6 +470,7 @@ export function ontology<
     if (checked.kind === "err") throw new TypeError(checked.value.map((i) => i.message).join("\n"));
     return definition as TypedOntology<
         Definition<B, A, F, L, C>,
-        { [K in keyof T]: Referred<T[K], "Type", Id, K & string> }
+        { [K in keyof T]: Referred<T[K], "Type", Id, K & string> },
+        Id
     >;
 }

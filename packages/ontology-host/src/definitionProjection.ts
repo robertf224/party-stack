@@ -174,6 +174,7 @@ function projectExpression(opts: {
             return visible ? opts.expression : undefined;
         }
         case "literal":
+        case "createOntology":
         case "uuid":
         case "now":
         case "localReference":

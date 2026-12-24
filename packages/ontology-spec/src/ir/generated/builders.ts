@@ -105,6 +105,11 @@ export const TypeDef = {
         "objectType",
         Extract<t.TypeDef, { kind: "objectReference" }>["value"]
     >("objectReference", "objectType"),
+    ontologyReference: singleVariant<
+        "ontologyReference",
+        "ontology",
+        Extract<t.TypeDef, { kind: "ontologyReference" }>["value"]
+    >("ontologyReference", "ontology"),
     unknown: emptyVariant<"unknown", Extract<t.TypeDef, { kind: "unknown" }>["value"]>("unknown"),
 };
 
@@ -152,6 +157,11 @@ export const Expression = {
         kind: "map" as const,
         value,
     }),
+    createOntology: singleVariant<
+        "createOntology",
+        "ontology",
+        Extract<t.Expression, { kind: "createOntology" }>["value"]
+    >("createOntology", "ontology"),
     uuid: emptyVariant<"uuid", Extract<t.Expression, { kind: "uuid" }>["value"]>("uuid"),
     now: emptyVariant<"now", Extract<t.Expression, { kind: "now" }>["value"]>("now"),
     literal: <const Value extends Extract<t.Expression, { kind: "literal" }>["value"]>(value: Value) => ({

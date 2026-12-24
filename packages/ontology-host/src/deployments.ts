@@ -100,6 +100,7 @@ export function makeDeployments(tables: TablesService) {
             const ir = nodeOntology(graph, node);
             const { implementation: impl } = node;
             const manifest = impl.kind === "owned" ? graph.releases[impl.release]!.manifest : undefined;
+            const identities = new Map(manifest && moduleLineage(manifest));
             return {
                 id,
                 key: identity([
@@ -110,7 +111,7 @@ export function makeDeployments(tables: TablesService) {
                     node.params,
                 ]),
                 revision: manifest?.revision,
-                identities: manifest && moduleLineage(manifest),
+                identities,
             };
         });
         return yield* protect(
@@ -131,22 +132,24 @@ export function makeDeployments(tables: TablesService) {
                             );
                         const revisions = new Set(history?.revisions);
                         const recorded = { ...history?.identities };
-                        if (identities && revision) {
+                        if (revision) {
                             for (const prior of revisions)
                                 if (!identities.has("revision:" + prior))
                                     return yield* failure(
                                         "SchemaMismatch",
                                         "Missing migration from an installed revision of " + id
                                     );
-                            for (const [entry, value] of identities) {
-                                if (Object.hasOwn(recorded, entry) && recorded[entry] !== value)
-                                    return yield* failure(
-                                        "Conflict",
-                                        "An immutable module identity changed at " + id
-                                    );
-                                recorded[entry] = value;
-                            }
                             revisions.add(revision);
+                        }
+                        for (const [entry, value] of identities) {
+                            if (Object.hasOwn(recorded, entry) && recorded[entry] !== value)
+                                return yield* failure(
+                                    "Conflict",
+                                    entry.startsWith("reference:")
+                                        ? "Changing an installed reference target requires an explicit move."
+                                        : "An immutable module identity changed at " + id
+                                );
+                            recorded[entry] = value;
                         }
                         yield* tx.put(histories, path, {
                             key,

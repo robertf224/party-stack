@@ -1,6 +1,6 @@
 import { exportedOntology, immutableDefinition, validate } from "@party-stack/ontology-spec";
 import { OntologyIRSchema, TypeDefSchema } from "@party-stack/ontology-spec/effect";
-import { resolveType } from "@party-stack/ontology-spec/utils";
+import { referenceTargets, resolveType } from "@party-stack/ontology-spec/utils";
 import { Schema } from "effect";
 import { ontologyDefinitionContractSignature } from "../definition.js";
 import { decodeValue, encodeValue } from "../storage/values.js";
@@ -43,6 +43,7 @@ const instance = Schema.Struct({
     key: Schema.Array(names),
     params: Schema.Record(text, TypeDefSchema),
     imports: Schema.Record(text, Schema.Struct({ target: text, contract: text })),
+    references: Schema.optional(Schema.Record(text, text)),
 });
 const decodeProvider = Schema.decodeUnknownSync(
     Schema.Struct({
@@ -105,6 +106,11 @@ export function nodeContract(graph: ReleaseGraph, id = graph.root): Contract {
     const ontology = exportedOntology(ir, node.exports);
     return { ontology, params: node.params, id: signature(ontology, node.params) };
 }
+
+// Separate the reference namespace from every possible string import name.
+// A stored handle cannot be redirected by renaming a dependency slot.
+type NodePath = (string | null)[];
+const referencePath = (parent: NodePath, id: string): NodePath => [...parent, null, id];
 
 function checkKeys(node: ReleaseNode, ir: OntologyIR) {
     const unique = new Set<string>();
@@ -176,7 +182,7 @@ export function verifyGraph(input: unknown, expectedId?: string): ReleaseGraph {
                 node.imports.upstream?.contract !== signature(exportedOntology(ir), node.params))
         )
             throw new TypeError("A replica needs one matching upstream.");
-        const path = JSON.parse(id) as string[];
+        const path = JSON.parse(id) as NodePath;
         for (const [slot, edge] of Object.entries(node.imports)) {
             const target = JSON.parse(edge.target) as unknown;
             const shared =
@@ -191,6 +197,19 @@ export function verifyGraph(input: unknown, expectedId?: string): ReleaseGraph {
             if (verify(edge.target) !== edge.contract)
                 throw new TypeError("Incompatible module contract for " + slot + " at " + id);
         }
+        // Replicas resolve references through the authority which owns the namespace.
+        const expected = impl.kind === "replica" ? new Set<string>() : referenceTargets(contract.ontology);
+        for (const [ontology, target] of Object.entries(node.references ?? {})) {
+            if (!expected.delete(ontology) || target !== JSON.stringify(referencePath(path, ontology)))
+                throw new TypeError("Unexpected reference target " + ontology);
+            verify(target);
+            const child = done.get(target)!;
+            if (child.ontology.id !== ontology || Object.keys(child.params).length)
+                throw new TypeError(
+                    "A reference selects one instance of " + ontology + " without extra parameters."
+                );
+        }
+        if (expected.size) throw new TypeError("Missing reference target " + [...expected].join(", "));
         active.delete(id);
         done.set(id, contract);
         return contract.id;
@@ -214,7 +233,7 @@ export function build(module: ModuleNode | ModuleRelease): ReleaseGraph {
         releases.set(release.id, release);
         return { kind: "owned", release: release.id };
     }
-    function visit(provider: ModuleProvider, path: string[]): string {
+    function visit(provider: ModuleProvider, path: NodePath): string {
         const current = "shared" in provider ? ["shared", provider.shared] : path;
         const id = JSON.stringify(current);
         const value = "shared" in provider ? provider.module : provider;
@@ -224,7 +243,19 @@ export function build(module: ModuleNode | ModuleRelease): ReleaseGraph {
         } else {
             if (active.has(value)) throw new TypeError("Cyclic module import " + id);
             active.add(value);
-            const { imports, bindings, key, params, exports: selection, ...source } = value;
+            const { imports, bindings, references, key, params, exports: selection, ...source } = value;
+            const targets = new Map<string, string>();
+            for (const child of references ?? []) {
+                const ir =
+                    "manifest" in child
+                        ? child.manifest.ontology
+                        : "release" in child
+                          ? child.release.manifest.ontology
+                          : child.ontology;
+                if (!ir.id || targets.has(ir.id))
+                    throw new TypeError("Missing or duplicate reference target ID " + ir.id);
+                targets.set(ir.id, visit(child, referencePath(current, ir.id)));
+            }
             for (const slot of Object.keys(bindings ?? {}))
                 if (!Object.hasOwn(imports ?? {}, slot)) throw new TypeError("Unexpected binding " + slot);
             const edges = Object.entries(imports ?? {}).map(([slot, contract]) => {
@@ -260,6 +291,7 @@ export function build(module: ModuleNode | ModuleRelease): ReleaseGraph {
                 key: (key ?? []).map((k) => (typeof k === "string" ? [k] : k)),
                 params: parameters(params),
                 imports: Object.fromEntries(edges),
+                ...(targets.size && { references: Object.fromEntries(targets) }),
                 ...(selection && {
                     exports: Schema.decodeUnknownSync(surface, { onExcessProperty: "error" })(selection),
                 }),

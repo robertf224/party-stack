@@ -271,6 +271,12 @@ export function QueryExpression({
                     </div>
                 </div>
             );
+        case "createOntology":
+            return (
+                <span className="ps-query-field">
+                    createOntology({JSON.stringify(expression.value.ontology)})
+                </span>
+            );
         case "uuid":
         case "now":
             return <span className="ps-query-field">{expression.kind}()</span>;

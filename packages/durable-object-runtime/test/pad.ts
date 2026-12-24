@@ -4,7 +4,13 @@ import { buildModule } from "@party-stack/ontology-storage/module";
 
 const input = { id: s.string(), text: s.string() };
 const fields = { ...input, author: s.string() };
+export const document = s.ontology({
+    id: "document",
+    objectTypes: { Line: s.objectType({ primaryKey: "id", properties: input }) },
+});
+export const imports = { upstream: document };
 const schema = {
+    functions: { preview: s.functionSignature({ parameters: {}, returnType: s.list(s.string()) }) },
     id: "pad",
     context: { type: s.struct({ tenant: s.string(), user: s.string() }) },
     objectTypes: { Run: s.objectType({ primaryKey: "id", properties: fields }) },
@@ -22,6 +28,7 @@ const owned = s.ontology({
         }),
     }),
     policy: {
+        functions: [{ function: "preview", check: literal(true) }],
         objects: {
             select: [
                 sub("runs", {
@@ -39,4 +46,9 @@ const owned = s.ontology({
         ],
     },
 });
-export const release = buildModule(defineModule({ ontology: owned }));
+export const release = buildModule(
+    defineModule({
+        ontology: owned,
+        functions: { preview: { external: "preview", version: "1" } },
+    })
+);

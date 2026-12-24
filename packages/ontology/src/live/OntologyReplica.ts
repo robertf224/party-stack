@@ -23,7 +23,7 @@ import type { ConnectionMonitor } from "@party-stack/connect";
 import type { OntologyBackendService } from "@party-stack/ontology-backend";
 import type { BackendError } from "@party-stack/ontology-backend";
 import type { OntologyEndpoint, OntologyServerClient } from "@party-stack/ontology-server/rpc";
-import type { OntologyIR, QueryDocument } from "@party-stack/ontology-spec";
+import type { OntologyIR, OntologyReference, QueryDocument } from "@party-stack/ontology-spec";
 import type { AnyTypedQuery, QueryInputs, QueryResult } from "@party-stack/ontology-spec/query";
 import type { Runtime } from "@party-stack/runtime";
 
@@ -185,6 +185,13 @@ export type LiveTypedOptions<Q> = [QueryInputs<Q>] extends [never]
 
 export type OntologyReplicaDecrypt = <A>(value: Encrypted<A>, options?: DecryptOptions) => Promise<A>;
 
+/** Pass the public contract to type a child and verify its signature.
+ * Without one, the client uses the authenticated target definition. */
+export type ReferenceContract<Id extends string, Model extends OntologyDefinition> = OntologyIR & {
+    readonly id?: NoInfer<Id>;
+    readonly Type?: Model;
+};
+
 export interface OntologyReplica<Ontology extends OntologyDefinition = OntologyDefinition> {
     readonly ir: OntologyIR;
     /** Whether the server still serves `ir`. Reopen the view when it becomes stale. */
@@ -228,6 +235,13 @@ export interface OntologyReplica<Ontology extends OntologyDefinition = OntologyD
             ...options: LiveTypedOptions<Q>
         ): LiveQuery<QueryResult<Q>>;
         (document: QueryDocument, options?: LiveQueryOptions): LiveQuery<Record<string, unknown>>;
+    };
+    /** Acquire a child replica. Release it with cleanup or by closing this view. */
+    readonly ontologies: {
+        readonly open: <const Id extends string, Model extends OntologyDefinition = OntologyDefinition>(
+            reference: OntologyReference<Id>,
+            contract?: ReferenceContract<Id, Model>
+        ) => Promise<OntologyReplica<Model>>;
     };
     attachments: OntologyReplicaAttachments<Ontology>;
     /** Explicit decryption of a top-level encrypted property handle. Ordinary queries never decrypt.

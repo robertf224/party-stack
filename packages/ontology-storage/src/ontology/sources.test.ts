@@ -1,7 +1,13 @@
-import { Type } from "@party-stack/ontology-spec";
+import { it } from "@effect/vitest";
+import { Type, schema as s } from "@party-stack/ontology-spec";
 import { metaOntology } from "@party-stack/ontology-spec/meta";
+import { Effect, Result } from "effect";
 import { expect, test } from "vite-plus/test";
+import * as Memory from "../memory/tables.js";
+import { makeStorageModel } from "./model.js";
+import { containsOntologyReference } from "./references.js";
 import { withObjectSources } from "./sources.js";
+import { makeOntologyStorage } from "./storage.js";
 import type { OntologyIR } from "@party-stack/ontology-spec";
 
 test("source decoration follows nested schema paths and never mutates shared input handles", () => {
@@ -136,3 +142,56 @@ test("still assigns file sources and strips private encryption metadata on looka
     expect(object.files[0]).not.toHaveProperty("source");
     expect(object.secret.privateMetadata).toBe("private");
 });
+
+it.effect("a shared ontology handle stores only its identity, even inside nested named types", () =>
+    Effect.gen(function* () {
+        const ir = s.ontology({
+            types: { Target: s.union({ editor: s.ontologyReference("editor"), label: s.string() }) },
+            objectTypes: ({ reference }) => ({
+                Page: s.objectType({
+                    primaryKey: "id",
+                    properties: {
+                        id: s.integer(),
+                        links: s.optional(
+                            s.list(s.struct({ targets: s.map(s.result(reference("Target"), s.string())) }))
+                        ),
+                        metadata: s.unknown(),
+                    },
+                }),
+            }),
+        });
+        const objectType = ir.objectTypes[0]!;
+        const source = { objectType: "Page", primaryKey: 1, property: "links" };
+        const identity = { ontology: "editor", id: "shared" };
+        const original = { ...identity, source };
+        const links = (value: unknown) => [
+            {
+                targets: {
+                    target: Result.succeed({ kind: "editor", value }),
+                    other: Result.fail("missing"),
+                },
+            },
+        ];
+        const model = yield* makeStorageModel({ namespace: "reference", ir });
+        const storage = makeOntologyStorage(model, yield* Memory.make());
+        const object = { id: 2, links: links(original), metadata: identity };
+        yield* storage.put(model.objects.Page!, object);
+        const stored = (yield* storage.get(model.objects.Page!, 2))!;
+        expect(stored).toEqual({ ...object, links: links(identity) });
+        expect(original.source.primaryKey).toBe(1);
+        const read = withObjectSources({ ir, objectType, object: stored });
+        expect(read).toEqual({
+            ...object,
+            links: links({ ...identity, source: { ...source, primaryKey: 2 } }),
+        });
+        const matches = (name: string) =>
+            containsOntologyReference(
+                ir,
+                objectType.properties.find((p) => p.name === name)!.type,
+                stored[name],
+                original
+            );
+        expect(matches("links")).toBe(true);
+        expect(matches("metadata")).toBe(false);
+    })
+);

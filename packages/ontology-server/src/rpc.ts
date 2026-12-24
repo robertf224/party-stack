@@ -211,6 +211,12 @@ export interface OntologyServerClient {
 
 /** One route resolved for a concrete address and authenticated caller. */
 export interface OntologyEndpoint {
+    /** Open a reference through this same authenticated root. No child route is exposed. */
+    readonly ontologies: {
+        readonly open: (
+            ref: import("@party-stack/ontology-spec").OntologyReference
+        ) => Effect.Effect<OntologyEndpoint, BackendError, Scope.Scope>;
+    };
     /** The accepted description used to construct this binding's fixed capabilities. */
     readonly description: OntologyDescription;
     readonly definition: OntologyEndpointDefinition;
@@ -1192,6 +1198,18 @@ const openProtocolClient = Effect.fnUntraced(function* (
     client = described.client;
     const operations = yield* makeOntologyOperationsClient(client, systemBackend);
     const common = {
+        // A single raw procedure group has no dispatcher for other instances.
+        ontologies: {
+            open: () =>
+                Effect.fail(
+                    new BackendError({
+                        operation: "ontology.open",
+                        kind: "NotImplemented",
+                        retryable: false,
+                        message: "Opening a reference requires a hosted server binding.",
+                    })
+                ),
+        },
         description,
         definition:
             metaBackend && !options?.resource

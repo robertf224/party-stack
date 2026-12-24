@@ -85,6 +85,9 @@ export function generateForTypeDef(type: TypeDef, ctx: GenerateTypeContext = {})
         case "geopoint":
             return "v.geopoint";
 
+        case "ontologyReference":
+            return `v.OntologyReference<${JSON.stringify(type.value.ontology)}>`;
+
         case "attachment": {
             const content = type.value.constraint?.content;
             const mediaTypes = content?.kind === "image" ? content.value.mediaTypes : undefined;

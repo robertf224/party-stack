@@ -2,6 +2,8 @@ import { ActionLogicStep } from "./ir/generated/builders.js";
 import { exprIr, projectRecord, type Operand, type Ref } from "./query/typed.js";
 import type { ObjectSchema } from "./author.js";
 
+export { createOntology } from "./query/typed.js";
+
 declare const target: unique symbol;
 /** A parameter identifying an object. Its primary key is the only serialized value. */
 export interface ObjectParameter<D extends ObjectSchema> {

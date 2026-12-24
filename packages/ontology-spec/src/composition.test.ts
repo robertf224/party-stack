@@ -22,7 +22,8 @@ it("retains outstanding imports through nested and partial provision", () => {
     const cache = replicated(contract);
     const partial = provide(game, { play: cache });
     expect(requirements(partial)).toEqual([["play", "upstream"], ["score"]]);
-    const score = shared("leaderboard", defineModule({ ontology: board }));
+    const editor = defineModule({ ontology: s.ontology({ id: "editor" }) });
+    const score = shared("leaderboard", defineModule({ ontology: board, references: [editor] }));
     expect(requirements(provide(partial, { score }))).toEqual([["play", "upstream"]]);
     expect(requirements(game)).toEqual([["play"], ["score"]]);
     expectTypeOf<ContractParams<typeof game.imports.play>>().toEqualTypeOf<{ readonly match: number }>();

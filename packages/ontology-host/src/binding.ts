@@ -10,6 +10,7 @@ import type {
     ModuleImports,
     OntologyDefinition,
     OntologyIR,
+    OntologyReference,
     TypedOntology,
 } from "@party-stack/ontology-spec";
 import type { RuntimePartition } from "@party-stack/runtime";
@@ -22,11 +23,21 @@ type Principal<C extends ModuleContract> =
 type Args<C> = C extends { readonly params: unknown } ? [params: ContractParams<C>] : [];
 const bound: unique symbol = Symbol.for("@party-stack/ontology-host/BoundOntology");
 /** The visible schema can be narrower than the bound contract for a particular caller. */
-export interface BoundOntology {
-    readonly [bound]: true;
+export interface OntologyView {
+    /** Follow a reference read through this view, retaining the authenticated caller. */
+    readonly ontologies: {
+        readonly open: (
+            reference: OntologyReference
+        ) => Effect.Effect<OntologyView, BackendError, Scope.Scope>;
+    };
     readonly backend: OntologyBackendService;
     readonly ir: OntologyIR;
     readonly context: Values;
+}
+/** Only the host can grant a view suitable for serving to another client. */
+export interface BoundOntology extends OntologyView {
+    readonly [bound]: true;
+    readonly ontologies: { readonly open: (reference: OntologyReference) => OpenOntology };
 }
 /** A public endpoint must never accidentally publish a raw provider with a
  * caller-supplied IR. Copying an old projection and swapping its backend loses
@@ -40,15 +51,24 @@ export const isBoundOntology = (view: unknown): view is BoundOntology =>
     Reflect.get(view, bound) === true;
 
 export type OpenOntology = Effect.Effect<BoundOntology, BackendError, Scope.Scope>;
+/** Internal forwarding retains the outer check across read-through replicas. */
+export type FollowReference = (
+    reference: OntologyReference,
+    outer?: Effect.Effect<void, BackendError>
+) => OpenOntology;
+
 /** A handle to exactly one installation and expected contract. Carries no deployment rights. */
 export interface OntologyBinding<C extends ModuleContract = ModuleContract> {
     readonly get: (context: Principal<C>, ...args: Args<C>) => OpenOntology;
 }
 /** Dependency lookups inherit the caller. No lookup by deployment name, actor override or arbitrary path. */
-export type ModuleBindings<I extends ModuleImports = ModuleImports> = {
+export type ModuleBindings<
+    I extends ModuleImports = ModuleImports,
+    View extends OntologyView = OntologyView,
+> = {
     readonly [K in keyof I]: {
         readonly contractId: string;
-        readonly get: (...args: Args<I[K]>) => OpenOntology;
+        readonly get: (...args: Args<I[K]>) => Effect.Effect<View, BackendError, Scope.Scope>;
     };
 };
 export interface Invocation {
@@ -57,12 +77,14 @@ export interface Invocation {
     readonly node: string;
     readonly ontology: OntologyIR;
     readonly params: Readonly<Record<string, string | number | boolean>>;
+    /** Nearest enclosing reference, also available to this instance's private dependencies. */
+    readonly reference?: Pick<OntologyReference, "ontology" | "id">;
     readonly context: Values;
     /** Original verified caller, even when the imported contract consumes less context. */
     readonly principal: Values;
 }
 export interface ProviderRequest extends Invocation {
-    readonly bindings: ModuleBindings;
+    readonly bindings: ModuleBindings<ModuleImports, BoundOntology>;
     readonly partition: RuntimePartition["Service"];
 }
 export interface Provider {
@@ -72,25 +94,25 @@ export interface Provider {
         request: ProviderRequest
     ) => Effect.Effect<OntologyBackendService, BackendError, Scope.Scope>;
 }
-export const CurrentInvocation = Context.Reference<ProviderRequest | undefined>(
-    "@party-stack/ontology-host/CurrentInvocation",
+/** Transport adapters supply only the imports of this invocation. */
+export const CurrentModuleBindings = Context.Reference<ModuleBindings | undefined>(
+    "@party-stack/ontology-host/CurrentModuleBindings",
     { defaultValue: () => undefined }
 );
 /** Native handlers read just their declared dependencies. The host sets the invocation at call time. */
 export function moduleBindings<const I extends ModuleImports>(module: { readonly imports: I }) {
     return Effect.gen(function* () {
-        const request = yield* CurrentInvocation;
+        const bindings = yield* CurrentModuleBindings;
         if (
-            !request ||
+            !bindings ||
             Object.entries(module.imports).some(
                 ([slot, contract]) =>
-                    !Object.hasOwn(request.bindings, slot) ||
-                    request.bindings[slot]?.contractId !== contractId(contract)
+                    !Object.hasOwn(bindings, slot) || bindings[slot]?.contractId !== contractId(contract)
             )
         )
             return yield* failure("InvalidConfiguration", "No matching module invocation.");
         return Object.freeze(
-            Object.fromEntries(Object.keys(module.imports).map((slot) => [slot, request.bindings[slot]!]))
+            Object.fromEntries(Object.keys(module.imports).map((slot) => [slot, bindings[slot]!]))
         ) as ModuleBindings<I>;
     });
 }

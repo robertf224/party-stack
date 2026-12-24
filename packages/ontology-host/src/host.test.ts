@@ -200,7 +200,8 @@ it.effect("deployment drains in-flight reads and cuts over under uninterrupted n
     Effect.gen(function* () {
         let busy = false;
         const host = yield* makeHost({
-            authorize: () => (busy ? Effect.as(Effect.sleep(5), true) : allow()),
+            authorize: ({ ontology }) =>
+                busy && ontology.description !== "new" ? Effect.as(Effect.sleep(5), true) : allow(),
         });
         yield* host.deploy("notes", graph);
         const binding = yield* host.bind("notes", api);
@@ -215,21 +216,14 @@ it.effect("deployment drains in-flight reads and cuts over under uninterrupted n
         // one reader always holds a lock, even though every request is finite.
         const streams = yield* Effect.forEach([0, 2, 4], (delay) =>
             Effect.forkScoped(
-                Effect.sleep(delay).pipe(
-                    Effect.andThen(
-                        Effect.forever(
-                            Effect.scoped(
-                                binding.get(principal).pipe(
-                                    Effect.tap(({ ir }) =>
-                                        Effect.sync(() => {
-                                            versions.add(ir.description ?? "old");
-                                        })
-                                    )
-                                )
-                            )
-                        )
-                    )
-                )
+                Effect.gen(function* () {
+                    yield* Effect.sleep(delay);
+                    while (true) {
+                        const { ir } = yield* Effect.scoped(binding.get(principal));
+                        versions.add(ir.description ?? "old");
+                        if (ir.description === "new") return;
+                    }
+                })
             )
         );
         yield* TestClock.adjust(7);
@@ -239,9 +233,11 @@ it.effect("deployment drains in-flight reads and cuts over under uninterrupted n
         yield* TestClock.adjust(50);
         expect(rollout.pollUnsafe()).toBeDefined();
         expect((yield* Fiber.join(rollout)).generation).toBe(2);
+        // Advancing virtual time does not guarantee that the readers have
+        // finished opening their new views. Require each one to cross the cutover.
+        yield* Effect.forEach(streams, Fiber.join);
         expect(versions).toEqual(new Set(["old", "new"]));
         expect(yield* Effect.isFailure(old.backend.query(rows))).toBe(true);
-        yield* Effect.forEach(streams, Fiber.interrupt);
     }).pipe(Effect.provide(memory))
 );
 

@@ -1,6 +1,7 @@
 import { Effect } from "effect";
 import { RpcGroup, RpcServer } from "effect/rpc";
-import { ontologyServerDispatch, selectOntology } from "./routing.js";
+import { withReferences } from "./referencePath.js";
+import { followReferences, ontologyServerDispatch, selectOntology } from "./routing.js";
 import {
     makeTracedRpcClientNoSerialization,
     makeTrustedOntologyProtocolClient,
@@ -29,26 +30,28 @@ export const makeOntologyLocalClient = Effect.fn("OntologyServerClient.local")(f
     });
     const rpc = client.client;
     const context = yield* Effect.context<R>();
-    return {
-        ontology: Effect.fn("OntologyServerClient.select")(function* (
+    return withReferences(
+        Effect.fn("OntologyServerClient.select")(function* (
             selected?: string,
-            clientOptions?: OntologyEndpointOptions
+            clientOptions?: OntologyEndpointOptions,
+            path?: string
         ) {
             const name = selected ?? options?.ontology;
-            return yield* makeTrustedOntologyProtocolClient(
-                name === undefined ? rpc : selectOntology(rpc, name),
-                {
-                    ...clientOptions,
-                    // The same process: no network to wait on.
-                    networks: [],
-                    // The definition object the server serves this route now, instead of a copy.
-                    localDefinition: Effect.scoped(server.bind(name ?? server.defaultOntology ?? "")).pipe(
-                        Effect.map((bound) => bound.options.ir),
-                        Effect.orElseSucceed(() => undefined),
-                        Effect.provideContext(context)
-                    ),
-                }
-            );
-        }),
-    };
+            return yield* makeTrustedOntologyProtocolClient(selectOntology(rpc, name, path), {
+                ...clientOptions,
+                // The same process: no network to wait on.
+                networks: [],
+                // The definition object the server serves this route now, instead of a copy.
+                localDefinition: Effect.scoped(
+                    server
+                        .bind(name ?? server.defaultOntology ?? "")
+                        .pipe(Effect.flatMap((root) => followReferences(root, path)))
+                ).pipe(
+                    Effect.map((bound) => bound.options.ir),
+                    Effect.orElseSucceed(() => undefined),
+                    Effect.provideContext(context)
+                ),
+            });
+        })
+    );
 });

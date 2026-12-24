@@ -13,10 +13,10 @@ const status = s.string({
     },
 });
 
-/** Portable definitions. Applications may add properties/links before compiling them.
- * Connection and attempt instances are private to the credential authority.
- */
-export const connectOntology = s.ontology({
+/** Reusable schema fragments for composing an inventory into a larger ontology.
+ * These declare fields and signatures only. The credential owner supplies action
+ * implementations and must keep secrets and authorization attempts private. */
+export const connectSchema = {
     objectTypes: {
         ServiceInstance: s.objectType({
             properties: {
@@ -325,7 +325,9 @@ export const connectOntology = s.ontology({
             displayName: "Forget external session",
         }),
     },
-});
+} as const;
+
+export const connectOntology = s.ontology(connectSchema);
 export type ConnectOntology = typeof connectOntology.Type;
 export type ServiceInstanceRecord = ConnectOntology["objectTypes"]["ServiceInstance"]["properties"];
 export type OAuthApplicationRecord = ConnectOntology["objectTypes"]["OAuthApplication"]["properties"];

@@ -36,7 +36,7 @@ import { immutableDefinition } from "@party-stack/ontology-spec";
 import { compileEffectSchemas } from "@party-stack/ontology-spec/effect";
 import { validatePolicy } from "@party-stack/ontology-spec/query/ir";
 import { contextPartition, resolveType } from "@party-stack/ontology-spec/utils";
-import { field, inArray } from "@party-stack/ontology-storage";
+import { field, inArray, containsOntologyReference } from "@party-stack/ontology-storage";
 import { attachmentByteSource, collectAttachments } from "@party-stack/ontology-storage/blobs";
 import { Table } from "@party-stack/ontology-storage/tables";
 import { Cause, Effect, Exit, Schema, Scope, Stream } from "effect";
@@ -55,7 +55,7 @@ import type {
 } from "@party-stack/ontology-backend";
 import type { OwnedReadTransaction, OwnedStorageService } from "@party-stack/ontology-backend/owned";
 import type { QueryReader } from "@party-stack/ontology-backend/query";
-import type { OntologyIR, QueryDocument } from "@party-stack/ontology-spec";
+import type { OntologyIR, OntologyReference, QueryDocument } from "@party-stack/ontology-spec";
 
 export interface OntologyProjectionOptions {
     /** A compiled public surface can further restrict an existing policy. */
@@ -167,7 +167,8 @@ export const projectOntologyBackend = Effect.fn("Ontology.projectBackend")(funct
     input: OntologyProjectionOptions,
     execution: "owned" | "upstream" = "upstream"
 ) {
-    return yield* project(input, execution, yield* compileView(input));
+    const { view } = yield* project(input, execution, yield* compileView(input));
+    return boundOntology({ ...view, ontologies: { open: () => Effect.fail(unavailable("ontology.open")) } });
 });
 
 const project = Effect.fnUntraced(function* (
@@ -759,9 +760,15 @@ const project = Effect.fnUntraced(function* (
                 expose("acknowledge", replication.acknowledgeDelivery.committed(position)),
         },
     };
-    return boundOntology({
-        backend: visibleBackend,
-        ir,
-        context: definition.context,
-    });
+    // Check the published, policy-filtered row on every use. A source may be a
+    // nested reference, but it must still belong to this exact visible property.
+    const verify = Effect.fnUntraced(
+        function* (ref: OntologyReference) {
+            const row = yield* sourceRow(ref.source);
+            if (!containsOntologyReference(ir, row.property.type, row.value, ref))
+                return yield* unavailable("ontology.open");
+        },
+        Effect.mapError((error) => projectFailure("ontology.open", error))
+    );
+    return { view: { backend: visibleBackend, ir, context: definition.context }, verify };
 });

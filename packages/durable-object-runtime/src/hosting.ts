@@ -1,14 +1,20 @@
 import { BackendError } from "@party-stack/ontology-backend";
 import { deploy, type FunctionResolvers } from "@party-stack/ontology-backend/owned";
-import { projectOntologyBackend } from "@party-stack/ontology-host/projection";
+import { CurrentModuleBindings, projectOntologyBackend } from "@party-stack/ontology-host/projection";
 import { makeOntologyServer } from "@party-stack/ontology-server";
-import { makeOntologyHttpBackend, makeOntologyHttpHandler } from "@party-stack/ontology-server/rpc/http";
+import { makeOntologyHttpHandler } from "@party-stack/ontology-server/rpc/http";
 import { exclusiveOwnerLiveness } from "@party-stack/ontology-storage/blobs";
 import { contractId } from "@party-stack/ontology-storage/module";
 import { Table } from "@party-stack/ontology-storage/tables";
 import { Runtime } from "@party-stack/runtime";
 import { Context, Effect } from "effect";
-import { FetchHttpClient, HttpClient } from "effect/http";
+import {
+    openRpc,
+    serveImports,
+    receiveImports,
+    type Imports,
+    type RemoteImports,
+} from "./hostingBindings.js";
 import { claimDurableObjectOntology } from "./identity.js";
 import { makeDurableObjectRuntime, type DurableObjectRuntimeOptions } from "./runtime.js";
 import type { Provider } from "@party-stack/ontology-host";
@@ -16,16 +22,18 @@ import type { ModuleRelease } from "@party-stack/ontology-spec";
 
 /** Only the hosting Worker can call the object. Never reconstruct this envelope
  * from caller headers. The request body remains a streaming ontology RPC. */
-export interface ObjectInvocation {
+type Invocation<I> = {
     readonly objectId: string;
     readonly release: string;
     readonly contract: string;
     readonly context: string;
-}
+    readonly imports?: I;
+};
+export type ObjectInvocation = Invocation<RemoteImports>;
 interface ObjectNamespace {
     readonly getByName: (name: string) => {
         readonly id: { toString(): string };
-        ontology(request: Request, invocation: ObjectInvocation): Promise<Response>;
+        ontology(request: Request, invocation: Invocation<Imports>): Promise<Response>;
     };
 }
 const caller = Context.Reference<ObjectInvocation | undefined>(
@@ -42,36 +50,20 @@ const mismatch = () =>
         actionOutcome: "not-committed",
     });
 
-/** Pin a provider to a deployed leaf release. The host already authorized
+/** Pin a provider to a deployed release. The host already authorized
  * this key. Reuse the regular backend protocol including streaming transfers. */
 export const durableObjectProvider = (namespace: ObjectNamespace, version: string): Provider => ({
     version,
     open: Effect.fn("DurableObject.provider")(function* ({ partition, context, bindings, ontology }) {
-        if (Object.keys(bindings).length)
-            return yield* new BackendError({
-                operation: "object.bind",
-                kind: "InvalidConfiguration",
-                retryable: false,
-                message: "A remote leaf cannot receive in-process module bindings.",
-            });
         const stub = namespace.getByName(partition.namespace);
-        const invocation: ObjectInvocation = {
+        const invocation: Invocation<Imports> = {
             objectId: stub.id.toString(),
             release: version,
             contract: yield* Effect.try({ try: () => contractId(ontology), catch: mismatch }),
             context: codec.encode(context),
+            imports: yield* serveImports(bindings),
         };
-        // Always dispatch through the selected RPC stub, including follow-up
-        // calls made outside the scope in which the HTTP client was created.
-        const request: typeof globalThis.fetch = (input, init) =>
-            stub.ontology(new Request(input, init), invocation);
-        const client = yield* Effect.provide(HttpClient.HttpClient, FetchHttpClient.layer);
-        const http = HttpClient.transformResponse(client, (response) =>
-            Effect.provideService(response, FetchHttpClient.Fetch, request)
-        );
-        return yield* makeOntologyHttpBackend({ url: "https://object.invalid/rpc" }).pipe(
-            Effect.provideService(HttpClient.HttpClient, http)
-        );
+        return (yield* openRpc((request) => stub.ontology(request, invocation))).backend;
     }),
 });
 
@@ -122,9 +114,14 @@ export const makeDurableObjectEndpoint = Effect.fn("DurableObject.endpoint")(fun
                     try: () => codec.decode(invocation.context),
                     catch: mismatch,
                 });
+                const imports = invocation.imports ? yield* receiveImports(invocation.imports) : undefined;
                 return yield* projectOntologyBackend(
                     {
                         backend,
+                        guard: {
+                            check: Effect.void,
+                            run: (work) => Effect.provideService(work, CurrentModuleBindings, imports),
+                        },
                         context,
                         ir,
                         surface: ir.policy ? undefined : ir,

@@ -377,6 +377,10 @@ export default {
                     { name: "reference", type: IRType.reference({ name: "ReferenceTypeDef" }) },
                     { name: "attachment", type: IRType.reference({ name: "AttachmentTypeDef" }) },
                     { name: "objectReference", type: IRType.reference({ name: "ObjectReferenceTypeDef" }) },
+                    {
+                        name: "ontologyReference",
+                        type: IRType.reference({ name: "OntologyReferenceTypeDef" }),
+                    },
                     { name: "unknown", type: IRType.reference({ name: "UnknownTypeDef" }) },
                 ],
             }),
@@ -577,6 +581,20 @@ export default {
                         type: IRType.optional({
                             type: IRType.map({ keyType: IRType.string({}), valueType: IRType.unknown({}) }),
                         }),
+                    },
+                ],
+            }),
+        },
+        {
+            name: "OntologyReferenceTypeDef",
+            description: "An opaque reference to an instance of the named ontology within this deployment.",
+            type: IRType.struct({
+                fields: [
+                    {
+                        name: "ontology",
+                        displayName: "Ontology",
+                        type: IRType.string({}),
+                        description: "The logical ontology ID, independent of the implementation.",
                     },
                 ],
             }),
@@ -1052,6 +1070,10 @@ export default {
                     {
                         name: "map",
                         type: IRType.reference({ name: "MapExpression" }),
+                    },
+                    {
+                        name: "createOntology",
+                        type: IRType.reference({ name: "OntologyReferenceTypeDef" }),
                     },
                     {
                         name: "uuid",

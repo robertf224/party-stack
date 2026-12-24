@@ -1,6 +1,7 @@
 import { makeOntologyBackend } from "@party-stack/ontology-backend";
+import { retainQueryDemand } from "@party-stack/ontology-backend/query";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
-import { Effect } from "effect";
+import { Effect, Stream } from "effect";
 import type { ReplicaService } from "./engine.js";
 import type { BackendError } from "@party-stack/ontology-backend";
 import type { OntologyBackendService } from "@party-stack/ontology-backend";
@@ -35,10 +36,52 @@ export const makeCachedProxy = Effect.fn("OntologyProxy.make")(function* (option
         query: _upstreamQuery,
         liveQuery: _liveQuery,
         speculative: _parent,
+        changes,
+        watch,
+        check,
         ...upstream
     } = options.backend;
+    // Upstream can wake a reader before its edit reaches this replica. Keep
+    // that wake for cold queries, and wake again after the local commit. A
+    // proxy watch is an invalidation hint, never an out-of-order upstream delta.
+    const observe = Effect.fnUntraced(function* (
+        remote: Effect.Effect<Stream.Stream<unknown, BackendError>, BackendError, Scope.Scope>
+    ) {
+        const local = yield* options.replica.visibleChanges;
+        const events = yield* remote;
+        return Stream.merge(events.pipe(Stream.as(undefined)), local, { haltStrategy: "either" });
+    });
     return makeOntologyBackend({
         ...upstream,
+        watch:
+            watch &&
+            ((document) => {
+                const registration = watch(document);
+                return registration && observe(registration);
+            }),
+        changes: changes && {
+            ...changes,
+            watch: changes.watch && observe(changes.watch),
+        },
+        // A version sample can also precede the commit. Keep an unknown
+        // version unknown, so the normal unconditional refresh still runs.
+        check:
+            check &&
+            ((document) => {
+                const source = check(document);
+                return (
+                    source && {
+                        intervalMs: source.intervalMs,
+                        version: Effect.flatMap(source.version, (token) =>
+                            token === undefined
+                                ? Effect.succeed(undefined)
+                                : Effect.map(options.replica.readVisibleRevision, (revision) =>
+                                      JSON.stringify([token, revision])
+                                  )
+                        ),
+                    }
+                );
+            }),
         ir: options.replica.ir,
         context: options.context,
         name: `cached:${options.backend.name}`,
@@ -51,7 +94,7 @@ export const makeCachedProxy = Effect.fn("OntologyProxy.make")(function* (option
             Effect.scoped(
                 Effect.gen(function* () {
                     const subset = yield* compileObjectSubset(options.replica.ir, request);
-                    yield* options.replica.demand(subset);
+                    yield* retainQueryDemand(options.replica.demand(subset));
                     // Refresh coordinates with the replica's existing loop and repairs demand
                     // before serving. Reads use confirmed rows, never a proxy prediction.
                     yield* repairInvalidation();

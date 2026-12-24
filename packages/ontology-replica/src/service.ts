@@ -566,6 +566,7 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
                 request,
                 context: options.context,
                 mutators: options.mutators,
+                prediction: true,
                 resolveOnly: settings?.optimistic === false,
             }).pipe(Effect.map((execution) => execution.parameters)),
     });

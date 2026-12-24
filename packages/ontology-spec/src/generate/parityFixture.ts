@@ -26,6 +26,7 @@ export const board = s.ontology({
                 priority: s.integer(),
                 status: s.oneOf(["open", "done"]),
                 thumbnail: s.optional(image),
+                editor: s.optional(s.ontologyReference("editor")),
                 tags: s.list(s.string()),
                 address: reference("Address"),
             },

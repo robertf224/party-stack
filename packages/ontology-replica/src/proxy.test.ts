@@ -1,13 +1,14 @@
 import { queryHandler } from "@party-stack/ontology-backend";
 import { makeOntologyBackend } from "@party-stack/ontology-backend";
 import { BackendError } from "@party-stack/ontology-backend";
+import { liveQuery, materializeQuery, objectDocument } from "@party-stack/ontology-backend/query";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import { eq, field, evaluateQuery } from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
-import { Cause, Deferred, Effect, Fiber } from "effect";
+import { Cause, Deferred, Effect, Exit, Fiber, Scope, Stream } from "effect";
 import { TestClock } from "effect/testing";
 import { expect, test } from "vitest";
 import { makeReplica, makeCachedProxy } from "./testing.js";
@@ -474,6 +475,103 @@ test("cache invalidation failures preserve the receipt, block stale reads and re
                 expect((yield* reopened.query(objectSubset("Item"))).rows[0]?.value.count).toBe(1);
                 expect(writes).toBe(1);
                 expect(yield* replica.pending).toEqual([]);
+            })
+        )
+    );
+});
+
+test.each([0, 60000])(
+    "a proxy live query sees peer edits after cache installation (demand TTL %i)",
+    async (idleRetentionMs) => {
+        await Effect.runPromise(
+            Effect.scoped(
+                Effect.gen(function* () {
+                    const backend = yield* ownedFixture({
+                        namespace: "writer",
+                        ir,
+                        tables: yield* Memory.make(),
+                    });
+                    const replica = yield* makeReplica({
+                        namespace: "reader",
+                        ir,
+                        backend,
+                        tables: yield* Memory.make(),
+                        demand: { idleRetentionMs },
+                        execute: () => Effect.void,
+                    });
+                    const proxy = yield* makeCachedProxy({ replica, backend });
+                    const lifetime = yield* Scope.fork(yield* Effect.scope);
+                    const pull = yield* Scope.provide(
+                        Stream.toPull(materializeQuery(liveQuery(proxy, ir, objectDocument(subsetFor("a"))))),
+                        lifetime
+                    );
+                    const active = () =>
+                        replica.status.pipe(
+                            Effect.map((status) =>
+                                status.demands
+                                    .filter((demand) => demand.references > 0)
+                                    .map((demand) => demand.query)
+                            )
+                        );
+                    expect(yield* pull).toEqual([{ rows: [] }]);
+                    expect(yield* active()).toEqual([{ where: eq(field("id"), "a") }]);
+                    for (const count of [1, 2, 3]) {
+                        const row = { id: "a", count };
+                        yield* backend.storage.transaction((tx) => tx.put("Item", row));
+                        expect(yield* pull).toEqual([{ rows: [{ value: row }] }]);
+                    }
+                    yield* backend.storage.transaction((tx) => tx.delete("Item", "a"));
+                    expect(yield* pull).toEqual([{ rows: [] }]);
+                    expect((yield* replica.status).demands.map((d) => d.references)).toEqual([1]);
+                    yield* Scope.close(lifetime, Exit.void);
+                    expect(yield* active()).toEqual([]);
+                })
+            ).pipe(Effect.timeout("3 seconds"))
+        );
+    }
+);
+
+test("version checks cover the cache commit even when the upstream token already advanced", async () => {
+    await Effect.runPromise(
+        Effect.scoped(
+            Effect.gen(function* () {
+                let token: string | undefined = "v1";
+                let count = 1;
+                const backend = {
+                    ...quietBackend,
+                    check: () => ({ intervalMs: 5000, version: Effect.sync(() => token) }),
+                    query: queryHandler(quietBackend.query, () =>
+                        Effect.sync(() => ({
+                            complete: true,
+                            rows: [{ key: "a", value: { id: "a", count } }],
+                        }))
+                    ),
+                };
+                const replica = yield* makeReplica({
+                    namespace: "checked",
+                    ir,
+                    backend,
+                    tables: yield* Memory.make(),
+                    execute: () => Effect.void,
+                    startSync: false,
+                });
+                const proxy = yield* makeCachedProxy({ replica, backend });
+                const subset = subsetFor("a");
+                const version = proxy.check!(objectDocument(subset))!.version;
+                yield* proxy.query(subset);
+                const first = yield* version;
+                // A poller notices a change while the cache is still installing it.
+                token = "v2";
+                const early = yield* version;
+                expect(early).not.toEqual(first);
+                count++;
+                yield* replica.invalidate(["Item"]);
+                expect((yield* proxy.query(subset)).rows[0]!.value.count).toBe(count);
+                const installed = yield* version;
+                expect(installed).not.toEqual(early);
+                expect(yield* version).toEqual(installed);
+                token = undefined;
+                expect(yield* version).toBeUndefined();
             })
         )
     );

@@ -1,14 +1,26 @@
-import { BackendError } from "@party-stack/ontology-backend";
+import { BackendError, classifyBackendFailure } from "@party-stack/ontology-backend";
+import { SourcedOntologyReference } from "@party-stack/ontology-spec/effect";
 import { equalValues } from "@party-stack/ontology-spec/query/ir";
 import { contextPartition } from "@party-stack/ontology-spec/utils";
 import { ontologyDefinitionSignature } from "@party-stack/ontology-storage";
-import { digestBytes } from "@party-stack/ontology-storage/blobs";
+import { digestBytes, digestBytesSync } from "@party-stack/ontology-storage/blobs";
+import { contractId } from "@party-stack/ontology-storage/module";
+import { Table } from "@party-stack/ontology-storage/tables";
 import { Runtime, Runtimes } from "@party-stack/runtime";
-import { Effect, Exit, Scope, Tracer, Stream } from "effect";
+import { Effect, Exit, RcMap, Schema, Scope, Tracer, Stream } from "effect";
 import { makeLiveDefinition } from "./definition.js";
 import { makeReplicaResource } from "./live.js";
 import { makeReplicaOntologyView } from "./view.js";
-import type { OntologyReplicaOptions, OntologyReplica, OntologyDefinition } from "../live/OntologyReplica.js";
+import type {
+    OntologyReplicaOptions,
+    OntologyReplica,
+    OntologyDefinition,
+    ReferenceContract,
+    OntologyEffects,
+    EffectOntologyReplica,
+} from "../live/OntologyReplica.js";
+import type { OntologyEndpoint } from "@party-stack/ontology-server/rpc";
+import type { OntologyReference } from "@party-stack/ontology-spec";
 /** Native acquisition. Runtime, backend, collections and replica fibers share the caller's Scope. */
 export const makeOntologyResource = Effect.fn("Ontology.acquire")(function* <
     Ontology extends OntologyDefinition = OntologyDefinition,
@@ -119,6 +131,7 @@ export const makeOntologyResource = Effect.fn("Ontology.acquire")(function* <
                     onDefinitionChange: opts.onDefinitionChange ?? (client ? "reset" : undefined),
                 }).pipe(Effect.provideService(Runtime, runtime));
                 const definition = yield* makeLiveDefinition(client);
+                const ontologies = client && (yield* makeReferenceViews(client, opts, ontologyId));
                 const close = Scope.close(scope, Exit.void);
                 const view = yield* Effect.cached(
                     Scope.provide(
@@ -128,6 +141,7 @@ export const makeOntologyResource = Effect.fn("Ontology.acquire")(function* <
                             replica: host.replica,
                             writes: opts.writes,
                             attachments: host.attachments,
+                            ontologies,
                             systemBackend: client?.systemBackend,
                             diagnosticLabel: opts.label,
                             parentDiagnostics:
@@ -169,3 +183,103 @@ export const makeOntologyResource = Effect.fn("Ontology.acquire")(function* <
 });
 
 export type OntologyResource = Effect.Success<ReturnType<typeof makeOntologyResource>>;
+
+const referenceKey = Schema.fromJsonString(SourcedOntologyReference);
+const identity = Table.make<unknown>({ name: "ontology-children" });
+const unavailable = (kind: "NotFound" | "SchemaMismatch" | "SessionExpired") =>
+    new BackendError({
+        operation: "ontology.open",
+        kind,
+        retryable: false,
+        message:
+            kind === "SchemaMismatch" ? "Unexpected ontology contract." : "This reference is unavailable.",
+    });
+
+/** Each distinct property grant owns its client-side cache. A second grant
+ * may be revoked independently even when both open the same remote instance. */
+const makeReferenceViews = Effect.fnUntraced(function* (
+    client: OntologyEndpoint,
+    parent: OntologyReplicaOptions,
+    namespace: string
+): Effect.fn.Return<OntologyEffects["ontologies"], never, Scope.Scope | Runtimes> {
+    const owner = yield* Effect.scope;
+    const runtimes = yield* Runtimes;
+    const children = yield* RcMap.make({
+        lookup: Effect.fnUntraced(function* (key: string) {
+            const ref = Schema.decodeUnknownSync(referenceKey)(key);
+            const target = yield* client.ontologies.open(ref);
+            const path = identity.encode([
+                namespace,
+                client.sourceId,
+                client.context,
+                key,
+                target.sourceId,
+                target.context,
+            ]);
+            // A contract mismatch must not start a local outbox. Share one
+            // lazy view in the entry's scope only after a successful check.
+            const scope = yield* Effect.scope;
+            const view = yield* Effect.cached(
+                makeOntologyResource({
+                    client: Effect.succeed(target),
+                    id: "ontology-" + digestBytesSync(new TextEncoder().encode(path)),
+                    live: parent.live,
+                    // Keep resource limits. Pinned indexes, local handlers and
+                    // migration programs belong to the parent's own definition.
+                    cache: parent.cache && {
+                        ...parent.cache,
+                        indexes: { maxIdleMs: parent.cache.indexes?.maxIdleMs },
+                    },
+                    onDefinitionChange:
+                        typeof parent.onDefinitionChange === "string" ? parent.onDefinitionChange : undefined,
+                    demand: parent.demand,
+                    authentication: parent.authentication,
+                    maxOverfetchFactor: parent.maxOverfetchFactor,
+                    maxUnboundedRows: parent.maxUnboundedRows,
+                    traceRecording: parent.traceRecording,
+                }).pipe(
+                    Effect.flatMap((resource) => resource.view),
+                    Effect.provideService(Runtimes, runtimes),
+                    Scope.provide(scope)
+                )
+            );
+            return { target, view, fresh: true };
+        }),
+    });
+    const open = Effect.fn("Ontology.openReference")(function* <
+        const Id extends string,
+        Model extends OntologyDefinition = OntologyDefinition,
+    >(
+        ref: OntologyReference<Id>,
+        contract?: ReferenceContract<Id, Model>
+    ): Effect.fn.Return<EffectOntologyReplica<Model>, BackendError, Scope.Scope> {
+        if (owner.state._tag === "Closed") return yield* unavailable("SessionExpired");
+        const key = yield* Schema.encodeUnknownEffect(referenceKey)(ref).pipe(
+            Effect.mapError(() => unavailable("NotFound"))
+        );
+        const lease = yield* Scope.fork(yield* Effect.scope);
+        return yield* Effect.gen(function* () {
+            const child = yield* Scope.provide(RcMap.get(children, key), lease);
+            // Reuse local maintenance only after rechecking the live grant.
+            if (!child.fresh) yield* child.target.definition.refresh;
+            child.fresh = false;
+            if (
+                contract &&
+                !(yield* Effect.try({
+                    try: () => !!child.target.ir && contractId(contract) === contractId(child.target.ir),
+                    catch: () => unavailable("SchemaMismatch"),
+                }))
+            )
+                return yield* unavailable("SchemaMismatch");
+            const view = {
+                ...(yield* child.view),
+                cleanup: () => Effect.runPromise(Scope.close(lease, Exit.void)),
+            } as unknown as OntologyReplica<Model>;
+            return { ...view.effect, view };
+        }).pipe(
+            Effect.mapError((error) => classifyBackendFailure("ontology.open", error)),
+            Effect.onExit((exit) => (Exit.isFailure(exit) ? Scope.close(lease, exit) : Effect.void))
+        );
+    });
+    return { open };
+});

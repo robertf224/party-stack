@@ -8,6 +8,7 @@ export type {
     timestamp,
     Union,
     attachment,
+    OntologyReference,
     Encrypted,
 } from "../utils/values.js";
 export type { Result } from "effect/Result";

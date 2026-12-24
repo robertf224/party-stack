@@ -56,7 +56,7 @@ export interface ActionInputs {
 export function analyzeQueryDocument(
     ir: OntologyIR,
     document: QueryDocument,
-    options: QueryValidationOptions & { execution?: "action" } = {},
+    options: QueryValidationOptions & { execution?: "action"; assignment?: boolean } = {},
     actionInputs?: ActionInputs
 ) {
     const issues: ValidationIssue[] = [];
@@ -270,6 +270,12 @@ export function analyzeQueryDocument(
                 lookupScopes.set(body, bindLookupScope(ir, e.value, fields, lookupScopes.get(scope)));
                 return Type.list({ elementType: expression(e.value.body, body, [...path, "value", "body"]) });
             }
+            case "createOntology":
+                if (options.execution !== "action" || !options.assignment)
+                    issue("Only action assignments can allocate ontology references.", path);
+                if (!e.value.ontology || e.value.ontology.trim() !== e.value.ontology)
+                    issue("Expected a stable target ontology ID.", path);
+                return Type.ontologyReference(e.value);
             case "uuid":
             case "now":
                 if (options.execution === "action")

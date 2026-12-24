@@ -18,6 +18,7 @@ import { Effect, Schema } from "effect";
 import { Temporal } from "temporal-polyfill";
 import { BackendError } from "./errors.js";
 import { executeQuery } from "./query.js";
+import { actionGrants } from "./references.js";
 import type { ActionRequest } from "./index.js";
 import type { OwnedReadTransaction, OwnedTransaction } from "./owned.js";
 import type {
@@ -49,6 +50,8 @@ export interface ActionExecutionOptions {
     readonly context?: Record<string, unknown>;
     readonly mutators?: ActionMutatorRegistry;
     readonly resolveOnly?: boolean;
+    /** Speculative allocations are stable for replay, but cannot name a committed instance. */
+    readonly prediction?: boolean;
 }
 const failure = (message: string, kind: BackendError["kind"] = "InvalidRequest", cause?: unknown) =>
     new BackendError({ operation: "action.execute", kind, retryable: false, message, cause });
@@ -102,12 +105,14 @@ export const actionExpressions = (options: {
     readonly tx: OwnedReadTransaction;
     readonly request: ActionRequest;
     readonly context?: Record<string, unknown>;
+    readonly prediction?: boolean;
     readonly resolveParameter?: (name: string) => Effect.Effect<unknown, BackendError>;
 }) => {
     const { ir, tx, request } = options;
     const action = ir.actionTypes.find((a) => a.name === request.name);
     const parameters: Record<string, unknown> = { ...request.parameters };
     const resolving = new Set<string>();
+    const grants = actionGrants(ir);
     // Lookup types of MAP bindings, kept beside the value scope each MAP body creates.
     const lookupScopes = new WeakMap<ReadonlyMap<string, unknown>, LookupScope>();
     const object = (name: string) => {
@@ -188,6 +193,7 @@ export const actionExpressions = (options: {
                 const value = yield* tx.get(reference.objectType, key);
                 if (!value && !reference.optional)
                     return yield* failure(`Missing loaded "${reference.objectType}" object.`, "NotFound");
+                if (value && grants) grants.read((yield* object(reference.objectType)).properties, value);
                 return value ? new Loaded(reference.objectType, value) : undefined;
             }
             case "related": {
@@ -220,6 +226,7 @@ export const actionExpressions = (options: {
                         "To-one relationship returned multiple objects.",
                         "InvalidResponse"
                     );
+                if (rows[0]) grants?.read(target.properties, rows[0].value);
                 return rows[0] ? new Loaded(target.name, rows[0].value) : undefined;
             }
             case "struct": {
@@ -243,6 +250,16 @@ export const actionExpressions = (options: {
                     lookupScopes.set(scope, lookupScope);
                     return raw(e.value.body, [...location, "item", index], scope);
                 });
+            }
+            case "createOntology": {
+                // A replay seed comes from the client. Reusing one must never
+                // grant access to a previous allocation. The receipt deduplicates
+                // accepted actions, just like any other committed write.
+                const id = options.prediction
+                    ? "optimistic:" + JSON.stringify([request.id, location])
+                    : crypto.randomUUID();
+                const ref = { ontology: e.value.ontology, id };
+                return grants?.create(ref) ?? ref;
             }
             case "uuid": {
                 if (!request.replay) return crypto.randomUUID();
@@ -326,6 +343,7 @@ export const actionExpressions = (options: {
         );
     return {
         evaluate,
+        grants,
         resolve: Effect.gen(function* () {
             if (!action) return yield* failure("Action is unavailable.", "NotFound");
             for (const parameter of action.parameters)
@@ -362,6 +380,7 @@ export const executeAction = Effect.fn("Action.execute")(function* (options: Act
     const expressions = actionExpressions(options);
     const parameters = yield* expressions.resolve;
     if (options.resolveOnly) return { parameters, result: undefined };
+    expressions.grants?.read(action.parameters, parameters);
     for (const [index, step] of action.logic.entries()) {
         let type: ObjectTypeDef | undefined;
         let keys: Key[] = [];
@@ -391,6 +410,8 @@ export const executeAction = Effect.fn("Action.execute")(function* (options: Act
             ]);
             if (value === undefined) continue;
             const target = targetType(ir, type, assignment.property);
+            if (target && expressions.grants && !expressions.grants.canWrite(target, value))
+                return yield* failure("The action cannot assign this ontology reference.", "Forbidden");
             changes.push({
                 path: assignment.property,
                 value:

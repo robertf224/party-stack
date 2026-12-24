@@ -2,7 +2,14 @@ import { Schema } from "effect";
 import { cloneDefinition } from "../ir/clone.js";
 import { nestedEncryptedIssues } from "../ir/encrypted.js";
 import { ImageMediaTypeOptions } from "../ir/generated/constants.js";
-import { Encrypted, Result, TemporalDate, TemporalTimestamp } from "./codecs.js";
+import {
+    Encrypted,
+    HandleSource,
+    OntologyReference,
+    Result,
+    TemporalDate,
+    TemporalTimestamp,
+} from "./codecs.js";
 import { structScope } from "./struct.js";
 import type { TypedOntology } from "../author.js";
 import type { FieldDef, OntologyIR, TypeDef } from "../ir/generated/types.js";
@@ -171,6 +178,8 @@ function compile(source: OntologyIR): CompiledEffectSchemas {
             }
             case "objectReference":
                 return primaryKey(type.value.objectType, new Set());
+            case "ontologyReference":
+                return OntologyReference(type.value.ontology);
             case "attachment": {
                 const content = type.value.constraint?.content;
                 return Schema.Struct({
@@ -183,13 +192,7 @@ function compile(source: OntologyIR): CompiledEffectSchemas {
                               )
                             : Schema.String
                     ),
-                    source: Schema.optional(
-                        Schema.Struct({
-                            objectType: Schema.String,
-                            primaryKey: Schema.Union([Schema.String, Schema.Finite]),
-                            property: Schema.String,
-                        })
-                    ),
+                    source: Schema.optional(HandleSource),
                 });
             }
         }

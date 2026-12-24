@@ -104,6 +104,10 @@ function validateTypeDef(
                 path: [...path, ...(error.path ?? [])],
             }));
 
+        case "ontologyReference":
+            return type.value.ontology && type.value.ontology.trim() === type.value.ontology
+                ? []
+                : [{ message: "Expected a stable target ontology ID.", path: [...path, "ontology"] }];
         case "objectReference":
             return objectTypeNames.has(type.value.objectType)
                 ? []
@@ -324,7 +328,12 @@ interface ActionScope {
 
 /** Actions and queries share one expression checker. Only execution-context
  * capabilities differ; provider compilation has its own target limitations. */
-function analyzeActionExpression(expression: Expression, inputs: ActionInputs, scope: ActionScope) {
+function analyzeActionExpression(
+    expression: Expression,
+    inputs: ActionInputs,
+    scope: ActionScope,
+    assignment = false
+) {
     const analysis = analyzeQueryDocument(
         scope.ir,
         {
@@ -332,6 +341,7 @@ function analyzeActionExpression(expression: Expression, inputs: ActionInputs, s
         },
         {
             execution: "action",
+            assignment,
             untypedContext: !scope.contextType,
             // The analyzed object types are `[...objectTypes.values()]`, so the map finds the same ones.
             objectTypes: scope.objectTypes,
@@ -383,6 +393,8 @@ function areValueTypesCompatible(
     )
         return true;
     if (targetType.kind !== sourceType.kind) return false;
+    if (targetType.kind === "ontologyReference" && sourceType.kind === "ontologyReference")
+        return targetType.value.ontology === sourceType.value.ontology;
     if (targetType.kind === "objectReference" && sourceType.kind === "objectReference") {
         return targetType.value.objectType === sourceType.value.objectType;
     }
@@ -472,7 +484,7 @@ function validateActionPropertyAssignment(
     }
 
     const resolved = resolveFieldType(property.type, rest, valueTypes);
-    const analysis = analyzeActionExpression(assignment.value, inputs, scope);
+    const analysis = analyzeActionExpression(assignment.value, inputs, scope, true);
     const errors: ValidationIssue[] = analysis.issues.map((issue) => ({
         ...issue,
         path: [...path, "value", ...(issue.path?.slice(4) ?? [])],
@@ -505,6 +517,8 @@ function describeType(type: TypeDef): string {
                 return `list of ${noun(type.value.elementType)} values`;
             case "reference":
                 return type.value.name;
+            case "ontologyReference":
+                return `${type.value.ontology} ontology reference`;
             case "objectReference":
                 return `${type.value.objectType} reference`;
             default:

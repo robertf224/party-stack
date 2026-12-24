@@ -37,7 +37,14 @@ import { TestClock } from "effect/testing";
 import { describe, expect } from "vitest";
 import { BackendError } from "./errors.js";
 import { authorizeAction, policyView } from "./policy.js";
-import { objectRead, objectDocument, structuralQueryKey, liveQuery, materializeQuery } from "./query.js";
+import {
+    objectRead,
+    objectDocument,
+    structuralQueryKey,
+    liveQuery,
+    materializeQuery,
+    retainQueryDemand,
+} from "./query.js";
 import { executeQuery, queryExecutor, makeOntologyBackend, referenceKeyHints } from "./query.js";
 import { objectSubset } from "./subset.js";
 import { compileObjectSubset, compileSubscription } from "./subset.js";
@@ -455,6 +462,7 @@ it.effect("a committed observation combines scoped journal and row watches befor
         const hints = yield* Queue.unbounded<void>();
         let reads = 0;
         let watching = 0;
+        const retained = new Set<number>();
         const acquire = (stream: Stream.Stream<void>) =>
             Effect.acquireRelease(
                 Effect.sync(() => {
@@ -476,7 +484,23 @@ it.effect("a committed observation combines scoped journal and row watches befor
             execute: () =>
                 Effect.gen(function* () {
                     expect(watching).toBe(2);
-                    if (++reads < 3) yield* Queue.offer(hints, undefined);
+                    expect([...retained]).toEqual(reads ? [reads] : []);
+                    const key = ++reads;
+                    yield* Effect.scoped(
+                        retainQueryDemand(
+                            Effect.acquireRelease(
+                                Effect.sync(() => {
+                                    retained.add(key);
+                                }),
+                                () =>
+                                    Effect.sync(() => {
+                                        retained.delete(key);
+                                    })
+                            )
+                        )
+                    );
+                    expect([...retained]).toEqual(key === 1 ? [key] : [key - 1, key]);
+                    if (reads < 3) yield* Queue.offer(hints, undefined);
                     return { projects: [{ id: reads === 3 ? "2" : "1" }] };
                 }),
             changes: {
@@ -499,6 +523,7 @@ it.effect("a committed observation combines scoped journal and row watches befor
         // Bound the wire stream before materialization, which also hides empty updates.
         const updates = liveQuery(backend, ir, document()).pipe(Stream.take(2));
         const results = yield* Stream.runCollect(materializeQuery(updates));
+        expect(retained.size).toBe(0);
         expect(reads).toBe(3); // An unchanged re-read must not publish another batch.
         expect(results).toEqual([{ projects: [{ id: "1" }] }, { projects: [{ id: "2" }] }]);
         expect(watching).toBe(0);

@@ -10,6 +10,8 @@ export function typeDisplayName(type: TypeDef): string {
             return `List of ${typeDisplayName(type.value.elementType)}`;
         case "map":
             return `Map of ${typeDisplayName(type.value.valueType)}`;
+        case "ontologyReference":
+            return `Ontology reference to ${type.value.ontology}`;
         case "objectReference":
             return `${type.value.objectType} reference`;
         case "string":

@@ -1,4 +1,5 @@
 import { describe, expect, expectTypeOf, it } from "vitest";
+import { createOntology } from "./program.js";
 import {
     ensureContent,
     compileQuery,
@@ -369,4 +370,43 @@ it("requires the matching named key for a branded foreign key in a separate frag
         const Task = s.objectType({ primaryKey: "id", properties: { id: s.integer(), owner } });
         expect(() => s.ontology({ id, types, objectTypes: { User, Task } })).toThrow("User");
     }
+});
+
+it("requires a stable target and restricts allocation to assignments of the right ontology", () => {
+    const target = s.ontology({ id: "editor" });
+    expect(() => s.ontologyReference(s.ontology({}))).toThrow(/stable/);
+    expect(() => createOntology(" ")).toThrow(/stable/);
+    const type = s.ontologyReference(target);
+    expect(type.ir).toEqual({ kind: "ontologyReference", value: { ontology: "editor" } });
+    const objectTypes = {
+        Page: s.objectType({ primaryKey: "id", properties: { id: s.string(), editor: type } }),
+    };
+    expect(() =>
+        s.ontology({
+            objectTypes,
+            actionTypes: ({ createObject }) => ({
+                add: s.actionType({
+                    parameters: {},
+                    // @ts-expect-error allocating a different ontology does not satisfy this property
+                    program: () => [createObject("Page", { id: "p", editor: createOntology("other") })],
+                }),
+            }),
+        })
+    ).toThrow(/editor ontology reference/);
+    expect(() =>
+        s.ontology({
+            actionTypes: {
+                submit: s.actionType({
+                    parameters: { ref: { type, defaultValue: createOntology(target) } },
+                }),
+            },
+        })
+    ).toThrow(/Only action assignments/);
+    const app = s.ontology({ objectTypes });
+    const query = queryBuilder<typeof app.Type>()
+        .from({ p: "Page" })
+        .select(() => ({ editor: createOntology(target) }));
+    expect(validateQueryDocument(app, compileQuery(query).document)).toContainEqual(
+        expect.objectContaining({ message: expect.stringContaining("Only action assignments") })
+    );
 });

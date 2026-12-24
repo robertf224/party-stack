@@ -21,7 +21,9 @@ import {
     makeHttpAttachmentClient,
 } from "./attachmentHttp.js";
 import { contractHash, expectedBindingHeaders } from "./bindingFence.js";
+import { referenceHeader, withReferences } from "./referencePath.js";
 import {
+    followReferences,
     ontologyUrl,
     ontologyHeader,
     selectOntology,
@@ -102,7 +104,10 @@ export const makeOntologyHttpHandler = Effect.fn("RemoteOntology.httpHandler")(f
                 options.defaultOntology;
             const bound = target === undefined ? undefined : yield* options.bind(target, request);
             if (isAttachmentHttpRequest(request)) {
-                const selected = bound ?? (yield* options.bind(target ?? "", request));
+                const selected = yield* followReferences(
+                    bound ?? (yield* options.bind(target ?? "", request)),
+                    request.headers.get(referenceHeader) ?? undefined
+                );
                 const upload = yield* makeAttachmentHttpHandler(selected.options);
                 return yield* HttpEffect.fromWebHandler(upload).pipe(
                     Effect.provideService(CurrentExecutionContext, selected.executionContext)
@@ -203,15 +208,16 @@ export const makeOntologyHttpClient = Effect.fn("OntologyServerClient.http")(fun
         ),
         Effect.provideService(HttpClient.HttpClient, http)
     );
-    return {
-        ontology: Effect.fn("OntologyServerClient.select")(
+    return withReferences(
+        Effect.fn("OntologyServerClient.select")(
             function* (
                 selected?: string,
-                clientOptions?: OntologyEndpointOptions
+                clientOptions?: OntologyEndpointOptions,
+                path?: string
             ): Effect.fn.Return<OntologyEndpoint, BackendError, HttpClient.HttpClient | Scope.Scope> {
                 const name = selected ?? options.ontology;
                 const client = yield* makeOntologyProtocolClient(
-                    name ? selectOntology(rpc, name) : rpc,
+                    selectOntology(rpc, name, path),
                     clientOptions
                 );
                 const schemaHash = client.ir
@@ -222,9 +228,10 @@ export const makeOntologyHttpClient = Effect.fn("OntologyServerClient.http")(fun
                         HttpClient.HttpClient,
                         HttpClient.mapRequest(
                             http,
-                            HttpClientRequest.setHeaders(
-                                expectedBindingHeaders(client.description, schemaHash)
-                            )
+                            HttpClientRequest.setHeaders({
+                                ...expectedBindingHeaders(client.description, schemaHash),
+                                ...(path !== undefined && { [referenceHeader]: path }),
+                            })
                         )
                     )
                 );
@@ -270,8 +277,8 @@ export const makeOntologyHttpClient = Effect.fn("OntologyServerClient.http")(fun
                 };
             },
             Effect.provideService(HttpClient.HttpClient, http)
-        ),
-    };
+        )
+    );
 });
 
 /** Stateless request/response binding: never opens a replication client session. */

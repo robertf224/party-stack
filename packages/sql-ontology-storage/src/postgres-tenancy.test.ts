@@ -1,7 +1,9 @@
 import * as PgClient from "@effect/sql-pg/PgClient";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { makeHost } from "@party-stack/ontology-host";
-import { defineModule, schema as s } from "@party-stack/ontology-spec";
+import { defineModule, schema as s, type OntologyReference } from "@party-stack/ontology-spec";
+import { createOntology } from "@party-stack/ontology-spec/program";
+import { sub, selectField, field } from "@party-stack/ontology-spec/query/ir";
 import { build, generateMigration } from "@party-stack/ontology-storage/module";
 import { MemoryBlobBytesStore, Runtimes } from "@party-stack/runtime";
 import { Effect, Layer, Redacted } from "effect";
@@ -46,58 +48,59 @@ const user = (tenant: string) => ({ tenant, user: "sam" });
 const entry = (body: string) => ({ name: "add", id: "save", parameters: { id: "1", body } });
 const approvals = { authorize: () => Effect.succeed(true) };
 
-test("tenant logins isolate resumed deployments, action receipts and native index upgrades on one database", async () => {
+const tenants = Effect.fnUntraced(function* () {
     const scope = crypto.randomUUID();
     const opens: PostgresPartition[] = [];
     const pools: string[] = [];
     const roles = new Map<string, string>();
+    const admin = yield* SqlClient.SqlClient;
+    // Only this fixture has DDL privileges over other tenants. Every runtime
+    // connection authenticates as an independent, non-administrator role.
+    const platform = () =>
+        postgresRuntimes({
+            scope,
+            connect: ({ schema }) =>
+                Layer.unwrap(
+                    Effect.gen(function* () {
+                        pools.push(schema);
+                        if (!roles.has(schema)) {
+                            const password = crypto.randomUUID();
+                            yield* admin.unsafe(`CREATE ROLE "${schema}" LOGIN PASSWORD '${password}'`);
+                            roles.set(schema, password);
+                            yield* admin.unsafe(`CREATE SCHEMA "${schema}" AUTHORIZATION "${schema}"`);
+                        }
+                        const endpoint = new URL(url);
+                        endpoint.username = schema;
+                        endpoint.password = roles.get(schema)!;
+                        return PgClient.layer({
+                            url: Redacted.make(endpoint.href),
+                            startupParameters: { search_path: schema },
+                            maxConnections: 3,
+                        });
+                    })
+                ),
+            resources: (partition) =>
+                Effect.sync(() => {
+                    opens.push(partition);
+                    return { blobBytes: new MemoryBlobBytesStore() };
+                }),
+        });
+    yield* Effect.addFinalizer(() =>
+        Effect.forEach([...roles.keys()], (schema) =>
+            Effect.gen(function* () {
+                yield* admin.unsafe(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
+                yield* admin.unsafe(`DROP ROLE "${schema}"`);
+            })
+        ).pipe(Effect.orDie)
+    );
+    return { admin, platform, opens, pools };
+});
+
+test("tenant logins isolate resumed deployments, action receipts and native index upgrades on one database", async () => {
     await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
-                const admin = yield* SqlClient.SqlClient;
-                // Only this fixture has DDL privileges over other tenants. Every runtime
-                // connection authenticates as an independent, non-administrator role.
-                const platform = () =>
-                    postgresRuntimes({
-                        scope,
-                        connect: ({ schema }) =>
-                            Layer.unwrap(
-                                Effect.gen(function* () {
-                                    pools.push(schema);
-                                    if (!roles.has(schema)) {
-                                        const password = crypto.randomUUID();
-                                        yield* admin.unsafe(
-                                            `CREATE ROLE "${schema}" LOGIN PASSWORD '${password}'`
-                                        );
-                                        roles.set(schema, password);
-                                        yield* admin.unsafe(
-                                            `CREATE SCHEMA "${schema}" AUTHORIZATION "${schema}"`
-                                        );
-                                    }
-                                    const endpoint = new URL(url);
-                                    endpoint.username = schema;
-                                    endpoint.password = roles.get(schema)!;
-                                    return PgClient.layer({
-                                        url: Redacted.make(endpoint.href),
-                                        startupParameters: { search_path: schema },
-                                        maxConnections: 3,
-                                    });
-                                })
-                            ),
-                        resources: (partition) =>
-                            Effect.sync(() => {
-                                opens.push(partition);
-                                return { blobBytes: new MemoryBlobBytesStore() };
-                            }),
-                    });
-                yield* Effect.addFinalizer(() =>
-                    Effect.forEach([...roles.keys()], (schema) =>
-                        Effect.gen(function* () {
-                            yield* admin.unsafe(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
-                            yield* admin.unsafe(`DROP ROLE "${schema}"`);
-                        })
-                    ).pipe(Effect.orDie)
-                );
+                const { admin, platform, opens, pools } = yield* tenants();
                 const firstRun = Effect.gen(function* () {
                     const host = yield* makeHost(approvals);
                     yield* host.deploy("journal", v1);
@@ -177,3 +180,75 @@ test("rejects missing or unscoped PostgreSQL routing before creating application
     );
     expect(result).toMatchObject({ _tag: "Failure", failure: { operation: "postgres.tenant" } });
 });
+
+test("a stored reference reopens the right pad after closing every host, runtime and tenant pool", async () => {
+    const directory = s.ontology({
+        id: "directory",
+        context: { type: s.struct({ tenant: s.string(), user: s.string() }) },
+        objectTypes: {
+            Page: s.objectType({
+                primaryKey: "id",
+                properties: { id: s.string(), pad: s.ontologyReference(first) },
+            }),
+        },
+        actionTypes: ({ createObject }) => ({
+            add: s.actionType({
+                parameters: { id: s.string() },
+                program: ({ id }) => [createObject("Page", { id, pad: createOntology(first) })],
+            }),
+        }),
+    });
+    const release = build(
+        defineModule({
+            ontology: directory,
+            key: ["tenant"],
+            references: [defineModule({ ontology: first })],
+        })
+    );
+    const query = {
+        select: [
+            sub("pages", {
+                from: { source: { objectType: "Page" }, binding: "page" },
+                select: [selectField("pad", field("page", "pad"))],
+            }),
+        ],
+    };
+    await Effect.runPromise(
+        Effect.scoped(
+            Effect.gen(function* () {
+                const { platform, pools, opens } = yield* tenants();
+                const firstOpen = yield* Effect.gen(function* () {
+                    const host = yield* makeHost(approvals);
+                    yield* host.deploy("docs", release);
+                    const home = yield* (yield* host.bind("docs", directory)).get(user("one"));
+                    yield* home.backend.applyAction({ id: "create", name: "add", parameters: { id: "a" } });
+                    const result = yield* home.backend.query(query);
+                    const ref = (result.pages as { pad: OntologyReference }[])[0]!.pad;
+                    expect(opens).toHaveLength(2);
+                    const pad = yield* home.ontologies.open(ref);
+                    yield* pad.backend.applyAction(entry("persisted"));
+                    expect(pools).toHaveLength(2);
+                    expect(opens).toHaveLength(3);
+                    expect(opens[2]!.schema).toBe(opens[1]!.schema);
+                    expect(opens[2]!.prefix).not.toBe(opens[1]!.prefix);
+                    return ref;
+                }).pipe(Effect.scoped, Effect.provide(platform()));
+                yield* Effect.gen(function* () {
+                    const host = yield* makeHost(approvals);
+                    const group = yield* host.bind("docs", directory);
+                    const home = yield* group.get(user("one"));
+                    const result = yield* home.backend.query(query);
+                    expect(result.pages).toEqual([{ pad: firstOpen }]);
+                    const reopened = yield* home.ontologies.open(firstOpen);
+                    expect((yield* reopened.backend.query(rows)).rows).toEqual([
+                        { key: "1", value: { id: "1", body: "persisted" } },
+                    ]);
+                    const other = yield* group.get(user("two"));
+                    const count = opens.length;
+                    expect(yield* Effect.isFailure(other.ontologies.open(firstOpen))).toBe(true);
+                    expect(opens).toHaveLength(count);
+                }).pipe(Effect.scoped, Effect.provide(platform()));
+            })
+        ).pipe(Effect.provide(PgClient.layer({ url: Redacted.make(url) })))
+    );
+}, 30_000);

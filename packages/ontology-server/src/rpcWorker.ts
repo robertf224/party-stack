@@ -5,6 +5,7 @@ import { RpcClient, RpcServer } from "effect/rpc";
 import { Worker, type WorkerRunner } from "effect/workers";
 import { projectOntologyBackend } from "./authorization.js";
 import { withInternalCommands } from "./internalAccess.js";
+import { withReferences } from "./referencePath.js";
 import { ontologyServerDispatch, selectOntology } from "./routing.js";
 import {
     makeOntologyProtocolClient,
@@ -172,17 +173,18 @@ export const makeOntologyWorkerClient = Effect.fn("OntologyServerClient.worker")
                 })
             );
             const rpc = yield* makeOntologyRpcClient.pipe(Effect.provideContext(transport));
-            return {
-                ontology: Effect.fn("OntologyServerClient.select")(function* (
+            return withReferences(
+                Effect.fn("OntologyServerClient.select")(function* (
                     selected?: string,
-                    clientOptions?: OntologyEndpointOptions
+                    clientOptions?: OntologyEndpointOptions,
+                    path?: string
                 ) {
                     const name = selected ?? options?.ontology;
-                    const client = name === undefined ? rpc : selectOntology(rpc, name);
+                    const client = selectOntology(rpc, name, path);
                     // A worker or message port is on the same device: no network to wait on.
                     return yield* makeOntologyProtocolClient(client, { ...clientOptions, networks: [] });
-                }),
-            };
+                })
+            );
         }),
         connectionScope
     ).pipe(

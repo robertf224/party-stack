@@ -46,3 +46,15 @@ export type attachment<Type extends string = string> = {
         property: string;
     };
 };
+
+/** A reference identifies one instance in the enclosing deployment. Its source
+ * is a locator for a fresh policy check, never a bearer credential. */
+export interface OntologyReference<Ontology extends string = string> {
+    readonly ontology: Ontology;
+    readonly id: string;
+    readonly source?: {
+        readonly objectType: string;
+        readonly primaryKey: string | number;
+        readonly property: string;
+    };
+}
