@@ -181,7 +181,7 @@ it.effect("resolves all imports and all artifact digests before any code or stat
         };
         const host = (version: string) => ({
             loadJavaScript,
-            imports: { "host.find": { version, run: () => Effect.succeed(42) } },
+            externalFunctions: { "host.find": { version, run: () => Effect.succeed(42) } },
         });
         const attempt = (value = release, version = "2") =>
             deploy(value, host(version)).pipe(Effect.provideService(Runtime, runtime));

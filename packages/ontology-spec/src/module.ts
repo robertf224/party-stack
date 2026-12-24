@@ -1,6 +1,7 @@
 import { cloneDefinition } from "./ir/clone.js";
 import { inputReferences, exprIr, type Expr, type Ref } from "./query/typed.js";
 import type { TypedOntology } from "./author.js";
+import type { ExternalModule, ModuleComposition, PackagedModule } from "./composition.js";
 import type { OntologyIR, Expression } from "./ir/index.js";
 import type { OntologyDefinition } from "./model.js";
 import type { RecordExpression } from "./records.js";
@@ -144,16 +145,35 @@ type Sources<IR extends OntologyIR> =
         : Readonly<Record<string, FunctionSource>>;
 
 /** Functions may be authored inline in a source module. Only compiled sources can enter a release. */
-export type ModuleInput<IR extends OntologyIR> = Omit<OntologyModule<IR>, "functions" | "indexes"> & {
-    readonly indexes?: readonly ModuleIndex[] | IndexFactory<IR>;
-    readonly functions?: Sources<IR>;
-};
+type SourceModule<IR extends OntologyIR> = ModuleComposition<IR> & { readonly release?: never } & (
+        | (Omit<OntologyModule<IR>, "functions" | "indexes"> & {
+              readonly provider?: never;
+              readonly replica?: never;
+              readonly indexes?: readonly ModuleIndex[] | IndexFactory<IR>;
+              readonly functions?: Sources<IR>;
+          })
+        | (ExternalModule<IR> & {
+              readonly replica?: never;
+              readonly revision?: never;
+              readonly migrations?: never;
+              readonly indexes?: never;
+              readonly functions?: never;
+          })
+    );
+
+export type ModuleInput<IR extends OntologyIR> = SourceModule<IR> | PackagedModule<IR>;
 
 type DefinedModule<M> = { [K in keyof M]: K extends "indexes" ? readonly ModuleIndex[] : M[K] };
 /** Snapshot authored data before signatures, compatibility proofs or storage can depend on it. */
-export function defineModule<const IR extends OntologyIR, const M extends ModuleInput<NoInfer<IR>>>(
+export function defineModule<const IR extends OntologyIR, const M extends PackagedModule<NoInfer<IR>>>(
+    module: { readonly release: ModuleRelease<IR> } & M &
+        Record<Exclude<keyof M, keyof PackagedModule>, never>
+): M;
+export function defineModule<const IR extends OntologyIR, const M extends SourceModule<NoInfer<IR>>>(
     module: { readonly ontology: IR } & M
-): DefinedModule<M> & { readonly ontology: IR } {
+): DefinedModule<M> & { readonly ontology: IR };
+export function defineModule<IR extends OntologyIR>(module: ModuleInput<IR>) {
+    if ("release" in module) return immutableDefinition(module);
     const { indexes, ...rest } = module;
     const normalized =
         typeof indexes === "function"
@@ -162,7 +182,7 @@ export function defineModule<const IR extends OntologyIR, const M extends Module
     return immutableDefinition({
         ...rest,
         ...(normalized && { indexes: normalized }),
-    }) as DefinedModule<M> & { readonly ontology: IR };
+    });
 }
 
 export function immutableDefinition<M>(module: M): M {

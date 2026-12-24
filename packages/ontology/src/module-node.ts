@@ -5,11 +5,11 @@ import { deploy } from "@party-stack/ontology-backend/owned";
 import { RuntimePartition } from "@party-stack/runtime";
 import { Effect, Redacted } from "effect";
 import type { OntologyTarget } from "./OntologyPullConfig.js";
-import type { ModuleBindings } from "@party-stack/ontology-backend/owned";
+import type { FunctionResolvers } from "@party-stack/ontology-backend/owned";
 
 /** Only for trusted, bundled ESM. Runs in the current Node process with all of
  * its privileges. Do not supply this loader for untrusted or remote authors. */
-export const loadTrustedJavaScript: NonNullable<ModuleBindings["loadJavaScript"]> = ({ source }) =>
+export const loadTrustedJavaScript: NonNullable<FunctionResolvers["loadJavaScript"]> = ({ source }) =>
     Effect.tryPromise({
         try: async () => {
             const url = "data:text/javascript;base64," + Buffer.from(source, "utf8").toString("base64");
@@ -32,7 +32,7 @@ export function localTarget(
         readonly owner: string;
         readonly namespace: string;
         readonly dataDirectory?: string;
-    } & ModuleBindings
+    } & FunctionResolvers
 ): Required<Pick<OntologyTarget, "deploy">> {
     const { owner, namespace, dataDirectory, ...bindings } = options;
     return {

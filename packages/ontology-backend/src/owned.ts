@@ -57,7 +57,7 @@ import { documentIndexes } from "./policy/indexes.js";
 import { boundedReader, queryHandler, liveQueryHandler, type QueryReader } from "./query.js";
 import { planQuery, type QueryAdapter, type DocumentQuery, type MaintainQuery } from "./query.js";
 import { queryPlanner, validateMaintenance } from "./queryPlanner.js";
-import { resolveRelease, type ModuleBindings } from "./resolveModule.js";
+import { resolveRelease, type FunctionResolvers } from "./resolveModule.js";
 import {
     revisionBinding,
     revisionHistory,
@@ -65,7 +65,7 @@ import {
     actionIdentity,
     type RevisionBinding,
 } from "./revision.js";
-export { resolveRelease, type ModuleBindings };
+export { resolveRelease, type FunctionResolvers };
 import { openUpgrade } from "./upgradeSchedule.js";
 export type { RevisionBinding } from "./revision.js";
 import { actionReferenceIssues } from "./references.js";
@@ -1451,7 +1451,7 @@ const installOwned = (
     );
 };
 
-export interface DeployOptions extends Omit<OwnedModuleOptions, "module" | "functions">, ModuleBindings {}
+export interface DeployOptions extends Omit<OwnedModuleOptions, "module" | "functions">, FunctionResolvers {}
 
 /** Install once under a write fence, independently of a serving scope. Opening
  * later rechecks the installed generation and cannot reactivate superseded code. */
@@ -1460,7 +1460,7 @@ export const deploy = Effect.fn("Module.deploy")(function* (
     options: DeployOptions = {}
 ) {
     const runtime = yield* Runtime;
-    const { imports, loadJavaScript, ...backend } = options;
+    const { externalFunctions, loadJavaScript, ...backend } = options;
     const namespace = backend.namespace ?? runtime.namespace;
     const previous = yield* ownedBoundary(readModuleState(runtime.tables, namespace));
     const expected =
@@ -1471,7 +1471,7 @@ export const deploy = Effect.fn("Module.deploy")(function* (
               : backend.adopt?.length
                 ? undefined
                 : null;
-    const resolved = yield* resolveRelease(release, { imports, loadJavaScript });
+    const resolved = yield* resolveRelease(release, { externalFunctions, loadJavaScript });
     const request = { ...backend, ...resolved, namespace, expected };
     const binding = yield* ownedBinding(request);
     yield* ownedBoundary(binding.blobs.recover);

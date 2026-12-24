@@ -347,6 +347,27 @@ export const fence = Effect.fnUntraced(function* (tx: Transaction, prepared: Pre
         );
 });
 
+/** Immutable identities used at both deployment admission and physical installation. */
+export function moduleLineage(module: ReleaseManifest): ReadonlyMap<string, string> {
+    const entries = new Map<string, string>();
+    const edges = module.migrations ?? [];
+    for (const [index, edge] of edges.entries()) {
+        const next = edges[index + 1]?.from ?? module;
+        entries.set(
+            `revision:${edge.from.revision}`,
+            fingerprint(ontologyDefinitionSignature(edge.from.ontology))
+        );
+        entries.set(
+            `transition:${edge.id}`,
+            fingerprint([edge, next.revision, ontologyDefinitionSignature(next.ontology)])
+        );
+    }
+    const implementation = module.implementation;
+    if (implementation) entries.set(`implementation:${implementation.id}`, fingerprint(implementation));
+    entries.set(`revision:${module.revision}`, schemaRevision(module.ontology));
+    return entries;
+}
+
 export const reserveHistory = Effect.fnUntraced(function* (
     tx: Transaction,
     prepared: Prepared,
@@ -357,22 +378,7 @@ export const reserveHistory = Effect.fnUntraced(function* (
         plan,
     } = prepared;
     const history = lineage(namespace);
-    const entries = new Map<string, string>();
-    const edges = plan.module.migrations ?? [];
-    for (const [index, edge] of edges.entries()) {
-        const next = edges[index + 1]?.from ?? plan.module;
-        entries.set(
-            `revision:${edge.from.revision}`,
-            fingerprint(ontologyDefinitionSignature(edge.from.ontology))
-        );
-        entries.set(
-            `transition:${edge.id}`,
-            fingerprint([edge, next.revision, ontologyDefinitionSignature(next.ontology)])
-        );
-    }
-    const implementation = plan.module.implementation;
-    if (implementation) entries.set(`implementation:${implementation.id}`, fingerprint(implementation));
-    entries.set(`revision:${prepared.state.revision}`, prepared.state.definition);
+    const entries = moduleLineage(plan.module);
     for (const [key, value] of entries) {
         const existing = yield* tx.get(history, key, { forUpdate: true });
         if (existing && existing !== value)

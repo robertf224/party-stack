@@ -5,7 +5,7 @@ import type { OwnedModuleOptions } from "./owned.js";
 import type { ModuleRelease } from "@party-stack/ontology-spec";
 
 type Handler = NonNullable<OwnedModuleOptions["functions"]>[string];
-export interface ModuleBindings {
+export interface FunctionResolvers {
     /** Explicitly opt in to the host's JavaScript execution policy. Receives
      * only verified sources, once per distinct artifact in the bundle. */
     readonly loadJavaScript?: (artifact: {
@@ -14,7 +14,9 @@ export interface ModuleBindings {
     }) => Effect.Effect<Readonly<Record<string, unknown>>, BackendError>;
     /** Host-specific resources stay outside the release. Resolve each import
      * by both its logical name and the exact version the author pinned. */
-    readonly imports?: Readonly<Record<string, { readonly version: string; readonly run: Handler }>>;
+    readonly externalFunctions?: Readonly<
+        Record<string, { readonly version: string; readonly run: Handler }>
+    >;
 }
 const invalid = (message: string, cause?: unknown) =>
     new BackendError({
@@ -29,7 +31,7 @@ const invalid = (message: string, cause?: unknown) =>
  * Resolution precedes storage changes and never runs inside retryable SQL. */
 export const resolveRelease = Effect.fn("Module.resolve")(function* (
     bundle: ModuleRelease,
-    bindings: ModuleBindings = {}
+    bindings: FunctionResolvers = {}
 ) {
     const { manifest, artifacts } = yield* Effect.try({
         try: () => verifyRelease(bundle),
@@ -41,8 +43,8 @@ export const resolveRelease = Effect.fn("Module.resolve")(function* (
     for (const [name, ref] of references) {
         if (ref.external === undefined) continue;
         const entry =
-            bindings.imports && Object.hasOwn(bindings.imports, ref.external)
-                ? bindings.imports[ref.external]
+            bindings.externalFunctions && Object.hasOwn(bindings.externalFunctions, ref.external)
+                ? bindings.externalFunctions[ref.external]
                 : undefined;
         if (!entry || entry.version !== ref.version || typeof entry.run !== "function")
             return yield* invalid("Unresolved import for " + name + ".");

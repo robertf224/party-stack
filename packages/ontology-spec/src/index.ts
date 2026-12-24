@@ -3,6 +3,7 @@ export * from "./definition.js";
 export * from "./lenses.js";
 export * from "./records.js";
 export * from "./module.js";
+export * from "./composition.js";
 export type { OntologyDefinition, OntologyObject, ObjectOf, PrimaryKeyOf, ParametersOf } from "./model.js";
 export { certain, uncertain, type Uncertain } from "./utils/uncertain.js";
 export type { ValidationIssue } from "./utils/validation.js";

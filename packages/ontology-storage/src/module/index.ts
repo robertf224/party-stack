@@ -9,7 +9,7 @@ export {
     type ModuleInstallationOptions,
 } from "./install.js";
 export { columnLayouts, type ColumnLayout } from "./columns.js";
-export { moduleIdentity, revisionGuard } from "./layout.js";
+export { moduleIdentity, moduleLineage, revisionGuard } from "./layout.js";
 export type { Installation, ModuleRequest, ModuleState, RevisionGuard } from "./layout.js";
 export {
     prepareOnlineUpgrade,
@@ -35,3 +35,14 @@ export { generateMigration, previewMigration, revisionOf, type MigrationOptions 
 export { buildModule, verifyRelease, encodeRelease, decodeRelease } from "./release.js";
 
 export { suggestMigration } from "./suggest.js";
+export {
+    build,
+    verifyGraph,
+    encodeGraph,
+    decodeGraph,
+    nodeOntology,
+    nodeContract,
+    contractId,
+    type ReleaseGraph,
+    type ReleaseNode,
+} from "./graph.js";
