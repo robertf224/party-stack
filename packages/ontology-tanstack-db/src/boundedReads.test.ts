@@ -5,7 +5,8 @@ import {
 } from "@party-stack/ontology";
 import { BackendError, defaultReadLimits, makeOntologyBackend } from "@party-stack/ontology-backend";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
-import { makeOntologyServer } from "@party-stack/ontology-server";
+import { makeReplicaHost } from "@party-stack/ontology-host";
+import { replicaResolver, makeOntologyServer } from "@party-stack/ontology-server";
 import { Type } from "@party-stack/ontology-spec";
 import { evaluateQuery } from "@party-stack/ontology-storage";
 import { localClient } from "@party-stack/ontology/local";
@@ -482,18 +483,18 @@ test("a client uses its own candidate budget independently of the server", async
     const s = source({ maxOverfetchFactor: 1, maxUnboundedRows: 100 });
     const server = Effect.gen(function* () {
         const platform = yield* Layer.build(Runtimes.layer(MemoryRuntime.layer));
-        return yield* makeOntologyServer({
-            enableRealtime: true,
-            replicas: {},
-            routes: {
+        const localReplicas = yield* makeReplicaHost({
+            resolve: {
                 tasks: {
-                    kind: "replica",
                     definition: { kind: "static", ir },
                     backend: s.backend,
-                    dangerouslyAllowInternalAccess: true,
                 },
             },
         }).pipe(Effect.provideContext(platform));
+        return yield* makeOntologyServer({
+            enableRealtime: true,
+            resolve: replicaResolver(localReplicas, { dangerouslyAllowInternalAccess: true }),
+        });
     });
     const client = await createOntologyServerClient(localClient(server));
     cleanups.push(() => client.cleanup());

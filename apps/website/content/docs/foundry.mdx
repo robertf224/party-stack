@@ -6,7 +6,7 @@ description: Sign in and share a persistent Foundry replica across tabs.
 ## Install
 
 ```sh
-pnpm add @effect/platform-browser @party-stack/connect @party-stack/foundry-ontology @party-stack/ontology @party-stack/ontology-react @party-stack/ontology-server @party-stack/runtime @party-stack/web-runtime effect
+pnpm add @effect/platform-browser @party-stack/connect @party-stack/foundry-ontology @party-stack/ontology @party-stack/ontology-react @party-stack/ontology-host @party-stack/ontology-server @party-stack/runtime @party-stack/web-runtime effect
 ```
 
 ## Configure OAuth
@@ -73,7 +73,8 @@ tabs open memory views over one shared transport.
 ```ts title="src/app/ontology.worker.ts"
 import { makeConnectManager, connectDeviceRoute } from "@party-stack/connect";
 import { makeFoundryServiceConnector, makeFoundryBackend } from "@party-stack/foundry-ontology";
-import { makeOntologyServer } from "@party-stack/ontology-server";
+import { makeReplicaHost } from "@party-stack/ontology-host";
+import { makeOntologyServer, replicaResolver } from "@party-stack/ontology-server";
 import { serveOntologyWorker } from "@party-stack/ontology-server/rpc/worker";
 import { runMain } from "@effect/platform-browser/BrowserRuntime";
 import { layer as workerRunner } from "@effect/platform-browser/BrowserWorkerRunner";
@@ -108,36 +109,35 @@ const server = Effect.gen(function* () {
     }).pipe(Effect.provideService(Runtime, runtime));
     yield* runtime.scheduler.start;
 
+    const replicas = yield* makeReplicaHost({
+        resolve: {
+            "foundry/:connectionId": ({ connectionId }) =>
+                Effect.gen(function* () {
+                    const access = yield* connect.connections.acquire({
+                        objectType: "OAuthConnection",
+                        id: connectionId,
+                    });
+                    const context = { userId: access.userId };
+                    return {
+                        namespace: foundry.ontologyId,
+                        definition: { kind: "static" as const, ir: ontology },
+                        context,
+                        authentication: access.authentication,
+                        backend: yield* makeFoundryBackend({
+                            baseUrl: access.serviceInstance.instanceUrl,
+                            ontologyId: foundry.ontologyId,
+                            ir: ontology,
+                            context,
+                            egress: access.egress,
+                        }),
+                    };
+                }),
+        },
+    });
     return yield* makeOntologyServer({
         enableRealtime: true,
-        routes: {
-            connect: connectDeviceRoute(connect),
-            "foundry/:connectionId": {
-                dangerouslyAllowInternalAccess: true,
-                open: ({ connectionId }) =>
-                    Effect.gen(function* () {
-                        const access = yield* connect.connections.acquire({
-                            objectType: "OAuthConnection",
-                            id: connectionId,
-                        });
-                        const context = { userId: access.userId };
-                        return {
-                            kind: "replica" as const,
-                            namespace: foundry.ontologyId,
-                            definition: { kind: "static" as const, ir: ontology },
-                            context,
-                            authentication: access.authentication,
-                            backend: yield* makeFoundryBackend({
-                                baseUrl: access.serviceInstance.instanceUrl,
-                                ontologyId: foundry.ontologyId,
-                                ir: ontology,
-                                context,
-                                egress: access.egress,
-                            }),
-                        };
-                    }),
-            },
-        },
+        routes: { connect: connectDeviceRoute(connect) },
+        resolve: replicaResolver(replicas, { dangerouslyAllowInternalAccess: true }),
     });
 });
 
@@ -155,11 +155,11 @@ shared by its accounts. Data partitions use the ontology's declared context
 partition and the route's namespace.
 
 `connect.connections.acquire({ objectType, id })` acquires authenticated access
-to a saved connection for the route's Effect Scope. `objectType` selects the
+to a saved connection for the replica owner's Effect scope. `objectType` selects the
 OAuth, API-key or external-session connection table. The returned `access`
 contains `userId`, `serviceInstance`, authenticated Effect-returning `egress.fetch` /
 `egress.createWebSocket`, and an `authentication` status stream. Connect rereads
-credentials and coordinates OAuth refresh; closing the route releases its requests
+credentials and coordinates OAuth refresh; closing the owner releases its requests
 and sockets. This acquisition does not sign the user in or create a replication session.
 
 `makeConnectManager` expands the service tree into configuration records. Signing
@@ -182,17 +182,15 @@ It lets private local tabs read account metadata and run authentication actions
 without reading tokens or PKCE attempts. A network-hosted Connect service needs
 its own policy that scopes records and actions to the authenticated caller.
 
-The server shares each resolved backend while it is in use and retains idle routes
-for 60 seconds by default (`idleRetentionMs`). Routes returning `kind: "replica"`
-with a replica configuration automatically acquire persistent replicas and record
-their definitions and storage addresses for reopening. An optional `replicas: { scope }` isolates both the
-inventory and data namespaces when several servers share that runtime platform.
-Native `server.forget(name)` explicitly deletes a stored data partition; closing
-a connection alone does not delete it. Tabs never open those persistent tables.
+The replica host shares an open owner and keeps it warm for 60 seconds by
+default. Set `idleRetentionMs` on the host to change that window. The host's
+`scope` separates its inventory and storage namespaces from other hosts.
+`replicas.forget(name)` deletes stored data even after the account credentials
+expire. Closing a connection alone leaves the data on the device.
 
-The route definition is transport-neutral: an HTTP binding can serve the same
-`makeOntologyServer` result. Routes can also return an owned backend, direct proxy
-or cached proxy; they do not all need replicas.
+`replicaResolver` is for private app ports. Keep its administrative commands
+off public endpoints. The [server guide](/docs/server) explains how to publish
+an authenticated binding over HTTP.
 
 ## Configure the tab
 

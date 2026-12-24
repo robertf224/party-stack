@@ -1,6 +1,7 @@
 import * as BrowserWorkerRunner from "@effect/platform-browser/BrowserWorkerRunner";
 import { makeOntologyBackend, type OntologyBackendService } from "@party-stack/ontology-backend";
-import { makeOntologyServer } from "@party-stack/ontology-server";
+import { makeReplicaHost } from "@party-stack/ontology-host";
+import { replicaResolver, makeOntologyServer } from "@party-stack/ontology-server";
 import { serveOntologyWorker } from "@party-stack/ontology-server/rpc/worker";
 import { Type, AttachmentContentConstraint, type OntologyIR } from "@party-stack/ontology-spec";
 import { collectByteBlob } from "@party-stack/ontology-storage/blobs";
@@ -81,18 +82,18 @@ const provider = (executeFunction: Handler) =>
 const serve = (executeFunction: Handler) =>
     Effect.gen(function* () {
         const platform = yield* Layer.build(Runtimes.layer(MemoryRuntime.layer));
-        return yield* makeOntologyServer({
-            enableRealtime: true,
-            replicas: {},
-            routes: {
+        const localReplicas = yield* makeReplicaHost({
+            resolve: {
                 visits: {
-                    kind: "replica",
                     definition: { kind: "static", ir },
                     backend: provider(executeFunction),
-                    dangerouslyAllowInternalAccess: true,
                 },
             },
         }).pipe(Effect.provideContext(platform));
+        return yield* makeOntologyServer({
+            enableRealtime: true,
+            resolve: replicaResolver(localReplicas, { dangerouslyAllowInternalAccess: true }),
+        });
     });
 
 const worker = Effect.gen(function* () {

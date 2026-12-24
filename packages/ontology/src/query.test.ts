@@ -1,5 +1,6 @@
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
-import { makeOntologyServer } from "@party-stack/ontology-server";
+import { makeReplicaHost } from "@party-stack/ontology-host";
+import { replicaResolver, makeOntologyServer } from "@party-stack/ontology-server";
 import { Type } from "@party-stack/ontology-spec";
 import { count, eq, exists, map, concat, queryBuilder, related, sum } from "@party-stack/ontology-spec/query";
 import * as q from "@party-stack/ontology-spec/query/ir";
@@ -111,18 +112,18 @@ const taskServer = () =>
                 tx.put("Project", project)
             )
         );
-        return yield* makeOntologyServer({
-            enableRealtime: true,
-            replicas: {},
-            routes: {
+        const localReplicas = yield* makeReplicaHost({
+            resolve: {
                 tasks: {
-                    kind: "replica",
                     definition: { kind: "static", ir },
                     backend,
-                    dangerouslyAllowInternalAccess: true,
                 },
             },
         }).pipe(Effect.provideContext(platform));
+        return yield* makeOntologyServer({
+            enableRealtime: true,
+            resolve: replicaResolver(localReplicas, { dangerouslyAllowInternalAccess: true }),
+        });
     });
 
 test("OntologyReplica.query runs a grouped query once through its server, without syncing rows", async () => {

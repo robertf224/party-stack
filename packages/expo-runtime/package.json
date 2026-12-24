@@ -58,6 +58,7 @@
         "@op-engineering/op-sqlite": "^17.1.2",
         "@party-stack/build-config": "workspace:*",
         "@party-stack/expo-worker": "workspace:*",
+        "@party-stack/ontology-host": "workspace:*",
         "@react-native-community/netinfo": "^12.0.1",
         "expo": "^57.0.29",
         "expo-file-system": "^57.0.7",

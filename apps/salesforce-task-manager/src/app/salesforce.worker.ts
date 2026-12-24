@@ -2,7 +2,8 @@ import { runMain } from "@effect/platform-browser/BrowserRuntime";
 import { layer as workerRunner } from "@effect/platform-browser/BrowserWorkerRunner";
 import { makeConnectManager, connectDeviceRoute } from "@party-stack/connect";
 import { BackendError } from "@party-stack/ontology-backend";
-import { makeOntologyServer } from "@party-stack/ontology-server";
+import { makeReplicaHost } from "@party-stack/ontology-host";
+import { replicaResolver, makeOntologyServer } from "@party-stack/ontology-server";
 import { serveOntologyWorker } from "@party-stack/ontology-server/rpc/worker";
 import { Type } from "@party-stack/ontology-spec";
 import metaOntology from "@party-stack/ontology-spec/meta";
@@ -84,7 +85,6 @@ const server = Effect.gen(function* () {
                       context,
                   });
             return {
-                kind: "replica" as const,
                 definition: { kind: "static" as const, ir: meta ? metadata : ontology },
                 namespace: `${SALESFORCE_TASK_MANAGER_ONTOLOGY_ID}:${meta ? "metadata" : "data"}`,
                 context,
@@ -92,13 +92,13 @@ const server = Effect.gen(function* () {
                 authentication: access.authentication,
             };
         });
+    const localReplicas = yield* makeReplicaHost({
+        resolve: { "data/:type/:connection": route(false), "metadata/:type/:connection": route(true) },
+    });
     return yield* makeOntologyServer({
         enableRealtime: true,
-        routes: {
-            connect: connectDeviceRoute(manager),
-            "data/:type/:connection": { dangerouslyAllowInternalAccess: true, open: route(false) },
-            "metadata/:type/:connection": { dangerouslyAllowInternalAccess: true, open: route(true) },
-        },
+        routes: { connect: connectDeviceRoute(manager) },
+        resolve: replicaResolver(localReplicas, { dangerouslyAllowInternalAccess: true }),
     });
 });
 serveOntologyWorker(server).pipe(

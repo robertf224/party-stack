@@ -1,9 +1,9 @@
 import { BackendError, classifyBackendFailure } from "@party-stack/ontology-backend";
+import { replicaBackend } from "@party-stack/ontology-host/replica";
 import { Cause, Deferred, Effect, Exit, Fiber, Layer, Scope } from "effect";
 import { RpcClient, RpcServer } from "effect/rpc";
 import { Worker, type WorkerRunner } from "effect/workers";
 import { projectOntologyBackend } from "./authorization.js";
-import { replicaServerBackend } from "./composition.js";
 import { withInternalCommands } from "./internalAccess.js";
 import { ontologyServerDispatch, selectOntology } from "./routing.js";
 import {
@@ -67,12 +67,6 @@ export const serveOntologyWorker = Effect.fn("OntologyServer.serveWorker")(funct
         router = {
             _tag: "OntologyServer",
             bind: (...args) => Effect.flatMap(Deferred.await(ready), (server) => server.bind(...args)),
-            invalidate: (target) =>
-                Effect.flatMap(Deferred.await(ready), (server) => server.invalidate(target)),
-            forget: (target) => Effect.flatMap(Deferred.await(ready), (server) => server.forget(target)),
-            partitions: Effect.flatMap(Deferred.await(ready), (server) => server.partitions),
-            syncOnce: (target, settings) =>
-                Effect.flatMap(Deferred.await(ready), (server) => server.syncOnce(target, settings)),
         };
     } else if ("_tag" in options) router = options;
     return yield* RpcServer.make(OntologyRpcs).pipe(
@@ -238,7 +232,7 @@ export const serveOpenedOntologyWorker = Effect.fn("OntologyServer.openWorker")(
     yield* Effect.forkScoped(
         Effect.gen(function* () {
             opened = yield* options.open;
-            backend = opened.backend && replicaServerBackend(opened.replica, opened.backend);
+            backend = opened.backend && replicaBackend(opened.replica, opened.backend);
             if (opened.replica.ir.policy) {
                 if (!backend)
                     return yield* new BackendError({

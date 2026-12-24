@@ -1,3 +1,8 @@
+import { parseArgs } from "node:util";
+import { queryHandler } from "@party-stack/ontology-backend";
+import { makeOntologyBackend } from "@party-stack/ontology-backend";
+import { makeMetadataBackend, pull } from "@party-stack/ontology-backend/meta";
+import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
 /// <reference types="node" />
 /**
  * Benchmark: open a route whose definition follows a large Ontology's metadata, as an app does,
@@ -20,13 +25,9 @@
  *
  * Packages are imported from their built `lib/`: rebuild a package after editing it.
  */
-import { parseArgs } from "node:util";
-import { queryHandler } from "@party-stack/ontology-backend";
-import { makeOntologyBackend } from "@party-stack/ontology-backend";
-import { makeMetadataBackend, pull } from "@party-stack/ontology-backend/meta";
-import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
+import { makeReplicaHost } from "@party-stack/ontology-host";
 import { describeOntology, syntheticOntology } from "@party-stack/ontology-seed";
-import { makeOntologyServer } from "@party-stack/ontology-server";
+import { replicaResolver, makeOntologyServer } from "@party-stack/ontology-server";
 import { evaluateQuery } from "@party-stack/ontology-storage";
 import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
 import { Effect, Exit, Layer, Scope } from "effect";
@@ -134,19 +135,20 @@ const openRoute = async (label: string) => {
     const server = await run(
         Effect.gen(function* () {
             const context = yield* Layer.build(platform);
-            return yield* makeOntologyServer({
-                enableRealtime: true,
-                replicas: { scope: "bench" },
-                routes: {
+            const localReplicas = yield* makeReplicaHost({
+                scope: "bench",
+                resolve: {
                     host: {
-                        kind: "replica",
                         definition: { kind: "dynamic", meta: metadata },
                         onDefinitionChange: "reset",
                         backend: (ir: OntologyIR) => Effect.succeed(emptyData(ir)),
-                        dangerouslyAllowInternalAccess: true,
                     },
                 },
             }).pipe(Effect.provideContext(context));
+            return yield* makeOntologyServer({
+                enableRealtime: true,
+                resolve: replicaResolver(localReplicas, { dangerouslyAllowInternalAccess: true }),
+            });
         })
     );
     const view = await run(

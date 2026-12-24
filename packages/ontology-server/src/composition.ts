@@ -1,9 +1,10 @@
-import { BackendError, classifyBackendFailure, liveQueryHandler } from "@party-stack/ontology-backend";
-import { makeCachedProxy, replicaSessions } from "@party-stack/ontology-replica/infrastructure";
-import { Effect, Layer, Schema, Scope, Stream } from "effect";
+import { BackendError, classifyBackendFailure } from "@party-stack/ontology-backend";
+import { validateContext } from "@party-stack/ontology-host/projection";
+import { replicaBackend } from "@party-stack/ontology-host/replica";
+import { makeCachedProxy } from "@party-stack/ontology-replica/infrastructure";
+import { Effect, Layer, Schema, Scope } from "effect";
 import { projectOntologyBackend } from "./authorization.js";
 import { withInternalCommands } from "./internalAccess.js";
-import { validateContext } from "./policyDefinition.js";
 import { ontologyRpcHandlers } from "./rpc.js";
 import type { OntologyInternalAccess } from "./internalAccess.js";
 import type { OntologyRpcServerOptions } from "./rpc.js";
@@ -70,7 +71,7 @@ export const prepareOntologyServer = Effect.fn("OntologyServer.prepare")(functio
     if (options.kind === "cached-proxy")
         backend = yield* makeCachedProxy({ replica: options.cache, backend });
     else if (options.kind === "replica") {
-        backend = replicaServerBackend(options.replica, backend, options.ir);
+        backend = replicaBackend(options.replica, backend, options.ir);
     }
     // A proxy never republishes the upstream peer's pending work.
     if (options.kind !== "replica" && backend.speculative) backend = { ...backend, speculative: undefined };
@@ -140,93 +141,6 @@ export const bindOntologyServer = Effect.fn("OntologyServer.bind")(function* <R>
         authorize: withInternalCommands(view.authorize, allowInternal),
     };
 });
-
-/** Ordinary provider capabilities of a replica server; speculative state remains a separate extension. */
-export const replicaServerBackend = (
-    replica: ReplicaService,
-    backend: OntologyBackendService,
-    ir = replica.ir
-): OntologyBackendService => {
-    const committed: OntologyBackendService = {
-        ...backend,
-        speculative: undefined,
-        // Local staged/cached attachments still belong to this server.
-        attachments: {
-            stage: (value, bytes) =>
-                replica.attachments
-                    .create(bytes, { id: value.id })
-                    .pipe(Effect.map((created) => created.attachment)),
-            read: (value, range) => replica.attachments.open(value, { range }),
-            metadata: (value, settings) =>
-                replica.attachments.metadata(value, settings).pipe(
-                    Effect.map(({ name, dimensions, ...rest }) => ({
-                        ...rest,
-                        name: name ?? undefined,
-                        dimensions: dimensions ?? undefined,
-                    }))
-                ),
-        },
-        // Reusable handles may have been staged here. Keep call-supplied uploads transient.
-        executeFunction: (...call) => replica.executeFunction(...call),
-        applyAction: (invocation) =>
-            Effect.gen(function* () {
-                for (const upload of invocation.attachmentUploads ?? [])
-                    yield* replica.attachments.create(upload.blob, { id: upload.attachment.id });
-                return yield* replica.actions.apply(
-                    { ...invocation, attachmentUploads: undefined },
-                    { optimistic: true }
-                );
-            }),
-    };
-    // Projected endpoints retain their existing upstream identity across upgrades.
-    // Only peers with access to raw sessions bind to the replica's identity.
-    if (ir.policy) return committed;
-    const sessions = replicaSessions(replica);
-    return {
-        ...committed,
-        sourceId: replica.sourceId,
-        speculative: sessions.speculative,
-        acknowledgeDelivery: {
-            committed: backend.acknowledgeDelivery?.committed,
-            speculative: sessions.acknowledgeDelivery.speculative,
-        },
-        liveQuery: liveQueryHandler(backend.liveQuery, (query, settings) => {
-            if (settings.delivery.client) return sessions.liveQuery(query, settings);
-            if (!backend.liveQuery || !backend.acknowledgeDelivery?.committed)
-                return Effect.fail(
-                    new BackendError({
-                        operation: "liveQuery",
-                        kind: "NotImplemented",
-                        retryable: false,
-                        message: "This upstream cannot retain committed query results.",
-                    })
-                );
-            // Check the upstream identity before publishing committed frames
-            // under the same identity as the replica's client sessions.
-            return Effect.map(backend.liveQuery(query, settings), (delivery) => ({
-                ...delivery,
-                frames: delivery.frames.pipe(
-                    Stream.mapEffect((frame) => {
-                        if (!frame.metadata) return Effect.succeed(frame);
-                        if (frame.metadata.sourceId !== backend.sourceId)
-                            return Effect.fail(
-                                new BackendError({
-                                    operation: "delivery",
-                                    kind: "SourceMismatch",
-                                    retryable: false,
-                                    message: "The committed delivery source changed.",
-                                })
-                            );
-                        return Effect.succeed({
-                            ...frame,
-                            metadata: { ...frame.metadata, sourceId: replica.sourceId },
-                        });
-                    })
-                ),
-            }));
-        }),
-    };
-};
 
 /** One role/policy composition for transports with an already authenticated binding. */
 export const ontologyServerHandlers = <R = never>(options: OntologyServerBindingOptions<R>) =>

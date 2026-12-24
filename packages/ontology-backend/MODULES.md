@@ -4,6 +4,12 @@ The [Tasks example](../ontology/src/examples/module.ts) and its
 [end-to-end test](../ontology/src/module.test.ts) use the same projection for a query
 preview, a local deployment and an offline replica with a pending edit.
 
+For several modules, start with [the host guide](../ontology-host/README.md).
+`buildModule` packages one owned leaf. `build` composes modules and leaf releases
+into a verified graph. The host deploys that graph and calls the owned installer
+below when a partition is first opened. Supply ontology imports with `provide`
+and pinned native functions through `externalFunctions`.
+
 ## Author a contract
 
 `schema.ontology` returns ordinary ontology IR with a type-only `Type` field.
@@ -179,7 +185,7 @@ The Node loader **executes code with the process's privileges**. Supply it only 
 code. A digest checks integrity and cannot authenticate the publisher. Bundle dependencies
 ahead of time. The loader imports a single ESM file and calls each export with one parameters
 object. The host can supply a different loader, or use `{ external: "contacts.lookup", version: "3" }`
-and provide `imports: { "contacts.lookup": { version: "3", run: handler } }`. The handler receives
+and provide `externalFunctions: { "contacts.lookup": { version: "3", run: handler } }`. The handler receives
 a read transaction and parameters. Deploying a bundle with unresolved bindings fails.
 
 ## Edit one definition

@@ -1,6 +1,7 @@
 import { makeOntologyBackend } from "@party-stack/ontology-backend";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
-import { makeOntologyServer } from "@party-stack/ontology-server";
+import { makeReplicaHost } from "@party-stack/ontology-host";
+import { replicaResolver, makeOntologyServer } from "@party-stack/ontology-server";
 import { Type } from "@party-stack/ontology-spec";
 import { queryBuilder } from "@party-stack/ontology-spec/query";
 import { evaluateQuery } from "@party-stack/ontology-storage";
@@ -82,18 +83,18 @@ const open = async () => {
     });
     const server = Effect.gen(function* () {
         const platform = yield* Layer.build(Runtimes.layer(MemoryRuntime.layer));
-        return yield* makeOntologyServer({
-            enableRealtime: true,
-            replicas: {},
-            routes: {
+        const localReplicas = yield* makeReplicaHost({
+            resolve: {
                 tasks: {
-                    kind: "replica",
                     definition: { kind: "static", ir },
                     backend,
-                    dangerouslyAllowInternalAccess: true,
                 },
             },
         }).pipe(Effect.provideContext(platform));
+        return yield* makeOntologyServer({
+            enableRealtime: true,
+            resolve: replicaResolver(localReplicas, { dangerouslyAllowInternalAccess: true }),
+        });
     });
     const client = await createOntologyServerClient(localClient(server));
     const live = await createOntologyReplica({ client, ontology: "tasks" });

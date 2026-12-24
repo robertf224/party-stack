@@ -7,7 +7,7 @@ import { contextPartition } from "@party-stack/ontology-spec/utils";
 import { Table } from "@party-stack/ontology-storage/tables";
 import { Runtime, Runtimes } from "@party-stack/runtime";
 import { makeTraceCapture } from "@party-stack/runtime/tracing";
-import { Context, Effect, Exit, Layer, LayerMap, Scope, Schema, Semaphore, Tracer } from "effect";
+import { Effect, Exit, Scope, Schema, Semaphore, Tracer } from "effect";
 import { replicaBackend } from "./internal.js";
 import { makeReplica } from "./make.js";
 import type { ReplicaBackendFactory } from "./make.js";
@@ -358,48 +358,5 @@ export const makeReplicaPartitionCatalog = Effect.fn("ReplicaPartitions.make")(f
                     yield* protect(metadata.tables.delete(table, ontology), "replica.forget.remove");
                 })
             ),
-    };
-});
-
-/** Standalone native sharing; transport servers use the same catalog beneath their route ownership. */
-export const makeReplicaRegistry = Effect.fn("ReplicaRegistry.make")(function* (options: {
-    /** Optional storage isolation for registries sharing the same runtime platform. */
-    readonly scope?: string;
-    readonly idleRetentionMs?: number;
-    readonly resolve: (ontology: string) => Effect.Effect<ReplicaRegistration, BackendError, Scope.Scope>;
-}) {
-    if (
-        (options.scope !== undefined && !Schema.is(Schema.NonEmptyString)(options.scope)) ||
-        (options.idleRetentionMs !== undefined &&
-            (!Number.isFinite(options.idleRetentionMs) || options.idleRetentionMs < 0))
-    )
-        return yield* new BackendError({
-            operation: "replica-registry.configure",
-            kind: "InvalidConfiguration",
-            retryable: false,
-            message:
-                "Registry scope must be nonempty when provided and idle retention must be finite and nonnegative.",
-        });
-    const catalog = yield* makeReplicaPartitionCatalog(options.scope);
-    class Opened extends Context.Service<Opened, RegisteredReplica>()("ReplicaRegistry/Opened") {}
-    const replicas = yield* LayerMap.make(
-        (ontology: string) =>
-            Layer.effect(
-                Opened,
-                Effect.flatMap(options.resolve(ontology), (configuration) =>
-                    catalog.open(ontology, configuration)
-                )
-            ),
-        { idleTimeToLive: options.idleRetentionMs ?? 60_000 }
-    );
-    const gate = yield* Semaphore.make(1);
-    return {
-        acquire: (ontology: string) =>
-            gate.withPermit(
-                Effect.map(replicas.contextEffect(ontology), (context) => Context.get(context, Opened))
-            ),
-        partitions: catalog.partitions,
-        forget: (ontology: string) =>
-            gate.withPermit(replicas.invalidate(ontology).pipe(Effect.andThen(catalog.forget(ontology)))),
     };
 });

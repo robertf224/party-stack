@@ -18,6 +18,7 @@
         "@party-stack/ontology": "workspace:*",
         "@party-stack/ontology-backend": "workspace:*",
         "@party-stack/ontology-devtools": "workspace:*",
+        "@party-stack/ontology-host": "workspace:*",
         "@party-stack/ontology-react": "workspace:*",
         "@party-stack/ontology-replica": "workspace:*",
         "@party-stack/ontology-server": "workspace:*",

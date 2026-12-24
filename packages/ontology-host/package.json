@@ -1,0 +1,46 @@
+{
+    "name": "@party-stack/ontology-host",
+    "version": "0.0.0",
+    "description": "Deploy ontology modules and open scoped, policy-aware backends and replicas",
+    "repository": {
+        "type": "git",
+        "url": "git+https://github.com/robertf224/party-stack.git",
+        "directory": "packages/ontology-host"
+    },
+    "files": [
+        "lib"
+    ],
+    "type": "module",
+    "sideEffects": false,
+    "exports": {
+        ".": {
+            "types": "./lib/index.d.ts",
+            "default": "./lib/index.js"
+        },
+        "./projection": {
+            "types": "./lib/projection.d.ts",
+            "default": "./lib/projection.js"
+        },
+        "./replica": {
+            "types": "./lib/replica.d.ts",
+            "default": "./lib/replica.js"
+        }
+    },
+    "dependencies": {
+        "@party-stack/ontology-backend": "workspace:*",
+        "@party-stack/ontology-replica": "workspace:*",
+        "@party-stack/ontology-spec": "workspace:*",
+        "@party-stack/ontology-storage": "workspace:*",
+        "@party-stack/runtime": "workspace:*",
+        "effect": "^4.1.7"
+    },
+    "devDependencies": {
+        "@effect/vitest": "^4.1.7",
+        "@party-stack/build-config": "workspace:*",
+        "@party-stack/ontology-seed": "workspace:*",
+        "@types/node": "^24.10.1",
+        "typescript": "~7.0.2",
+        "vite": "catalog:",
+        "vite-plus": "catalog:"
+    }
+}

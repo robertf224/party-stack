@@ -3,6 +3,7 @@ import { trackActions } from "@party-stack/ontology-backend/protocol";
 import { objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
+import { makeReplicaHost } from "@party-stack/ontology-host";
 import { Type } from "@party-stack/ontology-spec";
 import * as q from "@party-stack/ontology-spec/query/ir";
 import { collectByteBlob } from "@party-stack/ontology-storage/blobs";
@@ -11,7 +12,7 @@ import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
 import { Deferred, Effect, Exit, Fiber, Scope, Stream } from "effect";
 import { expect, test } from "vite-plus/test";
 import { makeReplica } from "../../ontology-replica/lib/service.js";
-import { makeOntologyServer } from "./routing.js";
+import { replicaResolver, makeOntologyServer } from "./routing.js";
 import { makeOntologyLocalClient } from "./rpcLocal.js";
 import type { ActionRequest } from "@party-stack/ontology-backend";
 import type { OwnedTransaction } from "@party-stack/ontology-backend/owned";
@@ -356,18 +357,18 @@ test("managed replica routes resolve action parameters from the replica without 
             Effect.gen(function* () {
                 const upstream = yield* owned();
                 const { resolveActionParameters: _, ...withoutResolver } = upstream;
-                const server = yield* makeOntologyServer({
-                    enableRealtime: true,
-                    replicas: {},
-                    routes: {
+                const localReplicas = yield* makeReplicaHost({
+                    resolve: {
                         items: {
-                            kind: "replica",
                             definition: { kind: "static", ir },
                             backend: withoutResolver,
                             live: false,
-                            dangerouslyAllowInternalAccess: true,
                         },
                     },
+                });
+                const server = yield* makeOntologyServer({
+                    enableRealtime: true,
+                    resolve: replicaResolver(localReplicas, { dangerouslyAllowInternalAccess: true }),
                 });
                 const local = yield* makeOntologyLocalClient(server);
                 const client = yield* local.ontology("items");

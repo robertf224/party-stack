@@ -1,3 +1,6 @@
+import { parseArgs } from "node:util";
+import { makeOntologyBackend } from "@party-stack/ontology-backend";
+import { compileObjectSubset, objectSubset } from "@party-stack/ontology-backend/subset";
 /// <reference types="node" />
 /**
  * Benchmark: open a workspace of a few thousand wide objects the way a mobile app does, then open
@@ -24,10 +27,8 @@
  *
  * Packages are imported from their built `lib/`: rebuild a package after editing it.
  */
-import { parseArgs } from "node:util";
-import { makeOntologyBackend } from "@party-stack/ontology-backend";
-import { compileObjectSubset, objectSubset } from "@party-stack/ontology-backend/subset";
-import { makeOntologyServer } from "@party-stack/ontology-server";
+import { makeReplicaHost } from "@party-stack/ontology-host";
+import { replicaResolver, makeOntologyServer } from "@party-stack/ontology-server";
 import { Type, Expression, ActionLogicStep } from "@party-stack/ontology-spec";
 import { count, like, or, queryBuilder } from "@party-stack/ontology-spec/query";
 import { evaluateQuery } from "@party-stack/ontology-storage";
@@ -369,18 +370,19 @@ const view = await phase("open view", async () => {
     const server = await run(
         Effect.gen(function* () {
             const context = yield* Layer.build(platform.layer);
-            return yield* makeOntologyServer({
-                enableRealtime: true,
-                replicas: { scope: "bench" },
-                routes: {
+            const localReplicas = yield* makeReplicaHost({
+                scope: "bench",
+                resolve: {
                     host: {
-                        kind: "replica",
                         definition: { kind: "static", ir },
                         backend,
-                        dangerouslyAllowInternalAccess: true,
                     },
                 },
             }).pipe(Effect.provideContext(context));
+            return yield* makeOntologyServer({
+                enableRealtime: true,
+                resolve: replicaResolver(localReplicas, { dangerouslyAllowInternalAccess: true }),
+            });
         })
     );
     return run(

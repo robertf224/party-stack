@@ -1,7 +1,8 @@
 import { BackendError } from "@party-stack/ontology-backend";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
-import { makeOntologyServer } from "@party-stack/ontology-server";
+import { makeReplicaHost } from "@party-stack/ontology-host";
+import { replicaResolver, makeOntologyServer } from "@party-stack/ontology-server";
 import { Type } from "@party-stack/ontology-spec";
 import { queryBuilder } from "@party-stack/ontology-spec/query";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
@@ -43,7 +44,7 @@ const makeBackend = Effect.fnUntraced(function* () {
     return backend;
 });
 
-test("localClient lazily owns a server and opens an SDK memory view over its managed parent", async () => {
+test("localClient lazily opens a server and an SDK memory view over a hosted parent", async () => {
     let opened = 0;
     let closed = 0;
     const server = Effect.gen(function* () {
@@ -52,18 +53,18 @@ test("localClient lazily owns a server and opens an SDK memory view over its man
             () => Effect.sync(() => closed++)
         );
         const platform = yield* Layer.build(Runtimes.layer(MemoryRuntime.layer));
-        return yield* makeOntologyServer({
-            enableRealtime: true,
-            replicas: {},
-            routes: {
+        const localReplicas = yield* makeReplicaHost({
+            resolve: {
                 "workspaces/demo": {
-                    kind: "replica",
                     definition: { kind: "static", ir },
                     backend: yield* makeBackend(),
-                    dangerouslyAllowInternalAccess: true,
                 },
             },
         }).pipe(Effect.provideContext(platform));
+        return yield* makeOntologyServer({
+            enableRealtime: true,
+            resolve: replicaResolver(localReplicas, { dangerouslyAllowInternalAccess: true }),
+        });
     });
     const transport = localClient(server);
     expect(opened).toBe(0);
@@ -154,7 +155,6 @@ test("a view over a server on the same device syncs while the device's internet 
         const platform = yield* Layer.build(Runtimes.layer(MemoryRuntime.layer));
         return yield* makeOntologyServer({
             enableRealtime: true,
-            replicas: {},
             routes: {
                 // An owned route, like Connect's accounts: views load it through its backend.
                 "workspaces/demo": {
@@ -213,19 +213,19 @@ test("a view reads its serving replica's status from the server's system ontolog
                 )
             )
         );
-        return yield* makeOntologyServer({
-            enableRealtime: true,
-            replicas: {},
-            routes: {
+        const localReplicas = yield* makeReplicaHost({
+            resolve: {
                 "workspaces/demo": {
-                    kind: "replica",
                     definition: { kind: "static", ir },
                     // Model a network source with the in-memory fixture.
                     backend: { ...(yield* makeBackend()), networks: [INTERNET] },
-                    dangerouslyAllowInternalAccess: true,
                 },
             },
         }).pipe(Effect.provideContext(platform));
+        return yield* makeOntologyServer({
+            enableRealtime: true,
+            resolve: replicaResolver(localReplicas, { dangerouslyAllowInternalAccess: true }),
+        });
     });
     const client = await createOntologyServerClient(localClient(server));
     try {

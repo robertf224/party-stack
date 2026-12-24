@@ -51,7 +51,7 @@ The file store's `localUri(key)` takes the storage key of one stored copy and re
 `expoRuntime()` provides `Runtimes`, which lazily acquires each requested partition.
 The lower-level `make()` requires `RuntimePartition` and `Scope`; `layer()` provides
 one `Runtime` from that partition. Both accept the same optional `storage` setting; neither accepts owner/namespace arguments.
-The view or managed server selects the partition and owns its scope. Completion, failure
+The view or [replica host](../ontology-host/README.md#work-offline-without-a-server) selects the partition and owns its scope. Completion, failure
 or interruption closes persistent SQLite connections and removes NetInfo listeners. There is no runtime
 Promise factory or manual runtime cleanup API; a Promise-based ontology view has
 its own `cleanup()`.

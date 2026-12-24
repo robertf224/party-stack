@@ -5,7 +5,7 @@ import {
     backendErrorStatus,
 } from "@party-stack/ontology-backend";
 import { CurrentExecutionContext } from "@party-stack/ontology-backend/policy";
-import { Effect, Fiber, Layer, Schema } from "effect";
+import { Effect, Fiber, Layer, Schema, type Context } from "effect";
 import {
     HttpClient,
     HttpClientError,
@@ -51,7 +51,11 @@ import type { Scope } from "effect";
  */
 export const makeOntologyHttpHandler = Effect.fn("RemoteOntology.httpHandler")(function* <R>(
     options: OntologyRpcServerOptions<R> | OntologyServer<R>
-): Effect.fn.Return<(request: Request) => Promise<Response>, never, R | Scope.Scope> {
+): Effect.fn.Return<
+    (request: Request, context?: Context.Context<never>) => Promise<Response>,
+    never,
+    R | Scope.Scope
+> {
     const app = yield* RpcServer.toHttpEffect(OntologyRpcs).pipe(
         Effect.provide(
             "_tag" in options

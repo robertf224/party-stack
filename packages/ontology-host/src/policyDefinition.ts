@@ -2,7 +2,7 @@ import { BackendError } from "@party-stack/ontology-backend";
 import { policyProperties } from "@party-stack/ontology-backend/policy";
 import { queryExecutor } from "@party-stack/ontology-backend/query";
 import { validate } from "@party-stack/ontology-spec";
-import { compileEffectSchemas } from "@party-stack/ontology-spec/effect";
+import { compileEffectStruct } from "@party-stack/ontology-spec/effect";
 import { Table } from "@party-stack/ontology-storage/tables";
 import { Effect, Schema } from "effect";
 import { projectOntologyDefinition } from "./definitionProjection.js";
@@ -43,6 +43,19 @@ export const validateContext = Effect.fnUntraced(function* (
                 retryable: false,
             }),
     });
+    // An empty record is meaningful for a public contract. An empty array,
+    // scalar or null from an untyped session resolver is never a principal.
+    if (
+        !snapshot ||
+        typeof snapshot !== "object" ||
+        (Object.getPrototypeOf(snapshot) !== Object.prototype && Object.getPrototypeOf(snapshot) !== null)
+    )
+        return yield* new BackendError({
+            operation: "context",
+            kind: "InvalidConfiguration",
+            message: "The bound context must be a record.",
+            retryable: false,
+        });
     if (!type) {
         if (Object.keys(snapshot).length)
             return yield* new BackendError({
@@ -53,10 +66,10 @@ export const validateContext = Effect.fnUntraced(function* (
             });
         return snapshot;
     }
-    let name = "ContextBinding";
-    while ([...ir.types, ...ir.objectTypes].some((t) => t.name === name)) name += "_";
-    const schemas = yield* Effect.try({
-        try: () => compileEffectSchemas({ ...ir, types: [...ir.types, { name, type }] }),
+    // Binding a caller or selecting a document should only compile the
+    // value types reachable from that record, even for a very wide ontology.
+    const schema = yield* Effect.try({
+        try: () => compileEffectStruct(ir, [{ name: "context", displayName: "Context", type }]),
         catch: () =>
             new BackendError({
                 operation: "context",
@@ -65,9 +78,9 @@ export const validateContext = Effect.fnUntraced(function* (
                 retryable: false,
             }),
     });
-    yield* Schema.decodeUnknownEffect(Schema.toEncoded(schemas.namedSchemas[name]!), {
+    yield* Schema.decodeUnknownEffect(Schema.toEncoded(schema), {
         onExcessProperty: "error",
-    })(snapshot).pipe(
+    })({ context: snapshot }).pipe(
         Effect.mapError(
             () =>
                 new BackendError({
@@ -83,6 +96,7 @@ export const validateContext = Effect.fnUntraced(function* (
 
 export const projectPolicyDefinition = Effect.fnUntraced(function* (options: {
     ir: OntologyIR;
+    surface?: OntologyIR;
     reader: QueryReader;
     context: Record<string, unknown>;
 }) {
@@ -154,7 +168,7 @@ export const projectPolicyDefinition = Effect.fnUntraced(function* (options: {
     );
     const exposed = yield* validateContext(ir, context);
     const visible = projectOntologyDefinition({
-        ir: { ...ir, policy: undefined },
+        ir: { ...(options.surface ?? ir), policy: undefined },
 
         context: exposed,
 

@@ -138,8 +138,8 @@ once and each input set with its status and a command to remove or cancel it.
 
 ## Configure the owning replica
 
-Set these options on the owning replica, or on a server route returning
-`kind: "replica"` alongside `ir`, `context`, and `backend`:
+Set these options on the owning replica or include them in the configuration
+returned by the replica host alongside `definition`, `context` and `backend`.
 
 ```ts
 const settings = {

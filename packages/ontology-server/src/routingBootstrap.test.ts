@@ -3,13 +3,14 @@ import { BackendError } from "@party-stack/ontology-backend";
 import { makeMetadataBackend } from "@party-stack/ontology-backend/meta";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
+import { makeReplicaHost } from "@party-stack/ontology-host";
 import { Type } from "@party-stack/ontology-spec";
 import { contextPartition } from "@party-stack/ontology-spec/utils";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
 import { Effect } from "effect";
 import { expect, test } from "vite-plus/test";
-import { makeOntologyServer } from "./routing.js";
+import { replicaResolver, makeOntologyServer } from "./routing.js";
 import { makeOntologyLocalClient } from "./rpcLocal.js";
 import type { OntologyServerClient } from "./rpc.js";
 import type { OntologyBackendService } from "@party-stack/ontology-backend";
@@ -78,19 +79,22 @@ test("managed routes reopen retained data without a Describe preflight", async (
                             return transport.ontology(name, options);
                         }),
                 };
-                const open = makeOntologyServer({
-                    enableRealtime: true,
-                    replicas: {},
-                    routes: {
+                const open = makeReplicaHost({
+                    resolve: {
                         notes: {
-                            kind: "replica",
                             upstream: { client: upstream },
                             context,
                             live: false,
-                            dangerouslyAllowInternalAccess: true,
                         },
                     },
-                });
+                }).pipe(
+                    Effect.flatMap((host) =>
+                        makeOntologyServer({
+                            enableRealtime: true,
+                            resolve: replicaResolver(host, { dangerouslyAllowInternalAccess: true }),
+                        })
+                    )
+                );
                 yield* Effect.scoped(
                     Effect.gen(function* () {
                         const server = yield* open;
@@ -113,19 +117,22 @@ test("managed routes reopen retained data without a Describe preflight", async (
                     })
                 );
                 expect(descriptions).toBe(1);
-                const other = yield* makeOntologyServer({
-                    enableRealtime: true,
-                    replicas: {},
-                    routes: {
+                const other = yield* makeReplicaHost({
+                    resolve: {
                         notes: {
-                            kind: "replica",
                             upstream: { client: upstream },
                             context: { userId: "bob" },
                             live: false,
-                            dangerouslyAllowInternalAccess: true,
                         },
                     },
-                });
+                }).pipe(
+                    Effect.flatMap((host) =>
+                        makeOntologyServer({
+                            enableRealtime: true,
+                            resolve: replicaResolver(host, { dangerouslyAllowInternalAccess: true }),
+                        })
+                    )
+                );
                 expect(yield* Effect.result(other.bind("notes"))).toMatchObject({
                     _tag: "Failure",
                     failure: { kind: "Unavailable" },
@@ -183,19 +190,22 @@ test("a context written in any key order reopens its retained bootstrap offline"
                               )
                             : transport.ontology(name, options),
                 };
-                const open = makeOntologyServer({
-                    enableRealtime: true,
-                    replicas: {},
-                    routes: {
+                const open = makeReplicaHost({
+                    resolve: {
                         notes: {
-                            kind: "replica",
                             upstream: { client: upstream },
                             context: account,
                             live: false,
-                            dangerouslyAllowInternalAccess: true,
                         },
                     },
-                });
+                }).pipe(
+                    Effect.flatMap((host) =>
+                        makeOntologyServer({
+                            enableRealtime: true,
+                            resolve: replicaResolver(host, { dangerouslyAllowInternalAccess: true }),
+                        })
+                    )
+                );
                 yield* Effect.scoped(
                     Effect.gen(function* () {
                         const bound = yield* (yield* open).bind("notes");
@@ -241,23 +251,24 @@ test("a dynamic route reopens its account's partition from cached metadata", asy
                     ),
                 };
                 let selected = context;
-                const open = makeOntologyServer({
-                    enableRealtime: true,
-                    replicas: {},
-                    routes: {
-                        notes: {
-                            dangerouslyAllowInternalAccess: true,
-                            open: () =>
-                                Effect.succeed({
-                                    kind: "replica" as const,
-                                    definition: { kind: "dynamic" as const, meta },
-                                    backend,
-                                    context: selected,
-                                    live: false,
-                                }),
-                        },
+                const open = makeReplicaHost({
+                    resolve: {
+                        notes: () =>
+                            Effect.succeed({
+                                definition: { kind: "dynamic" as const, meta },
+                                backend,
+                                context: selected,
+                                live: false,
+                            }),
                     },
-                });
+                }).pipe(
+                    Effect.flatMap((host) =>
+                        makeOntologyServer({
+                            enableRealtime: true,
+                            resolve: replicaResolver(host, { dangerouslyAllowInternalAccess: true }),
+                        })
+                    )
+                );
                 const acquire = Effect.scoped(
                     Effect.gen(function* () {
                         const server = yield* open;

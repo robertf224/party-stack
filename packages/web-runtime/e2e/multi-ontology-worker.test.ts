@@ -1,25 +1,8 @@
-import { fileURLToPath } from "node:url";
-import { chromium, type Browser, type Page } from "playwright";
-import { createServer, type ViteDevServer } from "vite";
-import { afterAll, beforeAll, expect, test } from "vite-plus/test";
+import { expect, test } from "vite-plus/test";
+import { browserFixture } from "./browserFixture.js";
+import type { Page } from "playwright";
 
-let server: ViteDevServer;
-let browser: Browser;
-let origin: string;
-beforeAll(async () => {
-    server = await createServer({
-        root: fileURLToPath(new URL("../", import.meta.url)),
-        server: { host: "127.0.0.1", port: 0 },
-        logLevel: "error",
-    });
-    await server.listen();
-    origin = server.resolvedUrls!.local[0]!;
-    browser = await chromium.launch();
-});
-afterAll(async () => {
-    await browser?.close();
-    await server?.close();
-});
+const fixture = browserFixture();
 const run = (page: Page, method: string, ...args: unknown[]) =>
     page.evaluate(
         async ({ method, args }) => {
@@ -42,14 +25,14 @@ const run = (page: Page, method: string, ...args: unknown[]) =>
     );
 
 test.each([1, 2, 3])(
-    "one ontology server owns credentials and multiple ontologies for memory-only tabs (run %s)",
+    "one worker hosts credentials and multiple ontologies for memory-only tabs (run %s)",
     async () => {
-        const context = await browser.newContext();
+        const context = await fixture.newContext();
         const first = await context.newPage();
         const second = await context.newPage();
         const errors: string[] = [];
         for (const page of [first, second]) page.on("pageerror", (error) => errors.push(error.message));
-        const url = `${origin}e2e/multi-ontology-tab.html?scope=${crypto.randomUUID()}`;
+        const url = `${fixture.origin}e2e/multi-ontology-tab.html?scope=${crypto.randomUUID()}`;
         try {
             for (const page of [first, second]) {
                 await page.goto(url);
@@ -133,10 +116,10 @@ test.each([1, 2, 3])(
 );
 
 test("server startup failures reach the client without hanging worker acquisition", async () => {
-    const context = await browser.newContext();
+    const context = await fixture.newContext();
     const page = await context.newPage();
     try {
-        await page.goto(`${origin}e2e/multi-ontology-tab.html?scope=fail:${crypto.randomUUID()}`);
+        await page.goto(`${fixture.origin}e2e/multi-ontology-tab.html?scope=fail:${crypto.randomUUID()}`);
         await page.waitForFunction(() => Reflect.has(window, "serverFailure"), null, {
             timeout: 5_000,
         });

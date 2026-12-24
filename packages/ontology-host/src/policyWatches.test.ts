@@ -3,13 +3,14 @@ import { BackendError, makeOntologyBackend } from "@party-stack/ontology-backend
 import { objectDocument, liveQuery, materializeQuery } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
+import { makeReplica } from "@party-stack/ontology-replica";
 import { seedOntology } from "@party-stack/ontology-seed";
 import { Type, Expression, type OntologyIR } from "@party-stack/ontology-spec";
 import * as q from "@party-stack/ontology-spec/query/ir";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
+import { MemoryRuntime, RuntimePartition } from "@party-stack/runtime";
 import { Deferred, Effect, Exit, Fiber, PubSub, Scope, Stream } from "effect";
 import { expect, test, vi } from "vite-plus/test";
-import { makeReplica } from "../../ontology-replica/lib/service.js";
 import { projectOntologyBackend } from "./authorization.js";
 import { policyWatches } from "./policyWatches.js";
 
@@ -480,11 +481,9 @@ test("replicas evict revoked rows, including rows outside a replacement selectio
                     context: { userId: "alice" },
                 });
                 const replica = yield* makeReplica({
-                    namespace: "restricted",
-                    ir: projected.ir,
+                    definition: { kind: "static", ir: projected.ir },
                     context: projected.context,
                     backend: projected.backend,
-                    tables: yield* Memory.make(),
                     demand: { idleRetentionMs: 0 },
                 });
                 const first = yield* Scope.fork(yield* Effect.scope);
@@ -507,7 +506,11 @@ test("replicas evict revoked rows, including rows outside a replacement selectio
                 yield* wait("a", false);
                 expect(yield* replica.get("Form", "b")).toEqual({ id: "b" });
             })
-        ).pipe(Effect.timeout("5 seconds"))
+        ).pipe(
+            Effect.provide(MemoryRuntime.layer),
+            Effect.provideService(RuntimePartition, { owner: "alice", namespace: "restricted" }),
+            Effect.timeout("5 seconds")
+        )
     );
 });
 test("a projected Form watch notices Project access changes and releases all dependency watches", async () => {

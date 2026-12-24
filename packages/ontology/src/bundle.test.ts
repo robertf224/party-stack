@@ -1,11 +1,13 @@
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
+import { makeHost } from "@party-stack/ontology-host";
 import { schema as s } from "@party-stack/ontology-spec";
+import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
 import { Effect } from "effect";
 import { expect, test } from "vite-plus/test";
 import { bundleModule } from "./bundle.js";
 import { loadTrustedJavaScript } from "./module-node.js";
-import { defineModule, resolveRelease } from "./module.js";
+import { build as buildGraph, defineModule, exportedOntology, resolveRelease } from "./module.js";
 
 const tasks = s.ontology({
     functions: {
@@ -41,7 +43,7 @@ test("the source build bundles just the code each handler reaches and rejects dy
                     kind + ' suffix = "!";',
                     "function format(n: number) {return prefix + n + suffix}",
                     "const signature = s.functionSignature({parameters:{priority:s.integer()},returnType:s.string()});",
-                    "const ontology=s.ontology({functions:{label:signature,other:signature}});",
+                    'const ontology=s.ontology({id:"labels",context:{type:s.struct({tenant:s.string()})},functions:{label:signature,other:signature}});',
                     "export default defineModule({ontology, functions:{label:" + handler + ", other}});",
                 ].join("\n")
             );
@@ -70,6 +72,40 @@ test("the source build bundles just the code each handler reaches and rejects dy
         expect(next.manifest.revision).toEqual(first.manifest.revision);
         expect(next.manifest.implementation.functions.other).toEqual(refs.other);
         expect(next.manifest.implementation.functions.label).not.toEqual(label);
+        // Deploy both bundles through the same public signature. Only the
+        // label function is exported, and code changes keep the same address.
+        const surface = { functions: ["label"] } as const;
+        const packageGraph = (release: typeof first) =>
+            buildGraph(defineModule({ release, key: ["tenant"], exports: surface }));
+        await Effect.runPromise(
+            Effect.scoped(
+                Effect.gen(function* () {
+                    const host = yield* makeHost({
+                        authorize: () => Effect.succeed(true),
+                        functions: { loadJavaScript: loadTrustedJavaScript },
+                    });
+                    yield* host.deploy("labels", packageGraph(first));
+                    const labels = yield* host.bind(
+                        "labels",
+                        exportedOntology(first.manifest.ontology, surface)
+                    );
+                    const before = yield* labels.get({ tenant: "one" });
+                    const params = { priority: 7 };
+                    expect(before.ir.functions.map((f) => f.name)).toEqual(["label"]);
+                    expect(yield* before.backend.executeFunction("label", params)).toBe("P7!");
+                    expect(yield* Effect.isFailure(before.backend.executeFunction("other", params))).toBe(
+                        true
+                    );
+                    yield* host.deploy("labels", packageGraph(next), { expected: 1 });
+                    const after = yield* labels.get({ tenant: "one" });
+                    expect(after.backend.sourceId).toBe(before.backend.sourceId);
+                    expect(yield* Effect.isFailure(before.backend.executeFunction("label", params))).toBe(
+                        true
+                    );
+                    expect(yield* after.backend.executeFunction("label", params)).toBe("Priority 7!");
+                })
+            ).pipe(Effect.provide(Runtimes.layer(MemoryRuntime.layer)))
+        );
         await write("({priority})=>format(priority)", "let");
         await expect(build()).rejects.toThrow();
         await write("() => privateValue");

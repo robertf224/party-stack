@@ -8,6 +8,43 @@ The package was renamed from `@party-stack/remote-ontology`. The replica-state R
 streaming NDJSON over Fetch, rather than SSE/EventSource framing. The same Effect
 RPC definition can run over worker ports.
 
+## Serve a host binding
+
+A binding already selects a deployment and checks its contract. The [host](../ontology-host/README.md)
+owns runtime acquisition, storage, migrations and authorization. The server owns
+the transport, including request and stream scopes. Given the `documents`
+contract in the host example, expose one document or several logical addresses.
+
+```ts
+import { makeOntologyServer } from "@party-stack/ontology-server";
+import { Effect } from "effect";
+import type { BackendError } from "@party-stack/ontology-backend";
+import type { OntologyBinding } from "@party-stack/ontology-host";
+
+type Verify = (request?: Request) => Effect.Effect<{ tenant: string; user: string }, BackendError>;
+
+export const publishEditor = (editor: OntologyBinding<typeof documents>, verify: Verify) =>
+    makeOntologyServer({
+        bind: (request) =>
+            Effect.flatMap(verify(request), (caller) => editor.get(caller, { document: "draft" })),
+    });
+
+export const publishDocuments = (editor: OntologyBinding<typeof documents>, verify: Verify) =>
+    makeOntologyServer({
+        routes: {
+            "editing/:id": {
+                bind: ({ id }, request) =>
+                    Effect.flatMap(verify(request), (caller) => editor.get(caller, { document: id })),
+            },
+        },
+    });
+```
+
+The application supplies `verify` and must reject an absent or invalid session.
+A request selects a document. Only the trusted verifier supplies the tenant
+and actor. A hosted endpoint accepts a projected view and exposes public
+operations only. To serve an existing backend directly, use one of the roles below.
+
 ## Server roles
 
 `makeOntologyServer` is a scoped, transport-neutral Effect. Configure one binding
@@ -98,32 +135,67 @@ export const openHandler = Effect.fn("App.openHandler")(function* (options: {
                 }),
             },
         },
-        idleRetentionMs: 60_000,
     });
     const handleRequest = yield* makeOntologyHttpHandler(server);
     return handleRequest;
 });
 ```
 
-Exact names use a map; parameter patterns are compiled at construction. Acquired
-routes remain alive through active requests and streams, followed by the idle
-retention interval. Each route binds authentication and policy independently.
-`makeOntologyHttpClient` and `makeOntologyWorkerClient` open a shared `OntologyServerClient`.
-`client.ontology(name)` acquires an `OntologyEndpoint` without opening another transport.
-A route such as `documents/:id` can resolve many addresses, such as `documents/42`.
-For a single binding, use `client.ontology()`.
+Routes map transport addresses to bindings. Exact names take precedence over
+parameters, which take precedence over wildcards. A route's `open` runs per request
+after authentication. Acquire shared backends through a host or an instance pool.
+A request retains its resources until the response or stream ends.
 
-Managed replica routes return
-`{ kind: "replica", ir, context, backend, ...replicaOptions }` from a route. The
-server owns sharing and persistent partition inventory. `server.forget(name)`
-deletes the stored partition even after its credentials expire. Direct and cached
-proxy bindings do not acquire a replica catalog. Managed routes require the
-`Runtimes` service; this requirement is inferred from the route declaration.
-Omitting `replicas` and passing `replicas: {}` are equivalent.
+`makeOntologyHttpClient` and `makeOntologyWorkerClient` open a shared
+`OntologyServerClient`. Select `client.ontology("editing/42")` for a named binding
+or `client.ontology()` for a single one.
 
-An optional `replicas: { scope }` isolates both the inventory and data namespaces
-when multiple servers share a runtime platform. Omitted scope preserves each
-replica's configured namespace. Scope is storage isolation, not authorization.
+## Move replica ownership to the host
+
+The replica host can run without any transport. To expose its downloads and
+outbox on a **private device port**, use `replicaResolver`.
+
+```ts
+import { makeReplicaHost } from "@party-stack/ontology-host";
+import { makeOntologyServer, replicaResolver } from "@party-stack/ontology-server";
+import { Effect } from "effect";
+import type { OntologyServerClient } from "@party-stack/ontology-server/rpc";
+
+export const openDeviceServer = Effect.fn("App.openDeviceServer")(function* (
+    client: OntologyServerClient,
+    userId: string
+) {
+    const replicas = yield* makeReplicaHost({
+        resolve: {
+            "workspaces/:workspaceId": ({ workspaceId }) =>
+                Effect.succeed({
+                    upstream: { client, ontology: "workspaces/" + encodeURIComponent(workspaceId) },
+                    context: { userId },
+                    onDefinitionChange: "reset" as const,
+                }),
+        },
+    });
+    const server = yield* makeOntologyServer({
+        enableRealtime: true,
+        resolve: replicaResolver(replicas, { dangerouslyAllowInternalAccess: true }),
+    });
+    return { replicas, server };
+});
+```
+
+Provide persistent `Runtimes` to `makeReplicaHost`. Keep this handle alongside
+the server. Pull to refresh can call `replicas.syncOnce(name, { revalidate: true })`.
+A headless task can list `replicas.partitions` and call `replicas.syncOnce(name)`.
+Use `replicas.invalidate(name)` to release an owner and `replicas.forget(name)`
+to delete its local data even after credentials expire. Keep the same trusted
+account scope for the host's lifetime.
+
+When upgrading, move the old `replicas.scope` to `makeReplicaHost({ scope, resolve })`
+and keep partition names unchanged. Move `idleRetentionMs` to the host. Remove
+`kind: "replica"` and access flags from managed declarations. A trusted
+transport opts into internal commands explicitly in `replicaResolver`.
+
+## Permissions and caches
 
 There is no writes flag. IR policy controls read-only access. The role defines execution responsibility; it does not grant permission.
 Only a private intermediate replica without a local IR policy exposes speculative
@@ -506,11 +578,9 @@ silently switch to a new source after submitting work.
 
 ## Public API and migration
 
-The deprecated per-operation HTTP endpoints and their Promise transport/client
-wrappers have been removed. The package root exports `makeOntologyServer` and its
-options. `./client` exports the native scoped OntologyReplica client composition;
-`./rpc`, `./rpc/http` and `./rpc/worker` expose Effect RPC bindings. The old `./http`
-and `./server` exports no longer exist.
+The package root exports `makeOntologyServer` and `replicaResolver`.
+The `./rpc`, `./rpc/local`, `./rpc/http` and `./rpc/worker` entries expose
+Effect RPC bindings. The `./http` entry supplies the framework Web handler.
 
 Use `makeOntologyServer` for owned/proxy/cached-proxy/replica roles, and
 `makeOntologyHttpClient` or `makeOntologyHttpBackend` from `./rpc/http` for HTTP

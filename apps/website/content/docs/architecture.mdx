@@ -69,14 +69,12 @@ lifetimes depending on that choice.
 | **Synchronization and client state** | Parent/source identity, cursors, client sequences and acknowledgement positions. These let replicas reconnect and distinguish an already accepted action from a new submission.                                                                       |
 | **Delivery membership**              | Which base and speculative records belong to the installed parent view. This lets a replacement view remove obsolete records without discarding local pending actions.                                                                                |
 
-The **partition catalog** sits outside those per-replica tables. It maps a logical
-ontology address to its runtime `{ owner, namespace }` and retained IR/context.
-For a remote parent it also keeps the description needed to recreate the client
-binding without a network preflight. `owner` is derived from the IR's context
-partition; the namespace defaults to the resolved route, with an optional server
-scope prefix. The replica package owns this inventory. Server routes decide how
-to acquire each entry and share its running owner; native apps can use a registry
-without a transport server too.
+The **partition catalog** maps a logical address to the runtime owner, namespace
+and verified context. For remote parents it also retains the description needed
+to reconnect offline. The owner's identity comes from the ontology context
+partition. The namespace defaults to the resolved address with an optional host
+scope prefix. `makeReplicaHost` uses the catalog to share an open owner across
+a background job and a user interface.
 
 **Coverage, retention, and pins answer different questions.** For example:
 
@@ -123,10 +121,9 @@ receipts and change journal. The journal is the ordered record of committed chan
 a replica's cursor records how far it has consumed that journal. Adapters without a
 journal use their read/watch capabilities instead.
 
-The **managed-replica partition catalogue** records the partitions opened for
-managed replica routes, so cleanup can find them after an account connection
-expires. It is separate from the data and coverage inside each replica; it is not
-an inventory of every database created outside that manager.
+The **replica host** inventories the partitions it has opened, so cleanup can
+find them after an account connection expires. Each replica stores its own data,
+coverage, pending actions and downloaded bytes.
 
 **Connect** stores saved connections and credentials as its own ontology. A saved
 connection identifies authenticated access; it is not a list of every locally
@@ -157,7 +154,7 @@ SharedWorker                         ontology server
                                       │   credentials + saved connections
                                       │
                                       └─ issues/:connectionType/:connectionId
-                                          persistent replica
+                                          replica host → persistent replica
                                             → authenticated backend adapter
                                               → Foundry or an HTTP server
 ```
@@ -167,10 +164,12 @@ contains base objects, an outbox, and a derived speculative overlay. Demand flow
 toward the parent; selected objects, action outcomes, and requested bytes flow back.
 The worker never shares its tables directly with a tab.
 
-A route binds an ontology name to a backend or replica, definition, and context.
-The server applies its IR policy at the final read/action boundary. The same server
-can expose Connect, owned storage, proxies, cached proxies, and intermediate
-replicas. Routes are logical ontology names: HTTP currently carries the name in
+A host selects the active release, resolves module dependencies and acquires
+the runtime for a key. A binding supplies a scoped backend with its policy and
+public exports applied. A server exposes one binding or maps several logical
+addresses to bindings. A private device server can also expose replica controls.
+
+HTTP currently carries the name in
 `?ontology=...` and/or the `x-party-stack-ontology` RPC header beneath one mounted
 handler. Route patterns do not automatically create separate HTTP paths.
 

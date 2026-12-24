@@ -2,7 +2,8 @@ import { queryHandler } from "@party-stack/ontology-backend";
 import { makeOntologyBackend } from "@party-stack/ontology-backend";
 import { makeMetadataBackend } from "@party-stack/ontology-backend/meta";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
-import { makeOntologyServer } from "@party-stack/ontology-server";
+import { makeReplicaHost } from "@party-stack/ontology-host";
+import { replicaResolver, makeOntologyServer } from "@party-stack/ontology-server";
 import { Type } from "@party-stack/ontology-spec";
 import { queryBuilder } from "@party-stack/ontology-spec/query";
 import { evaluateQuery } from "@party-stack/ontology-storage";
@@ -86,12 +87,9 @@ test("an idle view over a replica that follows its definition becomes stale, and
                 Effect.gen(function* () {
                     const metadata = yield* editableMetadata(v1);
                     const platform = yield* Layer.build(Runtimes.layer(MemoryRuntime.layer));
-                    const server = yield* makeOntologyServer({
-                        enableRealtime: true,
-                        replicas: {},
-                        routes: {
+                    const localReplicas = yield* makeReplicaHost({
+                        resolve: {
                             items: {
-                                kind: "replica",
                                 definition: { kind: "dynamic", meta: metadata.backend },
                                 onDefinitionChange: "reset",
                                 backend: (ir) =>
@@ -124,10 +122,13 @@ test("an idle view over a replica that follows its definition becomes stale, and
                                                 }),
                                         })
                                     ),
-                                dangerouslyAllowInternalAccess: true,
                             },
                         },
                     }).pipe(Effect.provideContext(platform));
+                    const server = yield* makeOntologyServer({
+                        enableRealtime: true,
+                        resolve: replicaResolver(localReplicas, { dangerouslyAllowInternalAccess: true }),
+                    });
                     return { server, metadata };
                 }),
                 owner

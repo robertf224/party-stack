@@ -1,9 +1,7 @@
-import { queryHandler } from "@party-stack/ontology-backend";
-import { BackendError } from "@party-stack/ontology-backend";
+import { BackendError, queryHandler } from "@party-stack/ontology-backend";
 import { ontologyDefinitionContractHash } from "@party-stack/ontology-storage";
 import { Table } from "@party-stack/ontology-storage/tables";
 import { Effect, Option, Ref, Scope, Stream, SynchronizedRef } from "effect";
-import type { OntologyEndpoint, OntologyServerClient } from "./rpc.js";
 import type { OntologyBackendService } from "@party-stack/ontology-backend";
 import type { OntologyDescription } from "@party-stack/ontology-backend/description";
 import type {
@@ -13,13 +11,30 @@ import type {
 } from "@party-stack/ontology-replica/registry";
 import type { OntologyIR } from "@party-stack/ontology-spec";
 
-export interface ReplicaUpstream {
-    readonly client: OntologyServerClient;
+/** Only these capabilities are needed to reopen a remote replica. A server client
+ * already satisfies the interface, as can an in-process provider. */
+interface UpstreamEndpoint {
+    readonly backend: OntologyBackendService;
+    readonly description: OntologyDescription;
+    readonly definition: { readonly changes: Stream.Stream<unknown> };
+}
+export interface UpstreamAddress {
+    readonly client: {
+        readonly ontology: (
+            name?: string,
+            options?: {
+                readonly resource?: "meta";
+                readonly description?: OntologyDescription;
+                readonly ir?: OntologyIR;
+                readonly validate?: (fresh: OntologyDescription) => Effect.Effect<void, BackendError>;
+            }
+        ) => Effect.Effect<UpstreamEndpoint, BackendError, Scope.Scope>;
+    };
     readonly ontology?: string;
 }
 
 export type UpstreamReplicaRegistration = Omit<ReplicaRegistrationCommon, "context"> & {
-    readonly upstream: ReplicaUpstream;
+    readonly upstream: UpstreamAddress;
     /** Select the local account before opening its retained definition or data. */
     readonly context: Record<string, unknown>;
     /**
@@ -48,9 +63,9 @@ const sameValue = (left: unknown, right: unknown) => {
  * The upstream's `meta` resource as a backend the replica can open before the upstream is
  * reachable: it connects on first use, and again after a failed connection.
  */
-const lazyMetaBackend = Effect.fnUntraced(function* (upstream: ReplicaUpstream, sourceId: string) {
+const lazyMetaBackend = Effect.fnUntraced(function* (upstream: UpstreamAddress, sourceId: string) {
     const scope = yield* Effect.scope;
-    const connected = yield* SynchronizedRef.make(Option.none<OntologyEndpoint>());
+    const connected = yield* SynchronizedRef.make(Option.none<UpstreamEndpoint>());
     const client = SynchronizedRef.modifyEffect(connected, (current) =>
         Option.isSome(current)
             ? Effect.succeed([current.value, current] as const)
@@ -93,7 +108,7 @@ const lazyMetaBackend = Effect.fnUntraced(function* (upstream: ReplicaUpstream, 
  * contract its definition is dynamic: read from the upstream's `meta` resource through a meta
  * replica in the same storage, so it starts offline and follows the upstream's definition.
  */
-export const upstreamReplicaRegistration = Effect.fn("OntologyServer.upstreamReplica")(function* (
+export const upstreamReplicaRegistration = Effect.fn("Host.upstreamReplica")(function* (
     ontology: string,
     declaration: UpstreamReplicaRegistration,
     catalog: Effect.Success<ReturnType<typeof makeReplicaPartitionCatalog>>

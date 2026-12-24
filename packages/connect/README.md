@@ -188,8 +188,9 @@ inventory results include this shape. Native backend acquisition retains
 Signing out detaches credentials and attempts remote revocation. Forgetting also
 clears the account's OAuth attempts and application reference. Revocation failure
 is reported after the local change commits and cannot restore credentials. Neither operation will
-delete the application's cached objects or pending actions. Managed replica routes on `makeOntologyServer` keep a persisted partition inventory
-so `server.forget(name)` works after credentials expire.
+delete the application's cached objects or pending actions. A [replica host](../ontology-host/README.md)
+keeps a persistent partition inventory so `replicas.forget(name)` still works
+after credentials expire.
 
 For a private SharedWorker, `connectDeviceRoute(manager)` returns its route binding:
 

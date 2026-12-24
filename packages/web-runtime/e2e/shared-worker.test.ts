@@ -1,25 +1,8 @@
-import { fileURLToPath } from "node:url";
-import { chromium, type Browser, type Page } from "playwright";
-import { createServer, type ViteDevServer } from "vite";
-import { afterAll, beforeAll, expect, test } from "vite-plus/test";
+import { expect, test } from "vite-plus/test";
+import { browserFixture } from "./browserFixture.js";
+import type { Page } from "playwright";
 
-let server: ViteDevServer;
-let browser: Browser;
-let origin: string;
-beforeAll(async () => {
-    server = await createServer({
-        root: fileURLToPath(new URL("../", import.meta.url)),
-        server: { host: "127.0.0.1", port: 0 },
-        logLevel: "error",
-    });
-    await server.listen();
-    origin = server.resolvedUrls!.local[0]!;
-    browser = await chromium.launch();
-});
-afterAll(async () => {
-    await browser?.close();
-    await server?.close();
-});
+const fixture = browserFixture();
 const run = (page: Page, method: string, ...args: unknown[]) =>
     page.evaluate(
         async ({ method, args }) => {
@@ -31,12 +14,12 @@ const run = (page: Page, method: string, ...args: unknown[]) =>
 
 test("a SharedWorker owns persisted state while memory tabs and native live queries reconnect independently", async () => {
     // Non-persistent contexts exercise Chromium's isolated/private storage partition.
-    const context = await browser.newContext();
+    const context = await fixture.newContext();
     const first = await context.newPage();
     const second = await context.newPage();
     const errors: string[] = [];
     for (const page of [first, second]) page.on("pageerror", (error) => errors.push(error.message));
-    const url = `${origin}e2e/replica-tab.html?scope=${crypto.randomUUID()}`;
+    const url = `${fixture.origin}e2e/replica-tab.html?scope=${crypto.randomUUID()}`;
     let completed = false;
     try {
         for (const page of [first, second]) {
@@ -88,7 +71,7 @@ test("a SharedWorker owns persisted state while memory tabs and native live quer
 });
 
 test("public SDK worker setup shares one owner and keeps another tab alive after cleanup", async () => {
-    const context = await browser.newContext();
+    const context = await fixture.newContext();
     const first = await context.newPage();
     const second = await context.newPage();
     const errors: string[] = [];
@@ -103,7 +86,7 @@ test("public SDK worker setup shares one owner and keeps another tab alive after
         for (const page of [first, second]) {
             page.on("pageerror", (error) => errors.push(error.message));
         }
-        const url = `${origin}e2e/public-tab.html?scope=${crypto.randomUUID()}`;
+        const url = `${fixture.origin}e2e/public-tab.html?scope=${crypto.randomUUID()}`;
         for (const page of [first, second]) {
             await page.goto(url);
             await page.waitForFunction(() => Reflect.has(window, "publicSetup"), null, { timeout: 10_000 });

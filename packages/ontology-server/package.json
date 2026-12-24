@@ -43,6 +43,7 @@
     },
     "dependencies": {
         "@party-stack/ontology-backend": "workspace:*",
+        "@party-stack/ontology-host": "workspace:*",
         "@party-stack/ontology-replica": "workspace:*",
         "@party-stack/ontology-spec": "workspace:*",
         "@party-stack/ontology-storage": "workspace:*",
@@ -53,7 +54,6 @@
         "@effect/platform-browser": "^4.1.7",
         "@party-stack/build-config": "workspace:*",
         "@party-stack/connect": "workspace:*",
-        "@party-stack/ontology-seed": "workspace:*",
         "@types/node": "^24.10.1",
         "temporal-polyfill": "^0.3.0",
         "typescript": "~7.0.2",

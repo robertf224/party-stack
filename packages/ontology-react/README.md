@@ -119,7 +119,8 @@ A named `OntologyProvider` can override defaults with direct props, such as
 `label="Issues"` or `demand={issueDemand}`. Nested groups such as `cache` and
 `writes` are replaced as a group. Keep object-valued inputs stable between renders.
 
-Changing the selected name closes the previous tab view. The server owns its
+Changing the selected name closes the previous tab view. The worker’s
+[replica host](../ontology-host/README.md#work-offline-without-a-server) retains its
 persistent replicas independently. For HTTP, use
 `httpClient("/api/ontology/rpc")` instead. The environment opens the client once
 and closes it on unmount; selected views borrow its transport.

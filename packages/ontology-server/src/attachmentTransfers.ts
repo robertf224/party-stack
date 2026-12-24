@@ -142,8 +142,33 @@ export interface AttachmentTransferPolicy<R = never> {
     };
 }
 
+// The response stream owns the entry. A stream and its WriteAttachmentChunk
+// calls can be authenticated by separate handlers for the same binding.
+const activeUploads = Symbol("activeUploads");
+export const makeUploadRegistry = <R>() =>
+    new Map<
+        string,
+        {
+            files: readonly AttachmentUpload[];
+            index: number;
+            authorize: (headers: Headers) => Effect.Effect<void, BackendError, R>;
+            owner: string;
+            clientId: number;
+            reserved: number;
+            queues: Queue.Queue<Frame, BackendError>[];
+            gate: Semaphore.Semaphore;
+            sequence: number;
+            size: number;
+        }
+    >();
+export const withUploadRegistry = <R>(
+    policy: AttachmentTransferPolicy<R> | undefined,
+    registry: ReturnType<typeof makeUploadRegistry<R>>
+) => ({ ...policy, [activeUploads]: registry });
+
 export const attachmentTransferHandlers = <R>(
     options: AttachmentTransferPolicy<R> & {
+        readonly [activeUploads]?: ReturnType<typeof makeUploadRegistry<R>>;
         authorizeFunction(
             request: typeof FunctionRequest.Type,
             headers: Headers
@@ -161,21 +186,7 @@ export const attachmentTransferHandlers = <R>(
         ): Effect.Effect<ByteInput, BackendError, R | Scope.Scope>;
     }
 ) => {
-    const uploads = new Map<
-        string,
-        {
-            files: readonly AttachmentUpload[];
-            index: number;
-            authorize: (headers: Headers) => Effect.Effect<void, BackendError, R>;
-            owner: string;
-            clientId: number;
-            reserved: number;
-            queues: Queue.Queue<Frame, BackendError>[];
-            gate: Semaphore.Semaphore;
-            sequence: number;
-            size: number;
-        }
-    >();
+    const uploads = options[activeUploads] ?? makeUploadRegistry<R>();
     const limits = {
         maxBytes: 1024 * 1024 * 1024,
         maxConcurrent: 8,

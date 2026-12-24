@@ -1,3 +1,8 @@
+import { deepStrictEqual, equal, ok } from "node:assert/strict";
+import { crc32, deflateSync } from "node:zlib";
+import { makeOntologyBackend } from "@party-stack/ontology-backend";
+import { objectDocument } from "@party-stack/ontology-backend/query";
+import { compileObjectSubset, objectSubset } from "@party-stack/ontology-backend/subset";
 /// <reference types="node" />
 /**
  * A deterministic field survey on a cold device replica and a memory child.
@@ -6,13 +11,9 @@
  * keys and row numbers are kept in memory to verify returned pages.
  * Device SQLite is prepared per statement like the Expo bridge. No customer data or network.
  */
-import { deepStrictEqual, equal, ok } from "node:assert/strict";
-import { crc32, deflateSync } from "node:zlib";
-import { makeOntologyBackend } from "@party-stack/ontology-backend";
-import { objectDocument } from "@party-stack/ontology-backend/query";
-import { compileObjectSubset, objectSubset } from "@party-stack/ontology-backend/subset";
+import { makeReplicaHost } from "@party-stack/ontology-host";
 import { seedOntology, type SeedDescription } from "@party-stack/ontology-seed";
-import { makeOntologyServer } from "@party-stack/ontology-server";
+import { replicaResolver, makeOntologyServer } from "@party-stack/ontology-server";
 import { Type, type OntologyIR, type TypeDef } from "@party-stack/ontology-spec";
 import { Table, field, like } from "@party-stack/ontology-storage/tables";
 import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
@@ -278,18 +279,19 @@ const phase = async <A>(name: string, run: () => Promise<A>) => {
 const stop: (() => void)[] = [];
 const open = Effect.gen(function* () {
     const context = yield* Layer.build(platform.layer);
-    const server = yield* makeOntologyServer({
-        enableRealtime: true,
-        replicas: { scope: "benchmark" },
-        routes: {
+    const localReplicas = yield* makeReplicaHost({
+        scope: "benchmark",
+        resolve: {
             parks: {
-                kind: "replica",
                 definition: { kind: "static", ir },
                 backend: source,
-                dangerouslyAllowInternalAccess: true,
             },
         },
     }).pipe(Effect.provideContext(context));
+    const server = yield* makeOntologyServer({
+        enableRealtime: true,
+        resolve: replicaResolver(localReplicas, { dangerouslyAllowInternalAccess: true }),
+    });
     const client = yield* localClient(server, { ontology: "parks" });
     return yield* makeOntologyView({ client, parent: { label: "SQLite" } }).pipe(
         Effect.provide(Runtimes.layer(MemoryRuntime.layer))

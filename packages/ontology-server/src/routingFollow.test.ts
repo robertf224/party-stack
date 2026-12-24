@@ -1,12 +1,13 @@
 import { queryHandler } from "@party-stack/ontology-backend";
 import { makeOntologyBackend } from "@party-stack/ontology-backend";
 import { makeMetadataBackend, pull } from "@party-stack/ontology-backend/meta";
+import { makeReplicaHost } from "@party-stack/ontology-host";
 import { makeReplica } from "@party-stack/ontology-replica";
 import { Type } from "@party-stack/ontology-spec";
 import { MemoryRuntime, Runtime, Runtimes } from "@party-stack/runtime";
 import { Effect, Fiber, PubSub, Stream } from "effect";
 import { expect, test } from "vite-plus/test";
-import { makeOntologyServer } from "./routing.js";
+import { replicaResolver, makeOntologyServer } from "./routing.js";
 import { makeOntologyLocalClient } from "./rpcLocal.js";
 import type { OntologyBackendService } from "@party-stack/ontology-backend";
 import type { OntologyIR } from "@party-stack/ontology-spec";
@@ -114,10 +115,9 @@ test("a managed route can follow a definition and build its backend for each one
             Effect.gen(function* () {
                 const built: OntologyIR[] = [];
                 const metadata = yield* editableMetadata(v1);
-                const server = yield* makeOntologyServer({
-                    routes: {
+                const localReplicas = yield* makeReplicaHost({
+                    resolve: {
                         items: {
-                            kind: "replica",
                             definition: { kind: "dynamic", meta: metadata.backend },
                             backend: (ir) =>
                                 Effect.sync(() => {
@@ -137,9 +137,11 @@ test("a managed route can follow a definition and build its backend for each one
                                     });
                                 }),
                             onDefinitionChange: "reset",
-                            dangerouslyAllowInternalAccess: true,
                         },
                     },
+                });
+                const server = yield* makeOntologyServer({
+                    resolve: replicaResolver(localReplicas, { dangerouslyAllowInternalAccess: true }),
                 });
                 const before = yield* Effect.scoped(server.bind("items"));
                 expect(labelled(before.options.ir!)).toBe(false);
@@ -160,10 +162,9 @@ test("a client bound to the old definition gets SchemaMismatch after the replica
         Effect.scoped(
             Effect.gen(function* () {
                 const metadata = yield* editableMetadata(v1);
-                const server = yield* makeOntologyServer({
-                    routes: {
+                const localReplicas = yield* makeReplicaHost({
+                    resolve: {
                         items: {
-                            kind: "replica",
                             definition: { kind: "dynamic", meta: metadata.backend },
                             backend: (ir) =>
                                 Effect.succeed(
@@ -182,9 +183,11 @@ test("a client bound to the old definition gets SchemaMismatch after the replica
                                     })
                                 ),
                             onDefinitionChange: "reset",
-                            dangerouslyAllowInternalAccess: true,
                         },
                     },
+                });
+                const server = yield* makeOntologyServer({
+                    resolve: replicaResolver(localReplicas, { dangerouslyAllowInternalAccess: true }),
                 });
                 const transport = yield* makeOntologyLocalClient(server);
                 const client = yield* transport.ontology("items");
@@ -215,8 +218,7 @@ test("a client bound to the old definition gets SchemaMismatch after the replica
     );
 });
 
-const itemsRoute = (meta: OntologyBackendService) => ({
-    kind: "replica" as const,
+const itemsRegistration = (meta: OntologyBackendService) => ({
     definition: { kind: "dynamic" as const, meta },
     backend: (ir: OntologyIR) =>
         Effect.succeed(
@@ -232,7 +234,6 @@ const itemsRoute = (meta: OntologyBackendService) => ({
             })
         ),
     onDefinitionChange: "reset" as const,
-    dangerouslyAllowInternalAccess: true as const,
 });
 
 test("a route serves its definition as meta ontology rows", async () => {
@@ -240,7 +241,12 @@ test("a route serves its definition as meta ontology rows", async () => {
         Effect.scoped(
             Effect.gen(function* () {
                 const metadata = yield* editableMetadata(v2);
-                const server = yield* makeOntologyServer({ routes: { items: itemsRoute(metadata.backend) } });
+                const localReplicas = yield* makeReplicaHost({
+                    resolve: { items: itemsRegistration(metadata.backend) },
+                });
+                const server = yield* makeOntologyServer({
+                    resolve: replicaResolver(localReplicas, { dangerouslyAllowInternalAccess: true }),
+                });
                 const transport = yield* makeOntologyLocalClient(server);
                 const client = yield* transport.ontology("items");
                 expect(client.description.meta).toBe(true);
@@ -256,9 +262,12 @@ test("a client that makes no requests learns that the route's definition changed
         Effect.scoped(
             Effect.gen(function* () {
                 const metadata = yield* editableMetadata(v1);
+                const localReplicas = yield* makeReplicaHost({
+                    resolve: { items: itemsRegistration(metadata.backend) },
+                });
                 const server = yield* makeOntologyServer({
                     enableRealtime: true,
-                    routes: { items: itemsRoute(metadata.backend) },
+                    resolve: replicaResolver(localReplicas, { dangerouslyAllowInternalAccess: true }),
                 });
                 const transport = yield* makeOntologyLocalClient(server);
                 const client = yield* transport.ontology("items");
