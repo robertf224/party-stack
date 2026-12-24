@@ -1227,6 +1227,9 @@ importers:
       '@party-stack/ontology-backend':
         specifier: workspace:*
         version: link:../ontology-backend
+      '@party-stack/ontology-host':
+        specifier: workspace:*
+        version: link:../ontology-host
       '@party-stack/ontology-server':
         specifier: workspace:*
         version: link:../ontology-server

@@ -16,6 +16,10 @@
             "types": "./lib/index.d.ts",
             "default": "./lib/index.js"
         },
+        "./hosting": {
+            "types": "./lib/hosting.d.ts",
+            "default": "./lib/hosting.js"
+        },
         "./storage": {
             "types": "./lib/storage.d.ts",
             "default": "./lib/storage.js"
@@ -30,6 +34,7 @@
     },
     "dependencies": {
         "@party-stack/ontology-backend": "workspace:*",
+        "@party-stack/ontology-host": "workspace:*",
         "@party-stack/ontology-server": "workspace:*",
         "@party-stack/ontology-spec": "workspace:*",
         "@party-stack/ontology-storage": "workspace:*",

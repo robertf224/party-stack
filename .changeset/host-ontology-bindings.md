@@ -1,0 +1,17 @@
+---
+"@party-stack/ontology-host": minor
+"@party-stack/ontology-spec": minor
+"@party-stack/ontology-storage": minor
+"@party-stack/ontology": minor
+"@party-stack/ontology-backend": minor
+"@party-stack/ontology-replica": minor
+"@party-stack/ontology-server": minor
+"@party-stack/sql-ontology-storage": minor
+"@party-stack/durable-object-runtime": minor
+---
+
+Compose modules with `imports`, `exports` and `provide`. Use `shared` to share a named instance within one tenant, or `replicated` for an upstream-backed read cache. `build` verifies a release graph. Use `makeHost` from `@party-stack/ontology-host` to deploy it and `host.bind(name, contract)` to obtain a scoped lookup with `get(principal, params)`. Rename the owned loader's `ModuleBindings.imports` to `FunctionResolvers.externalFunctions`.
+
+The remote target for a managed replica is now `UpstreamAddress` in the host package. Move local replica ownership from `makeOntologyServer` and `makeReplicaRegistry` to `makeReplicaHost({ scope, resolve, idleRetentionMs })`. Preserve account scope and partition names. Call `get`, `partitions`, `syncOnce`, `invalidate` and `forget` on the host. For a trusted device port use `resolve: replicaResolver(replicas, { dangerouslyAllowInternalAccess: true })`. For a public endpoint pass a verified session to the binding in `makeOntologyServer({ bind })`. Keep `routes` only for mapping multiple addresses. A raw route's `open` runs in the request scope. Move shared resources to the host or `makeInstancePool`.
+
+Use `@party-stack/sql-ontology-storage/postgres-tenancy` for per-owner PostgreSQL schemas and pools. Use `@party-stack/durable-object-runtime/hosting` to dispatch a versioned leaf to one Durable Object per partition. Configure the caller and object with Workers RPC abort signal support.

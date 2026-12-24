@@ -214,3 +214,37 @@ the supplied resources consistently; updating a generated resource manually can
 be undone by a later deployment. The first transition away from the default must
 also preserve its existing v1 key/resource until its ciphertext is retired. Use
 Alchemy's resource move/retention mechanisms when changing infrastructure ownership.
+
+## Host a module leaf
+
+Use `@party-stack/durable-object-runtime/hosting` to place a single owned module
+behind a private Durable Object binding. The calling Worker runs the
+[host](../ontology-host/README.md). It authorizes the verified principal and
+selector, then calls `getByName(partition.namespace)`. Two editors of the same
+tenant's document reach one object. Another tenant gets a different object.
+
+1. Build the owned release with `buildModule`. In the host's graph, declare
+   `provider: { name: "object", version: release.id }` against the public
+   ontology contract. Register `providers: { object: durableObjectProvider(env.PADS, release.id) }`.
+   Supply any local function resolvers on the object side. A remote leaf cannot
+   receive in-process bindings to other modules.
+2. In the object constructor, use `state.blockConcurrencyWhile` for the local
+   installation. Keep the Effect scope for the object's lifetime. Pass
+   `{ objectId: state.id.toString(), storage: state.storage, release }` to
+   `makeDurableObjectEndpoint`. Install on cold start even if the first event is
+   an alarm. Have `alarm()` run the returned `alarm` effect.
+3. Forward the private `ontology(request, invocation)` RPC to the endpoint.
+   Only trusted Workers may supply the invocation. Never build it from public
+   headers. The endpoint checks the object ID, release and contract, and applies
+   the local policy to each caller. Deploy compatible Worker and object versions
+   together. An older object rejects a different release ID.
+
+Enable [`enable_abortsignal_rpc`](https://developers.cloudflare.com/workers/configuration/compatibility-flags/#pass-abortsignal-over-rpc)
+when required by your compatibility date. Forwarding the streaming Request
+over Workers RPC includes the abort signal.
+
+See the [contract and owned implementation](test/pad.ts), the complete
+[Durable Object](test/hosted.ts) and the [workerd tests](test/hosting.test.ts)
+for eviction, cold alarms, tenant isolation and rejected calls. The workspace
+test also exposes one public binding while its editor and read cache share a
+private, document-keyed object.
