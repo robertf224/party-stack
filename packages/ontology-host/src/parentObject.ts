@@ -26,7 +26,7 @@ export interface ReferenceGrant {
 /** Turn a grant into an ordinary, read-only query source. Type projection is
  * done at build time, then narrowed again for this caller. A conditional
  * property can be absent even when the module declared it required. */
-export function makeReferenceSource(request: AdapterRequest, grant: ReferenceGrant) {
+export function makeParentObject(request: AdapterRequest, grant: ReferenceGrant) {
     const ir = request.ontology;
     const object = ir.objectTypes[0]!;
     const columns = new Map(grant.type.properties.map((p) => [p.name, p]));
@@ -37,7 +37,7 @@ export function makeReferenceSource(request: AdapterRequest, grant: ReferenceGra
     const source = { ...ir, objectTypes: [{ ...object, properties }] };
     const backend = makeOntologyBackend({
         ir: source,
-        name: "reference-source",
+        name: "parent-object",
         sourceId: identity([request.partition.namespace, request.principal, grant.source]),
         context: request.context,
         scan: (selection) =>

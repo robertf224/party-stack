@@ -9,7 +9,7 @@ import { Effect, Layer } from "effect";
 import { expect, test } from "vite-plus/test";
 import { makeOntologyReplica } from "./live/OntologyReplica.js";
 import { localClient } from "./local.js";
-import { build, defineModule, provide } from "./module.js";
+import { build, defineModule, provide, projected } from "./module.js";
 import { createOntology } from "./program.js";
 
 const id = s.string();
@@ -94,6 +94,10 @@ const release = build(
         }),
     })
 );
+const readerFields = { objectTypes: { Document: ["id"] } } as const;
+const editorFields = { objectTypes: { Document: ["id", "editor"] }, actionTypes: ["add"] } as const;
+const readerApp = projected(workspace, readerFields);
+const editorApp = projected(workspace, editorFields);
 const query = queryBuilder<typeof workspace.Type>();
 const methods = query.from({ m: "LoginMethod" });
 const documents = query.from({ d: "Document" });
@@ -167,6 +171,36 @@ test("a hostname selects a shared workspace through the catalog, then membership
                 const [shared] = yield* bob.query(documents);
                 const reader = yield* bob.open(shared!.editor);
                 expect(yield* reader.query(runs)).toEqual([{ id: "text" }]);
+                // Both apps connect directly to the same tenant. Only the
+                // editor can traverse the handle or submit the add action.
+                const appServer = (selection: typeof readerFields | typeof editorFields) =>
+                    makeOntologyServer({
+                        bind: () =>
+                            root
+                                .get({
+                                    hostname: "north.test",
+                                    user: "alice",
+                                    member: true,
+                                    provision: false,
+                                })
+                                .pipe(
+                                    Effect.flatMap(openWorkspace),
+                                    Effect.flatMap((view) => view.projected(selection))
+                                ),
+                    });
+                const readOnly = yield* makeOntologyReplica<typeof readerApp.Type>({
+                    client: localClient(yield* appServer(readerFields)),
+                }).pipe(Effect.provideContext(device));
+                const edit = yield* makeOntologyReplica<typeof editorApp.Type>({
+                    client: localClient(yield* appServer(editorFields)),
+                }).pipe(Effect.provideContext(device));
+                const listing = queryBuilder<typeof readerApp.Type>().from({ d: "Document" });
+                expect(yield* readOnly.query(listing, { readFrom: "replica" })).toEqual([{ id: "doc" }]);
+                expect(yield* Effect.isFailure(readOnly.open(doc!.editor))).toBe(true);
+                expect(yield* (yield* edit.open(doc!.editor)).query(runs)).toEqual([{ id: "text" }]);
+                yield* edit.actions.add({ id: "second" });
+                expect(yield* readOnly.query(listing)).toHaveLength(2);
+                expect(yield* readOnly.query(listing, { readFrom: "local" })).toEqual([{ id: "doc" }]);
                 const south = yield* connect("south.test", "alice");
                 expect(yield* south.query(methods)).toEqual([{ id: "login-south.test" }]);
                 expect(yield* south.query(documents, { readFrom: "local" })).toEqual([]);

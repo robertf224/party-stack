@@ -23,4 +23,5 @@ export type {
     EffectFunctionOntologyClient,
     ModuleEnvironment,
     FunctionContext,
+    ParentObject,
 } from "./client.js";

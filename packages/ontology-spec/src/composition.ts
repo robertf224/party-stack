@@ -2,7 +2,7 @@ import { linkTypeId, validate, type OntologyIR, type TypeDef } from "./ir/index.
 import { immutableDefinition, type OntologyModule, type ModuleRelease } from "./module.js";
 import { networkContract, type NetworkAccess, type RestrictedNetwork } from "./network.js";
 import { referenceTargets, networkTargets } from "./utils/handleTypes.js";
-import type { TypedOntology } from "./author.js";
+import type { TypedOntology, LinkModel } from "./author.js";
 import type { OntologyDefinition } from "./model.js";
 import type { OntologyReference, NetworkReference } from "./utils/values.js";
 
@@ -54,7 +54,6 @@ type Adaptable = ModuleComposition & {
     readonly adapter?: never;
     readonly upstream?: never;
     readonly compose?: never;
-    readonly source?: never;
 };
 export function adapter<const IR extends OntologyIR>(
     ontology: IR,
@@ -82,7 +81,6 @@ export function owned<
         readonly adapter?: never;
         readonly upstream?: never;
         readonly compose?: never;
-        readonly source?: never;
         readonly storage?: never;
     },
     const S extends StorageLayout = "isolated",
@@ -101,7 +99,7 @@ export interface PackagedModule<IR extends OntologyIR = OntologyIR> extends Pick
 }
 export interface UpstreamModule extends ModuleComposition {
     readonly ontology: OntologyIR;
-    readonly upstream: "proxy" | "cachedProxy" | "replica";
+    readonly upstream: "proxy" | "cachedProxy" | "replica" | "parentObject";
     readonly imports: { readonly upstream: ModuleContract };
 }
 export interface ComposedModule extends ModuleComposition {
@@ -119,11 +117,19 @@ export function compose<const IR extends OntologyIR, const I extends ModuleImpor
     return immutableDefinition({ ontology, imports, compose: true as const });
 }
 
-/** Satisfy a read-only import with the row that granted access. The contract
- * selects its columns. Code consuming the import can equally use an ordinary
- * backend, without knowledge of how this instance was opened. */
-export function referenceSource<const IR extends OntologyIR>(ontology: IR) {
-    return immutableDefinition({ ontology, source: "reference" as const });
+/** A lexical name in one assembly. Only the compiler sees the symbol. A release
+ * stores the absolute node path and the scope in which to resolve that path. */
+export interface ModuleSelf<IR extends OntologyIR = OntologyIR> {
+    readonly lexical: symbol;
+    readonly parentObject?: true;
+    readonly ontology: IR;
+    readonly slot?: string;
+}
+
+/** Limit an import to the object through which this instance was opened.
+ * The receiving import determines the object type and visible properties. */
+export function parentObject<IR extends OntologyIR>(parent: ModuleSelf<IR>) {
+    return Object.freeze({ ...parent, parentObject: true as const });
 }
 export type ModuleNode = (
     | (Omit<OntologyModule, "functions"> & {
@@ -140,13 +146,13 @@ export type ModuleNode = (
     | (PackagedModule & { readonly storage?: StorageLayout })
     | UpstreamModule
     | ComposedModule
-    | ReturnType<typeof referenceSource>
 ) &
     ModuleComposition & {
         readonly bindings?: Readonly<Record<string, ModuleBinding>>;
+        readonly scopes?: readonly symbol[];
     };
 export type ModuleBinding = ModuleProvider | RestrictedNetwork;
-export type ModuleProvider = ModuleNode | ModuleRelease | SharedModule;
+export type ModuleProvider = ModuleNode | ModuleRelease | SharedModule | ModuleSelf;
 export interface SharedModule<M extends ModuleNode | ModuleRelease = ModuleNode | ModuleRelease> {
     readonly shared: string;
     readonly module: M;
@@ -201,8 +207,7 @@ export function moduleSlots(node: ModuleNode) {
     // Exports narrow what callers can see, never the implementation's dependencies.
     const targets = "upstream" in node || "compose" in node ? new Set<string>() : referenceTargets(ir);
     const imports = "release" in node ? node.release.manifest.imports : node.imports;
-    const properties =
-        "upstream" in node || "compose" in node || "source" in node ? new Set<string>() : networkTargets(ir);
+    const properties = "upstream" in node || "compose" in node ? new Set<string>() : networkTargets(ir);
     const networks = new Set(properties);
     for (const [slot, requirement] of Object.entries(imports ?? {})) {
         const network =
@@ -246,11 +251,77 @@ type Provided<M, B> = Omit<M, "bindings"> & {
     readonly bindings: (M extends { readonly bindings: infer P } ? P : {}) & B;
 };
 
-/** Fill any subset of the named imports. Build checks the public IR of every edge, including dynamic contracts. */
+type SelectionFor<M> = M extends { readonly ontology: infer IR extends OntologyIR }
+    ? IR
+    : M extends { readonly release: ModuleRelease<infer IR> }
+      ? IR
+      : OntologyIR;
+type CheckedBindings<M, B> = B & { [K in keyof B]: K extends Unbound<M> ? BindingFor<M, K> : never };
+
+/** Capture an ordinary variable reused inside a nested assembly. The canonical
+ * binding must be a fixed slot of this scope. Never hoist reference instances
+ * or give a deployment-wide shared dependency access to a caller's scope. */
+function capture(module: ModuleNode, self: ModuleSelf, supplied: Readonly<Record<string, ModuleBinding>>) {
+    const names = new Map<ModuleBinding, string>();
+    const fixed = (value: ModuleBinding): value is ModuleNode | ModuleRelease =>
+        !("network" in value || "shared" in value || "lexical" in value);
+    const { targets } = moduleSlots(module);
+    for (const name of Object.keys(supplied).sort()) {
+        const value = supplied[name]!;
+        if (fixed(value) && !targets.has(name) && !names.has(value)) names.set(value, name);
+    }
+    const visit = (value: ModuleBinding, owner: ModuleNode, name: string): ModuleBinding => {
+        if (!fixed(value)) return value;
+        const slot = names.get(value);
+        if (
+            slot !== undefined &&
+            !(module === owner && slot === name) &&
+            !moduleSlots(owner).targets.has(name)
+        ) {
+            const ontology =
+                "manifest" in value
+                    ? value.manifest.ontology
+                    : "release" in value
+                      ? value.release.manifest.ontology
+                      : value.ontology;
+            return { lexical: self.lexical, slot, ontology };
+        }
+        if ("manifest" in value || !value.bindings) return value;
+        const bindings = Object.entries(value.bindings).map(
+            ([key, item]) => [key, visit(item, value, key)] as const
+        );
+        return bindings.every(([key, item]) => item === value.bindings![key])
+            ? value
+            : { ...value, bindings: Object.fromEntries(bindings) };
+    };
+    return Object.fromEntries(
+        Object.entries(supplied).map(([key, value]) => [key, visit(value, module, key)])
+    );
+}
+
+/** Fill any subset of the named imports. A callback also introduces a lexical
+ * scope. A plain map continues to instantiate each occurrence independently. */
 export function provide<const M extends ModuleNode, const B extends Readonly<Record<string, ModuleBinding>>>(
     module: M,
-    bindings: B & { [K in keyof B]: K extends Unbound<M> ? BindingFor<M, K> : never }
-): Provided<M, B> {
+    bindings: CheckedBindings<M, B>
+): Provided<M, B>;
+export function provide<const M extends ModuleNode, const B extends Readonly<Record<string, ModuleBinding>>>(
+    module: M,
+    assemble: (scope: { readonly self: ModuleSelf<SelectionFor<M>> }) => CheckedBindings<M, B>
+): Provided<M, B>;
+export function provide(
+    module: ModuleNode,
+    input:
+        | Readonly<Record<string, ModuleBinding>>
+        | ((scope: { readonly self: ModuleSelf }) => Readonly<Record<string, ModuleBinding>>)
+): unknown {
+    const scope = Symbol();
+    const ir = "release" in module ? module.release.manifest.ontology : module.ontology;
+    const self = Object.freeze({
+        lexical: scope,
+        ontology: module.exports ? exportedOntology(ir, module.exports) : ir,
+    });
+    const bindings = typeof input === "function" ? capture(module, self, input({ self })) : input;
     const { slots, networks } = moduleSlots(module);
     for (const slot of Object.keys(bindings)) {
         if (!slots.has(slot)) throw new TypeError("Unknown import " + slot);
@@ -261,13 +332,14 @@ export function provide<const M extends ModuleNode, const B extends Readonly<Rec
     return immutableDefinition({
         ...module,
         bindings: { ...module.bindings, ...bindings },
-    }) as unknown as Provided<M, B>;
+        ...(typeof input === "function" && { scopes: [...(module.scopes ?? []), scope] }),
+    });
 }
 
-function upstream<const C extends ModuleContract, const Mode extends UpstreamModule["upstream"]>(
-    contract: C,
-    mode: Mode
-) {
+function upstream<
+    const C extends ModuleContract,
+    const Mode extends Exclude<UpstreamModule["upstream"], "parentObject">,
+>(contract: C, mode: Mode) {
     const ontology = "ontology" in contract ? contract.ontology : contract;
     return immutableDefinition({ ontology, upstream: mode, imports: { upstream: contract } }) as {
         readonly ontology: ContractIR<C>;
@@ -282,11 +354,84 @@ export const cachedProxy = <const C extends ModuleContract>(contract: C) => upst
 /** A private intermediate replica. Local predictions and queued writes can flow to children. */
 export const replica = <const C extends ModuleContract>(contract: C) => upstream(contract, "replica");
 
+type SelectedNames<L> = L extends readonly (infer N extends string)[] ? N : never;
+type KeptObjects<O, S> = S extends readonly string[]
+    ? Pick<O, Extract<S[number], keyof O>>
+    : {
+          -readonly [K in keyof S & keyof O]: O[K] extends { primaryKey: infer P; properties: infer F }
+              ? { primaryKey: P; properties: Pick<F, Extract<SelectedNames<S[K]>, keyof F>> }
+              : never;
+      };
+
+type SelectedLink<L extends OntologyIR["linkTypes"][number], Id> = L extends unknown
+    ? (L extends { id: infer Key } ? Key : `${L["source"]["objectType"]}.${L["target"]["name"]}`) extends Id
+        ? L
+        : never
+    : never;
+type KeptLinks<IR extends OntologyIR, S extends ModuleExports<IR>> = readonly SelectedLink<
+    IR["linkTypes"][number],
+    SelectedNames<S["linkTypes"]>
+>[];
+
+/** The Type witness follows a closed projection. A new property added to
+ * the parent can never appear in a field allowlist by inference. */
+export type Projected<IR extends OntologyIR, S extends ModuleExports<IR>> =
+    IR extends TypedOntology<infer O extends OntologyDefinition, infer T, infer Id>
+        ? TypedOntology<
+              {
+                  context: O["context"];
+                  objectTypes: S extends { objectTypes: infer B } ? KeptObjects<O["objectTypes"], B> : {};
+                  actionTypes: Pick<
+                      O["actionTypes"],
+                      Extract<SelectedNames<S["actionTypes"]>, keyof O["actionTypes"]>
+                  >;
+                  functions: Pick<
+                      O["functions"],
+                      Extract<SelectedNames<S["functions"]>, keyof O["functions"]>
+                  >;
+                  linkTypes: LinkModel<KeptLinks<IR, S>, keyof O["objectTypes"]>;
+              },
+              Pick<T, Extract<SelectedNames<S["types"]>, keyof T>>,
+              Id,
+              KeptLinks<IR, S>
+          >
+        : OntologyIR;
+
+/** Use the same selection for an app's typed import and the restricted binding
+ * supplying it. A projected binding forwards to the original authority. */
+export function projected<const IR extends OntologyIR, const S extends ModuleExports<NoInfer<IR>>>(
+    ontology: IR,
+    selection: S
+): Projected<IR, S>;
+export function projected<const IR extends OntologyIR, const S extends ModuleExports<NoInfer<IR>>>(
+    binding: ModuleSelf<IR> | (ModuleNode & { readonly ontology: IR }),
+    selection: S
+): {
+    readonly ontology: IR;
+    readonly upstream: "proxy";
+    readonly imports: { readonly upstream: IR };
+    readonly bindings: { readonly upstream: ModuleProvider };
+    readonly exports: S;
+};
+export function projected(
+    input: OntologyIR | ModuleSelf | (ModuleNode & { readonly ontology: OntologyIR }),
+    selection: ModuleExports
+): unknown {
+    if (!("ontology" in input)) return exportedOntology(input, selection);
+    const ontology =
+        "exports" in input && input.exports
+            ? exportedOntology(input.ontology, input.exports)
+            : input.ontology;
+    exportedOntology(ontology, selection);
+    return immutableDefinition({ ...proxy(ontology), exports: selection, bindings: { upstream: input } });
+}
+
 /** A module may be given a provider which itself has outstanding requirements. */
 export function requirements(module: ModuleProvider): readonly (readonly string[])[] {
     const paths: string[][] = [];
     const active = new Set<ModuleNode>();
     function visit(provider: ModuleProvider, path: string[]) {
+        if ("lexical" in provider) return;
         const node = "shared" in provider ? provider.module : provider;
         if ("manifest" in node) {
             for (const id of moduleSlots({ release: node }).slots) paths.push([...path, id]);

@@ -8,7 +8,8 @@ import {
     provide,
     cachedProxy,
     schema as s,
-    share,
+    owned,
+    projected,
     type OntologyReference,
 } from "@party-stack/ontology-spec";
 import { createOntology } from "@party-stack/ontology-spec/program";
@@ -36,7 +37,7 @@ const scores = s.ontology({
     }),
 });
 const storage = defineModule({ ontology: scores });
-const board = share("leaderboard", storage);
+
 const events = provide(cachedProxy(scores), { upstream: storage });
 const round = s.ontology({
     id: "match",
@@ -73,7 +74,10 @@ const home = defineModule({
     imports: { board: scores, match: { ontology: round, version: "^1.0.0" } },
     functions: { totals: { external: "totals", version: "1" } },
 });
-const application = provide(home, { match: provide(game, { events, board }), board });
+const application = provide(home, () => {
+    const board = owned(storage);
+    return { match: provide(game, { events, board }), board };
+});
 const scoreRows = objectSubset("Score");
 const points = (backend: OntologyBackendService) =>
     backend
@@ -154,7 +158,8 @@ it.live(
             const totals = () =>
                 Effect.scoped(
                     Effect.gen(function* () {
-                        const { context, env, open } = yield* providerEnvironment(home);
+                        const { context, env, open, parentObject } = yield* providerEnvironment(home);
+                        expect(parentObject).toBeNull();
                         expect(context.tenant).toBe(caller.tenant);
                         // @ts-expect-error A version constraint does not create a private access path.
                         expect(env.match).toBeUndefined();
@@ -349,4 +354,140 @@ it.live(
             });
             expect(yield* Effect.isFailure(backend.query(query))).toBe(true);
         }).pipe(Effect.scoped, Effect.provide(memory))
+);
+
+it.live("children import their own enclosing instance, its projections and a workspace-local sibling", () =>
+    Effect.gen(function* () {
+        const app = s.ontology({
+            id: "app",
+            functions: { read: s.functionSignature({ parameters: {}, returnType: s.unknown() }) },
+        });
+        const fields = { id: s.string(), title: s.string(), secret: s.string() };
+        const workspace = s.ontology({
+            id: "workspace",
+            objectTypes: {
+                Doc: s.objectType({
+                    primaryKey: "id",
+                    properties: { ...fields, app: s.ontologyReference(app) },
+                }),
+            },
+            actionTypes: ({ createObject }) => ({
+                add: s.actionType({
+                    parameters: fields,
+                    program: (values) => [createObject("Doc", { ...values, app: createOntology(app) })],
+                }),
+            }),
+        });
+        const catalog = s.ontology({
+            id: "catalog",
+            objectTypes: {
+                Tenant: s.objectType({
+                    primaryKey: "id",
+                    properties: { id: s.string(), workspace: s.ontologyReference(workspace) },
+                }),
+            },
+            actionTypes: ({ createObject }) => ({
+                enroll: s.actionType({
+                    parameters: { id: s.string() },
+                    program: ({ id }) => [
+                        createObject("Tenant", { id, workspace: createOntology(workspace) }),
+                    ],
+                }),
+            }),
+        });
+        const selection = { objectTypes: { Doc: ["id", "title"] } } as const;
+        const client = defineModule({
+            ontology: app,
+            imports: { full: workspace, titles: projected(workspace, selection), board: scores },
+            functions: { read: { external: "read", version: "1" } },
+        });
+        const service = provide(
+            defineModule({ ontology: workspace, imports: { board: scores } }),
+            ({ self }) => {
+                const board = owned(storage);
+                return {
+                    board,
+                    app: provide(client, { full: self, titles: projected(self, selection), board }),
+                };
+            }
+        );
+        const assembly = build(provide(defineModule({ ontology: catalog }), { workspace: service }));
+        const read = () =>
+            Effect.scoped(
+                Effect.gen(function* () {
+                    const { env, open, parentObject } = yield* providerEnvironment(client);
+                    const full = yield* open(env.full);
+                    const titles = yield* open(env.titles);
+                    const board = yield* open(env.board);
+                    const docs = objectSubset("Doc");
+                    const rows = (yield* titles.backend.query(docs)).rows.map((r) => r.value);
+                    expect(titles.ir.actionTypes).toEqual([]);
+                    expect(
+                        yield* Effect.isFailure(
+                            titles.backend.applyAction({ name: "add", id: "private", parameters: {} })
+                        )
+                    ).toBe(true);
+                    return {
+                        parentObject,
+                        rows,
+                        count: (yield* full.backend.query(docs)).rows.length,
+                        board: env.board.id,
+                        source: board.backend.sourceId,
+                    };
+                })
+            );
+        const host = yield* makeHost({
+            functions: { externalFunctions: { read: { version: "1", run: read } } },
+        });
+        yield* host.deploy("docs", assembly);
+        const directory = yield* (yield* host.bind("docs", catalog)).get({ user: "a" });
+        const ids = new Set();
+        for (const tenant of ["north", "south"]) {
+            yield* directory.backend.applyAction({ name: "enroll", id: tenant, parameters: { id: tenant } });
+            const refs = (view: BoundOntology, objectType: string, name: string) =>
+                view.backend
+                    .query({
+                        select: [
+                            sub("rows", {
+                                from: { source: { objectType }, binding: "r" },
+                                select: [
+                                    selectField("id", field("r", "id")),
+                                    selectField("ref", field("r", name)),
+                                ],
+                            }),
+                        ],
+                    })
+                    .pipe(Effect.map(({ rows }) => rows as { id: string; ref: OntologyReference }[]));
+            const rows = yield* refs(directory, "Tenant", "workspace");
+            const home = yield* directory.open(rows.find((r) => r.id === tenant)!.ref);
+            for (const id of ["a", "b"])
+                yield* home.backend.applyAction({
+                    name: "add",
+                    id,
+                    parameters: { id, title: tenant, secret: "private" },
+                });
+            const children = yield* refs(home, "Doc", "app");
+            const within = new Set();
+            for (const child of children) {
+                const view = yield* home.open(child.ref);
+                const result = (yield* view.backend.executeFunction("read", {})) as {
+                    board: string;
+                    source: string;
+                };
+                expect(result).toMatchObject({
+                    rows: [
+                        { id: "a", title: tenant },
+                        { id: "b", title: tenant },
+                    ],
+                    count: 2,
+                    parentObject: { objectType: "Doc", primaryKey: child.id },
+                });
+                expect(JSON.stringify(result)).not.toContain("private");
+                within.add(result.board);
+                ids.add(result.board);
+            }
+            expect(within.size).toBe(1);
+        }
+        expect(ids.size).toBe(2);
+    }).pipe(Effect.provide(memory))
 );

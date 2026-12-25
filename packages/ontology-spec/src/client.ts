@@ -83,7 +83,11 @@ export interface FunctionOntologyClient<
     ): Promise<FunctionOntologyClient<Child>>;
 }
 
+/** Identity at the last reference hop. Two properties may grant access to
+ * the same instance. This value belongs to an invocation, never to its store. */
+export type ParentObject = Pick<NonNullable<OntologyReference["source"]>, "objectType" | "primaryKey">;
 export interface FunctionContext<IR extends TypedOntology, I extends ModuleImports = {}> {
+    readonly parentObject: ParentObject | null;
     readonly context: Caller<IR["Type"]>;
     readonly env: ModuleEnvironment<I, IR>;
     readonly ontology: FunctionOntologyClient<IR["Type"]>;

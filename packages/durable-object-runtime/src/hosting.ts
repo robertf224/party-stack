@@ -3,7 +3,12 @@ import { deploy, type FunctionResolvers } from "@party-stack/ontology-backend/ow
 import { CurrentInvocation, projectOntologyBackend } from "@party-stack/ontology-host/projection";
 import { makeOntologyServer } from "@party-stack/ontology-server";
 import { makeOntologyHttpHandler } from "@party-stack/ontology-server/rpc/http";
-import { immutableDefinition, networkContract, type ModuleRelease } from "@party-stack/ontology-spec";
+import {
+    immutableDefinition,
+    networkContract,
+    type ModuleRelease,
+    type ParentObject,
+} from "@party-stack/ontology-spec";
 import { referenceTargets, networkTargets } from "@party-stack/ontology-spec/utils";
 import { exclusiveOwnerLiveness } from "@party-stack/ontology-storage/blobs";
 import { contractId, satisfiesModuleVersion } from "@party-stack/ontology-storage/module";
@@ -27,6 +32,7 @@ import type { BackendAdapter, BoundOntology } from "@party-stack/ontology-host";
  * from caller headers. The request body remains a streaming ontology RPC. */
 type Invocation<I, F = Follow, N = NetworkBindings> = {
     readonly objectId: string;
+    readonly parentObject: ParentObject | null;
     readonly release: string;
     readonly contract: string;
     readonly context: string;
@@ -67,6 +73,7 @@ export const durableObjectProvider = (namespace: ObjectNamespace, version: strin
         const stub = namespace.getByName(partition.namespace);
         const invocation: Invocation<Imports> = {
             objectId: stub.id.toString(),
+            parentObject: handler.parentObject ?? null,
             receiptScope: handler.receiptScope,
             receiptAccess: handler.receiptAccess,
             release: version,
@@ -169,6 +176,7 @@ export const makeDurableObjectEndpoint = Effect.fn("DurableObject.endpoint")(fun
                             run: (work) =>
                                 Effect.provideService(work, CurrentInvocation, {
                                     context,
+                                    parentObject: immutableDefinition(invocation.parentObject),
                                     ...bindings,
                                     receiptScope,
                                     receiptAccess,

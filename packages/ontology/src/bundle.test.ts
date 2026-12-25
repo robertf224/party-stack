@@ -199,7 +199,7 @@ test("a packaged app resolves each nested module's inline functions from their o
                 'const books=queryBuilder<typeof catalog.ontology.Type>().from({b:"Book"});',
                 'const ontology=s.ontology({id:"reader",context:{type:s.struct({user:s.string()})},functions:{label:s.functionSignature({parameters:{},returnType:s.string()})}});',
                 'const app=defineModule({ontology,imports:{library:catalog.ontology,api:networkAccess()},functions:{label:async (_,{env,context,ontology})=>{const lib=await ontology.open(env.library);const api=await ontology.networks.open(env.api);return prefix+context.user+(await lib.query(books)).length+await (await api.fetch("/status")).text()}}});',
-                'export default provide(app,{library:catalog,api:restrictedNetwork("health",{pathPrefix:"/status"})});',
+                'export default provide(app,()=>{const local=catalog;return {library:local,api:restrictedNetwork("health",{pathPrefix:"/status"})}});',
             ].join("\n")
         );
         const graph = await Effect.runPromise(bundleDeployment(entry));

@@ -554,3 +554,24 @@ it.live(
             expect(yield* Effect.isFailure(other.plan("plan", graph))).toBe(true);
         }).pipe(Effect.scoped, Effect.provide(memory))
 );
+
+it.live("a served application can only narrow an authorized binding", () =>
+    Effect.gen(function* () {
+        const host = yield* makeHost();
+        yield* host.deploy("notes", graph);
+        const root = yield* host.bind("notes", api);
+        const home = yield* root.get(principal);
+        const ids = yield* home.projected({ objectTypes: { Note: ["id"] } });
+        const editor = yield* home.projected(exports);
+        expect(editor.replicaIdentity?.key).not.toBe(ids.replicaIdentity?.key);
+        expect(yield* Effect.isFailure(ids.backend.applyAction(request))).toBe(true);
+        yield* editor.backend.applyAction(request);
+        expect((yield* ids.backend.query(rows)).rows).toEqual([{ key: "1", value: { id: "1" } }]);
+        expect(JSON.stringify(yield* ids.backend.changes!.pull({}))).not.toMatch(
+            /first|private payload|internal|alice/
+        );
+        expect(yield* Effect.isFailure(ids.projected(exports))).toBe(true);
+        const other = yield* (yield* root.get({ ...principal, user: "bob" })).projected(exports);
+        expect((yield* other.backend.query(rows)).rows).toEqual([]);
+    }).pipe(Effect.provide(memory))
+);

@@ -269,21 +269,41 @@ the current account before sending.
 
 The [document editor](src/editor.test.ts) presents one public ontology using
 `compose({ ontology: editor, imports: { document, writing, cursors } })`.
-Supply `document: referenceSource(document)` to read selected fields from the
-exact row holding the editor reference. The editor cannot select another
-document. The other imports own text runs and cursor positions. Each action
+Supply `document: parentObject(self)` to read just the document holding
+the editor reference. A query for all documents returns that one object.
+The import defines the visible fields. The host gets the key from the
+reference and verifies access under the current caller's policy. The other imports own text runs and cursor positions. Each action
 runs on one source. A separate, revision-checked save writes searchable content
 to the library. Coordinate retries explicitly when a workflow crosses sources.
 
 Choose storage when binding the implementation.
 
 ```ts
-const session = provide(editing, {
-    document: referenceSource(document),
-    writing: owned(writingModule, { storage: shared() }),
-    cursors: owned(cursorModule, { storage: memory() }),
-});
+const app = provide(workspaceModule, ({ self }) => ({
+    editor: provide(editing, {
+        document: parentObject(self),
+        writing: owned(writingModule, { storage: shared() }),
+        cursors: owned(cursorModule, { storage: memory() }),
+    }),
+}));
 ```
+
+Handlers open declared imports with `await ontology.open(env.document)`.
+No parent import is implicit. To give a child ordinary workspace access,
+declare a workspace import and supply `workspace: self`. For a narrower API
+use `projected(self, fields)`. The handler's `parentObject` metadata contains
+the referring object type and primary key, or `null` at the root. The metadata
+grants no access on its own.
+
+The callback can reuse a fixed dependency in a child by passing the same
+variable to both. The compiler records a path to the enclosing binding in
+the release graph. Each workspace still gets its own copy. Use a plain
+binding map when each occurrence should start an independent instance.
+
+Use `projected(workspace, fields)` to type an application's subset of a larger
+definition. On the server, `yield* workspaceView.projected(fields)` restricts
+the authenticated view to the same selection, including its feeds and which
+handles it can open. Each app can replicate just that view.
 
 - `isolated()` is the default. Opening a reference to an isolated workspace
   starts a new storage boundary. Fixed imports inherit the workspace owner.

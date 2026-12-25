@@ -15,13 +15,13 @@ export interface PlannedModule {
         | "cachedProxy"
         | "replica"
         | "composed"
-        | "source";
+        | "parentObject";
     readonly adapter?: { readonly name: string; readonly version: string };
     readonly storage?: StorageLayout;
     readonly networks?: ReleaseNode["networks"];
     readonly revision?: string;
     readonly imports: Readonly<
-        Record<string, { readonly node: string; readonly via: "reference" | "import" }>
+        Record<string, { readonly node: string; readonly via: "reference" | "import" | "lexical" }>
     >;
     readonly change: "add" | "update" | "keep" | "remove";
 }
@@ -77,7 +77,14 @@ export function describePlan(
             imports: Object.fromEntries(
                 Object.entries(node.imports).map(([name, link]) => [
                     name,
-                    { node: link.target, via: link.reference ? ("reference" as const) : ("import" as const) },
+                    {
+                        node: link.target,
+                        via: link.scope
+                            ? ("lexical" as const)
+                            : link.reference
+                              ? ("reference" as const)
+                              : ("import" as const),
+                    },
                 ])
             ),
         });

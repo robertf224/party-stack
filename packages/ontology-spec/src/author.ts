@@ -308,11 +308,17 @@ type Links<L extends readonly LinkTypeDef[], K> = {
     };
 };
 
+export type LinkModel<L extends readonly LinkTypeDef[], O> = {
+    -readonly [K in O & PropertyKey as keyof Links<L, K> extends never ? never : K]: Simplify<Links<L, K>>;
+};
+
 export type TypedOntology<
     O = OntologyDefinition,
     Named = unknown,
     Id extends string = string,
+    L extends readonly LinkTypeDef[] = readonly LinkTypeDef[],
 > = OntologyIR & {
+    readonly linkTypes: L;
     readonly id?: Id;
     /** Type-only witness for clients. The emitted object is plain, portable IR. */
     readonly Type: O;
@@ -359,9 +365,7 @@ type Definition<
             properties: Shape<B[K]["fields"]>;
         };
     };
-    linkTypes: {
-        -readonly [K in keyof B as keyof Links<L, K> extends never ? never : K]: Simplify<Links<L, K>>;
-    };
+    linkTypes: LinkModel<L, keyof B>;
     actionTypes: Signature<A, true>;
     functions: Signature<F, false>;
 };
@@ -385,7 +389,12 @@ export function ontology<
     policy?: OntologyIR["policy"];
     displayName?: string;
     description?: string;
-}): TypedOntology<Definition<B, A, F, L, C>, { [K in keyof T]: Referred<T[K], "Type", Id, K & string> }, Id> {
+}): TypedOntology<
+    Definition<B, A, F, L, C>,
+    { [K in keyof T]: Referred<T[K], "Type", Id, K & string> },
+    Id,
+    L
+> {
     const {
         types: declared = {} as T,
         objectTypes,
@@ -477,6 +486,7 @@ export function ontology<
     return definition as TypedOntology<
         Definition<B, A, F, L, C>,
         { [K in keyof T]: Referred<T[K], "Type", Id, K & string> },
-        Id
+        Id,
+        L
     >;
 }

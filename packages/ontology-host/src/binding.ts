@@ -19,11 +19,13 @@ import type { OntologyDescription } from "@party-stack/ontology-backend/descript
 import type {
     ContractIR,
     ModuleContract,
+    ModuleExports,
     ModuleRequirement,
     ModuleImports,
     OntologyDefinition,
     OntologyIR,
     OntologyReference,
+    ParentObject,
     ModuleEnvironment,
     TypedOntology,
 } from "@party-stack/ontology-spec";
@@ -38,12 +40,15 @@ const bound: unique symbol = Symbol.for("@party-stack/ontology-host/BoundOntolog
 /** Only the host can grant a view suitable for serving to another client. */
 export interface BoundOntology extends OntologyView {
     readonly [bound]: true;
+    /** Serve a closed app-specific selection of this already authorized instance. */
+    readonly projected: (selection: ModuleExports) => OpenOntology;
     readonly replicaIdentity?: OntologyDescription["replicaIdentity"];
     readonly open: (reference: OntologyReference) => OpenOntology;
 }
 /** A public endpoint must never accidentally publish a raw provider with a
  * caller-supplied IR. Copying an old projection and swapping its backend loses
  * the marker. Trusted code can always explicitly configure an internal endpoint. */
+export type BoundView = Omit<BoundOntology, typeof bound | "projected">;
 export const boundOntology = (view: Omit<BoundOntology, typeof bound>): BoundOntology =>
     Object.freeze(Object.defineProperty(view, bound, { value: true })) as BoundOntology;
 export const isBoundOntology = (view: unknown): view is BoundOntology =>
@@ -66,6 +71,7 @@ export interface OntologyBinding<C extends ModuleContract = ModuleContract> {
 }
 export interface Invocation {
     readonly deployment: Deployment;
+    readonly parentObject: ParentObject | null;
     /** Stable, host-assigned node name within the deployment. */
     readonly node: string;
     readonly ontology: OntologyIR;
@@ -112,6 +118,7 @@ export function providerEnvironment<
         );
         const { env, open, networks } = yield* bindInvocation(invocation, imports, module.ontology);
         return {
+            parentObject: invocation.parentObject ?? null,
             context: invocation.context as Readonly<Principal<IR>>,
             env: env as ModuleEnvironment<I, IR>,
             networks,

@@ -4,7 +4,7 @@ import {
     networkAccess,
     provide,
     requirements,
-    referenceSource,
+    parentObject,
     type OntologyReference,
     restrictedNetwork,
     schema as s,
@@ -349,10 +349,10 @@ it.live("a projected parent row grants only its own network property to the chil
         yield* host.deploy(
             "library",
             build(
-                provide(defineModule({ ontology: library }), {
-                    preview: referenceSource(preview),
+                provide(defineModule({ ontology: library, imports: { preview } }), ({ self }) => ({
+                    preview: parentObject(self),
                     saved: provideNetwork.saved,
-                })
+                }))
             )
         );
         const parent = yield* (yield* host.bind("library", library)).get({});

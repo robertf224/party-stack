@@ -18,12 +18,13 @@ import {
     revisionGuard,
     satisfiesModuleVersion,
     type ReleaseGraph,
+    type ReleaseNode,
 } from "@party-stack/ontology-storage/module";
 import { Runtime, Platform } from "@party-stack/runtime";
 import { Effect, RcMap, Schema, Scope } from "effect";
 import { makeAdmission, type Admission } from "./admission.js";
-import { makeHostProjector } from "./authorization.js";
-import { boundOntology, CurrentInvocation, type FollowReference, type InvocationImport } from "./binding.js";
+import { exposeBinding, makeHostProjector } from "./authorization.js";
+import { CurrentInvocation, type FollowReference, type InvocationImport } from "./binding.js";
 import { composeBackend } from "./compose.js";
 import {
     attempt,
@@ -42,9 +43,9 @@ import {
     type NetworkCheck,
     type NetworkProvider,
 } from "./network.js";
+import { makeParentObject, type ReferenceGrant } from "./parentObject.js";
 import { describePlan, type DeploymentPlan } from "./plan.js";
 import { validateContext } from "./policyDefinition.js";
-import { makeReferenceSource, type ReferenceGrant } from "./referenceSource.js";
 import { replicaBackend } from "./replica.js";
 import type {
     BoundOntology,
@@ -98,7 +99,13 @@ const delegateContext = (ir: OntologyIR, principal: Values) => {
     );
 };
 
+interface Frame {
+    readonly path: Path;
+    readonly child: (target: string) => Path;
+}
+type Edge = ReleaseNode["imports"][string];
 interface Path {
+    readonly enclosing?: Frame;
     readonly graph: ReleaseGraph;
     readonly deployment: Deployment;
     readonly node: string;
@@ -264,8 +271,16 @@ export const makeHost = Effect.fn("Host.make")(function* (
         );
         const { owner, rootOwner, key, partition, shared } = yield* address({ ...path, principal: actor });
         const reference = shared ? undefined : path.reference;
+        const sourceObject = shared ? undefined : path.grant?.source;
+        const parentObject = sourceObject
+            ? Object.freeze({
+                  objectType: sourceObject.objectType,
+                  primaryKey: sourceObject.primaryKey,
+              })
+            : null;
         const invocation: Invocation = Object.freeze({
             node: path.node,
+            parentObject,
             deployment,
             context,
             principal: actor,
@@ -297,12 +312,25 @@ export const makeHost = Effect.fn("Host.make")(function* (
             parentAccess: access,
             principal: actor,
             reference,
+            enclosing: frame,
             grant: shared ? undefined : path.grant,
             rootOwner,
             inherited: owner,
             storageOwner: partition.owner,
         });
-        const child = (target: string) => check.pipe(Effect.andThen(open(childPath(target))));
+        const frame: Frame = { path, child: childPath };
+        // Restore the *instance* where a variable was bound, including its
+        // namespace and nearest reference. Retain the caller's entire grant
+        // chain so walking back up cannot extend a revoked child capability.
+        const resolvePath = (edge: Edge): Path => {
+            if (!edge.scope) return childPath(edge.target);
+            let scope: Frame | undefined = frame;
+            while (scope && scope.path.node !== edge.scope) scope = scope.path.enclosing;
+            if (!scope) throw new TypeError("Missing verified lexical scope.");
+            const selected = edge.target === edge.scope ? scope.path : scope.child(edge.target);
+            return { ...selected, parentAccess: access };
+        };
+        const child = (edge: Edge) => check.pipe(Effect.andThen(open(resolvePath(edge))));
         const impl = node.implementation;
         const imports: Record<string, InvocationImport> = Object.create(null);
         for (const [slot, edge] of Object.entries(node.imports)) {
@@ -316,11 +344,11 @@ export const makeHost = Effect.fn("Host.make")(function* (
                 continue;
             }
             const target = nodeOntology(graph, dependency);
-            const { id } = yield* address(childPath(edge.target));
+            const { id } = yield* address(resolvePath(edge));
             const fixed = Object.freeze({
                 reference: Object.freeze({ ontology: target.id!, id }),
                 resolve: lock.read(
-                    Effect.map(child(edge.target), ({ view }) => view),
+                    Effect.map(child(edge), ({ view }) => view),
                     true
                 ),
             });
@@ -345,6 +373,7 @@ export const makeHost = Effect.fn("Host.make")(function* (
             (ref) => upstreamNetworks?.open(ref) ?? Effect.fail(failure("NotFound", "Resource not found."))
         );
         const handler = Object.freeze({
+            parentObject,
             receiptScope,
             receiptAccess,
             context,
@@ -362,22 +391,22 @@ export const makeHost = Effect.fn("Host.make")(function* (
             run: <A, R>(eff: Effect.Effect<A, BackendError, R>) =>
                 lock.read(
                     check.pipe(Effect.andThen(eff), Effect.provideService(CurrentInvocation, handler)),
-                    path.node !== graph.root
+                    path.parentAccess !== undefined || path.node !== graph.root
                 ),
         };
         let backend: OntologyBackendService;
         let source = ir;
         let upstreamFollow: FollowReference | undefined;
         let surface = node.exports ? nodeContract(graph, path.node).ontology : undefined;
-        if (impl.kind === "source") {
+        if (impl.kind === "upstream" && impl.mode === "parentObject") {
             if (!path.grant || path.grant.source.objectType !== ir.objectTypes[0]!.name)
                 return yield* failure("NotFound", "Resource not found.");
-            ({ backend, source } = makeReferenceSource(request, path.grant));
+            ({ backend, source } = makeParentObject(request, path.grant));
             upstreamNetworks = path.grant.networks;
         } else if (impl.kind === "composed") {
             const sources = new Map(
                 yield* Effect.forEach(Object.entries(node.imports), ([slot, edge]) =>
-                    Effect.map(child(edge.target), (opened) => [slot, opened] as const)
+                    Effect.map(child(edge), (opened) => [slot, opened] as const)
                 )
             );
             const composed = composeBackend(request, compositionPlan(node), sources);
@@ -423,7 +452,7 @@ export const makeHost = Effect.fn("Host.make")(function* (
                       }
                     : instance.backend;
         } else if (impl.mode === "proxy") {
-            const upstream = yield* child(node.imports.upstream!.target);
+            const upstream = yield* child(node.imports.upstream!);
             backend = upstream.view.backend;
             source = upstream.view.ir;
             // This direct child already checks the enclosing grant. Pointing the
@@ -488,8 +517,9 @@ export const makeHost = Effect.fn("Host.make")(function* (
             yield* check;
         }
         if (!source.policy) surface ??= source;
+        const projection = { backend, ir: source, surface, context, guard };
         const projected = yield* projectOntologyBackend(
-            { backend, ir: source, surface, context, guard },
+            projection,
             impl.kind === "owned"
                 ? "owned"
                 : impl.kind === "upstream" && impl.mode === "replica"
@@ -524,6 +554,7 @@ export const makeHost = Effect.fn("Host.make")(function* (
                     lock,
                     principal: actor,
                     parentAccess: grant,
+                    enclosing: frame,
                     crossed: true,
                     grant: {
                         source,
@@ -556,17 +587,22 @@ export const makeHost = Effect.fn("Host.make")(function* (
                 Effect.flatMap((ref) => follow(immutableDefinition(ref), outer, snapshot))
             );
         openReference = (...args) => lock.read(check.pipe(Effect.andThen(openSourced(...args))), true);
-        const view = boundOntology({
-            ...projected.view,
-            ...((upstreamNetworks || Object.values(node.networks ?? {}).some((edge) => edge.reference)) && {
-                // Only the transaction bridge may supply its own snapshot.
-                networks: Object.freeze({
-                    open: (ref: NetworkReference) => networks.sourced(ref),
+        const view = exposeBinding(
+            {
+                ...projected.view,
+                ...((upstreamNetworks ||
+                    Object.values(node.networks ?? {}).some((edge) => edge.reference)) && {
+                    // Only the transaction bridge may supply its own snapshot.
+                    networks: Object.freeze({
+                        open: (ref: NetworkReference) => networks.sourced(ref),
+                    }),
                 }),
-            }),
-            replicaIdentity: Object.freeze({ key, access: identity([key, actor]) }),
-            open: (value) => guard.run(openSourced(value)),
-        });
+                replicaIdentity: Object.freeze({ key, access: identity([key, actor]) }),
+                open: (value) => guard.run(openSourced(value)),
+            },
+            projection,
+            impl.kind === "owned" ? "owned" : "upstream"
+        );
         return { view, check, follow };
     });
 

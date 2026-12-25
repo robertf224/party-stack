@@ -11,6 +11,7 @@ import type { OntologyBackendService } from "./index.js";
 import type { OwnedReadTransaction } from "./owned.js";
 import type {
     OntologyIR,
+    ParentObject,
     NetworkReference,
     NetworkRequest,
     OntologyReference,
@@ -76,6 +77,7 @@ export interface InvocationImport<Resolve = ResolveImport> {
     readonly fixed?: { readonly reference: OntologyReference; readonly resolve: Resolve };
 }
 interface HandlerInvocation {
+    readonly parentObject?: ParentObject | null;
     readonly receiptScope: string;
     readonly receiptAccess: string;
     readonly context: Values;
@@ -286,7 +288,13 @@ export const executeModuleFunction = (
                 networks
             );
             const value = yield* Effect.try({
-                try: () => handler(parameters, { context, env, ontology }),
+                try: () =>
+                    handler(parameters, {
+                        context,
+                        env,
+                        ontology,
+                        parentObject: invocation?.parentObject ?? null,
+                    }),
                 catch: classify,
             });
             if (Effect.isEffect(value))

@@ -38,6 +38,23 @@ function initializer(node: Node | undefined) {
     if (Node.isShorthandPropertyAssignment(node)) return node.getNameNode();
     return;
 }
+/** A lexical callback is evaluated only by trusted module construction.
+ * Locate its single static return without including assembly code in a handler. */
+function bindingLiteral(source: SourceFile, input: Node | undefined) {
+    if (!Node.isArrowFunction(input) && !Node.isFunctionExpression(input)) return literal(source, input);
+    const body = input.getBody();
+    if (!Node.isBlock(body)) return literal(source, body);
+    const statements = body.getStatements();
+    const last = statements.pop();
+    if (
+        !Node.isReturnStatement(last) ||
+        statements.some(
+            (s) => !Node.isVariableStatement(s) || s.getDeclarationKind() !== VariableDeclarationKind.Const
+        )
+    )
+        throw new Error("Use a static return in a lexical assembly with inline functions.");
+    return literal(source, last.getExpression());
+}
 /** Resolve a handler through a chain of static provide calls. A dynamic
  * choice of deployment may bind compiled releases, never capture its closure. */
 function entries(path: string, route: readonly string[]) {
@@ -60,7 +77,8 @@ function entries(path: string, route: readonly string[]) {
         seen.add(node);
         if (Node.isIdentifier(node)) {
             const name = node.getText();
-            const local = source.getVariableDeclaration(name);
+            const block = node.getFirstAncestorByKind(SyntaxKind.Block);
+            const local = block?.getVariableDeclaration(name) ?? source.getVariableDeclaration(name);
             if (local) {
                 node = local.getInitializer();
                 continue;
@@ -84,7 +102,7 @@ function entries(path: string, route: readonly string[]) {
             const args = node.getArguments();
             const callee = node.getExpression().getText();
             if (callee === "provide" && next < route.length) {
-                const bindings = literal(source, args[1]);
+                const bindings = bindingLiteral(source, args[1]);
                 if (bindings.getProperties().some(Node.isSpreadAssignment))
                     throw new Error("Use static bindings when bundling inline functions.");
                 const child = initializer(bindings.getProperty(route[next]!));
@@ -94,7 +112,7 @@ function entries(path: string, route: readonly string[]) {
                     continue;
                 }
             }
-            if (callee === "shared") node = args[1];
+            if (callee === "share") node = args[1];
             else if (["defineModule", "owned", "provide"].includes(callee)) node = args[0];
             else break;
         } else if (
@@ -158,6 +176,8 @@ function entries(path: string, route: readonly string[]) {
                             ? declaration
                             : declaration.getAncestors().find((a) => a.getParent() === source);
                     if (!stmt) continue;
+                    if (declaration.getFirstAncestorByKind(SyntaxKind.Block))
+                        throw new Error("A handler cannot capture assembly-local values. Use env instead.");
                     if (
                         Node.isClassDeclaration(stmt) ||
                         Node.isEnumDeclaration(stmt) ||
@@ -242,7 +262,7 @@ const packageNode = Effect.fnUntraced(function* (
     if (input.bindings) {
         const bindings: Record<string, ModuleBinding> = Object.create(null);
         for (const [slot, provider] of Object.entries(input.bindings)) {
-            if ("network" in provider) {
+            if ("network" in provider || "lexical" in provider) {
                 bindings[slot] = provider;
                 continue;
             }
@@ -325,7 +345,6 @@ export const bundleDeployment = Effect.fn("Module.package")(function* (
         "compose" in input ||
         "adapter" in input ||
         "upstream" in input ||
-        "source" in input ||
         "storage" in input
     )
         return yield* Effect.try({

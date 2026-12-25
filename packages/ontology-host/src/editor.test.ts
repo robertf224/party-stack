@@ -7,12 +7,12 @@ import {
     compose,
     defineModule,
     provide,
-    referenceSource,
+    parentObject,
     schema as s,
     type OntologyReference,
 } from "@party-stack/ontology-spec";
 import { createOntology, deleteObject, updateObject } from "@party-stack/ontology-spec/program";
-import { add } from "@party-stack/ontology-spec/query";
+import { add, queryBuilder } from "@party-stack/ontology-spec/query";
 import {
     context,
     field,
@@ -26,7 +26,14 @@ import {
     ilike,
 } from "@party-stack/ontology-spec/query/ir";
 import { collectByteBlob } from "@party-stack/ontology-storage/blobs";
-import { build, decodeGraph, encodeGraph } from "@party-stack/ontology-storage/module";
+import {
+    build,
+    buildModule,
+    decodeRelease,
+    encodeRelease,
+    decodeGraph,
+    encodeGraph,
+} from "@party-stack/ontology-storage/module";
 import { MemoryRuntime, Platform, RuntimePartition } from "@party-stack/runtime";
 import { Effect, Stream, Scope } from "effect";
 import { expect } from "vite-plus/test";
@@ -91,11 +98,6 @@ const document = s.ontology({
     objectTypes: { Document: s.objectType({ primaryKey: "id", properties: checkpoint }) },
 });
 const editing = compose({ ontology: editor, imports: { document, writing, cursors } });
-const session = provide(editing, {
-    document: referenceSource(document),
-    writing: owned(defineModule({ ontology: writing }), { storage: shared() }),
-    cursors: owned(defineModule({ ontology: cursors }), { storage: memory() }),
-});
 const handle = s.ontologyReference(editor);
 const workspace = s.ontology({
     id: "workspace",
@@ -178,7 +180,14 @@ const workspace = s.ontology({
         ],
     },
 });
-const app = provide(defineModule({ ontology: workspace }), { editor: session });
+const app = provide(defineModule({ ontology: workspace }), ({ self }) => ({
+    editor: provide(editing, {
+        document: parentObject(self),
+        writing: owned(defineModule({ ontology: writing }), { storage: shared() }),
+        cursors: owned(defineModule({ ontology: cursors }), { storage: memory() }),
+    }),
+}));
+const session = app.bindings.editor;
 const readEditor = {
     select: [
         sub("document", {
@@ -316,6 +325,74 @@ it.live(
     12000
 );
 
+it.live("a handler queries its one document without knowing the referring key", () =>
+    Effect.gen(function* () {
+        const inspector = s.ontology({
+            id: "editor",
+            functions: { describe: s.functionSignature({ parameters: {}, returnType: s.string() }) },
+        });
+        const settings = { ontology: inspector, imports: { document } };
+        const handlers = defineModule({
+            ...settings,
+            functions: {
+                describe: async (_, { ontology, env, parentObject }) => {
+                    const docs = await ontology.open(env.document);
+                    const [doc, extra] = await docs.query(
+                        queryBuilder<typeof document.Type>().from({ d: "Document" })
+                    );
+                    if (!doc || extra || doc.id !== parentObject?.primaryKey || "privateNote" in doc)
+                        throw new Error("Expected one projected document.");
+                    return doc.title;
+                },
+            },
+        });
+        const packaged = decodeRelease(
+            encodeRelease(
+                buildModule({
+                    ...settings,
+                    functions: { describe: { javascript: "describe" } },
+                })
+            )
+        );
+        const host = yield* makeHost({
+            functions: { loadJavaScript: () => Effect.succeed(handlers.functions) },
+        });
+        yield* host.deploy(
+            "docs",
+            decodeGraph(
+                encodeGraph(
+                    build(
+                        provide(defineModule({ ontology: workspace }), ({ self }) => ({
+                            editor: provide(defineModule({ release: packaged }), {
+                                document: parentObject(self),
+                            }),
+                        }))
+                    )
+                )
+            )
+        );
+        const home = yield* (yield* host.bind("docs", workspace)).get(alice);
+        yield* home.backend.applyAction({
+            name: "create",
+            id: "first",
+            parameters: { id: "one", title: "Original" },
+        });
+        const original = yield* getRef(home, "one");
+        yield* home.backend.applyAction({
+            name: "copy",
+            id: "second",
+            parameters: { id: "two", title: "Copy", editor: original },
+        });
+        const a = yield* home.open(original);
+        const b = yield* home.open(yield* getRef(home, "two"));
+        expect(yield* a.backend.executeFunction("describe", {})).toBe("Original");
+        expect(yield* b.backend.executeFunction("describe", {})).toBe("Copy");
+        yield* home.backend.applyAction({ name: "close", id: "delete", parameters: { doc: "one" } });
+        expect(yield* Effect.isFailure(a.backend.executeFunction("describe", {}))).toBe(true);
+        expect(yield* b.backend.executeFunction("describe", {})).toBe("Copy");
+    }).pipe(Effect.scoped, Effect.provide(Platform.layer(MemoryRuntime.layer)))
+);
+
 it.live(
     "a cold editor keeps runs and forgets presence without touching a durable presence store",
     () =>
@@ -370,7 +447,7 @@ it.live(
                     expect((yield* view.backend.query(objectSubset("Presence"))).rows).toEqual([]);
                     // The deployment cannot accidentally turn temporary state into a permanent store.
                     const persisted = provide(editing, {
-                        document: referenceSource(document),
+                        document: session.bindings.document,
                         writing: owned(defineModule({ ontology: writing }), { storage: shared() }),
                         cursors: defineModule({ ontology: cursors }),
                     });
@@ -384,7 +461,7 @@ it.live(
                             imports: { document, savedText: writing, cursors },
                         }),
                         {
-                            document: referenceSource(document),
+                            document: session.bindings.document,
                             savedText: defineModule({ ontology: writing }),
                             cursors: owned(defineModule({ ontology: cursors }), { storage: memory() }),
                         }
@@ -429,16 +506,15 @@ it.live(
                     actions: cursors.policy!.actions!.map((a) => ({ ...a, check: literal(false) })),
                 },
             };
-            const restricted = provide(editing, {
-                document: referenceSource(document),
-                writing: owned(defineModule({ ontology: writing }), { storage: shared() }),
-                cursors: owned(defineModule({ ontology: limited }), { storage: memory() }),
-            });
+            const restricted = provide(defineModule({ ontology: docs }), ({ self }) => ({
+                editor: provide(editing, {
+                    document: parentObject(self),
+                    writing: owned(defineModule({ ontology: writing }), { storage: shared() }),
+                    cursors: owned(defineModule({ ontology: limited }), { storage: memory() }),
+                }),
+            }));
             const host = yield* makeHost();
-            yield* host.deploy(
-                "private",
-                build(provide(defineModule({ ontology: docs }), { editor: restricted }))
-            );
+            yield* host.deploy("private", build(restricted));
             const root = yield* host.bind("private", docs);
             const home = yield* root.get(alice);
             yield* home.backend.applyAction({
@@ -501,11 +577,19 @@ it.effect("a parent attachment can only be read through the projected document a
                 }),
             }),
         });
-        const viewer = referenceSource(preview);
+
         const host = yield* makeHost();
+        // A consumer of a release never needs to repeat the expected object shape.
+        const release = decodeRelease(
+            encodeRelease(buildModule({ ontology: library, imports: { editor: preview } }))
+        );
         yield* host.deploy(
             "library",
-            build(provide(defineModule({ ontology: library }), { editor: viewer }))
+            build(
+                provide(defineModule({ release }), ({ self }) => ({
+                    editor: parentObject(self),
+                }))
+            )
         );
         const root = yield* (yield* host.bind("library", library)).get({});
         for (const id of ["a", "b"]) {
@@ -538,14 +622,14 @@ it.effect("a parent attachment can only be read through the projected document a
 );
 
 it("rejects missing, ambiguous and incompatible composition sources before deployment", () => {
-    expect(() => build(session)).toThrow(/reference path/);
+    expect(() => build(session)).toThrow(/lexical scope/);
     const ambiguous = provide(
         compose({
             ontology: editor,
             imports: { document, first: writing, second: writing, cursors },
         }),
         {
-            document: referenceSource(document),
+            document: session.bindings.document,
             first: defineModule({ ontology: writing }),
             second: defineModule({ ontology: writing }),
             cursors: defineModule({ ontology: cursors }),
@@ -553,7 +637,7 @@ it("rejects missing, ambiguous and incompatible composition sources before deplo
     );
     expect(() => build({ ...app, bindings: { editor: ambiguous } })).toThrow(/Ambiguous/);
     const missing = provide(compose({ ontology: editor, imports: { document, writing } }), {
-        document: referenceSource(document),
+        document: session.bindings.document,
         writing: owned(defineModule({ ontology: writing }), { storage: shared() }),
     });
     expect(() => build({ ...app, bindings: { editor: missing } })).toThrow(/Missing composed member/);

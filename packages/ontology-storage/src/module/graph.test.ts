@@ -220,3 +220,42 @@ test("verifies source bytes, reachability, acyclic bindings and paths even befor
         verifyGraph({ ...graph, releases: { ...graph.releases, [bundle.id]: { ...bundle, artifacts: {} } } })
     ).toThrow(/artifact/i);
 });
+
+test("lexical references have canonical paths and survive serialization without closures", () => {
+    const leaf = defineModule({
+        ontology: data,
+        exports: fields,
+        imports: { local: home, other: api },
+        functions: directory.functions,
+    });
+    const assemble = () =>
+        provide(app, ({ self }) => {
+            const store = defineModule(directory);
+            return { secondary: provide(leaf, { local: self, other: store }), primary: store };
+        });
+    const graph = build(assemble());
+    expect(build(assemble()).id).toBe(graph.id);
+    const decoded = decodeGraph(encodeGraph(graph));
+    const { primary, secondary } = decoded.nodes[graph.root]!.imports;
+    const child = decoded.nodes[secondary!.target]!;
+    expect(Object.keys(decoded.nodes)).toHaveLength(3);
+    expect(child.imports.local).toMatchObject({ target: graph.root, scope: graph.root });
+    expect(child.imports.other).toMatchObject({ target: primary!.target, scope: graph.root });
+    expect(() => build(assemble().bindings.secondary)).toThrow(/lexical scope/);
+    for (const scope of [secondary!.target, primary!.target, '["unrelated"]'])
+        expect(() =>
+            verifyGraph({
+                ...graph,
+                nodes: {
+                    ...graph.nodes,
+                    [secondary!.target]: {
+                        ...child,
+                        imports: {
+                            ...child.imports,
+                            local: { ...child.imports.local, scope },
+                        },
+                    },
+                },
+            })
+        ).toThrow(/lexical/);
+});

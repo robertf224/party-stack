@@ -34,7 +34,7 @@ import {
     resolveSubsetSnapshot,
     compileObjectSubset,
 } from "@party-stack/ontology-backend/subset";
-import { immutableDefinition } from "@party-stack/ontology-spec";
+import { exportedOntology, immutableDefinition } from "@party-stack/ontology-spec";
 import { compileEffectSchemas } from "@party-stack/ontology-spec/effect";
 import { validatePolicy } from "@party-stack/ontology-spec/query/ir";
 import { resolveType } from "@party-stack/ontology-spec/utils";
@@ -47,8 +47,9 @@ import {
 import { attachmentByteSource, collectAttachments } from "@party-stack/ontology-storage/blobs";
 import { Table } from "@party-stack/ontology-storage/tables";
 import { Cause, Effect, Exit, Schema, Scope, Stream } from "effect";
-import { boundOntology, type ReferenceSnapshot } from "./binding.js";
+import { boundOntology, type BoundView, type BoundOntology, type ReferenceSnapshot } from "./binding.js";
 import { projectOntologyDefinition } from "./definitionProjection.js";
+import { attempt, identity } from "./deployments.js";
 import { errorContext, projectValidationReport } from "./errorProjection.js";
 import { withExports } from "./exports.js";
 import { projectPolicyDefinition, validateContext } from "./policyDefinition.js";
@@ -187,7 +188,11 @@ export const projectOntologyBackend = Effect.fn("Ontology.projectBackend")(funct
     execution: "owned" | "upstream" = "upstream"
 ) {
     const { view } = yield* project(input, execution, yield* compileView(input));
-    return boundOntology({ ...view, open: () => Effect.fail(unavailable("ontology.open")) });
+    return exposeBinding(
+        { ...view, open: () => Effect.fail(unavailable("ontology.open")) },
+        input,
+        execution
+    );
 });
 
 const project = Effect.fnUntraced(function* (
@@ -863,3 +868,51 @@ const project = Effect.fnUntraced(function* (
         refreshSource: (name: string) => watches.refresh(objectSubset(name)),
     };
 });
+
+/** Application projections also restrict the operations performed through
+ * handles. Each projection starts with the caller's authorized view and can
+ * only narrow it. An independent replica must not inherit a wider cache. */
+export function exposeBinding(
+    view: BoundView,
+    base: OntologyProjectionOptions,
+    execution: "owned" | "upstream"
+): BoundOntology {
+    return boundOntology({
+        ...view,
+        projected: (fields) =>
+            Effect.gen(function* () {
+                const selection = immutableDefinition(fields);
+                const surface = yield* attempt(
+                    () => exportedOntology(view.ir, selection),
+                    "Invalid application projection."
+                );
+                // Keep the policy and the journal at their original authority.
+                // A second projection over a materialized backend loses live delivery.
+                if (base.guard) yield* base.guard.check;
+                const input = { ...base, surface };
+                const slice = yield* project(input, execution, yield* compileView(input));
+                const parent = view.replicaIdentity;
+                const access = view.networks;
+                return exposeBinding(
+                    {
+                        ...slice.view,
+                        ...(parent && {
+                            replicaIdentity: {
+                                key: identity([parent.key, selection]),
+                                access: identity([parent.access, selection]),
+                            },
+                        }),
+                        open: (ref) => slice.verify(ref).pipe(Effect.andThen(() => view.open(ref))),
+                        ...(access && {
+                            networks: {
+                                open: (ref: NetworkReference) =>
+                                    slice.verifyNetwork(ref).pipe(Effect.andThen(() => access.open(ref))),
+                            },
+                        }),
+                    },
+                    base,
+                    execution
+                );
+            }),
+    });
+}

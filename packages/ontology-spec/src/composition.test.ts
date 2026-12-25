@@ -4,6 +4,7 @@ import {
     defineModule,
     exportedOntology,
     provide,
+    projected,
     cachedProxy,
     requirements,
     restrictedNetwork,
@@ -82,4 +83,22 @@ it("exports a closed signature, including referenced value types without implici
     const commands = exportedOntology(board, { actionTypes: ["add"], objectTypes: ["User"] });
     expect(commands.actionTypes[0]!.logic).toEqual([]);
     expect(board.actionTypes[0]!.logic.length).toBeGreaterThan(0);
+});
+
+it("types a closed app projection with the original values and key", () => {
+    const tasks = projected(board, { objectTypes: { Task: ["id", "status"] } });
+    expectTypeOf<keyof typeof tasks.Type.objectTypes>().toEqualTypeOf<"Task">();
+    expectTypeOf<typeof tasks.Type.objectTypes.Task.properties>().toEqualTypeOf<{
+        id: number;
+        status: "open" | "done";
+    }>();
+    expectTypeOf<keyof typeof tasks.Type.actionTypes>().toBeNever();
+    expect(tasks.objectTypes[0]!.properties.map((p) => p.name)).toEqual(["id", "status"]);
+    const linked = projected(board, { objectTypes: ["Task", "User"], linkTypes: ["Task.creator"] });
+    expectTypeOf<typeof linked.Type.linkTypes>().toEqualTypeOf<typeof board.Type.linkTypes>();
+    const unlinked = projected(linked, { objectTypes: ["Task", "User"], linkTypes: [] });
+    expectTypeOf<keyof typeof unlinked.Type.linkTypes>().toBeNever();
+    expect(unlinked.linkTypes).toEqual([]);
+    // @ts-expect-error This projection cannot widen itself.
+    expect(() => projected(tasks, { objectTypes: { Task: ["id", "priority"] } })).toThrow(/Unknown/);
 });

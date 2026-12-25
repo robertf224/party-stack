@@ -118,7 +118,22 @@ export interface ReleaseManifest extends OntologyRevision {
     /** Logical package versions and contract fingerprints. The lockfile
      * selects exact releases independently of installation and storage. */
     readonly version?: string;
-    readonly imports?: Readonly<Record<string, { readonly contract: string; readonly version?: string }>>;
+    readonly imports?: Readonly<
+        Record<
+            string,
+            {
+                readonly contract: string;
+                readonly version?: string;
+                /** A closed read contract can be derived from a parent after packaging.
+                 * Keep only its field names. The contract fingerprint checks the resulting types. */
+                readonly object?: {
+                    readonly id: string;
+                    readonly name: string;
+                    readonly properties: readonly string[];
+                };
+            }
+        >
+    >;
     readonly migrations?: readonly OntologyMigration[];
     readonly indexes?: readonly ModuleIndex[];
     readonly implementation?: {
@@ -191,8 +206,11 @@ export function defineModule<IR extends OntologyIR>(module: ModuleInput<IR>) {
     });
 }
 
+// Retain identities established by our own deep snapshots. Object.isFrozen alone
+// would accept a shallow freeze over mutable children or a changing getter.
+const snapshots = new WeakSet<object>();
 export function immutableDefinition<M>(module: M): M {
-    const snapshot = cloneDefinition(module);
+    const snapshot = cloneDefinition(module, snapshots);
     const freeze = (value: unknown) => {
         if (!value || typeof value !== "object" || Object.isFrozen(value)) return;
         if (Array.isArray(value) || [null, Object.prototype].includes(Object.getPrototypeOf(value))) {
@@ -207,6 +225,7 @@ export function immutableDefinition<M>(module: M): M {
                 } else freeze(item);
             }
             Object.freeze(value);
+            snapshots.add(value);
         }
     };
     freeze(snapshot);

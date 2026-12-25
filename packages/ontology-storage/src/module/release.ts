@@ -151,6 +151,9 @@ const releaseSchema = Schema.Struct({
                 text,
                 Schema.Struct({
                     contract: text,
+                    object: Schema.optional(
+                        Schema.Struct({ id: text, name: text, properties: Schema.Array(text) })
+                    ),
                     version: Schema.optional(versionRange),
                 })
             )
@@ -164,6 +167,26 @@ const releaseSchema = Schema.Struct({
 const strict = { onExcessProperty: "error" } as const;
 const decodeModule = Schema.decodeUnknownSync(moduleSchema, strict);
 const decodeBundle = Schema.decodeUnknownSync(releaseSchema, strict);
+
+/** Keep the selector needed to supply a read-only object contract without
+ * embedding the imported schema (or its implementation) in a release. */
+export function objectSelection(contract: ModuleRequirement) {
+    if ("kind" in contract) return;
+    const ir = "ontology" in contract ? contract.ontology : contract;
+    if (
+        !ir.id ||
+        ir.context ||
+        ir.objectTypes.length !== 1 ||
+        ir.functions.length ||
+        ir.actionTypes.length ||
+        ir.linkTypes.length
+    )
+        return;
+    const object = ir.objectTypes[0]!;
+    return {
+        object: { id: ir.id, name: object.name, properties: object.properties.map((p) => p.name).sort() },
+    };
+}
 
 /** Compile a portable manifest and a deduplicated source bundle. No files, host
  * resolvers, or application code are evaluated during compilation. */
@@ -201,6 +224,7 @@ export function buildModule<IR extends OntologyIR>(input: OntologyModule<IR>): M
                         name,
                         {
                             contract: contractId(contract),
+                            ...objectSelection(contract),
                             ...("ontology" in contract && { version: contract.version }),
                         },
                     ])

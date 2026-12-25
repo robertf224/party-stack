@@ -74,13 +74,14 @@ export function planComposition(
 }
 
 export interface ReferenceOrigin {
+    readonly node: string;
     readonly ontology: OntologyIR;
     readonly target: string;
 }
 
-/** A provider of the opening row is valid only on a known reference path.
+/** A provider of the referring object is valid only on a known reference path.
  * In particular a shared dependency cannot inherit a caller's private grant. */
-export function verifyReferenceSource(ir: OntologyIR, origin?: ReferenceOrigin) {
+export function verifyParentObject(ir: OntologyIR, origin?: ReferenceOrigin) {
     const object = ir.objectTypes[0];
     if (
         !origin ||
@@ -92,7 +93,7 @@ export function verifyReferenceSource(ir: OntologyIR, origin?: ReferenceOrigin) 
         ir.linkTypes.length ||
         referenceTargets(ir).size
     )
-        throw new TypeError("A reference source requires a single read-only object on a reference path.");
+        throw new TypeError("A referring object requires a single read-only object on a reference path.");
     const parent = origin.ontology;
     const type = parent.objectTypes.find((t) => t.name === object.name);
     if (!type || !referenceTargets({ ...parent, objectTypes: [type] }).has(origin.target))

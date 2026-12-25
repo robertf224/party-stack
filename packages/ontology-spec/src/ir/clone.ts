@@ -4,9 +4,10 @@
  * default, for example) is immutable and kept as is. `structuredClone` would turn such a value
  * into an empty object, so the copy would no longer hash like the definition it came from.
  */
-export function cloneDefinition<A>(value: A): A {
+export function cloneDefinition<A>(value: A, retained?: WeakSet<object>): A {
     const clone = (value: unknown): unknown => {
         if (value === null || typeof value !== "object") return value;
+        if (retained?.has(value)) return value;
         if (Array.isArray(value)) return value.map(clone);
         if (value instanceof Map) return new Map([...value].map(([key, item]) => [clone(key), clone(item)]));
         if (value instanceof Set) return new Set([...value].map(clone));
