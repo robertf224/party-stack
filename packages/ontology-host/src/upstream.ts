@@ -5,6 +5,7 @@ import {
     type OntologyAddress,
 } from "@party-stack/ontology-backend/description";
 import { immutableDefinition, type OntologyIR } from "@party-stack/ontology-spec";
+import { replicaOwner } from "@party-stack/ontology-spec/utils";
 import { ontologyDefinitionContractHash } from "@party-stack/ontology-storage";
 import { Table } from "@party-stack/ontology-storage/tables";
 import { Effect, Option, Ref, Schema, Scope, Stream, SynchronizedRef } from "effect";
@@ -138,14 +139,19 @@ export const upstreamReplicaRegistration = Effect.fn("Host.upstreamReplica")(fun
         typeof upstream.ontology === "object"
             ? {
                   instance: identity([
-                      declaration.context,
+                      yield* Effect.try({
+                          try: () => replicaOwner(declaration.context),
+                          catch: () => failure("InvalidConfiguration", "Invalid replica account."),
+                      }),
                       upstream.ontology.path.map(({ parent, reference }) => [
                           parent,
                           reference.ontology,
                           reference.id,
                       ]),
                   ]),
-                  route: identity(upstream.ontology),
+                  // Require online verification after a local claim change, even when
+                  // the projected child definition hides the changed field.
+                  route: identity([upstream.ontology, declaration.context]),
               }
             : undefined;
     if (stored && stored.referenceKey?.instance !== referenceKey?.instance)

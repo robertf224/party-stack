@@ -8,7 +8,7 @@ import type { OntologyMutatorRegistry } from "@party-stack/ontology";
 // worker and authoritative backend use the native version of the same action.
 export const notesMutators: OntologyMutatorRegistry = {
     async deleteNotebook({ tx, args, context }) {
-        const fallback = defaultNotebookId(context.userId as string);
+        const fallback = defaultNotebookId(context.user as string);
         if (args.notebook === fallback) throw new Error("The Notes folder cannot be deleted.");
         const notes = await tx.query(
             query
@@ -16,7 +16,7 @@ export const notesMutators: OntologyMutatorRegistry = {
                 .where(({ note }) =>
                     and(
                         eq(note.notebookId, args.notebook as string),
-                        eq(note.ownerId, context.userId as string)
+                        eq(note.ownerId, context.user as string)
                     )
                 )
                 .select(({ note }) => ({ id: note.id, trashed: note.trashed }))

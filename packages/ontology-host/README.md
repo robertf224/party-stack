@@ -7,7 +7,7 @@ private dependency supplied to a handler.
 
 ## One deployment, many documents
 
-A library has one set of entries per tenant. Each entry holds a reference to an
+Each team gets a library deployment. Each entry holds a reference to an
 editor. The entry's action creates an ID. The first open starts the editor.
 Here all members of a tenant can read and edit its documents. The
 [policy example](src/references.test.ts) restricts rows by owner.
@@ -36,7 +36,6 @@ const library = s.ontology({
     id: "library",
     context: {
         type: s.struct({ tenant: s.string(), user: s.string() }),
-        partition: [["tenant"]],
     },
     objectTypes: {
         Entry: s.objectType({
@@ -93,22 +92,23 @@ and property must remain readable for the lifetime of the opened view. A copied
 reference on another row grants a separate path to the same instance. A guessed
 ID grants nothing.
 
-The host uses `context.partition` to separate storage. Omitting it creates one
-root authority per deployment. Children inherit the enclosing address and may
-subdivide it with their own partitions. Callers sharing rows keep separate
-action receipts and replica caches. A child receives only the context fields
-its contract declares.
+One deployment has one root authority. Following a stored reference adds the
+target instance ID to the address. A fixed import stays within its enclosing
+address. Changing claims cannot select a different tenant or document.
 
-A directory can instead hold a workspace reference on each tenant row. Query
-the directory under the verified hostname, then call `directory.open(row.workspace)`.
-The workspace and its editors inherit that address. Neither needs a tenant
-partition. The [catalog test](../ontology/src/catalog.test.ts) exercises two
-tenants and a shared device, including anonymous access to login methods.
+A directory can hold a workspace reference on each tenant row. Query it under
+the verified hostname, then call `directory.open(row.workspace)`. Its editors
+inherit that address. The [catalog test](../ontology/src/catalog.test.ts)
+exercises two tenants and a shared device, including anonymous access to login
+methods. Pass a verified `user` to `get` for an authenticated account. The host
+keeps that account private unless the ontology declares a `user` field.
 
-Client replicas keep a string `context.user` in their storage key even when
-the authority partitions on tenant alone. Use a stable account ID unique
-within the source. If your identity uses other fields, scope device storage
-to that account explicitly.
+A device scopes storage to the account and instance. Keep `user` stable and
+unique within a source. Strings and integer keys are supported. An omitted
+account uses the anonymous store. When claims change, reopening invalidates
+previously visible rows and coverage while keeping the same account's pending
+writes. A retry under changed claims acknowledges an already committed write
+without returning its prior result.
 
 Keep the host's scope open while serving. Open a shorter scope for each request
 or stream. A released view rejects further use. The local host retains idle
@@ -255,7 +255,7 @@ const openDevice = (client: UpstreamAddress["client"], userId: string) =>
                 "workspaces/:id": ({ id }) =>
                     Effect.succeed({
                         upstream: { client, ontology: "workspaces/" + encodeURIComponent(id) },
-                        context: { userId },
+                        context: { user: userId },
                     }),
             },
         });

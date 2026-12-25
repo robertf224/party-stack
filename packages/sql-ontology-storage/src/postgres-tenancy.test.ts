@@ -34,7 +34,7 @@ const first = definition(false),
     second = definition(true);
 const directory = s.ontology({
     id: "directory",
-    context: { type: s.struct({ tenant: s.string(), user: s.string() }), partition: [["tenant"]] },
+    context: { type: s.struct({ tenant: s.string(), user: s.string() }) },
     objectTypes: {
         Page: s.objectType({
             primaryKey: "id",
@@ -131,10 +131,9 @@ test("tenant logins isolate resumed deployments, action receipts and native inde
                 const { admin, platform, opens, pools } = yield* tenants();
                 const firstRun = Effect.gen(function* () {
                     const host = yield* makeHost();
-                    yield* host.deploy("journal", v1);
-                    const app = yield* host.bind("journal", directory);
-                    const red = yield* app.get(user("alpha"));
-                    const blue = yield* app.get(user("beta"));
+                    for (const tenant of ["alpha", "beta"]) yield* host.deploy(tenant, v1);
+                    const red = yield* (yield* host.bind("alpha", directory)).get(user("alpha"));
+                    const blue = yield* (yield* host.bind("beta", directory)).get(user("beta"));
                     const a = yield* openPad(red, "main", true);
                     const b = yield* openPad(blue, "main", true);
                     const another = yield* openPad(red, "other", true);
@@ -152,8 +151,8 @@ test("tenant logins isolate resumed deployments, action receipts and native inde
                         allowed: boolean;
                     }>`SELECT has_schema_privilege(${alpha!.schema}::name,${beta!.schema}::text,'USAGE') AS allowed`;
                     expect(grants[0]?.allowed).toBe(false);
-                    yield* host.deploy("journal", v2, { expected: 1 });
-                    const next = yield* host.bind("journal", directory);
+                    for (const tenant of ["alpha", "beta"]) yield* host.deploy(tenant, v2, { expected: 1 });
+                    const next = yield* host.bind("alpha", directory);
                     const upgraded = yield* openPad(yield* next.get(user("alpha")), "main");
                     expect((yield* upgraded.backend.query(rows)).rows).toMatchObject([
                         { value: { body: "red" } },
@@ -169,13 +168,15 @@ test("tenant logins isolate resumed deployments, action receipts and native inde
                 // entirely, so this first read must finish its own upgrade.
                 yield* Effect.gen(function* () {
                     const host = yield* makeHost();
-                    const app = yield* host.bind("journal", directory);
                     for (const [tenant, pad, value] of [
                         ["beta", "main", "blue"],
                         ["alpha", "main", "red"],
                         ["alpha", "other", "yellow"],
                     ] as const) {
-                        const { backend } = yield* openPad(yield* app.get(user(tenant)), pad);
+                        const { backend } = yield* openPad(
+                            yield* (yield* host.bind(tenant, directory)).get(user(tenant)),
+                            pad
+                        );
                         expect((yield* backend.query(rows)).rows).toEqual([
                             { key: "1", value: { id: "1", body: value } },
                         ]);
@@ -250,7 +251,8 @@ test("a stored reference reopens the right pad after closing every host, runtime
                     expect((yield* reopened.backend.query(rows)).rows).toEqual([
                         { key: "1", value: { id: "1", body: "persisted" } },
                     ]);
-                    const other = yield* group.get(user("two"));
+                    yield* host.deploy("docs-2", release);
+                    const other = yield* (yield* host.bind("docs-2", directory)).get(user("two"));
                     const count = opens.length;
                     expect(yield* Effect.isFailure(other.open(firstOpen))).toBe(true);
                     expect(opens).toHaveLength(count);

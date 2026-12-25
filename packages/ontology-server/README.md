@@ -161,7 +161,7 @@ export const openDeviceServer = Effect.fn("App.openDeviceServer")(function* (
             "workspaces/:workspaceId": ({ workspaceId }) =>
                 Effect.succeed({
                     upstream: { client, ontology: "workspaces/" + encodeURIComponent(workspaceId) },
-                    context: { userId },
+                    context: { user: userId },
                     onDefinitionChange: "reset" as const,
                 }),
         },
@@ -315,7 +315,7 @@ export const openOwnedServer = Effect.fn("App.openOwnedServer")(function* (
 ```
 
 `authenticatedContext` is the application's Effect returning values matching the
-IR context type, such as `{ userId, tenant }`. It fails with `Unauthenticated` for a
+IR context type, such as `{ user, tenant }`. It fails with `Unauthenticated` for a
 missing/invalid session. The server applies policy on the final read path, including
 cache hits. Public endpoints deny internal replication, diagnostics and administration.
 Already authenticated native bindings can instead supply a fixed `context`.
@@ -367,9 +367,11 @@ properties remain potentially available and optional; returned rows omit denied
 cells. Filtering/ordering on conditionally available fields is conservatively denied.
 The context definition and bound values form one shared contract, returned by
 `Describe` together with the projected definition, capabilities, definition hash and
-source ID. Credentials and private authentication state belong in server services,
-not context. Partition paths in `ir.context.partition` derive the local storage
-partition from those same values.
+source ID. Keep credentials and private authentication state in server services.
+Use a verified `user` to distinguish device caches. Hosted endpoints return an
+opaque replica identity even when the ontology hides that field. The server
+rechecks that identity on each operation. Use deployments or ontology
+references to separate different authorities.
 
 A gateway can replace the upstream context definition and policy with its own:
 
@@ -401,7 +403,6 @@ export const openApprovalGateway = Effect.fn("App.openApprovalGateway")(function
                     },
                 ],
             }),
-            partition: [["approval"]],
         },
         policy: tokenPolicy,
     };

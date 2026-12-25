@@ -646,7 +646,7 @@ const ontology: OntologyIR = {
                                 value: {
                                     kind: "contextReference",
                                     value: {
-                                        name: "userId",
+                                        name: "user",
                                     },
                                 },
                             },
@@ -1530,7 +1530,7 @@ const ontology: OntologyIR = {
             value: {
                 fields: [
                     {
-                        name: "userId",
+                        name: "user",
                         displayName: "User",
                         type: {
                             kind: "objectReference",
@@ -1542,7 +1542,6 @@ const ontology: OntologyIR = {
                 ],
             },
         },
-        partition: [["userId"]],
     },
 };
 export default ontology as TypedOntology<Definition>;

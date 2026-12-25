@@ -3,6 +3,8 @@ import { liveQuery, materializeQuery, objectDocument } from "@party-stack/ontolo
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import {
     defineModule,
+    owned,
+    memory as volatileStorage,
     provide,
     cachedProxy,
     schema as s,
@@ -43,7 +45,7 @@ const handle = s.ontologyReference(editor);
 const fields = { id: s.string(), owner: s.string() };
 const documents = s.ontology({
     id: "workspace",
-    context: { type: s.struct({ tenant: s.string(), user: s.string() }), partition: [["tenant"]] },
+    context: { type: s.struct({ tenant: s.string(), user: s.string() }) },
     objectTypes: {
         Document: s.objectType({
             primaryKey: "id",
@@ -202,7 +204,11 @@ it.effect(
             const peer = yield* bob.open(copy);
             expect((yield* peer.backend.query(all)).rows).toHaveLength(1);
             expect(yield* Effect.isFailure(peer.backend.applyAction({ ...append, id: "bob" }))).toBe(true);
-            const other = yield* root.get({ ...principal, tenant: "two" });
+            yield* host.deploy("files-two", graph);
+            const other = yield* (yield* host.bind("files-two", documents)).get({
+                ...principal,
+                tenant: "two",
+            });
             expect(yield* Effect.isFailure(other.open(ref))).toBe(true);
             yield* alice.backend.applyAction({
                 name: "replace",
@@ -357,9 +363,7 @@ it.effect("a redeployment cannot silently redirect saved references to a new sto
         yield* host.deploy("files", graph);
         const moved = build(
             provide(workspace, {
-                editor: defineModule({
-                    ontology: { ...editor, context: { ...editor.context!, partition: [["user"]] } },
-                }),
+                editor: owned(defineModule({ ontology: editor }), { storage: volatileStorage() }),
             })
         );
         expect(yield* Effect.result(host.deploy("files", moved))).toMatchObject({

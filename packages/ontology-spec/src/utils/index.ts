@@ -6,4 +6,4 @@ export * from "./types.js";
 export * from "./uncertain.js";
 export type * from "./validation.js";
 export type * from "./values.js";
-export { contextPartition, replicaOwner } from "./context.js";
+export { replicaOwner } from "./context.js";

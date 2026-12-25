@@ -62,6 +62,7 @@ import {
 } from "@party-stack/ontology-storage";
 import {
     digestBytes,
+    digestBytesSync,
     BlobStorageError,
     collectObjectAttachments,
     collectActionAttachments,
@@ -481,6 +482,8 @@ interface ReplicaCommonOptions {
     readonly onDefinitionChange?: DefinitionChange;
     readonly customActions?: ReadonlySet<string>;
     readonly context?: Record<string, unknown>;
+    /** Trusted upstream claim revision, including claims omitted by projection. */
+    readonly accessRevision?: string;
     readonly tables: TablesService;
     readonly blobs?: BlobStorageService;
     /** Receives only a persisted local transaction. Return resolved defaults to freeze them at enqueue. */
@@ -606,6 +609,20 @@ export const makeReplicaDeliveries = Effect.fnUntraced(function* (options: {
 export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: ReplicaOptions) {
     const adapter = guardBackend(options.backend);
     const { sourceId } = adapter;
+    // Claim changes invalidate cached data without orphaning this account's queue.
+    // Use the portable codec so key order, dates and optionals compare consistently.
+    const accessDigest =
+        options.accessRevision || Object.keys(options.context ?? {}).length
+            ? yield* Effect.try({
+                  try: () =>
+                      digestBytesSync(
+                          new TextEncoder().encode(
+                              selectionIdentity([options.accessRevision, options.context ?? {}])
+                          )
+                      ),
+                  catch: () => fault("InvalidConfiguration", "Invalid replica access claims."),
+              })
+            : undefined;
     const parentSession = bindParent(adapter);
     const hasDelivery =
         !!adapter.liveQuery && !!adapter.acknowledgeDelivery?.[parentSession ? "speculative" : "committed"];
@@ -1747,6 +1764,8 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
             ...(changeScope ? { changeScope } : {}),
             ...(parentSession ? { mode: "parent" } : {}),
         };
+        const changedAccess = !!stored && stored.position.access !== accessDigest;
+        current = { ...current, access: accessDigest };
         const change = options.onDefinitionChange;
         const upgrade =
             typeof change === "object"
@@ -1804,7 +1823,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
             plan = planDefinitionReset(storedDefinition(stored.signature), options.ir);
             // The visible-change tracker must not read old rows with the new codecs.
             (tx as Transaction & { readonly resetVisible?: () => void }).resetVisible?.();
-            if (plan.kind === "all") {
+            if (plan.kind === "all" && !changedAccess) {
                 yield* resetReplicaHead(tx, {
                     namespace: options.namespace,
                     blobs: options.blobs,
@@ -1812,12 +1831,29 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                     ir: options.ir,
                 });
                 current = resetPosition(current);
-            } else if (plan.kind === "types")
+            } else if (plan.kind === "types" && !changedAccess)
                 yield* resetObjectTypes(tx, {
                     namespace: options.namespace,
                     blobs: options.blobs,
                     types: plan.types,
                 });
+        }
+        if (stored && changedAccess) {
+            // A migration above still translates queued actions. The old base,
+            // pending upstream projections and any in-flight row rewrite must
+            // not survive the change of visibility. Install a new fence atomically.
+            (tx as Transaction & { readonly resetVisible?: () => void }).resetVisible?.();
+            yield* resetReplicaHead(tx, {
+                namespace: options.namespace,
+                blobs: options.blobs,
+                previousObjectTypes: storedObjectTypes(stored.signature),
+                ir: options.ir,
+            });
+            yield* tx.clear(importedPending);
+            yield* tx.clear(importedCompleted);
+            current = resetPosition(current);
+            plan = { kind: "all" };
+            rules = [];
         }
         if (parentSession && stored && stored.signature !== signature) {
             // A cosmetic change can keep imported rows. Preserve the original
@@ -2234,7 +2270,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
     if (resetFrom !== undefined) {
         const { plan } = resetFrom;
         resetFrom = undefined;
-        yield* Effect.logWarning("Replica cache reset for a changed definition", {
+        yield* Effect.logWarning("Replica cache reset for a changed definition or authorization", {
             namespace: options.namespace,
             schemaHash,
             reset: plan.kind === "types" ? [...plan.types] : plan.kind,
@@ -2838,11 +2874,27 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                             const value = preserveCachedCopies(before, row.value, properties);
                             // Watch invalidations can refresh a whole collection after an
                             // unrelated edit. Preserve unchanged rows, indexes and blob roots.
-                            if (before === undefined || v.base.encode(before) !== v.base.encode(value)) {
-                                if (before === undefined) inserted++;
-                                else updated++;
-                                changed.push({ key: row.key, value });
-                            } else unchanged++;
+                            // A provider may have moved to a new definition since
+                            // this load began. The comparison bypasses Table.putMany's
+                            // codec boundary, so preserve its typed failure here too.
+                            if (before !== undefined) {
+                                try {
+                                    if (v.base.encode(before) === v.base.encode(value)) {
+                                        unchanged++;
+                                        continue;
+                                    }
+                                } catch (cause) {
+                                    return yield* fault(
+                                        "SchemaMismatch",
+                                        "Snapshot row no longer matches the installed definition.",
+                                        cause
+                                    );
+                                }
+                            }
+
+                            if (before === undefined) inserted++;
+                            else updated++;
+                            changed.push({ key: row.key, value });
                         }
                         return changed;
                     }).pipe(Effect.withSpan("Replica.snapshot.compare", { attributes }));

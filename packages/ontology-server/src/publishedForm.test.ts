@@ -50,7 +50,7 @@ const form = provide(cachedProxy(view), { upstream: remote });
 const authorOnly = eq(context("reader"), literal("author"));
 const forms = s.ontology({
     id: "forms",
-    context: { type: s.struct({ tenant: s.string(), reader: s.string() }), partition: [["tenant"]] },
+    context: { type: s.struct({ tenant: s.string(), reader: s.string() }) },
     objectTypes: {
         Form: s.objectType({
             primaryKey: "id",

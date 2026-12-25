@@ -82,7 +82,7 @@ test("the source build bundles just the code each handler reaches and rejects dy
                     kind + ' suffix = "!";',
                     "function format(n: number) {return prefix + n + suffix}",
                     "const signature = s.functionSignature({parameters:{priority:s.integer()},returnType:s.string()});",
-                    'const ontology=s.ontology({id:"labels",context:{type:s.struct({tenant:s.string()}), partition:[["tenant"]]},functions:{label:signature,other:signature}});',
+                    'const ontology=s.ontology({id:"labels",context:{type:s.struct({tenant:s.string()})},functions:{label:signature,other:signature}});',
                     "export default defineModule({ontology, functions:{label:" + handler + ", other}});",
                 ].join("\n")
             );

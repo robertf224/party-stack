@@ -8,7 +8,7 @@ import { makeReplica } from "@party-stack/ontology-replica";
 import { makeCachedProxy } from "@party-stack/ontology-replica/infrastructure";
 import { immutableDefinition } from "@party-stack/ontology-spec";
 import { SourcedOntologyReference } from "@party-stack/ontology-spec/effect";
-import { contextPartition, resolveType } from "@party-stack/ontology-spec/utils";
+import { replicaOwner, resolveType } from "@party-stack/ontology-spec/utils";
 import {
     compositionPlan,
     contractId,
@@ -106,34 +106,47 @@ interface Path {
 }
 // A private reference and the backend it opens must use the same identity,
 // including the partition reset for explicitly shared imports.
-const address = (path: Path, ontology: OntologyIR, context: Values) =>
+const address = (path: Path) =>
     attempt(() => {
-        const { deployment, graph } = path;
+        const { deployment, graph, principal } = path;
         const node = graph.nodes[path.node]!;
         const parts = JSON.parse(path.node) as (string | null)[];
         const shared = parts.length === 2 && parts[0] === "shared";
-        const key = ontology.context?.partition ? contextPartition(ontology, context) : undefined;
-        // Keep a tenant's children on the same storage owner. BackendAdapter-visible
-        // namespaces distinguish documents, modules and per-principal caches.
-        const rootOwner = path.rootOwner ?? identity([deployment.name, key]);
-        // A named shared import is rooted at the deployment's partition, never at an
-        // untrusted selector of an intervening child. Ordinary children inherit all keys.
+        // Preserve the physical keys of existing installations without context selectors.
+        const rootOwner = path.rootOwner ?? identity([deployment.name, undefined]);
         const parent = shared ? rootOwner : (path.inherited ?? rootOwner);
-        const owner = path.crossed
-            ? identity([parent, path.reference!.id, key])
-            : key !== undefined
-              ? identity([parent, key, {}])
-              : parent;
-        // A replica contains the authorized view and may also contain private queued
-        // work. Two principals cannot reuse it merely because they share an authority.
-        const actor = path.node === graph.root ? context : path.principal;
+        const owner = path.crossed ? identity([parent, path.reference!.id, undefined]) : parent;
+        // An active intermediate cache belongs to one exact authorization. A
+        // device keeps its outbox across changes in claims, but drops old rows.
         const partitionOwner =
             node.implementation.kind === "upstream" && node.implementation.mode !== "proxy"
-                ? identity([owner, actor])
+                ? identity([owner, principal])
                 : owner;
         const id = identity([deployment.name, path.node, partitionOwner]);
-        return { shared, id, owner, rootOwner, partition: { namespace: "host-" + id, owner: rootOwner } };
-    }, "Invalid ontology partition.");
+        const key = identity([deployment.name, path.node, owner, replicaOwner(principal)]);
+        return {
+            shared,
+            id,
+            owner,
+            rootOwner,
+            key,
+            partition: { namespace: "host-" + id, owner: rootOwner },
+        };
+    }, "Invalid ontology identity.");
+
+/** A verified account may be private to the host. Only the reserved user
+ * field can be omitted from the root schema. Extra claims still fail closed. */
+const rootContext = Effect.fnUntraced(function* (ir: OntologyIR, input: Values) {
+    const type = ir.context?.type && resolveType(ir, ir.context.type);
+    const hidden = !type || (type.kind === "struct" && !type.value.fields.some((f) => f.name === "user"));
+    if (hidden && input && Object.hasOwn(input, "user")) {
+        const { user, ...visible } = input;
+        const context = yield* validateContext(ir, visible);
+        return { context, actor: user === undefined ? context : { ...context, user } };
+    }
+    const context = yield* validateContext(ir, input);
+    return { context, actor: context };
+});
 
 export const makeHost = Effect.fn("Host.make")(function* (
     options: HostOptions = {}
@@ -163,7 +176,7 @@ export const makeHost = Effect.fn("Host.make")(function* (
     );
     const adapters = new Map(
         Object.entries(options.adapters ?? {}).map(
-            ([name, driver]) => [name, { open: driver.open, version: driver.version }] as const
+            ([name, driver]) => [name, { open: driver.open.bind(driver), version: driver.version }] as const
         )
     );
     const planned = new WeakMap<DeploymentPlan, ReleaseGraph>();
@@ -219,11 +232,12 @@ export const makeHost = Effect.fn("Host.make")(function* (
         const { graph, deployment, principal, lock } = path;
         const node = graph.nodes[path.node]!;
         const ir = nodeOntology(graph, node);
-        const context = immutableDefinition(
-            yield* validateContext(ir, path.node === graph.root ? principal : delegateContext(ir, principal))
+        const { context, actor } = immutableDefinition(
+            path.node === graph.root
+                ? yield* rootContext(ir, principal)
+                : { context: yield* validateContext(ir, delegateContext(ir, principal)), actor: principal }
         );
-        const actor = path.node === graph.root ? context : principal;
-        const { owner, rootOwner, partition, shared } = yield* address(path, ir, context);
+        const { owner, rootOwner, key, partition, shared } = yield* address({ ...path, principal: actor });
         const reference = shared ? undefined : path.reference;
         const invocation: Invocation = Object.freeze({
             node: path.node,
@@ -276,7 +290,7 @@ export const makeHost = Effect.fn("Host.make")(function* (
                 continue;
             }
             const target = nodeOntology(graph, dependency);
-            const { id } = yield* address(childPath(edge.target), target, delegateContext(target, actor));
+            const { id } = yield* address(childPath(edge.target));
             const fixed = Object.freeze({
                 reference: Object.freeze({ ontology: target.id!, id }),
                 resolve: lock.read(
@@ -289,9 +303,11 @@ export const makeHost = Effect.fn("Host.make")(function* (
         let openReference: FollowReference | undefined;
         // The physical authority can be shared even when its child
         // schema has no notion of the signed-in user.
-        const receiptScope = identity(actor);
+        const receiptScope = identity(actor.user === undefined ? actor : { user: actor.user });
+        const receiptAccess = identity(actor);
         const handler = Object.freeze({
             receiptScope,
+            receiptAccess,
             context,
             imports: Object.freeze(imports),
             open: (ref: Parameters<FollowReference>[0], read?: ReferenceSnapshot) =>
@@ -301,6 +317,7 @@ export const makeHost = Effect.fn("Host.make")(function* (
         const request: AdapterRequest = Object.freeze({ ...invocation, partition });
         const guard = {
             receiptScope,
+            receiptAccess,
             check,
             run: <A, R>(eff: Effect.Effect<A, BackendError, R>) =>
                 lock.read(
@@ -478,6 +495,7 @@ export const makeHost = Effect.fn("Host.make")(function* (
         openReference = (...args) => lock.read(check.pipe(Effect.andThen(openSourced(...args))), true);
         const view = boundOntology({
             ...projected.view,
+            replicaIdentity: Object.freeze({ key, access: identity([key, actor]) }),
             open: (value) => guard.run(openSourced(value)),
         });
         return { view, check, follow };

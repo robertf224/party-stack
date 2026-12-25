@@ -450,7 +450,7 @@ function ProfileIdentityView({ profile }: { profile: ConnectedProfile }) {
                 ontology.liveQuery(
                     query
                         .from({ user: "User" })
-                        .where(({ user }) => eq(user.id, ontology.context.userId))
+                        .where(({ user }) => eq(user.id, ontology.context.user))
                         .first()
                 )
             )
@@ -1969,7 +1969,7 @@ function ConnectedIssueTrackerView({
                 { waitFor: "local" }
             )
         ) ?? [];
-    const currentUser = users.find((user) => user.id === ontology.context.userId);
+    const currentUser = users.find((user) => user.id === ontology.context.user);
 
     const allIssueIds =
         available(

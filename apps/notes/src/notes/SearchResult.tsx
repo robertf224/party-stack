@@ -25,7 +25,7 @@ export function SearchResult({
     return (
         <Link
             {...noteLocation(
-                note.notebookId === defaultNotebookId(ontology.context.userId)
+                note.notebookId === defaultNotebookId(ontology.context.user)
                     ? "all"
                     : `folder:${note.notebookId}`,
                 note.id

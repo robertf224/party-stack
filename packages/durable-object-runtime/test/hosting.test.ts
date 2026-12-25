@@ -37,7 +37,7 @@ import type { HostedPad } from "./hosted.js";
 const namespace = (env as unknown as { HOSTED_PAD: DurableObjectNamespace<HostedPad> }).HOSTED_PAD;
 const library = s.ontology({
     id: "library",
-    context: { type: s.struct({ tenant: s.string(), user: s.string() }), partition: [["tenant"]] },
+    context: { type: s.struct({ tenant: s.string(), user: s.string() }) },
     objectTypes: {
         Page: s.objectType({
             primaryKey: "id",
@@ -110,9 +110,12 @@ it("hosts one object per tenant and document, including after eviction and alarm
                     Effect.gen(function* () {
                         const host = yield* start;
                         yield* host.deploy(installation, routed);
-                        const pads = yield* host.bind(installation, library);
+                        yield* host.deploy(installation + "-two", routed);
+                        const one = yield* host.bind(installation, library);
+                        const two = yield* host.bind(installation + "-two", library);
+                        const pads = (tenant: string) => (tenant === "one" ? one : two);
                         const create = Effect.fnUntraced(function* (tenant: string, id: string) {
-                            const home = yield* pads.get({ tenant, user: "alice" });
+                            const home = yield* pads(tenant).get({ tenant, user: "alice" });
                             yield* home.backend.applyAction({ name: "add", id, parameters: { id } });
                             const result = yield* home.backend.query(pages);
                             return (result.pages as { id: string; pad: OntologyReference }[]).find(
@@ -123,7 +126,7 @@ it("hosts one object per tenant and document, including after eviction and alarm
                         const b = yield* create("one", "b");
                         const c = yield* create("two", "a");
                         const open = (tenant: string, user: string, ref: OntologyReference) =>
-                            Effect.flatMap(pads.get({ tenant, user }), (home) => home.open(ref));
+                            Effect.flatMap(pads(tenant).get({ tenant, user }), (home) => home.open(ref));
                         expect(yield* Effect.isFailure(open("one", "guest", a))).toBe(true);
                         expect(names).toHaveLength(0);
                         const first = yield* open("one", "alice", a);
@@ -353,7 +356,7 @@ it.each([
 it("one workspace endpoint can edit and preview a private Durable Object import", async () => {
     const workspace = s.ontology({
         id: "workspace",
-        context: { type: s.struct({ tenant: s.string(), user: s.string() }), partition: [["tenant"]] },
+        context: { type: s.struct({ tenant: s.string(), user: s.string() }) },
         actionTypes: { write: s.actionType({ parameters: { text: s.string() } }) },
         functions: { preview: s.functionSignature({ parameters: {}, returnType: s.list(s.string()) }) },
     });
@@ -444,7 +447,11 @@ it("one workspace endpoint can edit and preview a private Durable Object import"
                 yield* backend.applyAction(write);
                 yield* backend.applyAction(write);
                 expect(yield* preview()).toEqual(["alice wrote a message"]);
-                const other = yield* root.get({ tenant: "blue", user: "alice" });
+                yield* host.deploy(install + "-blue", graph);
+                const other = yield* (yield* host.bind(install + "-blue", workspace)).get({
+                    tenant: "blue",
+                    user: "alice",
+                });
                 expect(yield* other.backend.executeFunction("preview", {})).toEqual([]);
                 allow = false;
                 expect(yield* Effect.isFailure(preview())).toBe(true);

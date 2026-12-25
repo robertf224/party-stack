@@ -28,7 +28,7 @@ const value = (name: string) => Expression.inputReference({ name });
 const assignment = (name: string) => ({ property: [name], value: value(name) });
 const owned = (type: string, binding: string, id: ReturnType<typeof input>) => ({
     from: { source: { objectType: type }, binding },
-    where: and(eq(field(binding, "id"), id), eq(field(binding, "ownerId"), context("userId"))),
+    where: and(eq(field(binding, "id"), id), eq(field(binding, "ownerId"), context("user"))),
 });
 const definition = {
     types: [],
@@ -137,7 +137,7 @@ const definition = {
                     objectType: "Notebook",
                     values: [
                         ...["id", "name", "color"].map(assignment),
-                        { property: ["ownerId"], value: context("userId") },
+                        { property: ["ownerId"], value: context("user") },
                     ],
                 }),
             ],
@@ -178,7 +178,7 @@ const definition = {
                     objectType: "Note",
                     values: [
                         ...["id", "notebookId", "title", "kind", "secret"].map(assignment),
-                        { property: ["ownerId"], value: context("userId") },
+                        { property: ["ownerId"], value: context("user") },
                         { property: ["bodyMarkdown"], value: Expression.literal({ value: "" }) },
                         { property: ["favorite"], value: Expression.literal({ value: false }) },
                         { property: ["trashed"], value: Expression.literal({ value: false }) },
@@ -237,7 +237,7 @@ const definition = {
                     objectType: "NoteAttachment",
                     values: [
                         ...["id", "noteId", "file"].map(assignment),
-                        { property: ["ownerId"], value: context("userId") },
+                        { property: ["ownerId"], value: context("user") },
                         { property: ["createdAt"], value: Expression.now({}) },
                     ],
                 }),
@@ -264,13 +264,13 @@ const definition = {
 
 export const notesOntology: OntologyIR = {
     ...definition,
-    context: { type: Type.struct({ fields: [property("userId", text())] }), partition: [["userId"]] },
+    context: { type: Type.struct({ fields: [property("user", text())] }) },
     policy: {
         objects: {
             select: definition.objectTypes.map((type) =>
                 sub(type.name, {
                     from: { source: { objectType: type.name }, binding: type.name },
-                    where: eq(field(type.name, "ownerId"), context("userId")),
+                    where: eq(field(type.name, "ownerId"), context("user")),
                     select: type.properties.map((p) => selectField(p.name, field(type.name, p.name))),
                 })
             ),

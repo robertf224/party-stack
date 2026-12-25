@@ -99,7 +99,7 @@ const session = provide(editing, {
 const handle = s.ontologyReference(editor);
 const workspace = s.ontology({
     id: "workspace",
-    context: { type: s.struct({ tenant: s.string(), user: s.string() }), partition: [["tenant"]] },
+    context: { type: s.struct({ tenant: s.string(), user: s.string() }) },
     objectTypes: {
         Document: s.objectType({
             primaryKey: "id",

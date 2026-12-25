@@ -7,6 +7,7 @@ import type { Transaction } from "@party-stack/ontology-storage/tables";
 
 export interface Position {
     changeScope?: string;
+    access?: string;
     cursor?: string;
     sequence: number;
     source: string;

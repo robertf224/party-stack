@@ -157,6 +157,7 @@ const Operation = Schema.Union([
     // A restart that adopts the source's definition, as a server does after an upstream
     // schema mismatch. Kept as its own operation so recorded scenarios still decode.
     Schema.Struct({ kind: Schema.Literal("rebuild") }),
+    Schema.Struct({ kind: Schema.Literal("reauthorize") }),
 ]);
 const Scenario = Schema.Struct({
     downloads: Schema.Boolean,
@@ -282,6 +283,7 @@ const run = (scenario: typeof Scenario.Type) =>
             });
             const catalog = yield* makeReplicaPartitionCatalog();
             let replicaShape = initial;
+            let claims = 0;
             const open = Effect.gen(function* () {
                 const scope = yield* Scope.make();
                 const exit = yield* Effect.exit(
@@ -289,6 +291,7 @@ const run = (scenario: typeof Scenario.Type) =>
                         .open("definition-oracle", {
                             definition: { kind: "static", ir: definition(replicaShape) },
                             backend: backendFor(replicaShape),
+                            accessRevision: String(claims),
                             bootstrap: description(replicaShape),
                             onDefinitionChange: "reset",
                             mutators: { increment },
@@ -318,7 +321,7 @@ const run = (scenario: typeof Scenario.Type) =>
                     }
                     const exit = yield* Fiber.join(fiber);
                     if (Exit.isFailure(exit) && Exit.hasDies(exit))
-                        fail(`${label} died: ${Cause.pretty(exit.cause).split("\n")[0]}`);
+                        fail(label + " died: " + Cause.pretty(exit.cause));
                     return exit;
                 });
             const progress = Effect.gen(function* () {
@@ -420,7 +423,7 @@ const run = (scenario: typeof Scenario.Type) =>
                         Effect.map((rows) => JSON.stringify(rows.map((row) => String(row.key)).sort())),
                         Effect.orDie
                     );
-            const restart = (how: "reopen" | "adopt" | "rebuild") =>
+            const restart = (how: "reopen" | "adopt" | "rebuild", reauthorize = false) =>
                 Effect.gen(function* () {
                     for (const fiber of [...passes, ...reads]) yield* Fiber.interrupt(fiber);
                     passes.length = 0;
@@ -435,10 +438,15 @@ const run = (scenario: typeof Scenario.Type) =>
                     const previous = replicaShape;
                     const cachedBefore = { Item: yield* cachedKeys("Item"), Tag: yield* cachedKeys("Tag") };
                     if (how !== "reopen") replicaShape = sourceShape;
+                    if (reauthorize) claims++;
                     opened = yield* open;
                     // A reset when opening clears only types whose own definition changed: every
                     // other type keeps exactly the rows it had cached.
-                    if (opened && how !== "reopen") {
+                    if (opened && reauthorize) {
+                        for (const type of ["Item", "Tag"])
+                            if ((yield* cachedKeys(type)) !== "[]")
+                                fail(type + " retained past a claim change");
+                    } else if (opened && how !== "reopen") {
                         const kept = {
                             Item:
                                 previous.label === replicaShape.label && previous.note === replicaShape.note,
@@ -478,6 +486,7 @@ const run = (scenario: typeof Scenario.Type) =>
                     epoch++;
                     sourceShape = changed(sourceShape, operation.to);
                 } else if (operation.kind === "rebuild") yield* restart("rebuild");
+                else if (operation.kind === "reauthorize") yield* restart("adopt", true);
                 else yield* reopen(operation.adopt);
                 yield* progress;
                 if (violation) return yield* Effect.fail(new Error(violation));
@@ -501,7 +510,9 @@ const run = (scenario: typeof Scenario.Type) =>
                         scenario.resetBy === "rebuild" || via === "rebuild" || (via === "mixed" && index % 2)
                             ? "rebuild"
                             : "adopt";
-                    yield* restart(how);
+                    // Interleave claim changes with upgrades. Queued work and
+                    // reads must still progress across repeated invalidations.
+                    yield* restart(how, index % 2 === 1);
                     if (!opened) return yield* Effect.fail(new Error(violation));
                     const id = `increment-${sequence++}`;
                     const queued = yield* Effect.exit(
@@ -582,6 +593,23 @@ const run = (scenario: typeof Scenario.Type) =>
             return true;
         })
     ).pipe(Effect.provide(Runtimes.layer(MemoryRuntime.layer)));
+
+it.effect(
+    "read and scheduled sync during a type change report schema errors without losing a queued edit",
+    () =>
+        run({
+            downloads: true,
+            resetBy: "open",
+            operations: [
+                { kind: "release" },
+                { kind: "change", to: "labelString" },
+                { kind: "increment", id: "i0" },
+                { kind: "pass" },
+                { kind: "read", subset: "items" },
+                { kind: "hold" },
+            ],
+        })
+);
 
 it.effect.prop(
     "definition changes reset the cache without failing to open, serving old-shape rows or losing actions",

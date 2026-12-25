@@ -282,6 +282,7 @@ export type OntologyRpcRequest =
  * state inspection. Restricted sources must also project their returned state.
  */
 export interface OntologyRpcServerOptions<R = never> extends ErrorProjectionOptions {
+    readonly replicaIdentity?: OntologyDescription["replicaIdentity"];
     /** Already projected client context. Never use request payloads as trusted context. */
     readonly context?: Record<string, unknown>;
     readonly attachmentTransfers?: AttachmentTransferPolicy<R>;
@@ -483,6 +484,7 @@ const baseOntologyRpcHandlers = <R>(options: OntologyRpcServerOptions<R>) => {
                             definitionHash,
                             contractHash,
                             sourceId: bindingSourceId(options),
+                            replicaIdentity: options.replicaIdentity,
                             context: options.context,
                             actionCapabilities: options.backend?.actionCapabilities,
                             supportsIdempotency:
@@ -863,7 +865,10 @@ const protocolIdentity = (description: OntologyDescription) => ({
 });
 const checkBootstrapBinding = (accepted: OntologyDescription, fresh: OntologyDescription) =>
     Effect.gen(function* () {
-        if (fresh.sourceId !== accepted.sourceId)
+        if (
+            fresh.sourceId !== accepted.sourceId ||
+            !sameDescriptionValue(fresh.replicaIdentity, accepted.replicaIdentity)
+        )
             return yield* new BackendError({
                 operation: "remote.validate",
                 kind: "SourceMismatch",

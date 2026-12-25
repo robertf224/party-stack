@@ -98,7 +98,11 @@ export const makeOntologyResource = Effect.fn("Ontology.acquire")(function* <
                 ? "ontology-" +
                   digestBytesSync(
                       new TextEncoder().encode(
-                          identity.encode([client.address, client.sourceId, client.context])
+                          identity.encode([
+                              client.address,
+                              client.sourceId,
+                              client.description.replicaIdentity?.key ?? replicaOwner(client.context ?? {}),
+                          ])
                       )
                   )
                 : client
@@ -106,7 +110,10 @@ export const makeOntologyResource = Effect.fn("Ontology.acquire")(function* <
                   : "default");
         const context = (client?.context ?? opts.context ?? {}) as Context;
         const owner = yield* Effect.try({
-            try: () => replicaOwner(ir, context),
+            try: () =>
+                client?.description.replicaIdentity
+                    ? "hosted:" + client.description.replicaIdentity.key
+                    : replicaOwner(context),
             catch: (cause) =>
                 new BackendError({
                     operation: "runtime.partition",
@@ -130,6 +137,7 @@ export const makeOntologyResource = Effect.fn("Ontology.acquire")(function* <
                     ).pipe(Effect.provideService(Runtime, runtime)));
                 const host = yield* makeReplicaResource({
                     backend,
+                    accessRevision: client?.description.replicaIdentity?.access,
                     ir,
                     traceRecording: opts.traceRecording,
                     context,
@@ -223,10 +231,10 @@ const makeReferenceViews = Effect.fnUntraced(function* (
             const path = identity.encode([
                 namespace,
                 client.sourceId,
-                client.context,
+                client.description.replicaIdentity?.key ?? replicaOwner(client.context ?? {}),
                 key,
                 target.sourceId,
-                target.context,
+                target.description.replicaIdentity?.key ?? replicaOwner(target.context ?? {}),
             ]);
             // A contract mismatch must not start a local outbox. Share one
             // lazy view in the entry's scope only after a successful check.

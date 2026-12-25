@@ -21,7 +21,7 @@ export const notesServer = makeReplicaHost({
                 return {
                     mutators: notesMutators,
                     upstream: { client },
-                    context: { userId: "device" },
+                    context: { user: "device" },
                     namespace: "notes-v1",
                     // A new app definition clears only the cached types it changed; they
                     // sync again from the server, and queued edits are kept.

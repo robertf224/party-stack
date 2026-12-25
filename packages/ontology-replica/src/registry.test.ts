@@ -1,3 +1,4 @@
+import { protocolValueCodec } from "@party-stack/ontology-backend/protocol";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { Type } from "@party-stack/ontology-spec";
 import { TemporalTimestamp } from "@party-stack/ontology-spec/effect";
@@ -91,7 +92,6 @@ test("a tenant partition keeps separate device data for authenticated users", as
                                 type: Type.string({}),
                             })),
                         }),
-                        partition: [["tenant"]],
                     },
                 };
                 const backend = yield* ownedFixture({
@@ -191,5 +191,55 @@ test("catalog reads legacy inventory entries without inventing an offline bootst
                 expect((yield* metadata.tables.get(inventory, "legacy"))?.bootstrap).toBeUndefined();
             }).pipe(Effect.provide(Runtimes.layer(MemoryRuntime.layer)))
         )
+    );
+});
+
+test("only an exact legacy account selector can reclaim queued work, including a second restart", async () => {
+    await Effect.runPromise(
+        Effect.scoped(
+            Effect.gen(function* () {
+                const runtimes = yield* Runtimes;
+                const metadata = yield* runtimes.acquire({ owner: "replica-registry", namespace: "default" });
+                const inventory = Table.make<unknown>({ name: "replica-partitions" });
+                const backend = yield* ownedFixture({
+                    ir,
+                    tables: yield* Memory.make(),
+                    namespace: "source",
+                    mutators: {},
+                });
+                const catalog = yield* makeReplicaPartitionCatalog();
+                const owner = (name: string) => "context:" + JSON.stringify([[[name], "string", "alice"]]);
+                const legacy = (field: string) => ({
+                    ontology: "notes",
+                    partition: { namespace: "notes", owner: owner(field) },
+                    context: { [field]: "alice" },
+                });
+                const open = (user: string) =>
+                    Effect.scoped(
+                        catalog.open("notes", {
+                            definition: { kind: "static", ir },
+                            backend,
+                            context: { user },
+                            live: false,
+                        })
+                    );
+                const seed = (field: string) =>
+                    metadata.tables.put(inventory, "notes", {
+                        ...legacy(field),
+                        context: Schema.encodeSync(
+                            protocolValueCodec(Schema.Record(Schema.String, Schema.Unknown))
+                        )(legacy(field).context),
+                    });
+                yield* seed("tenant");
+                expect((yield* Effect.flip(open("alice"))).kind).toBe("SourceMismatch");
+                expect(yield* catalog.lookup("notes")).toEqual(legacy("tenant"));
+                yield* seed("userId");
+                expect((yield* Effect.flip(open("bob"))).kind).toBe("SourceMismatch");
+                for (let i = 0; i < 2; i++) {
+                    yield* open("alice");
+                    expect((yield* catalog.lookup("notes"))?.partition).toEqual(legacy("userId").partition);
+                }
+            })
+        ).pipe(Effect.provide(Runtimes.layer(MemoryRuntime.layer)))
     );
 });

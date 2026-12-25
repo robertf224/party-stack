@@ -22,8 +22,7 @@ import { instanceUrl, loginUrl, clientId, redirectUrl, apiVersion } from "./sale
 const metadata = {
     ...metaOntology,
     context: {
-        type: Type.struct({ fields: [{ name: "userId", displayName: "User", type: Type.string({}) }] }),
-        partition: [["userId"]],
+        type: Type.struct({ fields: [{ name: "user", displayName: "User", type: Type.string({}) }] }),
     },
 };
 const server = Effect.gen(function* () {
@@ -74,7 +73,7 @@ const server = Effect.gen(function* () {
                 )
             );
             const access = yield* manager.connections.acquire(ref);
-            const context = meta ? { userId: access.userId } : { user: access.userId };
+            const context = { user: access.userId };
             const backend = meta
                 ? yield* makeSalesforceMetadataBackend({ instanceUrl, apiVersion, egress: access.egress })
                 : yield* makeSalesforceBackend({

@@ -10,7 +10,7 @@ export function NotesListQuery({
 }: NotesListProps & { folders: readonly { id: string }[] }) {
     const { context } = useOntology<NotesOntology>();
     if (props.view === "trash") return <NoteList {...props} />;
-    const id = props.view.startsWith("folder:") ? props.view.slice(7) : defaultNotebookId(context.userId);
+    const id = props.view.startsWith("folder:") ? props.view.slice(7) : defaultNotebookId(context.user);
     return folders.some((folder) => folder.id === id) ? (
         <NoteList {...props} notebookId={id} />
     ) : (

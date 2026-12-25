@@ -121,7 +121,7 @@ function NoteMenuContent({
             <Parts.LinkItem
                 className="menu-item"
                 href={
-                    note.notebookId === defaultNotebookId(ontology.context.userId)
+                    note.notebookId === defaultNotebookId(ontology.context.user)
                         ? `/notes/${encodeURIComponent(note.id)}`
                         : `/folders/${encodeURIComponent(note.notebookId)}/${encodeURIComponent(note.id)}`
                 }
@@ -172,7 +172,7 @@ function NoteMenuContent({
                                             update({ notebookId });
                                             void navigate(
                                                 noteLocation(
-                                                    notebookId === defaultNotebookId(ontology.context.userId)
+                                                    notebookId === defaultNotebookId(ontology.context.user)
                                                         ? "all"
                                                         : `folder:${notebookId}`,
                                                     note.id
@@ -223,7 +223,7 @@ function MoveFolders({
             onClick={() => move(folder.id)}
         >
             <Folder style={{ color: folder.color }} />
-            {folder.id === defaultNotebookId(ontology.context.userId) ? "Notes" : folder.name}
+            {folder.id === defaultNotebookId(ontology.context.user) ? "Notes" : folder.name}
         </Parts.Item>
     ));
 }

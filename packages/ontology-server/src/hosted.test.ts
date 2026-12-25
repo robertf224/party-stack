@@ -17,7 +17,6 @@ const document = s.ontology({
     id: "document",
     context: {
         type: s.struct({ tenant: s.string(), user: s.string(), document: s.string() }),
-        partition: [["tenant"], ["document"]],
     },
     objectTypes: { Run: s.objectType({ primaryKey: "id", properties: fields }) },
     actionTypes: ({ createObject }) => ({
@@ -43,8 +42,17 @@ test("a hosted editing route resolves each caller and document without granting 
         Effect.scoped(
             Effect.gen(function* () {
                 const host = yield* makeHost();
-                yield* host.deploy("editor", build(cache));
-                const editor = yield* host.bind("editor", document);
+                const rooms = new Map<
+                    string,
+                    import("@party-stack/ontology-host").OntologyBinding<typeof document>
+                >();
+                const release = build(cache);
+                for (const tenant of ["red", "blue"])
+                    for (const id of ["a/b", "b"]) {
+                        const room = JSON.stringify([tenant, id]);
+                        yield* host.deploy(room, release);
+                        rooms.set(room, yield* host.bind(room, document));
+                    }
                 const server = yield* makeOntologyServer({
                     enableRealtime: true,
                     routes: {
@@ -62,7 +70,8 @@ test("a hosted editing route resolves each caller and document without granting 
                                             retryable: false,
                                         })
                                     );
-                                if (id === "private")
+                                const editor = rooms.get(JSON.stringify([tenant, id]));
+                                if (!editor)
                                     return Effect.fail(
                                         new BackendError({
                                             operation: "editor",
@@ -146,7 +155,7 @@ test("a chunked function upload remains bound to the same view across independen
             Effect.gen(function* () {
                 const media = s.ontology({
                     id: "media",
-                    context: { type: s.struct({ tenant: s.string() }), partition: [["tenant"]] },
+                    context: { type: s.struct({ tenant: s.string() }) },
                     functions: {
                         size: s.functionSignature({
                             parameters: { file: s.attachment() },

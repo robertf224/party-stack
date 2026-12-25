@@ -163,7 +163,7 @@ it("constructs the real authenticated policy server and exposes its projected de
                     mutators: {},
                 });
                 const result = yield* Effect.result(
-                    makeOntologyServer({ kind: "owned", backend: owned, context: { userId: "ada" } })
+                    makeOntologyServer({ kind: "owned", backend: owned, context: { user: "ada" } })
                 );
                 expect(result._tag === "Failure" ? result.failure.issues : []).toEqual([]);
                 expect(result._tag).toBe("Success");

@@ -37,7 +37,7 @@ const editor = s.ontology({
 });
 const workspace = s.ontology({
     id: "workspace",
-    context: { type: s.struct({ tenant: s.string() }), partition: [["tenant"]] },
+    context: { type: s.struct({ tenant: s.string() }) },
     objectTypes: {
         Page: s.objectType({
             primaryKey: "id",

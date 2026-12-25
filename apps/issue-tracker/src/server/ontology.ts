@@ -39,7 +39,7 @@ export const serverOntology: OntologyIR = {
                                   selectCase({
                                       branches: [
                                           {
-                                              condition: eq(field("User", "id"), context("userId")),
+                                              condition: eq(field("User", "id"), context("user")),
                                               select: [selectField(p.name, field(type.name, p.name))],
                                           },
                                       ],
@@ -54,7 +54,7 @@ export const serverOntology: OntologyIR = {
             actionType: action.name,
             check: exists({
                 from: { source: { objectType: "User" }, binding: "principal" },
-                where: eq(field("principal", "id"), context("userId")),
+                where: eq(field("principal", "id"), context("user")),
                 select: [selectField("id", field("principal", "id"))],
             }),
         })),

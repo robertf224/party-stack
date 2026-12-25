@@ -21,42 +21,11 @@ export function validatePolicy(ir: OntologyIR): ValidationIssue[] {
         for (const issue of validateQueryDocument(ir, document, { mode, inputs }))
             issues.push({ ...issue, path: [...prefix, ...(issue.path ?? [])] });
     };
-    if (ir.context?.partition) {
-        const paths = ir.context.partition;
-        if (
-            !paths.length ||
-            paths.some(
-                (p) => !p.length || p.some((s) => !s || ["__proto__", "constructor", "prototype"].includes(s))
-            ) ||
-            new Set(paths.map((p) => JSON.stringify(p))).size !== paths.length
-        )
-            add("Partition paths must be nonempty, distinct property paths.", ["context", "partition"]);
-        if (!ir.context.type)
-            add("Partition paths require a declared context type.", ["context", "partition"]);
-        else
-            for (const [index, path] of paths.entries())
-                validate(
-                    {
-                        select: [
-                            {
-                                kind: "field",
-                                value: {
-                                    name: "partition",
-                                    expression:
-                                        path.length === 1
-                                            ? IRExpression.contextReference({ name: path[0]! })
-                                            : IRExpression.getAt({
-                                                  source: IRExpression.contextReference({ name: path[0]! }),
-                                                  path: path.slice(1),
-                                              }),
-                                },
-                            },
-                        ],
-                    },
-                    ["context", "partition", index],
-                    "projection"
-                );
-    }
+    if (ir.context && Object.hasOwn(ir.context, "partition"))
+        add(
+            "context.partition was removed. Bind each authority through a deployment or ontology reference.",
+            ["context", "partition"]
+        );
     if (!policy) return issues;
     validate(policy.objects, ["policy", "objects"], "entity");
     const seen = new Set<string>();

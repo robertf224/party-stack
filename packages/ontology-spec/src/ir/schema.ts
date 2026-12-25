@@ -1407,7 +1407,7 @@ export default {
                         name: "context",
                         displayName: "Context",
                         type: IRType.optional({ type: IRType.reference({ name: "ContextDef" }) }),
-                        description: "Trusted context definition and data partitioning.",
+                        description: "Trusted context visible to ontology operations.",
                     },
                 ],
             }),

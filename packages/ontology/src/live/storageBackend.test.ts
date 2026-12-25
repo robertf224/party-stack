@@ -133,7 +133,7 @@ const ir: OntologyIR = {
                     displayName: "Owner email",
                     type: Type.string({}),
                     defaultValue: Expression.getAt({
-                        source: Expression.contextReference({ name: "user" }),
+                        source: Expression.contextReference({ name: "profile" }),
                         path: ["email"],
                     }),
                 },
@@ -331,7 +331,7 @@ describe("SQLite OntologyReplica MVP acceptance", () => {
 
     it("supports primitive, struct, list, object-reference, and defaultValue parameters", async () => {
         const { ontology } = await createOntology({
-            context: { user: { email: "alice@example.com" } },
+            context: { profile: { email: "alice@example.com" } },
         });
 
         await ontology.actions.createAuthor!({
@@ -367,7 +367,7 @@ describe("SQLite OntologyReplica MVP acceptance", () => {
 
     it("filters list properties with reverse inArray expressions", async () => {
         const { ontology } = await createOntology({
-            context: { user: { email: "alice@example.com" } },
+            context: { profile: { email: "alice@example.com" } },
         });
 
         await ontology.actions.createAuthor!({
@@ -399,7 +399,7 @@ describe("SQLite OntologyReplica MVP acceptance", () => {
 
     it("persists action mutations and hydrates Temporal values on reload", async () => {
         const { database, ontology } = await createOntology({
-            context: { user: { email: "alice@example.com" } },
+            context: { profile: { email: "alice@example.com" } },
         });
 
         await ontology.actions.createAuthor!({
@@ -422,9 +422,9 @@ describe("SQLite OntologyReplica MVP acceptance", () => {
                 ir: ir,
                 database,
                 name: "test",
-                context: { user: { email: "alice@example.com" } },
+                context: { profile: { email: "alice@example.com" } },
             }),
-            context: { user: { email: "alice@example.com" } },
+            context: { profile: { email: "alice@example.com" } },
         });
         ontologies.push(reloadedOntology);
 
@@ -508,7 +508,7 @@ describe("SQLite OntologyReplica MVP acceptance", () => {
 
     it("stores action attachment uploads in SQLite", async () => {
         const { ontology } = await createOntology({
-            context: { user: { email: "alice@example.com" } },
+            context: { profile: { email: "alice@example.com" } },
         });
 
         await ontology.actions.createAuthor!({
@@ -595,7 +595,7 @@ describe("SQLite OntologyReplica MVP acceptance", () => {
 
     it("supports safe initialization and idempotent cleanup", async () => {
         const { ontology } = await createOntology({
-            context: { user: { email: "alice@example.com" } },
+            context: { profile: { email: "alice@example.com" } },
         });
 
         await ontology.cleanup();

@@ -90,6 +90,7 @@ export const makeReplica = Effect.fn("Replica.open")(function* (options: Replica
         // Metadata the definition is read from, kept beside the data it describes.
         yield* makeReplicaFromStorage({
             ir: metaOntology,
+            accessRevision: options.accessRevision,
             backend: definition.meta,
             namespace: JSON.stringify([namespace, "meta"]),
             live: options.live,

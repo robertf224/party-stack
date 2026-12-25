@@ -13,7 +13,6 @@ import {
 } from "@party-stack/ontology-spec";
 import { createOntology, deleteObject } from "@party-stack/ontology-spec/program";
 import { field, selectField, sub } from "@party-stack/ontology-spec/query/ir";
-import { contextPartition } from "@party-stack/ontology-spec/utils";
 import { collectByteBlob } from "@party-stack/ontology-storage/blobs";
 import { build } from "@party-stack/ontology-storage/module";
 import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
@@ -50,7 +49,7 @@ const album = s.ontology({
 });
 const library = s.ontology({
     id: "library",
-    context: { type: s.struct({ tenant: s.string(), user: s.string() }), partition: [["tenant"]] },
+    context: { type: s.struct({ tenant: s.string(), user: s.string() }) },
     objectTypes: {
         Entry: s.objectType({
             primaryKey: "id",
@@ -227,6 +226,45 @@ test.each(["http", "local", "worker"])(
     20000
 );
 
+test("identical public contexts cannot cross hidden accounts, even on a shared source", async () => {
+    await Effect.runPromise(
+        Effect.scoped(
+            Effect.gen(function* () {
+                const host = yield* makeHost({
+                    adapters: {
+                        media: {
+                            version: "1",
+                            open: () => Effect.die("stale account must not activate the child"),
+                        },
+                    },
+                });
+                yield* host.deploy("empty", build(albums));
+                const binding = yield* host.bind("empty", album);
+                let user = "alice";
+                const server = yield* makeOntologyServer({ bind: () => binding.get({ user }) });
+                const rpc = yield* makeOntologyLocalClient(server);
+                const alice = yield* rpc.ontology();
+                expect(alice.context).toEqual({});
+                expect(JSON.stringify(alice.description)).not.toContain("alice");
+                yield* alice.backend.applyAction({ id: "save", name: "add", parameters: { id: "a" } });
+                const first = yield* row(alice, "Item");
+                user = "bob";
+                const bob = yield* rpc.ontology();
+                expect(bob.context).toEqual(alice.context);
+                expect(bob.sourceId).toEqual(alice.sourceId);
+                expect(bob.description.replicaIdentity!.key).not.toEqual(
+                    alice.description.replicaIdentity!.key
+                );
+                expect((yield* Effect.flip(alice.backend.query(data("Item")))).kind).toBe("SourceMismatch");
+                expect(yield* Effect.isFailure(alice.open(first))).toBe(true);
+                expect((yield* row(bob, "Item")).id).toEqual(first.id);
+                user = "alice";
+                expect((yield* row(alice, "Item")).id).toEqual(first.id);
+            })
+        ).pipe(Effect.provide(Runtimes.layer(MemoryRuntime.layer)))
+    );
+});
+
 test("a device reopens offline and may change its authorized route without changing the download", async () => {
     await Effect.runPromise(
         Effect.scoped(
@@ -260,7 +298,10 @@ test("a device reopens offline and may change its authorized route without chang
                 // Keep only the device's disk between starts. The workers, HTTP
                 // clients, host, definition and replica are rebuilt from scratch.
                 yield* runtimes.acquire({ owner: "replica-registry", namespace: "default" });
-                yield* runtimes.acquire({ owner: contextPartition(album, {}), namespace: "photos" });
+                yield* runtimes.acquire({
+                    owner: "hosted:" + target.description.replicaIdentity!.key,
+                    namespace: "photos",
+                });
                 const open = (user = "alice", address: typeof target.address = JSON.parse(saved)) =>
                     Effect.gen(function* () {
                         const client = yield* connect;

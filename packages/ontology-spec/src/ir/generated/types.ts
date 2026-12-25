@@ -173,10 +173,9 @@ export type QueryDocument = {
     select: Array<QuerySelection>;
 };
 
-/** Typed trusted execution context and optional stable data-partition paths. */
+/** Trusted execution context. The optional user field identifies the authenticated account. */
 export type ContextDef = {
     type?: TypeDef;
-    partition?: Array<Array<string>>;
 };
 
 /** A server-bound action parameter, hidden from the public parameter contract. */
@@ -857,6 +856,6 @@ export type OntologyIR = {
     displayName?: string;
     description?: string;
     policy?: PolicyDef;
-    /** Trusted context definition and data partitioning. */
+    /** Trusted context visible to ontology operations. */
     context?: ContextDef;
 };

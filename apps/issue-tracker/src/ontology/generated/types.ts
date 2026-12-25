@@ -52,7 +52,7 @@ export type User = {
 };
 
 export type IssueTrackerOntologyContext = {
-    userId: string;
+    user: string;
 } & Record<string, unknown>;
 export type CreateIssueParameters = {
     completedAt?: v.timestamp | null;

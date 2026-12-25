@@ -72,13 +72,13 @@ test("local selection uses ordinary routes, context and policy checks", async ()
             Effect.gen(function* () {
                 const definition: OntologyIR = {
                     ...ir,
-                    context: { type: Type.struct({ fields: [property("userId")] }), partition: [["userId"]] },
+                    context: { type: Type.struct({ fields: [property("user")] }) },
                     policy: {
                         objects: {
                             select: [
                                 q.sub("items", {
                                     from: { source: { objectType: "Item" }, binding: "i" },
-                                    where: q.eq(q.field("i", "owner"), q.context("userId")),
+                                    where: q.eq(q.field("i", "owner"), q.context("user")),
                                     select: ["id", "owner", "title"].map((name) =>
                                         q.selectField(name, q.field("i", name))
                                     ),
@@ -92,7 +92,7 @@ test("local selection uses ordinary routes, context and policy checks", async ()
                                     from: { source: { objectType: "Item" }, binding: "i" },
                                     where: q.and(
                                         q.eq(q.field("i", "id"), q.input("item")),
-                                        q.eq(q.field("i", "owner"), q.context("userId"))
+                                        q.eq(q.field("i", "owner"), q.context("user"))
                                     ),
                                     select: [],
                                 }),
@@ -104,15 +104,15 @@ test("local selection uses ordinary routes, context and policy checks", async ()
                 const server = yield* makeOntologyServer({
                     enableRealtime: true,
                     routes: {
-                        alice: { kind: "owned", ir: definition, backend, context: { userId: "alice" } },
-                        bob: { kind: "owned", ir: definition, backend, context: { userId: "bob" } },
+                        alice: { kind: "owned", ir: definition, backend, context: { user: "alice" } },
+                        bob: { kind: "owned", ir: definition, backend, context: { user: "bob" } },
                     },
                 });
                 const local = yield* makeOntologyLocalClient(server, { ontology: "alice" });
                 const alice = yield* local.ontology();
                 const bob = yield* local.ontology("bob");
-                expect(alice.context).toEqual({ userId: "alice" });
-                expect(bob.context).toEqual({ userId: "bob" });
+                expect(alice.context).toEqual({ user: "alice" });
+                expect(bob.context).toEqual({ user: "bob" });
                 expect((yield* alice.backend.query(objectSubset("Item"))).rows.map(({ key }) => key)).toEqual(
                     ["a"]
                 );

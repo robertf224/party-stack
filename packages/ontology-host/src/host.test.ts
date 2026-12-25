@@ -2,7 +2,15 @@ import { it } from "@effect/vitest";
 import { makeOntologyBackend } from "@party-stack/ontology-backend";
 import { objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
-import { adapter, defineModule, exportedOntology, provide, schema as s } from "@party-stack/ontology-spec";
+import {
+    adapter,
+    defineModule,
+    owned,
+    memory as volatileStorage,
+    exportedOntology,
+    provide,
+    schema as s,
+} from "@party-stack/ontology-spec";
 import { context, field, eq, selectField, sub, literal } from "@party-stack/ontology-spec/query/ir";
 import { build, generateMigration } from "@party-stack/ontology-storage/module";
 import { MemoryRuntime, Runtime, Runtimes } from "@party-stack/runtime";
@@ -14,7 +22,7 @@ import { makeHost, makeDeployments } from "./index.js";
 const principal = { tenant: "a", user: "alice" };
 const notes = s.ontology({
     id: "notes",
-    context: { type: s.struct({ tenant: s.string(), user: s.string() }), partition: [["tenant"]] },
+    context: { type: s.struct({ tenant: s.string(), user: s.string() }) },
     objectTypes: {
         Note: s.objectType({
             primaryKey: "id",
@@ -123,7 +131,7 @@ it.live(
 );
 
 it.effect(
-    "validates the context partition before activation, shares concurrent opens, isolates storage and scopes",
+    "validates the caller before activation, shares concurrent opens, isolates storage and scopes",
     () =>
         Effect.gen(function* () {
             let opens = 0;
@@ -145,7 +153,6 @@ it.effect(
                     ...notes,
                     context: {
                         type: s.struct({ tenant: s.string(), user: s.string(), document: s.string() }).ir,
-                        partition: [["tenant"], ["document"]],
                     },
                 };
                 const release = build({ ...module, ontology: scoped });
@@ -163,8 +170,15 @@ it.effect(
                 expect(opens).toBe(2);
                 yield* all[0]!.backend.applyAction(request);
                 expect((yield* all[11]!.backend.query(rows)).rows).toHaveLength(1);
-                const otherDoc = yield* binding.get({ ...principal, document: "two" });
-                const otherTenant = yield* binding.get({ ...alpha, tenant: "b" });
+                const same = yield* binding.get({ ...alpha, document: "two", tenant: "b" });
+                expect(same.backend.sourceId).toBe(all[0]!.backend.sourceId);
+                expect(opens).toBe(2);
+                const separate = Effect.fnUntraced(function* (name: string) {
+                    yield* host.deploy(name, release);
+                    return yield* (yield* host.bind(name, exportedOntology(scoped, exports))).get(alpha);
+                });
+                const otherDoc = yield* separate("editing-2");
+                const otherTenant = yield* separate("another-tenant");
                 expect((yield* otherDoc.backend.query(rows)).rows).toEqual([]);
                 expect((yield* otherTenant.backend.query(rows)).rows).toEqual([]);
                 expect(otherTenant.backend.sourceId).not.toBe(all[0]!.backend.sourceId);
@@ -188,13 +202,7 @@ it.effect("rolls compatible updates through a stable binding, rejects stale oper
         yield* old.backend.applyAction(request);
         expect(
             yield* Effect.isFailure(
-                host.deploy(
-                    "writing",
-                    build({
-                        ...module,
-                        ontology: { ...notes, context: { ...notes.context!, partition: [["user"]] } },
-                    })
-                )
+                host.deploy("writing", build(owned(module, { storage: volatileStorage() })))
             )
         ).toBe(true);
         const ontology = { ...notes, description: "updated" };
@@ -279,7 +287,7 @@ it.effect("the same authority rechecks function access per principal and snapsho
     Effect.gen(function* () {
         const ontology = s.ontology({
             id: "team",
-            context: { type: s.struct({ tenant: s.string(), user: s.string() }), partition: [["tenant"]] },
+            context: { type: s.struct({ tenant: s.string(), user: s.string() }) },
             functions: { report: s.functionSignature({ parameters: {}, returnType: s.string() }) },
             policy: {
                 objects: { select: [] },

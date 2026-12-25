@@ -34,8 +34,7 @@ test("pull declares the known Foundry current-user context without an app transf
         })
     );
     expect(result.context).toEqual({
-        type: Type.struct({ fields: [{ name: "userId", displayName: "User ID", type: Type.string({}) }] }),
-        partition: [["userId"]],
+        type: Type.struct({ fields: [{ name: "user", displayName: "User ID", type: Type.string({}) }] }),
     });
 });
 

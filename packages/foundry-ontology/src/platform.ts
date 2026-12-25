@@ -5,15 +5,13 @@ import { BackendError, classifyBackendFailure, makeOntologyBackend } from "@part
 import { compileObjectSubset, objectSubset } from "@party-stack/ontology-backend/subset";
 import { schema as s } from "@party-stack/ontology-spec";
 import { Effect, Redacted, Schema } from "effect";
-import { foundryContext } from "./context.js";
 import type { ConnectionEgress } from "@party-stack/connect";
 import type { ObjectSubset } from "@party-stack/ontology-spec/query/ir";
 
 /** Account-visible inventory, separate from one selected ontology's type metadata. */
 export const foundryPlatformOntology = s.ontology({
     context: {
-        type: s.struct({ userId: { type: s.string(), displayName: "User ID" } }),
-        partition: foundryContext.partition,
+        type: s.struct({ user: { type: s.string(), displayName: "User ID" } }),
     },
     objectTypes: {
         Ontology: s.objectType({

@@ -39,7 +39,7 @@ export type NoteAttachment = {
 };
 
 export type NotesOntologyContext = {
-    userId: string;
+    user: string;
 } & Record<string, unknown>;
 export type SetPanelWidthsParameters = {
     preferences: string;

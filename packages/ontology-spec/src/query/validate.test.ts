@@ -1,7 +1,7 @@
 import { Temporal } from "temporal-polyfill";
 import { describe, expect, it } from "vitest";
 import { Type, Expression, validate } from "../ir/index.js";
-import { contextPartition } from "../utils/context.js";
+import { replicaOwner } from "../utils/context.js";
 import { certain, uncertain } from "../utils/uncertain.js";
 import {
     caseExpression,
@@ -206,13 +206,20 @@ describe("partial knowledge and partition identity", () => {
         expect(evaluateOperator("eq", [certain(undefined), certain(null)])).toEqual(certain(false));
         expect(() => evaluateOperator("add", [certain("1"), certain(2)])).toThrow(/numbers/);
     });
-    it("preserves account defaults and isolates configured composite partitions", () => {
+    it("uses the account, independent of permissions, with disjoint anonymous and typed keys", () => {
+        expect(replicaOwner({ user: "a", role: "admin" })).toBe("a");
+        expect(replicaOwner({ user: "a", role: "viewer" })).toBe("a");
+        const users = [undefined, "anonymous", "1", 1, "account:1", "context:[]", "hosted:1"];
+        expect(new Set(users.map((user) => replicaOwner({ user }))).size).toBe(users.length);
+        for (const user of [{}, false, "", 1.5, NaN, null])
+            expect(() => replicaOwner({ user })).toThrow(/context.user/);
+    });
+
+    it("rejects legacy authority selectors and non-scalar accounts", () => {
         const ir = definition();
-        expect(contextPartition(ir, { user: "a" })).toBe("a");
-        ir.context!.partition = [["user"], ["tenant"]];
-        const a = contextPartition(ir, { user: "a", tenant: "x" });
-        expect(a).not.toBe(contextPartition(ir, { user: "a", tenant: "y" }));
-        expect(a).not.toBe(contextPartition(ir, { user: "x", tenant: "a" }));
-        expect(() => contextPartition(ir, { user: "a" })).toThrow(/unavailable/);
+        Object.assign(ir.context!, { partition: [["tenant"]] });
+        expect(validate(ir).kind).toBe("err");
+        ir.context = { type: Type.struct({ fields: [property("user", Type.boolean({}))] }) };
+        expect(validate(ir).kind).toBe("err");
     });
 });

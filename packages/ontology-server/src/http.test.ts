@@ -146,7 +146,6 @@ test.each(["predicate", "flag"] as const)(
                         { name: "role", displayName: "Role", type: Type.string({}) },
                     ],
                 }),
-                partition: [["user"]],
             },
             objectTypes: [
                 {

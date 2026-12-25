@@ -18,7 +18,7 @@ export function preferencesQuery(userId: string) {
 type PreferencesData = QueryResult<ReturnType<typeof preferencesQuery>>;
 export function PreferencesProvider({ children }: { children: ReactNode }) {
     const ontology = useOntology<NotesOntology>();
-    const { data } = useLiveSuspenseQuery(preferencesQuery(ontology.context.userId));
+    const { data } = useLiveSuspenseQuery(preferencesQuery(ontology.context.user));
     return <PreferencesValue data={data}>{children}</PreferencesValue>;
 }
 function PreferencesValue({ children, data }: { children: ReactNode; data: PreferencesData | undefined }) {
@@ -26,7 +26,7 @@ function PreferencesValue({ children, data }: { children: ReactNode; data: Prefe
     const setWidths = useCallback(
         (widths: PanelWidths) =>
             ontology.actions.setPanelWidths({
-                preferences: ontology.context.userId,
+                preferences: ontology.context.user,
                 foldersWidth: Math.round(widths.folders),
                 notesWidth: Math.round(widths.notes),
             }),

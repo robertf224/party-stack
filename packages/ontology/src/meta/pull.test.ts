@@ -19,7 +19,7 @@ test("metadata pull preserves the descriptor contract and transitive context/val
                 }),
             },
         ],
-        context: { type: Type.reference({ name: "Context" }), partition: [["user"]] },
+        context: { type: Type.reference({ name: "Context" }) },
         objectTypes: [
             {
                 name: "Item",

@@ -377,14 +377,16 @@ const constructServer = Effect.fn("OntologyServer.make")(function* <R = never>(
                     retryable: false,
                 });
             const prepare = Effect.fnUntraced(function* (view: BoundOntology) {
-                const { backend, ir, context } = view;
+                const { backend, ir, context, replicaIdentity } = view;
                 const key = contextIdentity.encode([
+                    replicaIdentity,
                     route?.key,
                     backend.sourceId,
                     context,
                     yield* contractHash(ir),
                 ]);
                 const configuration: OntologyRpcServerOptions<R> = {
+                    replicaIdentity,
                     ir,
                     context,
                     backend,

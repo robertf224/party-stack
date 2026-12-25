@@ -17,9 +17,9 @@
 
 Declare an `ontologyReference(editor)` property and supply its module with `provide(workspace, { editor: editing })`. `createOntology(editor)` in an action allocates an ID. The host starts the instance on first open. Read the property through a query and call `replica.open(reference)` to get a typed view. Release the view with `cleanup()` or use the scoped Effect API. The host rechecks the readable property and the target's own policy when serving requests and live frames.
 
-Fixed imports are private ontology references on the module's execution context. Use `const { context, env, open } = yield* moduleInvocation(module)` followed by `yield* open(env.catalog)`. Authenticated fields stay in `context`. Stored references must come from a readable property. Durable Object handlers receive private imports through request-scoped RPC capabilities checked against their release manifest.
+A module function receives private imports in `env`. Call `await ontology.open(env.catalog)` in a Promise function or `yield* ontology.open(env.catalog)` in Effect. Stored references require a readable property. Durable Object handlers receive imports through request-scoped RPC capabilities checked against the release manifest.
 
-Client replicas include a string `context.user` in explicitly partitioned cache keys. Before upgrading clients that shared a partition across users, drain queued work under its original account. New keys do not move old outboxes.
+Replace `context.partition` with one deployment per independent root or an ontology reference per instance. Migrate existing partitioned data explicitly before cutover. Supply `user` as the stable verified account key. Regenerate pulled Foundry definitions and update uses of `context.userId`. Device replicas no longer read the definition to choose their storage owner. The registry can reopen an exact legacy single-account selector. Drain or migrate shared and ambiguous outboxes under the old binding first. A changed authorization invalidates previously cached rows without discarding the same account's pending work.
 
 Import `connectSchema` from `@party-stack/connect/spec` to compose connection records into an application's schema. Supply authorization and credential handling at the owning backend.
 

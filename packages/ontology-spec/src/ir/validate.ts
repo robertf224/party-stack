@@ -765,6 +765,17 @@ export function validate(ontology: OntologyIR): ValidationResult {
     };
 
     if (ontology.context?.type) {
+        const contextType = resolveType(ontology.context.type, valueTypes);
+        if (contextType?.kind === "struct") {
+            const field = contextType.value.fields.find((f) => f.name === "user");
+            const type = field && resolveType(field.type, valueTypes);
+            const account = type?.kind === "optional" ? resolveType(type.value.type, valueTypes) : type;
+            if (account && !["string", "integer", "objectReference"].includes(account.kind))
+                errors.push({
+                    message: "context.user must be a stable string, integer, or object reference.",
+                    path: ["context", "type", "user"],
+                });
+        }
         errors.push(
             ...validateTypeDef(ontology.context?.type, ["context", "type"], valueTypeNames, objectTypeNames)
         );

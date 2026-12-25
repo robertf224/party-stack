@@ -50,8 +50,7 @@ test("the app transform constrains issue images without losing Foundry metadata 
 test("the app transform adds the user context when absent and reports removed attachment fields", () => {
     const pulled: OntologyIR = { ...definition, context: undefined };
     expect(transformPulledOntology(pulled).context).toMatchObject({
-        type: { kind: "struct", value: { fields: [{ name: "userId" }] } },
-        partition: [["userId"]],
+        type: { kind: "struct", value: { fields: [{ name: "user" }] } },
     });
     expect(() => transformPulledOntology({ ...pulled, actionTypes: [] })).toThrow("createIssue.attachments");
 });

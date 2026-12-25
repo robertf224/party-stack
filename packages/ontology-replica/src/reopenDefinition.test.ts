@@ -217,7 +217,7 @@ test("a dynamic replica reopens its partition offline, without reading its metad
     );
 });
 
-test("a dynamic replica's first open reads only the descriptor before its metadata replica reads the definition", async () => {
+test("a dynamic replica opens directly through its metadata replica without a descriptor preflight", async () => {
     await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
@@ -253,9 +253,9 @@ test("a dynamic replica's first open reads only the descriptor before its metada
                     )
                 );
                 expect(opened.objectTypes.map((type) => type.name)).toEqual(["Item"]);
-                // One descriptor read picks the partition; the definition itself is read once,
-                // through the metadata replica, which caches it.
-                expect(queried).toEqual([["descriptors"]]);
+                // Metadata is cached by the normal replica. No separate descriptor query
+                // is needed to choose an account.
+                expect(queried).toEqual([]);
             }).pipe(Effect.provide(Runtimes.layer(MemoryRuntime.layer)))
         )
     );

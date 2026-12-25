@@ -36,7 +36,7 @@ const atlas = s.ontology({
 });
 const world = s.ontology({
     id: "world",
-    context: { type: s.struct({ tenant: s.string(), player: s.string() }), partition: [["tenant"]] },
+    context: { type: s.struct({ tenant: s.string(), user: s.string() }) },
     functions: { around: s.functionSignature({ parameters: coordinates, returnType: s.unknown() }) },
 });
 const map = defineModule({
@@ -184,12 +184,11 @@ it.live(
                     },
                 },
             });
-            yield* host.deploy("play", graph);
-            const lobby = yield* host.bind("play", world);
+            for (const tenant of ["red", "blue"]) yield* host.deploy(tenant, graph);
             const visit = (tenant: string, player: string, x: number) =>
                 Effect.scoped(
                     Effect.gen(function* () {
-                        const view = yield* lobby.get({ tenant, player });
+                        const view = yield* (yield* host.bind(tenant, world)).get({ tenant, user: player });
                         return yield* view.backend.executeFunction("around", { x, y: 2, zoom: 3 });
                     })
                 );

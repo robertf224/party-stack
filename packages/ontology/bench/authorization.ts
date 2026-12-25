@@ -34,7 +34,7 @@ const ir: OntologyIR = {
     linkTypes: [],
     actionTypes: [],
     functions: [],
-    context: { type: Type.struct({ fields: [text("viewer")] }), partition: [["viewer"]] },
+    context: { type: Type.struct({ fields: [text("viewer")] }) },
     objectTypes: [object("Project", "owner"), object("Task", "project")],
     policy: {
         objects: {

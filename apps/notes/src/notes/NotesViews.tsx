@@ -220,7 +220,7 @@ export function NotesLayout() {
             requestEditorFocus(id);
             const notebookId = view.startsWith("folder:")
                 ? view.slice(7)
-                : defaultNotebookId(ontology.context.userId);
+                : defaultNotebookId(ontology.context.user);
             void ontology.actions
                 .createNote({
                     id,
@@ -409,12 +409,12 @@ export function NotesLayout() {
                         folderId={
                             displayedView.startsWith("folder:")
                                 ? displayedView.slice(7)
-                                : defaultNotebookId(ontology.context.userId)
+                                : defaultNotebookId(ontology.context.user)
                         }
                     />
                 )}
                 {displayedView.startsWith("folder:") &&
-                    displayedView.slice(7) !== defaultNotebookId(ontology.context.userId) &&
+                    displayedView.slice(7) !== defaultNotebookId(ontology.context.user) &&
                     folders
                         .filter((folder) => folder.id === displayedView.slice(7))
                         .map((folder) => (

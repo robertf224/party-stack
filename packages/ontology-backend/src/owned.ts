@@ -1,6 +1,6 @@
 import { immutableDefinition, type ModuleRelease } from "@party-stack/ontology-spec";
 import { compileEffectSchemas } from "@party-stack/ontology-spec/effect";
-import { contextPartition, setAtPath } from "@party-stack/ontology-spec/utils";
+import { setAtPath } from "@party-stack/ontology-spec/utils";
 import {
     ontologyDefinitionContractSignature,
     ontologyDefinitionContractHash,
@@ -48,6 +48,8 @@ import { openHistory } from "./history.js";
 import { maintenanceInterval, scheduleMaintenance } from "./maintenance.js";
 import {
     CurrentActionAuthorization,
+    receiptScope,
+    receiptAccess,
     CurrentQueryAuthorization,
     CurrentExecutionContext,
     policyView,
@@ -273,6 +275,7 @@ const fault = (operation: string, kind: BackendError["kind"], message: string, c
 const boundary = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
     effect.pipe(Effect.mapError((error) => classifyBackendFailure("storage", error)));
 interface StoredReceipt {
+    readonly access?: string;
     readonly fingerprint: string;
     readonly revision?: string;
     readonly custom?: boolean;
@@ -280,6 +283,7 @@ interface StoredReceipt {
     readonly completedAt: number;
 }
 const ReceiptSchema = Schema.Struct({
+    access: Schema.optional(Schema.String),
     revision: Schema.optional(Schema.String),
     custom: Schema.optional(Schema.Boolean),
     fingerprint: Schema.String,
@@ -694,6 +698,7 @@ const makeOwnedCore = Effect.fnUntraced(function* (
                 ? requested
                 : undefined;
         const identity = {
+            access: authorization?.access ?? (options.context && receiptAccess(options.context)),
             revision: original?.revision ?? options.installation?.state.revision,
             fingerprint: actionIdentity(
                 original?.name ?? invocation.name,
@@ -725,6 +730,14 @@ const makeOwnedCore = Effect.fnUntraced(function* (
                     "An invocation ID was reused with different parameters or an incompatible action."
                 )
             );
+        if (previous.access !== prepared.identity.access) {
+            // Acknowledging the same write must neither execute it twice nor
+            // replay data made visible under a previous set of claims.
+            return Effect.succeed({
+                operationId: previous.receipt.operationId,
+                outcome: previous.receipt.outcome,
+            } satisfies ActionReceipt);
+        }
         if (options.installation && previous.revision !== options.installation.state.revision) {
             // The old cursor and target names cannot acknowledge writes under a
             // different layout. Ask the receiver for a conservative read-back.
@@ -1362,9 +1375,7 @@ const ownedBinding = Effect.fnUntraced(function* (request: OwnedBackendOptions |
     )
         return yield* fault("maintenance", "InvalidConfiguration", "Invalid index idle time.");
     const actionScope = yield* Effect.try({
-        try: () =>
-            options.actionScope ??
-            (options.context ? contextPartition(options.ir, options.context) : undefined),
+        try: () => options.actionScope ?? (options.context ? receiptScope(options.context) : undefined),
         catch: (cause) =>
             new BackendError({
                 operation: "owned-backend",

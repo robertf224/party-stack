@@ -113,6 +113,8 @@ export interface ReplicaConfiguration {
      */
     readonly onDefinitionChange?: import("./upgrade.js").DefinitionChange;
     readonly context?: Record<string, unknown>;
+    /** Trusted upstream claim revision, including claims omitted by projection. */
+    readonly accessRevision?: string;
     readonly mutators?: ActionMutatorRegistry;
     /** False acquires one-shot demand without background workers or new application outbox submissions. */
     readonly live?: boolean;

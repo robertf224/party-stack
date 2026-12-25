@@ -1027,7 +1027,7 @@ describe("Foundry media attachments", () => {
                     makeFoundryOntologyBackend({
                         ...mediaBackendOptions,
                         context: {
-                            userId: "user-1",
+                            user: "user-1",
                         },
                     }),
                     "createMedia",
@@ -1035,7 +1035,7 @@ describe("Foundry media attachments", () => {
                     {
                         objects: {},
                         context: {
-                            userId: "user-1",
+                            user: "user-1",
                         },
                         knownParameters: [],
                     }
@@ -1055,7 +1055,7 @@ describe("Foundry media attachments", () => {
         expect(ontologyMocks.applyWithOverrides).not.toHaveBeenCalled();
     });
 
-    it("reports uncertain draft validation without a context userId", async () => {
+    it("reports uncertain draft validation without a context user", async () => {
         await expect(
             Effect.runPromise(
                 validateDraftNative(
@@ -1082,7 +1082,7 @@ describe("Foundry media attachments", () => {
                     makeFoundryOntologyBackend({
                         ...mediaBackendOptions,
                         context: {
-                            userId: "user-1",
+                            user: "user-1",
                         },
                     }),
                     "createMedia",
@@ -1090,7 +1090,7 @@ describe("Foundry media attachments", () => {
                     {
                         objects: {},
                         context: {
-                            userId: "user-1",
+                            user: "user-1",
                         },
                         knownParameters: ["media"],
                     }

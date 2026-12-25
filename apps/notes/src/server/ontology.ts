@@ -212,7 +212,7 @@ const open = Effect.gen(function* () {
         kind: "owned",
         backend,
         ir: notesOntology,
-        authenticate: () => Effect.succeed({ userId: "device" }),
+        authenticate: () => Effect.succeed({ user: "device" }),
     });
     return yield* makeOntologyHttpHandler(server);
 });

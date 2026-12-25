@@ -25,6 +25,15 @@ const binding = {
     /** Hash of its contract (without presentation); requests and delivery frames carry it. */
     contractHash: Schema.optional(Schema.String),
     sourceId: Schema.NonEmptyString,
+    /** Opaque local storage identity, scoped to the authenticated account and hosted instance. */
+    replicaIdentity: Schema.optional(
+        Schema.Struct({
+            /** Stable through role changes. */
+            key: Schema.NonEmptyString,
+            /** Changes with trusted claims, including those hidden from the application. */
+            access: Schema.NonEmptyString,
+        })
+    ),
     context: Schema.optional(protocolValueCodec(Schema.Record(Schema.String, Schema.Unknown))),
     supportsIdempotency: Schema.Boolean,
     actionCapabilities: Schema.optional(

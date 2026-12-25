@@ -21,7 +21,7 @@ import {
 
 const home = s.ontology({
     id: "workspace",
-    context: { type: s.struct({ tenant: s.string(), user: s.string() }), partition: [["tenant"]] },
+    context: { type: s.struct({ tenant: s.string(), user: s.string() }) },
 });
 const data = s.ontology({
     id: "directory",
@@ -129,8 +129,11 @@ test("rejects unresolved, wider, differently named, or incorrectly partitioned i
         )
     ).toThrow(/Incompatible/);
     expect(() =>
-        build({ ...both, ontology: { ...home, context: { ...home.context!, partition: [["missing"]] } } })
-    ).toThrow(/Unknown context field "missing"/);
+        build({
+            ...both,
+            ontology: { ...home, context: { ...home.context!, ...{ partition: [["missing"]] } } },
+        })
+    ).toThrow(/partition/);
 });
 
 test("packages dependency ranges and locks the complete selection without freezing the root", () => {

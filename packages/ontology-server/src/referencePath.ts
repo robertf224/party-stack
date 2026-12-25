@@ -32,8 +32,14 @@ const changed = () =>
     });
 const validate = Schema.decodeUnknownEffect(ReferencePath, { onExcessProperty: "error" });
 const decodeAddress = Schema.decodeUnknownEffect(ReferenceAddress, { onExcessProperty: "error" });
-const parent = (sourceId: string, context: Record<string, unknown> | undefined) =>
-    digestBytesSync(new TextEncoder().encode(JSON.stringify(expectedBindingHeaders({ sourceId, context }))));
+// A changed role requires fresh grants, but does not change the path to a
+// retained download. Every hop still re-reads its property under today's claims.
+const parent = (sourceId: string, context: Record<string, unknown> | undefined, key?: string) =>
+    digestBytesSync(
+        new TextEncoder().encode(
+            JSON.stringify(key ? [sourceId, key] : expectedBindingHeaders({ sourceId, context }))
+        )
+    );
 
 /** Reauthenticate the root normally, then follow only readable properties.
  * The parent fingerprint can reject a stale binding but can never grant one. */
@@ -46,7 +52,8 @@ export const followPath = Effect.fnUntraced(function* (root: BoundOntology, enco
     const path = yield* validate(input).pipe(Effect.mapError(invalid));
     let view = root;
     for (const hop of path) {
-        if (parent(view.backend.sourceId, view.context) !== hop.parent) return yield* changed();
+        if (parent(view.backend.sourceId, view.context, view.replicaIdentity?.key) !== hop.parent)
+            return yield* changed();
         view = yield* view.open(hop.reference);
     }
     return view;
@@ -80,7 +87,17 @@ export function withReferences(select: Select, defaultName?: string): OntologySe
             ...client,
             ...(nested && { address: immutableDefinition(nested) }),
             open: (reference) =>
-                validate([...path, { parent: parent(client.sourceId, client.context), reference }]).pipe(
+                validate([
+                    ...path,
+                    {
+                        parent: parent(
+                            client.sourceId,
+                            client.context,
+                            client.description.replicaIdentity?.key
+                        ),
+                        reference,
+                    },
+                ]).pipe(
                     Effect.mapError(invalid),
                     Effect.flatMap((hops) => {
                         const next = immutableDefinition({

@@ -17,6 +17,8 @@ import {
     CurrentActionAuthorization,
     CurrentQueryAuthorization,
     CurrentExecutionContext,
+    receiptScope,
+    receiptAccess,
     policyView,
     policyIndexes,
     actionReferenceIssues,
@@ -35,7 +37,7 @@ import {
 import { immutableDefinition } from "@party-stack/ontology-spec";
 import { compileEffectSchemas } from "@party-stack/ontology-spec/effect";
 import { validatePolicy } from "@party-stack/ontology-spec/query/ir";
-import { contextPartition, resolveType } from "@party-stack/ontology-spec/utils";
+import { resolveType } from "@party-stack/ontology-spec/utils";
 import { field, inArray, containsOntologyReference } from "@party-stack/ontology-storage";
 import { attachmentByteSource, collectAttachments } from "@party-stack/ontology-storage/blobs";
 import { Table } from "@party-stack/ontology-storage/tables";
@@ -64,6 +66,7 @@ export interface OntologyProjectionOptions {
         /** The trusted caller may have more fields than a child contract
          * sees. Receipt isolation must survive that projection. */
         readonly receiptScope?: string;
+        readonly receiptAccess?: string;
         readonly check: Effect.Effect<void, BackendError>;
         readonly run: <A, R>(
             operation: Effect.Effect<A, BackendError, R>
@@ -467,7 +470,8 @@ const project = Effect.fnUntraced(function* (
                           );
                     const receipt = yield* backend.applyAction({ ...request, parameters }).pipe(
                         Effect.provideService(CurrentActionAuthorization, {
-                            scope: input.guard?.receiptScope ?? partition,
+                            scope: input.guard?.receiptScope ?? scope,
+                            access: input.guard?.receiptAccess ?? access,
                             parameterSchemas: publicSchemas.actionParameterSchemas,
                             apply: actionHook,
                         }),
@@ -716,13 +720,13 @@ const project = Effect.fnUntraced(function* (
                 })
             ),
     };
-    const partition = yield* Effect.try({
-        try: () => contextPartition(options.ir, context),
+    const { scope, access } = yield* Effect.try({
+        try: () => ({ scope: receiptScope(context), access: receiptAccess(context) }),
         catch: () =>
             new BackendError({
-                operation: "context.partition",
+                operation: "action.scope",
                 kind: "InvalidConfiguration",
-                message: "Invalid context partition binding.",
+                message: "Invalid action receipt scope.",
                 retryable: false,
             }),
     });

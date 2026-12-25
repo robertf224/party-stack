@@ -49,10 +49,9 @@ export function transformPulledOntology(pulled: OntologyIR): OntologyIR {
     ontology.context ??= {
         type: Type.struct({
             fields: [
-                { name: "userId", displayName: "User", type: Type.objectReference({ objectType: "User" }) },
+                { name: "user", displayName: "User", type: Type.objectReference({ objectType: "User" }) },
             ],
         }),
-        partition: [["userId"]],
     };
     return ontology;
 }

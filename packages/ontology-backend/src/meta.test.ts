@@ -12,7 +12,7 @@ import { objectSubset } from "./subset.js";
 
 const ir: OntologyIR = {
     displayName: "Native metadata",
-    context: { type: Type.reference({ name: "Identity" }), partition: [["tenant"]] },
+    context: { type: Type.reference({ name: "Identity" }) },
     types: [
         {
             name: "Identity",

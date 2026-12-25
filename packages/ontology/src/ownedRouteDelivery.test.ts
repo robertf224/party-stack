@@ -31,8 +31,7 @@ const ir: OntologyIR = {
     functions: [],
     actionTypes: [],
     context: {
-        type: Type.struct({ fields: [{ name: "userId", displayName: "User ID", type: Type.string({}) }] }),
-        partition: [["userId"]],
+        type: Type.struct({ fields: [{ name: "user", displayName: "User ID", type: Type.string({}) }] }),
     },
     objectTypes: [record("Preference"), record("Workspace")],
 };
@@ -79,7 +78,7 @@ const openServer = (storage: Effect.Effect<Storage, unknown, Scope.Scope>, seed:
                             kind: "owned" as const,
                             ir,
                             backend,
-                            context: { userId: "user-1" },
+                            context: { user: "user-1" },
                         }),
                 },
             },

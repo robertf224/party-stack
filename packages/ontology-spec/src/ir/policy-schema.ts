@@ -10,10 +10,11 @@ const struct = (name: string, description: string, fields: FieldDef[]): NamedTyp
     type: Type.struct({ fields }),
 });
 export const policyTypes: NamedTypeDef[] = [
-    struct("ContextDef", "Typed trusted execution context and optional stable data-partition paths.", [
-        field("type", optional(ref("TypeDef"))),
-        field("partition", optional(Type.list({ elementType: Type.list({ elementType: Type.string({}) }) }))),
-    ]),
+    struct(
+        "ContextDef",
+        "Trusted execution context. The optional user field identifies the authenticated account.",
+        [field("type", optional(ref("TypeDef")))]
+    ),
     struct(
         "ActionParameterBinding",
         "A server-bound action parameter, hidden from the public parameter contract.",

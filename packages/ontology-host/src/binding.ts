@@ -15,6 +15,7 @@ import { Effect, type Scope } from "effect";
 import { failure } from "./deployments.js";
 import type { Deployment } from "./deployments.js";
 import type { BackendError, OntologyBackendService } from "@party-stack/ontology-backend";
+import type { OntologyDescription } from "@party-stack/ontology-backend/description";
 import type {
     ContractIR,
     ModuleContract,
@@ -36,6 +37,7 @@ const bound: unique symbol = Symbol.for("@party-stack/ontology-host/BoundOntolog
 /** Only the host can grant a view suitable for serving to another client. */
 export interface BoundOntology extends OntologyView {
     readonly [bound]: true;
+    readonly replicaIdentity?: OntologyDescription["replicaIdentity"];
     readonly open: (reference: OntologyReference) => OpenOntology;
 }
 /** A public endpoint must never accidentally publish a raw provider with a
@@ -59,7 +61,7 @@ export type FollowReference = (
 
 /** A handle to exactly one installation and expected contract. Carries no deployment rights. */
 export interface OntologyBinding<C extends ModuleContract = ModuleContract> {
-    readonly get: (context: Principal<C>) => OpenOntology;
+    readonly get: (context: Principal<C> & { readonly user?: string | number }) => OpenOntology;
 }
 export interface Invocation {
     readonly deployment: Deployment;

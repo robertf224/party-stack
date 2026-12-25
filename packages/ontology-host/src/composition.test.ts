@@ -21,7 +21,7 @@ import { expect } from "vite-plus/test";
 import { providerEnvironment } from "./projection.js";
 import { type BoundOntology, bindingReader, makeHost, type BackendAdapter } from "./index.js";
 
-const context = { type: s.struct({ tenant: s.string(), user: s.string() }), partition: [["tenant"]] };
+const context = { type: s.struct({ tenant: s.string(), user: s.string() }) };
 const caller = { tenant: "one", user: "alice" };
 const memory = Runtimes.layer(MemoryRuntime.layer);
 const parameters = { id: s.string(), points: s.integer() };
@@ -220,7 +220,8 @@ it.live(
                 all: [4, 8],
             });
             expect(yield* Effect.isFailure(openMatch(view, "blocked"))).toBe(true);
-            const other = yield* binding.get({ ...caller, tenant: "two" });
+            yield* host.deploy("play-two", build(application));
+            const other = yield* (yield* host.bind("play-two", lobby)).get({ ...caller, tenant: "two" });
             expect(yield* Effect.isFailure(openMatch(other, "a"))).toBe(true);
             yield* other.backend.applyAction({ name: "start", id: "a", parameters: { id: "a" } });
             expect(yield* (yield* openMatch(other, "a")).backend.executeFunction("standings", {})).toEqual({

@@ -38,6 +38,7 @@ export interface InvocationImport<Resolve = ResolveImport> {
 }
 interface HandlerInvocation {
     readonly receiptScope: string;
+    readonly receiptAccess: string;
     readonly context: Values;
     readonly imports: Readonly<Record<string, InvocationImport>>;
     /** Trusted transports can lend the provider's current read snapshot while the handler

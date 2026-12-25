@@ -74,6 +74,12 @@ const clients: OntologyServerClient = {
             const setup = setups[ontology === "connect" ? "alice" : ontology]!;
             const backend = yield* setup.backend;
             return {
+                description: {
+                    version: 1,
+                    sourceId: ontology,
+                    context: setup.context,
+                    supportsIdempotency: true,
+                },
                 ir: setup.ir,
                 context: setup.context,
                 sourceId: ontology,

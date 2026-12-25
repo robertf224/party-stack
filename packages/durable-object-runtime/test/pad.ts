@@ -29,7 +29,7 @@ const schema = {
         }),
     },
     id: "pad",
-    context: { type: s.struct({ tenant: s.string(), user: s.string() }), partition: [["tenant"]] },
+    context: { type: s.struct({ tenant: s.string(), user: s.string() }) },
     objectTypes: {
         Run: s.objectType({ primaryKey: "id", properties: fields }),
         Credit: s.objectType({ primaryKey: "id", properties: { id: s.string(), author: s.string() } }),

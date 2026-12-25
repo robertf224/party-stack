@@ -2,6 +2,7 @@ import { BackendError, classifyBackendFailure } from "@party-stack/ontology-back
 import { ontologyDefinitionContractHash } from "@party-stack/ontology-storage";
 import { Table } from "@party-stack/ontology-storage/tables";
 import { Effect } from "effect";
+import type { OntologyDescription } from "@party-stack/ontology-backend/description";
 import type { ReplicaService } from "@party-stack/ontology-replica";
 import type { OntologyIR } from "@party-stack/ontology-spec";
 import type { Headers } from "effect/http/Headers";
@@ -22,23 +23,27 @@ export const contractHash = (ir: OntologyIR) => {
           );
 };
 const identity = Table.make<unknown>({ name: "ontology-binding-identity" });
-const contextIdentity = (context: Record<string, unknown> | undefined) =>
-    encodeURIComponent(identity.encode(context ?? {}));
+const contextIdentity = (binding: Pick<OntologyDescription, "context" | "replicaIdentity">) =>
+    encodeURIComponent(
+        identity.encode(
+            binding.replicaIdentity
+                ? [binding.replicaIdentity, binding.context ?? {}]
+                : (binding.context ?? {})
+        )
+    );
 
 /** Expectations constrain the already authenticated binding; they never grant authority. */
 export const expectedBindingHeaders = (
-    binding: {
-        readonly sourceId: string;
-        readonly context?: Record<string, unknown>;
-    },
+    binding: Pick<OntologyDescription, "sourceId" | "context" | "replicaIdentity">,
     schemaHash?: string
 ): Record<string, string> => ({
     ...(schemaHash !== undefined ? { [expectedDefinitionHeader]: schemaHash } : {}),
     [expectedSourceHeader]: encodeURIComponent(binding.sourceId),
-    [expectedContextHeader]: contextIdentity(binding.context),
+    [expectedContextHeader]: contextIdentity(binding),
 });
 
 interface Binding {
+    readonly replicaIdentity?: OntologyDescription["replicaIdentity"];
     readonly backend?: { readonly sourceId: string };
     readonly ir?: OntologyIR;
     readonly replica?: ReplicaService;
@@ -75,6 +80,7 @@ export const withExpectedBinding = <R, Q extends { readonly operation: string }>
             const expected = expectedBindingHeaders({
                 sourceId: bindingSourceId(options),
                 context: options.context,
+                replicaIdentity: options.replicaIdentity,
             });
             if (
                 (headers[expectedSourceHeader] !== undefined &&

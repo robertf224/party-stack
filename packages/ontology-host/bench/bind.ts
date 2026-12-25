@@ -22,7 +22,6 @@ for (const [types, fields] of [
     const properties = Object.fromEntries(Array.from({ length: fields }, (_, j) => ["f" + j, s.string()]));
     const context = {
         type: s.struct({ tenant: s.string(), user: s.string(), site: s.integer() }),
-        partition: [["tenant"], ["site"]],
     };
     const ontology = s.ontology({
         id: "catalog",

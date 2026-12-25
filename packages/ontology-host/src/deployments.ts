@@ -126,7 +126,7 @@ export function makeDeployments(tables: TablesService) {
                     ir.id,
                     impl.kind,
                     undefined,
-                    ir.context?.partition ?? [],
+                    [], // Preserve the original unpartitioned storage lineage.
                     {},
                     ...(impl.kind === "owned" && impl.storage ? [impl.storage] : []),
                     ...(impl.kind === "upstream" ? [impl.mode] : []),

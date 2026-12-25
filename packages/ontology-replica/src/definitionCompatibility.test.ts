@@ -30,6 +30,61 @@ const definition = (label: string, countType = Type.integer({})): OntologyIR => 
     actionTypes: [{ name: "write", displayName: label, parameters: [], logic: [] }],
 });
 
+it.effect(
+    "reopening after a claim change evicts unauthorized data and keeps just this account's pending work",
+    () =>
+        Effect.gen(function* () {
+            const ir = definition("Items");
+            const tables = yield* Memory.make();
+            const backend = yield* ownedFixture({
+                ir,
+                tables: yield* Memory.make(),
+                namespace: "upstream",
+                mutators: { write: (tx) => tx.put("Item", { id: "secret", count: 7 }) },
+            });
+            yield* backend.applyAction({ id: "seed", name: "write", parameters: {} });
+            const open = (accessRevision: string, role: string) =>
+                makeReplica({
+                    ir,
+                    tables,
+                    namespace: "device",
+                    backend,
+                    startSync: false,
+                    context: { user: "me", role },
+                    accessRevision,
+                    execute: (tx) => tx.put("Item", { id: "draft", count: 2 }),
+                });
+            const keys = Effect.fnUntraced(function* (replica: Effect.Success<ReturnType<typeof open>>) {
+                return (yield* replica.loadSubset("Item")).map((row) => row.key).sort();
+            });
+            yield* Effect.scoped(
+                Effect.gen(function* () {
+                    const replica = yield* open("one", "member");
+                    yield* replica.demand({ objectType: "Item" });
+                    yield* replica.syncSubset({ objectType: "Item" });
+                    yield* replica.enqueue({ name: "write", id: "offline", parameters: {} });
+                    expect(yield* keys(replica)).toEqual(["draft", "secret"]);
+                })
+            );
+            for (const [rev, role, retained] of [
+                ["one", "member", true],
+                ["two", "member", false],
+                ["two", "guest", false],
+            ] as const) {
+                yield* Effect.scoped(
+                    Effect.gen(function* () {
+                        const replica = yield* open(rev, role);
+                        expect(yield* keys(replica)).toEqual(retained ? ["draft", "secret"] : ["draft"]);
+                        expect((yield* replica.pending).map((a) => a.invocation.id)).toEqual(["offline"]);
+                        yield* replica.demand({ objectType: "Item" });
+                        yield* replica.syncSubset({ objectType: "Item" });
+                        expect(yield* keys(replica)).toEqual(["draft", "secret"]);
+                    })
+                );
+            }
+        })
+);
+
 test("cosmetic definition updates preserve rows, coverage, pin retention and queued intent across owner restart", async () => {
     await Effect.runPromise(
         Effect.scoped(

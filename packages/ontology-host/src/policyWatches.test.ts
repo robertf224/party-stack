@@ -20,8 +20,7 @@ const ir: OntologyIR = {
     actionTypes: [],
     functions: [],
     context: {
-        type: Type.struct({ fields: [{ name: "userId", displayName: "User", type: Type.string({}) }] }),
-        partition: [["userId"]],
+        type: Type.struct({ fields: [{ name: "user", displayName: "User", type: Type.string({}) }] }),
     },
     objectTypes: [
         {
@@ -57,7 +56,7 @@ const ir: OntologyIR = {
             select: [
                 q.sub("projects", {
                     from: { source: { objectType: "Project" }, binding: "p" },
-                    where: q.eq(q.field("p", "owner"), q.context("userId")),
+                    where: q.eq(q.field("p", "owner"), q.context("user")),
                     select: [
                         q.selectField("id", q.field("p", "id")),
                         q.sub("forms", {
@@ -89,7 +88,7 @@ test("live results re-evaluate grants without forwarding the raw native stream",
                 const raw = vi.spyOn(owned, "liveQuery");
                 const view = yield* projectOntologyBackend({
                     ir,
-                    context: { userId: "alice" },
+                    context: { user: "alice" },
                     backend: owned,
                 });
                 const document = objectDocument(objectSubset("Form"));
@@ -125,7 +124,7 @@ test.each([false, true])(
                     yield* owned.storage.transaction((tx) => tx.put("Form", { id: "f", projectId: "p" }));
                     const { backend } = yield* projectOntologyBackend({
                         ir,
-                        context: { userId: "alice" },
+                        context: { user: "alice" },
                         backend: owned,
                     });
                     const query = objectDocument(objectSubset("Form"));
@@ -177,8 +176,8 @@ test("a projected delivery fences other principals, policy changes and unacknowl
                     owned.storage.transaction((tx) => tx.put("Project", { id: "p", owner }));
                 yield* change("alice");
                 yield* owned.storage.transaction((tx) => tx.put("Form", { id: "f", projectId: "p" }));
-                const bind = (userId: string, definition = ir) =>
-                    projectOntologyBackend({ ir: definition, context: { userId }, backend: owned });
+                const bind = (user: string, definition = ir) =>
+                    projectOntologyBackend({ ir: definition, context: { user }, backend: owned });
                 const { backend } = yield* bind("alice");
                 const bob = yield* bind("bob");
                 const query = objectDocument(objectSubset("Form"));
@@ -248,8 +247,8 @@ test("projected changes resume after restart and journal compaction without leak
                     owned.storage.transaction((tx) => tx.put("Form", { id, projectId: "p" }));
                 yield* project("alice");
                 yield* form("f");
-                const bind = (userId: string, backend = owned, definition = ir) =>
-                    projectOntologyBackend({ ir: definition, context: { userId }, backend }).pipe(
+                const bind = (user: string, backend = owned, definition = ir) =>
+                    projectOntologyBackend({ ir: definition, context: { user }, backend }).pipe(
                         Effect.map((view) => view.backend.changes!)
                     );
                 const alice = yield* bind("alice");
@@ -379,7 +378,7 @@ test.each([7, 42, 0xffffffff])(
                     const { backend } = yield* projectOntologyBackend({
                         backend: owned,
                         ir,
-                        context: { userId: "alice" },
+                        context: { user: "alice" },
                     });
                     const resident = new Set<string>();
                     let cursor: string | undefined;
@@ -440,7 +439,7 @@ test("an intervening authorized read cannot be lost when the watch coalesces two
                 const { backend } = yield* projectOntologyBackend({
                     backend: owned,
                     ir,
-                    context: { userId: "alice" },
+                    context: { user: "alice" },
                 });
                 const feed = backend.changes!;
                 const hints = yield* feed.watch!;
@@ -478,7 +477,7 @@ test("replicas evict revoked rows, including rows outside a replacement selectio
                 const projected = yield* projectOntologyBackend({
                     backend: owned,
                     ir,
-                    context: { userId: "alice" },
+                    context: { user: "alice" },
                 });
                 const replica = yield* makeReplica({
                     definition: { kind: "static", ir: projected.ir },
@@ -537,7 +536,7 @@ test("a projected Form watch notices Project access changes and releases all dep
                 const requested: string[] = [];
                 const view = yield* projectOntologyBackend({
                     ir,
-                    context: { userId: "alice" },
+                    context: { user: "alice" },
                     backend: {
                         ...owned,
                         changes: undefined,
@@ -610,7 +609,7 @@ test("projected watches follow only granting paths and never emit their private 
                 const watched: string[] = [];
                 const projected = yield* projectOntologyBackend({
                     ir: policy,
-                    context: { userId: "alice" },
+                    context: { user: "alice" },
                     backend: {
                         ...owned,
                         changes: undefined,
@@ -695,7 +694,7 @@ test("lookup predicates conservatively watch all local target types", async () =
                     context: {
                         type: Type.struct({
                             fields: [
-                                { name: "userId", displayName: "User", type: Type.string({}) },
+                                { name: "user", displayName: "User", type: Type.string({}) },
                                 {
                                     name: "project",
                                     displayName: "Project",
@@ -714,7 +713,7 @@ test("lookup predicates conservatively watch all local target types", async () =
                                             source: q.lookup(q.context("project")),
                                             path: ["owner"],
                                         }),
-                                        q.context("userId")
+                                        q.context("user")
                                     ),
                                     select: [q.selectField("id", q.field("f", "id"))],
                                 }),
@@ -775,7 +774,7 @@ test("related expression dependencies include both ends of the referenced link",
                                             }),
                                             path: ["owner"],
                                         }),
-                                        q.context("userId")
+                                        q.context("user")
                                     ),
                                     select: [q.selectField("id", q.field("f", "id"))],
                                 }),
@@ -950,7 +949,7 @@ test("a projected watch validates its initial read only after every policy depen
                 const projected = yield* projectOntologyBackend({
                     ir,
                     backend,
-                    context: { userId: "alice" },
+                    context: { user: "alice" },
                 });
                 const opening = yield* projected.backend.watch!(objectDocument(objectSubset("Form")))!.pipe(
                     Effect.forkScoped
@@ -1039,7 +1038,7 @@ test.each(["dependency", "preflight"] as const)(
                     const projected = yield* projectOntologyBackend({
                         ir,
                         backend,
-                        context: { userId: "alice" },
+                        context: { user: "alice" },
                     });
                     const attempt = projected.backend.watch!(objectDocument(objectSubset("Form")))!;
                     const result = yield* Effect.result(attempt);

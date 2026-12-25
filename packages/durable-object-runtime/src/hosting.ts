@@ -30,6 +30,7 @@ type Invocation<I, F = Follow> = {
     readonly contract: string;
     readonly context: string;
     readonly receiptScope: string;
+    readonly receiptAccess: string;
     readonly imports?: I;
     readonly follow?: F;
 };
@@ -65,6 +66,7 @@ export const durableObjectProvider = (namespace: ObjectNamespace, version: strin
         const invocation: Invocation<Imports> = {
             objectId: stub.id.toString(),
             receiptScope: handler.receiptScope,
+            receiptAccess: handler.receiptAccess,
             release: version,
             contract: yield* Effect.try({ try: () => contractId(ontology), catch: mismatch }),
             context: codec.encode(context),
@@ -118,6 +120,7 @@ export const makeDurableObjectEndpoint = Effect.fn("DurableObject.endpoint")(fun
                     invocation.objectId !== objectId ||
                     invocation.release !== installed.id ||
                     !invocation.receiptScope ||
+                    !invocation.receiptAccess ||
                     invocation.contract !== contract ||
                     Object.keys(invocation.imports ?? {}).length !== expected.length ||
                     expected.some((slot) => {
@@ -139,7 +142,7 @@ export const makeDurableObjectEndpoint = Effect.fn("DurableObject.endpoint")(fun
                     try: () => immutableDefinition(codec.decode(invocation.context)),
                     catch: mismatch,
                 });
-                const { receiptScope } = invocation;
+                const { receiptScope, receiptAccess } = invocation;
                 let view: BoundOntology;
                 const bindings = yield* receiveImports(
                     invocation.imports ?? {},
@@ -152,11 +155,13 @@ export const makeDurableObjectEndpoint = Effect.fn("DurableObject.endpoint")(fun
                         guard: {
                             check: Effect.void,
                             receiptScope,
+                            receiptAccess,
                             run: (work) =>
                                 Effect.provideService(work, CurrentInvocation, {
                                     context,
                                     ...bindings,
                                     receiptScope,
+                                    receiptAccess,
                                 }),
                         },
                         context,

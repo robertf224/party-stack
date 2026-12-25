@@ -13,7 +13,7 @@ export const foundryAdminOntology = defineOntology({
         type: Type.struct({
             fields: [
                 {
-                    name: "userId",
+                    name: "user",
                     displayName: "User ID",
                     type: Type.objectReference({
                         objectType: "FoundryUser",
@@ -21,7 +21,6 @@ export const foundryAdminOntology = defineOntology({
                 },
             ],
         }),
-        partition: [["userId"]],
     },
 });
 

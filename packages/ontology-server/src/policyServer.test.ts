@@ -17,7 +17,7 @@ import {
     sub,
     validatePolicy,
 } from "@party-stack/ontology-spec/query/ir";
-import { contextPartition } from "@party-stack/ontology-spec/utils";
+import { replicaOwner } from "@party-stack/ontology-spec/utils";
 import { ontologyDefinitionHash } from "@party-stack/ontology-storage";
 import { makeBlobStorage } from "@party-stack/ontology-storage/blobs";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
@@ -51,7 +51,6 @@ function definition(): OntologyIR {
         linkTypes: [],
         context: {
             type: Type.struct({ fields: [property("user"), property("tenant"), property("role")] }),
-            partition: [["tenant"], ["user"]],
         },
         objectTypes: [
             {
@@ -699,7 +698,7 @@ test("projected discovery, finite queries and private protocol boundaries use th
                 });
                 expect(view.ir.policy).toBeUndefined();
                 expect(view.ir.context?.type).toEqual(ir.context?.type);
-                expect(view.ir.context?.partition).toEqual(ir.context?.partition);
+                expect(view.ir.context).toEqual(ir.context);
                 expect(view.ir.objectTypes[0]?.properties.find((p) => p.name === "secret")).toBeUndefined();
                 expect(view.ir.objectTypes[0]?.properties.find((p) => p.name === "personal")?.type.kind).toBe(
                     "optional"
@@ -712,9 +711,7 @@ test("projected discovery, finite queries and private protocol boundaries use th
                     ir,
                     context: { ...principal, tenant: "other" },
                 });
-                expect(contextPartition(other.ir, other.context)).not.toBe(
-                    contextPartition(view.ir, view.context)
-                );
+                expect(replicaOwner(other.context)).toBe(replicaOwner(view.context));
                 const admin = yield* projectOntologyBackend({
                     backend: owned,
                     ir,
@@ -855,7 +852,7 @@ test("HTTP cached-proxy views guard warm shared data independently for each prin
                         const connection = yield* makeOntologyHttpClient({
                             url: "https://ontology.test/rpc",
                         }).pipe(Effect.flatMap((server) => server.ontology()));
-                        partitions.push(contextPartition(connection.ir!, connection.context!));
+                        partitions.push(replicaOwner(connection.context!));
                         expect(connection.context?.user).toBe(user);
                         expect(connection.backend.changes).toBeUndefined();
                         const rows = yield* connection.backend.query(objectSubset("Item"));
@@ -998,7 +995,6 @@ test("a token gateway replaces upstream context and policy, strips bindings and 
                                 property("approval", Type.objectReference({ objectType: "PostApproval" })),
                             ],
                         }),
-                        partition: [["approval"]],
                     },
                     policy: {
                         objects: {

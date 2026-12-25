@@ -5,7 +5,7 @@ import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { makeReplicaHost } from "@party-stack/ontology-host";
 import { Type } from "@party-stack/ontology-spec";
-import { contextPartition } from "@party-stack/ontology-spec/utils";
+import { replicaOwner } from "@party-stack/ontology-spec/utils";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
 import { Effect } from "effect";
@@ -21,7 +21,7 @@ const ir = {
     linkTypes: [],
     actionTypes: [],
     functions: [],
-    context: { type: Type.struct({ fields: [property("userId")] }), partition: [["userId"]] },
+    context: { type: Type.struct({ fields: [property("user")] }) },
     objectTypes: [
         {
             name: "Note",
@@ -32,7 +32,7 @@ const ir = {
         },
     ],
 };
-const context = { userId: "alice" };
+const context = { user: "alice" };
 
 test("managed routes reopen retained data without a Describe preflight", async () => {
     await Effect.runPromise(
@@ -41,7 +41,7 @@ test("managed routes reopen retained data without a Describe preflight", async (
                 const runtimes = yield* Runtimes;
                 // Keep the memory driver alive between owners to model durable storage.
                 yield* runtimes.acquire({ owner: "replica-registry", namespace: "default" });
-                yield* runtimes.acquire({ owner: contextPartition(ir, context), namespace: "notes" });
+                yield* runtimes.acquire({ owner: replicaOwner(context), namespace: "notes" });
                 const backend = yield* ownedFixture({
                     ir,
                     tables: yield* Memory.make(),
@@ -121,7 +121,7 @@ test("managed routes reopen retained data without a Describe preflight", async (
                     resolve: {
                         notes: {
                             upstream: { client: upstream },
-                            context: { userId: "bob" },
+                            context: { user: "bob" },
                             live: false,
                         },
                     },
@@ -148,17 +148,16 @@ test("a context written in any key order reopens its retained bootstrap offline"
     const accountIr = {
         ...ir,
         context: {
-            type: Type.struct({ fields: [property("userId"), property("tenant")] }),
-            partition: [["userId"]],
+            type: Type.struct({ fields: [property("user"), property("tenant")] }),
         },
     };
-    const account = { userId: "alice", tenant: "acme" };
+    const account = { user: "alice", tenant: "acme" };
     await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
                 const runtimes = yield* Runtimes;
                 yield* runtimes.acquire({ owner: "replica-registry", namespace: "default" });
-                yield* runtimes.acquire({ owner: contextPartition(accountIr, account), namespace: "notes" });
+                yield* runtimes.acquire({ owner: replicaOwner(account), namespace: "notes" });
                 const backend = yield* ownedFixture({
                     ir: accountIr,
                     tables: yield* Memory.make(),
@@ -233,7 +232,7 @@ test("a dynamic route reopens its account's partition from cached metadata", asy
                 const runtimes = yield* Runtimes;
                 // Keep the memory driver alive between owners to model durable storage.
                 yield* runtimes.acquire({ owner: "replica-registry", namespace: "default" });
-                yield* runtimes.acquire({ owner: contextPartition(ir, context), namespace: "notes" });
+                yield* runtimes.acquire({ owner: replicaOwner(context), namespace: "notes" });
                 const backend = yield* ownedFixture({
                     ir,
                     tables: yield* Memory.make(),
@@ -282,7 +281,7 @@ test("a dynamic route reopens its account's partition from cached metadata", asy
                 yield* acquire;
                 expect(reads).toBe(first);
                 // Another account reads its definition into its own partition.
-                selected = { userId: "bob" };
+                selected = { user: "bob" };
                 yield* acquire;
                 expect(reads).toBeGreaterThan(first);
             }).pipe(Effect.provide(Runtimes.layer(MemoryRuntime.layer)))

@@ -25,7 +25,6 @@ const ir = {
     ...baseIr,
     context: {
         type: Type.struct({ fields: [{ name: "user", displayName: "User", type: Type.string({}) }] }),
-        partition: [["user"]],
     },
 };
 const identity = (globalThis as unknown as { name: string }).name;

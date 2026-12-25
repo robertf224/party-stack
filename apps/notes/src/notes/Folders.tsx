@@ -22,7 +22,7 @@ type Props = {
 
 function FolderRows({ nav, folders }: Props) {
     const ontology = useOntology<NotesOntology>();
-    const defaultId = defaultNotebookId(ontology.context.userId);
+    const defaultId = defaultNotebookId(ontology.context.user);
     const indicator = (folder?: FolderRow) =>
         folder?.pinId && folder.ready && !folder.error ? <DownloadStatus compact status="ready" /> : null;
     return (

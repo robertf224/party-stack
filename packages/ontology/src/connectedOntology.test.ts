@@ -27,7 +27,7 @@ const crm = s.ontology({
 // ontology is opened separately. No session material is part of the handle.
 const workspace = s.ontology({
     id: "workspace",
-    context: { type: s.struct({ tenant: s.string(), user: s.string() }), partition: [["tenant"]] },
+    context: { type: s.struct({ tenant: s.string(), user: s.string() }) },
     objectTypes: {
         ...connectSchema.objectTypes,
         ExternalSessionConnection: s.objectType({

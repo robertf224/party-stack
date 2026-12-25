@@ -36,6 +36,7 @@ const client: OntologyServerClient = {
             yield* Effect.addFinalizer(() => Effect.sync(() => events.push(`close ${opened}`)));
             const ir = definitions[Math.min(opened, 2) - 1]!;
             return {
+                description: { version: 1, sourceId: "reopen", context: {}, supportsIdempotency: true },
                 ir,
                 context: {},
                 sourceId: "reopen",

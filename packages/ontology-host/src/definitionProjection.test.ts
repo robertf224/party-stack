@@ -4,7 +4,7 @@ import { projectOntologyDefinition } from "./definitionProjection.js";
 
 function contextEmail() {
     return Expression.getAt({
-        source: Expression.contextReference({ name: "user" }),
+        source: Expression.contextReference({ name: "profile" }),
         path: ["email"],
     });
 }
@@ -510,7 +510,7 @@ describe("secured ontology projection", () => {
         const projected = projectOntologyDefinition({
             ir,
 
-            context: { user: { email: "alice@example.com" } },
+            context: { profile: { email: "alice@example.com" } },
 
             allowedObjectTypeProperties: {
                 Note: ["id", "title", "ownerEmail", "updatedAt", "directContext"],

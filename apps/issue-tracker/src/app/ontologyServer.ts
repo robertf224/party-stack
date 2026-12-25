@@ -112,7 +112,7 @@ export const makeTrackerOntologyServer = Effect.fn("Tracker.server")(function* (
                 }).pipe(Effect.mapError(unknown));
                 const access = yield* connections.acquire(selection);
                 const userId = access.userId;
-                const context = { userId };
+                const context = { user: userId };
                 const foundry = access.serviceInstance.service === "foundry";
                 const web = yield* toWebEgress(access.egress);
                 const backend = foundry

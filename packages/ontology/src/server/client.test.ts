@@ -7,7 +7,7 @@ import {
     OntologyRpcs,
 } from "@party-stack/ontology-server/rpc";
 import { queryBuilder } from "@party-stack/ontology-spec/query";
-import { contextPartition } from "@party-stack/ontology-spec/utils";
+import { replicaOwner } from "@party-stack/ontology-spec/utils";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { MemoryBlobBytesStore, Runtime, RuntimePartition, Runtimes } from "@party-stack/runtime";
 import { makeTestRuntime } from "@party-stack/runtime/testing";
@@ -172,7 +172,6 @@ test("automatic client namespaces separate sources under the declared context ow
                     { name: "tenant", displayName: "Tenant", type: Type.string({}) },
                 ],
             }),
-            partition: [["tenant"], ["user"]],
         },
     };
     const partitions: { owner: string; namespace: string }[] = [];
@@ -222,7 +221,7 @@ test("automatic client namespaces separate sources under the declared context ow
     const second = await open("two");
     const override = await open("one", "explicit-cache");
     try {
-        const owner = contextPartition(definition, account);
+        const owner = replicaOwner(account);
         expect(partitions).toEqual([
             { owner, namespace: JSON.stringify(["source", "one"]) },
             { owner, namespace: JSON.stringify(["source", "two"]) },
@@ -232,7 +231,7 @@ test("automatic client namespaces separate sources under the declared context ow
         await Promise.all([first.cleanup(), second.cleanup(), override.cleanup()]);
     }
     // A shared tenant authority must not imply a shared device outbox.
-    definition.context!.partition = [["tenant"]];
+
     const alice = await open("shared", "device", account);
     const bob = await open("shared", "device", { ...account, user: "bob" });
     try {
