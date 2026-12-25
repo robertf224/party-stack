@@ -122,7 +122,7 @@ const fixture = Effect.fnUntraced(function* (tenant: string, sent: string[]) {
                             createWebSocket: () => Effect.die("unexpected WebSocket"),
                             fetch: Effect.fnUntraced(function* (request: Request) {
                                 expect(request.url).toBe(instance.instanceUrl + "/api/me");
-                                expect(request.redirect).toBe("error");
+                                expect(request.redirect).toBe("manual");
                                 expect(request.headers.has("authorization")).toBe(false);
                                 sent.push(yield* credential);
                                 return new Response("profile-" + tenant);
@@ -197,8 +197,9 @@ for (const [name, connect] of [
             expect(yield* Effect.isFailure(read("a", "alice"))).toBe(true);
             const transferred = { ...a.record, owner: "guest" };
             yield* a.store.put(source.objectType, transferred);
-            const revoked = yield* Effect.result(read("a", "alice"));
-            if (revoked._tag === "Success") expect(revoked.success).toBe("no access");
+            expect(yield* read("a", "alice")).toBe("no access");
             expect(sent).toEqual(["session-a", "session-b", "rotated"]);
+            expect(yield* read("a", "guest")).toBe("profile-a");
+            expect(sent).toEqual(["session-a", "session-b", "rotated", "session-a"]);
         }).pipe(Effect.scoped, Effect.provide(Runtimes.layer(MemoryRuntime.layer)))
     );

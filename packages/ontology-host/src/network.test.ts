@@ -229,13 +229,13 @@ it.live("a row pointer is rechecked on use. Only allowed paths, methods and head
         const res = yield* remote.fetch("/api/data", {
             method: "POST",
             headers: { "content-type": "text/plain" },
-            body: "hello",
+            body: new Response("hello").body,
         });
         expect(res.headers.get("x-private")).toBeNull();
         expect(res.headers.get("set-cookie")).toBeNull();
         expect(res.headers.get("content-type")).toBe("text/plain");
         const { request } = f.calls.at(-1)!;
-        expect(request.redirect).toBe("error");
+        expect(request.redirect).toBe("manual");
         expect(request.credentials).toBe("omit");
         expect(yield* Effect.promise(() => request.text())).toBe("hello");
         yield* alice.backend.applyAction({ name: "remove", id: "delete", parameters: { id: "one" } });
@@ -377,5 +377,51 @@ it.live("a projected parent row grants only its own network property to the chil
             )
         ).toBe(true);
         expect(f.calls.map((c) => c.grant.source?.primaryKey)).toEqual(["one"]);
+    }).pipe(Effect.scoped, Effect.provide(environment))
+);
+
+it.live("a provider evaluates an outer host policy in its current read transaction", () =>
+    Effect.gen(function* () {
+        const f = fixture();
+        const host = yield* makeHost({
+            ...f.options,
+            functions: {
+                ...f.options.functions,
+                externalFunctions: {
+                    probe: {
+                        version: "1",
+                        run: (tx) =>
+                            Effect.gen(function* () {
+                                // A function can see this record even when its caller cannot.
+                                expect(yield* tx.get("Connection", "one")).toBeDefined();
+                                if (!tx.referenceRow) return "missing snapshot";
+                                const read = (visible: boolean) =>
+                                    tx.referenceRow!("Connection", "one", {
+                                        ...app,
+                                        policy: {
+                                            objects: {
+                                                select: [sub("outer", { ...all, where: literal(visible) })],
+                                            },
+                                        },
+                                    });
+                                const yes = yield* read(true);
+                                const no = yield* read(false);
+                                return JSON.stringify([!!yes, !!no]);
+                            }),
+                    },
+                },
+            },
+        });
+        const nested = defineModule({
+            ...module,
+            functions: { ...module.functions, viaRecord: { external: "probe", version: "1" } },
+        });
+        yield* host.deploy("docs", build(provide(nested, provideNetwork)));
+        const binding = yield* host.bind("docs", app);
+        const alice = yield* binding.get({ user: "alice" });
+        const guest = yield* binding.get({ user: "guest" });
+        yield* alice.backend.applyAction(create);
+        expect(yield* alice.backend.executeFunction("viaRecord", {})).toBe("[true,false]");
+        expect(yield* guest.backend.executeFunction("viaRecord", {})).toBe("[false,false]");
     }).pipe(Effect.scoped, Effect.provide(environment))
 );

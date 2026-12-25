@@ -1,8 +1,9 @@
-import { networkContract } from "@party-stack/ontology-spec";
+import { networkContract, immutableDefinition } from "@party-stack/ontology-spec";
+import { SourcedNetworkReference, SourcedOntologyReference } from "@party-stack/ontology-spec/effect";
 import { compileQuery, isTypedQuery } from "@party-stack/ontology-spec/query";
 import { referenceTargets } from "@party-stack/ontology-spec/utils";
 import { satisfiesModuleVersion } from "@party-stack/ontology-storage/module";
-import { Context, Effect, FiberSet, Semaphore, type Scope } from "effect";
+import { Context, Effect, FiberSet, Semaphore, Schema, type Scope } from "effect";
 import { BackendError, classifyBackendFailure } from "./errors.js";
 import { CurrentExecutionContext } from "./policy.js";
 import { executeQuery } from "./query.js";
@@ -130,22 +131,33 @@ export const bindInvocation = Effect.fnUntraced(function* (
         env[slot] = binding.fixed.reference;
         local.set(binding.fixed.reference, binding.fixed.resolve);
     }
+    // A handler can pass a mutable object. Issue the grant and lend the
+    // transaction from the very same decoded locator, even across awaits.
+    const missing = () => failure("NotFound", "Resource not found.");
     const open: OntologyView["open"] = (ref) =>
         Effect.flatMap(CurrentInvocation, (active) => {
             if (active !== invocation) return Effect.fail(expired());
-            return (
-                local.get(ref) ??
-                invocation?.open?.(ref, read?.(ref)) ??
-                Effect.fail(failure("NotFound", "Resource not found."))
+            const fixed = local.get(ref);
+            if (fixed) return fixed;
+            const follow = invocation?.open;
+            if (!follow) return Effect.fail(missing());
+            return Schema.decodeUnknownEffect(SourcedOntologyReference)(ref).pipe(
+                Effect.mapError(missing),
+                Effect.map(immutableDefinition),
+                Effect.flatMap((value) => follow(value, read?.(value)))
             );
         });
     const openNetwork = (ref: NetworkReference) =>
         Effect.flatMap(CurrentInvocation, (active) => {
             if (active !== invocation) return Effect.fail(expired());
-            return (
-                fixedNetworks.get(ref) ??
-                invocation?.openNetwork?.(ref, read?.(ref)) ??
-                Effect.fail(failure("NotFound", "Resource not found."))
+            const fixed = fixedNetworks.get(ref);
+            if (fixed) return fixed;
+            const follow = invocation?.openNetwork;
+            if (!follow) return Effect.fail(missing());
+            return Schema.decodeUnknownEffect(SourcedNetworkReference)(ref).pipe(
+                Effect.mapError(missing),
+                Effect.map(immutableDefinition),
+                Effect.flatMap((value) => follow(value, read?.(value)))
             );
         });
     return { env: Object.freeze(env), open, networks: Object.freeze({ open: openNetwork }) };
@@ -177,9 +189,11 @@ export const executeModuleFunction = (
             const { env, open, networks } = yield* bindInvocation(invocation, manifest.imports, ir, (ref) => {
                 const source = ref.source;
                 return source
-                    ? () =>
+                    ? (policy) =>
                           lock.withPermits(1)(
-                              (tx.referenceRow ?? tx.get)(source.objectType, source.primaryKey)
+                              tx.referenceRow
+                                  ? tx.referenceRow(source.objectType, source.primaryKey, policy)
+                                  : tx.get(source.objectType, source.primaryKey)
                           )
                     : undefined;
             });

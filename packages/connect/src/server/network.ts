@@ -60,8 +60,8 @@ export function connectionNetwork(options: ConnectionNetworkOptions): NetworkPro
             !row.primaryKey ||
             target.origin !== url.origin ||
             (target.pathname !== root && !target.pathname.startsWith(root + "/")) ||
-            request.redirect !== "error" ||
-            request.credentials !== "omit"
+            request.redirect !== "manual" ||
+            ("credentials" in request && request.credentials !== "omit")
         )
             return yield* unavailable();
         const manager = yield* resolve(scope);

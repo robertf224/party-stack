@@ -1,6 +1,4 @@
 import { BackendError } from "@party-stack/ontology-backend";
-import { policyView } from "@party-stack/ontology-backend/policy";
-import { bindingReader } from "@party-stack/ontology-host";
 import {
     CurrentInvocation,
     isBoundOntology,
@@ -9,9 +7,10 @@ import {
 } from "@party-stack/ontology-host/projection";
 import { makeOntologyServer } from "@party-stack/ontology-server";
 import { makeOntologyHttpClient, makeOntologyHttpHandler } from "@party-stack/ontology-server/rpc/http";
-import { Table } from "@party-stack/ontology-storage/tables";
 import { Context, Effect } from "effect";
 import { FetchHttpClient, HttpClient } from "effect/http";
+import { serveNetworks, receiveNetworks, type RemoteNetworks, type ImportedPath } from "./hostingNetworks.js";
+import { remoteSnapshot, retain, snapshotReader, type Read } from "./hostingSnapshot.js";
 import type { OntologyView, OpenOntology } from "@party-stack/ontology-host";
 import type { OntologyEndpoint } from "@party-stack/ontology-server/rpc";
 import type { OntologyReference } from "@party-stack/ontology-spec";
@@ -19,11 +18,6 @@ import type { OntologyReference } from "@party-stack/ontology-spec";
 // Each private dependency is already bound to the caller and target. Only a
 // reference read from a row needs the host to verify the source and choose a target.
 type Dispatch = (request: Request) => Promise<Response>;
-type Read = (encoded: string) => Promise<string>;
-const requestCodec = Table.make<Parameters<ReferenceSnapshot>[0]>({ name: "object-snapshot-request" });
-const resultCodec = Table.make<Effect.Success<ReturnType<ReferenceSnapshot>>>({
-    name: "object-snapshot-result",
-});
 export type Follow = (
     reference: OntologyReference,
     request: Request,
@@ -59,9 +53,15 @@ const missing = () =>
 
 /** Forward onto the existing, policy-checked host view. Nothing is opened
  * until a handler reads an import or follows a sourced reference. */
-export const serveImports = Effect.fnUntraced(function* () {
+export const serveImports = Effect.fnUntraced(function* (hasNetworkProperties: boolean) {
     const invocation = yield* CurrentInvocation;
-    if (!invocation || !Object.keys(invocation.imports).length) return {};
+    if (!invocation) return {};
+    const hasImports = Object.keys(invocation.imports).length > 0;
+    const network =
+        hasImports || hasNetworkProperties || Object.keys(invocation.networks ?? {}).length
+            ? yield* serveNetworks(invocation)
+            : undefined;
+    if (!hasImports) return { network };
     const server = yield* makeOntologyServer({
         bind: () => Effect.flatMap(selected, (open) => open ?? Effect.fail(missing())),
     });
@@ -90,46 +90,40 @@ export const serveImports = Effect.fnUntraced(function* () {
             ? (ref, request, read) =>
                   dispatch(
                       Effect.gen(function* () {
-                          const run = yield* retain(read);
-                          // All uses of this exact reference in this request see the
-                          // same source row in the handler's read transaction.
-                          let row: Promise<string> | undefined;
-                          return yield* open(ref, (policy) =>
-                              Effect.tryPromise({
-                                  try: async () =>
-                                      resultCodec.decode(await (row ??= run(requestCodec.encode(policy)))),
-                                  catch: missing,
-                              })
-                          );
+                          return yield* open(ref, yield* remoteSnapshot(read));
                       }),
                       request
                   )
             : undefined;
-    return { imports, follow };
+    return { imports, follow, network };
 });
 
-function importedView(endpoint: OntologyEndpoint): Effect.Effect<OntologyView, BackendError> {
+type Access = Effect.Success<ReturnType<typeof receiveNetworks>>["forView"];
+function importedView(
+    endpoint: OntologyEndpoint,
+    via: ImportedPath,
+    access: Access
+): Effect.Effect<OntologyView, BackendError> {
     if (!endpoint.ir) return Effect.fail(missing());
     return Effect.succeed({
         ir: endpoint.ir,
         backend: endpoint.backend,
         context: endpoint.context ?? {},
-        open: (reference) => Effect.flatMap(endpoint.open(reference), importedView),
+        networks: access(via),
+        open: (reference) =>
+            Effect.flatMap(endpoint.open(reference), (child) =>
+                importedView(child, { first: via.first, rest: [...via.rest, reference] }, access)
+            ),
     });
 }
 
-// RPC disposes argument stubs when the method returns. The response can
-// still be streaming then, so retain the copies in the request scope.
-const retain = <A extends Disposable>(stub: { dup(): A }) =>
-    Effect.acquireRelease(
-        Effect.sync(() => stub.dup()),
-        (copy) => Effect.sync(() => copy[Symbol.dispose]())
-    );
 export const receiveImports = Effect.fnUntraced(function* (
     imports: RemoteImports,
     view: () => OntologyView,
-    follow?: Rpc.Stub<Follow>
+    follow?: Rpc.Stub<Follow>,
+    network?: RemoteNetworks
 ) {
+    const { forView, ...access } = yield* receiveNetworks(view, network);
     const entries = yield* Effect.forEach(Object.entries(imports), ([slot, binding]) =>
         Effect.gen(function* () {
             const { fixed, ...contract } = binding;
@@ -137,7 +131,7 @@ export const receiveImports = Effect.fnUntraced(function* (
             const send = yield* retain(fixed.resolve);
             const resolve = Effect.flatMap(
                 openRpc((request) => send(request)),
-                importedView
+                (value) => importedView(value, { first: slot, rest: [] }, forView)
             );
             const reference = Object.freeze(fixed.reference);
             return [
@@ -147,32 +141,22 @@ export const receiveImports = Effect.fnUntraced(function* (
         })
     );
     const remote = follow && (yield* retain(follow));
-    const open: OntologyView["open"] | undefined =
+    const open =
         remote &&
-        ((ref) =>
+        ((ref: OntologyReference, borrowed?: ReferenceSnapshot) =>
             Effect.gen(function* () {
-                // Calling the object again would block on its current read transaction.
-                // Evaluate the entire host policy against this caller's local view, even
-                // when it needs several related objects. Return only the opening row.
+                // This first locator is also the root of any nested network grants.
                 if (!ref.source) return yield* missing();
-                // Capture the same locator for the remote check and every local read.
-                const source = { ...ref.source };
-                const reference = { ontology: ref.ontology, id: ref.id, source };
-                const run = Effect.runPromiseWith(yield* Effect.context<never>());
-                const read: Read = async (policy) => {
-                    const local = view();
-                    const reader = { ...bindingReader(local), ir: requestCodec.decode(policy) };
-                    const check = Effect.flatMap(policyView(reader, local.context), (access) =>
-                        access.tx.get(source.objectType, source.primaryKey)
-                    );
-                    return resultCodec.encode(await run(check));
-                };
+                const reference = { ontology: ref.ontology, id: ref.id, source: { ...ref.source } };
+                const read = yield* snapshotReader(view, reference.source, borrowed);
                 return yield* Effect.flatMap(
                     openRpc((request) => remote(reference, request, read)),
-                    importedView
+                    (value) =>
+                        importedView(value, { first: reference, rest: [] }, (via) => forView(via, borrowed))
                 );
             }));
     return {
+        ...access,
         imports: Object.freeze(Object.fromEntries(entries)) satisfies Readonly<
             Record<string, InvocationImport>
         >,

@@ -114,9 +114,13 @@ function prepare(
         method,
         headers,
         body: init?.body,
+        // Node requires an explicit duplex mode for a streamed request body.
+        ...(init?.body instanceof ReadableStream ? { duplex: "half" as const } : {}),
         signal: init?.signal ? AbortSignal.any([signal, init.signal]) : signal,
         credentials: "omit",
-        redirect: "error",
+        // Manual also works on older Workers compatibility dates. The response
+        // guard below rejects redirects without contacting a second origin.
+        redirect: "manual",
         cache: "no-store",
     });
 }

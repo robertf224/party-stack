@@ -113,7 +113,11 @@ export {
 export interface OwnedReadTransaction {
     /** A function may be allowed extra rows for an aggregate. Opening a child
      * still requires the ordinary principal's grant on the source property. */
-    readonly referenceRow?: OwnedReadTransaction["get"];
+    readonly referenceRow?: (
+        objectType: string,
+        key: Key,
+        policy: OntologyIR
+    ) => Effect.Effect<Record<string, unknown> | undefined, BackendError>;
     readonly projectRows?: QueryReader["projectRows"];
     readonly semijoin?: QueryReader["semijoin"];
     readonly aggregateSubset?: (

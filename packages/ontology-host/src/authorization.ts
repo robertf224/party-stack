@@ -368,12 +368,22 @@ const project = Effect.fnUntraced(function* (
             inputs: parameters,
             inputDefinitions: query.parameters,
         });
-        if (!rule.additionalObjects) return tx;
-        return {
-            ...tx,
-            referenceRow: (type: string, key: string | number) =>
-                Effect.flatMap(policyView(source, context), (view) => view.tx.get(type, key)),
-        };
+        // The ordinary projection already includes this host's policy. A
+        // transport may supply an additional policy from an enclosing host.
+        // Evaluate it on the ordinary projection in this very transaction,
+        // even when the function may read extra objects for its computation.
+        const referenceRow: NonNullable<OwnedReadTransaction["referenceRow"]> = Effect.fnUntraced(
+            function* (type, key, policy) {
+                const local = rule.additionalObjects ? (yield* policyView(source, context)).tx : tx;
+                if (policy === boundIr) return yield* local.get(type, key);
+                const outer = yield* policyView(
+                    { ir: policy, loadSubset: (name, query) => local.loadSubset(name, query) },
+                    context
+                );
+                return yield* outer.tx.get(type, key);
+            }
+        );
+        return { ...tx, referenceRow };
     });
     const projected: OntologyBackendService = {
         name: backend.name,

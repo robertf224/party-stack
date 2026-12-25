@@ -3,6 +3,7 @@ import { providerEnvironment } from "@party-stack/ontology-host/projection";
 import { DurableObject } from "cloudflare:workers";
 import { Effect, Scope } from "effect";
 import { makeDurableObjectEndpoint, type ObjectInvocation } from "../src/hosting.js";
+import { release as networkRelease, handler } from "./networkFixture.js";
 import { imports as dependencies, release } from "./pad.js";
 import type { OntologyReference } from "@party-stack/ontology-spec";
 
@@ -41,6 +42,32 @@ export class HostedPad extends DurableObject<unknown> {
                                 },
                             },
                         },
+                    }).pipe(Scope.provide(scope));
+                })
+            )
+        );
+    }
+    async ontology(request: Request, invocation: ObjectInvocation) {
+        return (await this.#ready).ontology(request, invocation);
+    }
+    async alarm() {
+        await Effect.runPromise((await this.#ready).alarm);
+    }
+}
+
+export class HostedNetwork extends DurableObject<unknown> {
+    readonly #ready: Promise<Effect.Success<ReturnType<typeof makeDurableObjectEndpoint>>>;
+    constructor(state: DurableObjectState, env: unknown) {
+        super(state, env);
+        this.#ready = state.blockConcurrencyWhile(() =>
+            Effect.runPromise(
+                Effect.gen(function* () {
+                    const scope = yield* Scope.make();
+                    return yield* makeDurableObjectEndpoint({
+                        objectId: state.id.toString(),
+                        storage: state.storage,
+                        release: networkRelease,
+                        functions: { loadJavaScript: () => Effect.succeed(handler.functions) },
                     }).pipe(Scope.provide(scope));
                 })
             )

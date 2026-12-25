@@ -251,6 +251,33 @@ Enable [`enable_abortsignal_rpc`](https://developers.cloudflare.com/workers/conf
 when required by your compatibility date. Forwarding the streaming Request
 over Workers RPC includes the abort signal.
 
+A trusted module function in the object can use the same network references
+as a local function. Declare a fixed import with `networkAccess()` on both the
+adapter contract and the owned release, then bind it with `restrictedNetwork`.
+For access through a stored account, declare `networkReference("saved")` on the
+property and bind that slot to a provider that checks the account. The calling
+Worker owns the destination, credentials and request limits.
+
+```ts
+// Inside the object's module function
+if (mode === "fixed") {
+    const directory = await ontology.networks.open(env.directory);
+    return (await directory.fetch("/api/profile", { method: "POST", body: "hello" })).text();
+}
+const inventory = await ontology.open(env.inventory);
+const [account] = await inventory.query(accounts);
+if (!account) return "No account";
+const client = await inventory.networks.open(account.egress);
+return (await client.fetch("/api/profile")).text();
+```
+
+The private RPC sends the original path to the host for validation. Each use
+rechecks the source through the caller’s ordinary read policy, even when the
+function has extra read access. The handle expires with the function.
+A public ontology session can read authorized properties, but cannot open a
+network. Deploy the Worker and Durable Object together when adding this capability.
+See the [function](test/networkFixture.ts) and [host setup](test/hostingNetworks.test.ts).
+
 See the [contract and owned implementation](test/pad.ts), the complete
 [Durable Object](test/hosted.ts) and the [workerd tests](test/hosting.test.ts)
 for eviction, cold alarms, tenant isolation and rejected calls. The workspace
