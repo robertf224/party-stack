@@ -18,6 +18,7 @@ export interface PlannedModule {
         | "source";
     readonly adapter?: { readonly name: string; readonly version: string };
     readonly storage?: StorageLayout;
+    readonly networks?: ReleaseNode["networks"];
     readonly revision?: string;
     readonly imports: Readonly<
         Record<string, { readonly node: string; readonly via: "reference" | "import" }>
@@ -42,6 +43,8 @@ export function describePlan(
         const impl = node.implementation;
         if (impl.kind === "adapter") return { name: impl.name, version: deployment.adapters![impl.name]! };
     };
+    const targets = (node: ReleaseNode, deployment: Deployment) =>
+        Object.values(node.networks ?? {}).map((edge) => deployment.networks?.[edge.network]);
     const nodes: PlannedModule[] = [];
     const ids = new Set([...Object.keys(graph.nodes), ...Object.keys(old?.nodes ?? {})]);
     for (const id of [...ids].sort()) {
@@ -55,7 +58,8 @@ export function describePlan(
             ? "remove"
             : !before
               ? "add"
-              : identity([before, driver(before, previous!)]) === identity([node, adapter])
+              : identity([before, driver(before, previous!), targets(before, previous!)]) ===
+                  identity([node, adapter, targets(node, target)])
                 ? "keep"
                 : "update";
         nodes.push({
@@ -65,6 +69,7 @@ export function describePlan(
             implementation: impl.kind === "upstream" ? impl.mode : impl.kind,
             ...(node.version && { version: node.version }),
             ...(adapter && { adapter }),
+            ...(node.networks && { networks: node.networks }),
             ...(impl.kind === "owned" && {
                 storage: impl.storage ?? "isolated",
                 revision: source.releases[impl.release]!.manifest.revision,

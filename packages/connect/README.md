@@ -167,6 +167,39 @@ an OAuth connection. Neither variant requires forwarding a generic SDK over RPC.
 Read inventory reactively using the ordinary Connect ontology and the
 `authenticationQuery` builder from `@party-stack/ontology/authentication`.
 
+## HTTP through a saved connection
+
+Use `connectionNetwork` from `@party-stack/connect/server` when a hosted
+function needs authenticated HTTP for a readable saved account. Extend the
+appropriate Connect object type with `egress: s.networkReference("saved")`.
+Store `{ network: "saved" }` in that property for eligible rows. Keep credential
+fields private and control access to the property through the inventory policy.
+
+```ts
+import { connectionNetwork } from "@party-stack/connect/server";
+
+const directory = connectionNetwork({
+    version: "1",
+    instance: { id: "work", service: "directory", instanceUrl: "https://directory.example" },
+    source: { objectType: "ExternalSessionConnection", property: "egress" },
+    resolve: ({ deployment, partition, principal }) => inventories.resolve(deployment, partition, principal),
+});
+```
+
+Register the driver under `makeHost({ networks: { directory } })`. Bind
+`saved` to `restrictedNetwork("directory", { pathPrefix: "/api" })` on the
+inventory module. Use the same trusted inventory resolver for the backend and
+the network driver. The resolver returns a scoped Connect manager. The
+connection key only selects a record within that manager, and the service
+login can differ from the application's user ID. Bump the version if the
+routing or connector implementation changes.
+
+A handler opens the visible property with `inventory.networks.open(row.egress)`.
+The credential owner checks the account and pinned service instance at request
+time. Credential rotation stays inside Connect. The
+[full example](../ontology/src/connectionNetwork.test.ts) exercises two
+inventories using the same connection ID, direct reads and a cached proxy.
+
 ## Maintenance and local data
 
 The host calls `yield* runtime.scheduler.start` after installing its managers and other

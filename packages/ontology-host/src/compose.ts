@@ -144,5 +144,12 @@ export function composeBackend(
         }
         return projected;
     }
-    return { backend, follow, visible };
+    const networks: BoundOntology["networks"] = Array.from(inputs.values()).some((s) => s.view.networks)
+        ? {
+              open: (ref) =>
+                  (ref.source && object(ref.source.objectType)?.view.networks?.open(ref)) ??
+                  Effect.fail(unavailable()),
+          }
+        : undefined;
+    return { backend, follow, visible, networks };
 }

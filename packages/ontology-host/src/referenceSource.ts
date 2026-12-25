@@ -8,7 +8,7 @@ import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
 import { evaluateQuery } from "@party-stack/ontology-storage";
 import { Effect } from "effect";
 import { failure, identity } from "./deployments.js";
-import type { AdapterRequest } from "./binding.js";
+import type { AdapterRequest, BoundOntology } from "./binding.js";
 import type { OntologyReference, ObjectTypeDef } from "@party-stack/ontology-spec";
 
 /** The grant reads one authorized record. It contains neither a general
@@ -20,6 +20,7 @@ export interface ReferenceGrant {
     readonly watch: () => ReturnType<NonNullable<OntologyBackendService["watch"]>>;
     readonly refresh: () => ReturnType<NonNullable<OntologyBackendService["refresh"]>>;
     readonly handles: Pick<OntologyBackendService, "attachments" | "encrypted">;
+    readonly networks?: BoundOntology["networks"];
 }
 
 /** Turn a grant into an ordinary, read-only query source. Type projection is

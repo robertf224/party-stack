@@ -19,6 +19,7 @@ import type { OntologyDescription } from "@party-stack/ontology-backend/descript
 import type {
     ContractIR,
     ModuleContract,
+    ModuleRequirement,
     ModuleImports,
     OntologyDefinition,
     OntologyIR,
@@ -101,7 +102,7 @@ export function providerEnvironment<
         const invocation = yield* CurrentInvocation;
         if (!invocation) return yield* failure("InvalidConfiguration", "No module invocation.");
         const imports = Object.fromEntries(
-            Object.entries<ModuleContract>(module.imports ?? {}).map(([slot, contract]) => [
+            Object.entries<ModuleRequirement>(module.imports ?? {}).map(([slot, contract]) => [
                 slot,
                 {
                     contract: contractId(contract),
@@ -109,10 +110,11 @@ export function providerEnvironment<
                 },
             ])
         );
-        const { env, open } = yield* bindInvocation(invocation, imports, module.ontology);
+        const { env, open, networks } = yield* bindInvocation(invocation, imports, module.ontology);
         return {
             context: invocation.context as Readonly<Principal<IR>>,
             env: env as ModuleEnvironment<I, IR>,
+            networks,
             open,
         };
     });

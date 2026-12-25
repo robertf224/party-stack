@@ -1,3 +1,4 @@
+import { networkContract } from "@party-stack/ontology-spec";
 import { compileQuery, isTypedQuery } from "@party-stack/ontology-spec/query";
 import { referenceTargets } from "@party-stack/ontology-spec/utils";
 import { satisfiesModuleVersion } from "@party-stack/ontology-storage/module";
@@ -9,15 +10,52 @@ import type { OntologyBackendService } from "./index.js";
 import type { OwnedReadTransaction } from "./owned.js";
 import type {
     OntologyIR,
+    NetworkReference,
+    NetworkRequest,
     OntologyReference,
     QueryDocument,
     ReleaseManifest,
 } from "@party-stack/ontology-spec";
 import type { AnyTypedQuery } from "@party-stack/ontology-spec/query";
+import type { RuntimePartition } from "@party-stack/runtime";
 
 type Values = Record<string, unknown>;
+type Source = NonNullable<NetworkReference["source"]>;
+export interface NetworkTarget {
+    /** Bump when transport or credential selection changes. Never put secrets here. */
+    readonly version: string;
+    readonly origin: string;
+    /** A row-bound driver must never be available through an ambient import. */
+    readonly source?: Pick<Source, "objectType" | "property">;
+}
+export interface NetworkGrant {
+    readonly deployment: string;
+    readonly node: string;
+    readonly reference?: Pick<OntologyReference, "ontology" | "id">;
+    readonly partition: RuntimePartition["Service"];
+    readonly principal: Readonly<Record<string, unknown>>;
+    readonly source?: Source;
+}
+/** Only trusted deployment code supplies transport and credentials. Preserve
+ * the destination, redirect policy and cancellation signal when authenticating. */
+export interface NetworkProvider extends NetworkTarget {
+    readonly fetch: (
+        request: Request,
+        grant: NetworkGrant
+    ) => Effect.Effect<Response, BackendError, Scope.Scope>;
+}
+
+export interface OpenedNetwork {
+    readonly fetch: (path: string, options?: NetworkRequest) => Effect.Effect<Response, BackendError>;
+}
+export type OpenNetwork = (
+    ref: NetworkReference,
+    read?: ReferenceSnapshot
+) => Effect.Effect<OpenedNetwork, BackendError, Scope.Scope>;
 /** The visible schema can be narrower than the bound contract for a particular caller. */
 export interface OntologyView {
+    /** Trusted calls only. A serving endpoint never forwards this capability. */
+    readonly networks?: { readonly open: (ref: NetworkReference) => ReturnType<OpenNetwork> };
     /** Follow a reference read through this view, retaining the authenticated caller. */
     readonly open: (reference: OntologyReference) => Effect.Effect<OntologyView, BackendError, Scope.Scope>;
     readonly backend: OntologyBackendService;
@@ -41,6 +79,9 @@ interface HandlerInvocation {
     readonly receiptAccess: string;
     readonly context: Values;
     readonly imports: Readonly<Record<string, InvocationImport>>;
+    /** Only the fixed imports get an ambient handle. */
+    readonly networks?: Readonly<Record<string, ReturnType<OpenNetwork>>>;
+    readonly openNetwork?: OpenNetwork;
     /** Trusted transports can lend the provider's current read snapshot while the handler
      * waits. Only the host determines which source and policy queries to run. */
     readonly open?: (ref: OntologyReference, read?: ReferenceSnapshot) => ReturnType<OntologyView["open"]>;
@@ -60,12 +101,23 @@ export const bindInvocation = Effect.fnUntraced(function* (
     invocation: HandlerInvocation | undefined,
     requirements: ReleaseManifest["imports"],
     ontology?: OntologyIR,
-    read?: (ref: OntologyReference) => ReferenceSnapshot | undefined
+    read?: (ref: OntologyReference | NetworkReference) => ReferenceSnapshot | undefined
 ) {
     const local = new Map<OntologyReference, ResolveImport>();
-    const env: Record<string, OntologyReference> = Object.create(null);
+    const env: Record<string, OntologyReference | NetworkReference> = Object.create(null);
+    const fixedNetworks = new Map<NetworkReference, ReturnType<OpenNetwork>>();
     const sourced = ontology && requirements ? referenceTargets(ontology) : undefined;
     for (const [slot, expected] of Object.entries(requirements ?? {})) {
+        if (expected.contract === networkContract) {
+            const network =
+                invocation?.networks && Object.hasOwn(invocation.networks, slot) && invocation.networks[slot];
+            if (!network || expected.version !== undefined)
+                return yield* failure("InvalidConfiguration", "No matching network import " + slot + ".");
+            const ref = Object.freeze({ network: slot });
+            env[slot] = ref;
+            fixedNetworks.set(ref, network);
+            continue;
+        }
         const binding = invocation && Object.hasOwn(invocation.imports, slot) && invocation.imports[slot];
         if (
             !binding ||
@@ -87,7 +139,16 @@ export const bindInvocation = Effect.fnUntraced(function* (
                 Effect.fail(failure("NotFound", "Resource not found."))
             );
         });
-    return { env: Object.freeze(env), open };
+    const openNetwork = (ref: NetworkReference) =>
+        Effect.flatMap(CurrentInvocation, (active) => {
+            if (active !== invocation) return Effect.fail(expired());
+            return (
+                fixedNetworks.get(ref) ??
+                invocation?.openNetwork?.(ref, read?.(ref)) ??
+                Effect.fail(failure("NotFound", "Resource not found."))
+            );
+        });
+    return { env: Object.freeze(env), open, networks: Object.freeze({ open: openNetwork }) };
 });
 
 type Selection = QueryDocument | AnyTypedQuery | Readonly<Record<string, AnyTypedQuery>>;
@@ -113,7 +174,7 @@ export const executeModuleFunction = (
             const context = invocation?.context ?? (yield* CurrentExecutionContext) ?? {};
             const ir = manifest.ontology;
             const lock = yield* Semaphore.make(1);
-            const { env, open } = yield* bindInvocation(invocation, manifest.imports, ir, (ref) => {
+            const { env, open, networks } = yield* bindInvocation(invocation, manifest.imports, ir, (ref) => {
                 const source = ref.source;
                 return source
                     ? () =>
@@ -137,7 +198,8 @@ export const executeModuleFunction = (
                 schema: OntologyIR,
                 caller: Values,
                 read: Read,
-                follow: OntologyView["open"]
+                follow: OntologyView["open"],
+                access: OntologyView["networks"]
             ): FunctionClient => {
                 const query = (q: Selection, settings?: Settings) =>
                     borrow(
@@ -157,14 +219,38 @@ export const executeModuleFunction = (
                                 view.ir,
                                 view.context,
                                 (doc, options) => view.backend.query(doc, options),
-                                view.open
+                                view.open,
+                                view.networks
                             )
+                        )
+                    );
+                const network = (ref: NetworkReference) =>
+                    borrow(
+                        Effect.map(
+                            access?.open(ref) ?? Effect.fail(failure("NotFound", "Resource not found.")),
+                            (remote) =>
+                                Object.freeze({
+                                    fetch: (path: string, options?: NetworkRequest) =>
+                                        borrow(remote.fetch(path, options)),
+                                })
                         )
                     );
                 return Object.freeze({
                     context: caller,
+                    networks: Object.freeze({
+                        open: (ref: NetworkReference) =>
+                            run(
+                                Effect.map(network(ref), (remote) =>
+                                    Object.freeze({
+                                        fetch: (path: string, options?: NetworkRequest) =>
+                                            run(remote.fetch(path, options)),
+                                    })
+                                )
+                            ),
+                    }),
                     effect: Object.freeze({
                         query,
+                        networks: Object.freeze({ open: network }),
                         open: (ref: OntologyReference) => Effect.map(child(ref), (next) => next.effect),
                     }),
                     query: (q: Selection, o?: Settings) => run(query(q, o)),
@@ -182,7 +268,8 @@ export const executeModuleFunction = (
                             inputs: options?.inputs,
                         }).pipe(Effect.map((r) => r.value))
                     ),
-                open
+                open,
+                networks
             );
             const value = yield* Effect.try({
                 try: () => handler(parameters, { context, env, ontology }),
@@ -200,7 +287,13 @@ export const executeModuleFunction = (
 
 interface FunctionClient {
     readonly context: Values;
+    readonly networks: {
+        readonly open: (
+            ref: NetworkReference
+        ) => Promise<{ fetch: (path: string, options?: NetworkRequest) => Promise<Response> }>;
+    };
     readonly effect: {
+        readonly networks: NonNullable<OntologyView["networks"]>;
         readonly query: (q: Selection, options?: Settings) => Effect.Effect<unknown, BackendError>;
         readonly open: (
             ref: OntologyReference

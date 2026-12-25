@@ -4,12 +4,23 @@ export * from "./lenses.js";
 export * from "./records.js";
 export * from "./module.js";
 export * from "./composition.js";
+export * from "./network.js";
 export type { OntologyDefinition, OntologyObject, ObjectOf, PrimaryKeyOf, ParametersOf } from "./model.js";
 export { certain, uncertain, type Uncertain } from "./utils/uncertain.js";
 export type { ValidationIssue } from "./utils/validation.js";
 export * as schema from "./author.js";
-export type { OntologyReference } from "./utils/values.js";
+export type { OntologyReference, NetworkReference } from "./utils/values.js";
 export type { TypedOntology } from "./author.js";
 
 export { ensureContent, slice, validByteRange, type AttachmentSlice, type ByteRange } from "./slice.js";
-export type { OntologyClient, EffectOntologyClient, ModuleEnvironment, FunctionContext } from "./client.js";
+export type {
+    OntologyClient,
+    EffectOntologyClient,
+    NetworkClient,
+    EffectNetworkClient,
+    NetworkRequest,
+    FunctionOntologyClient,
+    EffectFunctionOntologyClient,
+    ModuleEnvironment,
+    FunctionContext,
+} from "./client.js";

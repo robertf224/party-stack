@@ -1,6 +1,6 @@
 import { cloneDefinition } from "@party-stack/ontology-spec";
 import { compileEffectSchemas, compileEffectStruct } from "@party-stack/ontology-spec/effect";
-import { hasAttachments, hasOntologyReferences } from "@party-stack/ontology-spec/utils";
+import { hasAttachments, handleTypes } from "@party-stack/ontology-spec/utils";
 import { Effect, Predicate, Schema } from "effect";
 import { configurationError, type OntologyStorageError } from "../errors.js";
 import { Table, type Key, type ReadTable } from "../model.js";
@@ -206,7 +206,9 @@ export const makeStorageModel = Effect.fnUntraced(function* <
                     const core = Schema.decodeUnknownSync(Schema.toEncoded(schema));
                     const encode = Schema.encodeUnknownSync(schema);
                     const references = definition.properties.filter(({ type }) =>
-                        hasOntologyReferences(type, types)
+                        Array.from(handleTypes(type, types)).some(
+                            (h) => h.kind === "ontologyReference" || h.kind === "networkReference"
+                        )
                     );
                     const object = Object.freeze({
                         name: definition.name,

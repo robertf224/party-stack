@@ -115,6 +115,8 @@ export function valueGenerator({ name, plan, plans, settings, resolve, links }: 
                 return (i) => ({ id: prefix + (size ? Math.floor(random(i) * size) : i), type: mediaType });
             }
             switch (value.kind) {
+                case "networkReference":
+                    return () => ({ network: value.value.network });
                 case "ontologyReference": {
                     const prefix = ["seed", seed, ...[name, ...parts].map(encodeURIComponent), ""].join(":");
                     return (i) => ({ ontology: value.value.ontology, id: prefix + i });

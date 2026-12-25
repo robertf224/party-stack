@@ -110,6 +110,11 @@ export const TypeDef = {
         "ontology",
         Extract<t.TypeDef, { kind: "ontologyReference" }>["value"]
     >("ontologyReference", "ontology"),
+    networkReference: singleVariant<
+        "networkReference",
+        "network",
+        Extract<t.TypeDef, { kind: "networkReference" }>["value"]
+    >("networkReference", "network"),
     unknown: emptyVariant<"unknown", Extract<t.TypeDef, { kind: "unknown" }>["value"]>("unknown"),
 };
 

@@ -1,8 +1,11 @@
 import { resolveType } from "@party-stack/ontology-spec/utils";
 import { Predicate, Result } from "effect";
-import type { OntologyIR, OntologyReference, TypeDef } from "@party-stack/ontology-spec";
+import type { OntologyIR, OntologyReference, NetworkReference, TypeDef } from "@party-stack/ontology-spec";
 
-type Leaf = Extract<TypeDef, { kind: "objectReference" | "ontologyReference" | "attachment" | "encrypted" }>;
+type Leaf = Extract<
+    TypeDef,
+    { kind: "objectReference" | "ontologyReference" | "networkReference" | "attachment" | "encrypted" }
+>;
 type Path = readonly (string | number)[];
 
 /** A handle must be found, stored and decorated through the same schema paths.
@@ -21,6 +24,7 @@ function walk(
         walk(ir, field, item, visit, path && [...path, key]);
     switch (type.kind) {
         case "objectReference":
+        case "networkReference":
         case "ontologyReference":
         case "attachment":
         case "encrypted":
@@ -110,6 +114,8 @@ export function mapSources(
             typeof item.id === "string"
         )
             return { ontology: item.ontology, id: item.id, ...(source && { source }) };
+        if (type.kind === "networkReference" && item.network === type.value.network)
+            return { network: item.network, ...(source && { source }) };
         if (source && type.kind === "attachment" && typeof item.id === "string") return { ...item, source };
         if (source && type.kind === "encrypted" && typeof item.ciphertext === "string")
             return { ciphertext: item.ciphertext, source };
@@ -131,6 +137,26 @@ export function containsOntologyReference(
             Predicate.isObject(item) &&
             item.ontology === ref.ontology &&
             item.id === ref.id
+                ? true
+                : undefined
+        ).length > 0
+    );
+}
+
+/** Network handles designate their owning row, never a connection key
+ * supplied by the application. Only the exact declared slot can grant it. */
+export function containsNetworkReference(
+    ir: OntologyIR,
+    type: TypeDef,
+    value: unknown,
+    ref: NetworkReference
+) {
+    return (
+        collectReferences(ir, type, value, (leaf, item) =>
+            leaf.kind === "networkReference" &&
+            leaf.value.network === ref.network &&
+            Predicate.isObject(item) &&
+            item.network === ref.network
                 ? true
                 : undefined
         ).length > 0

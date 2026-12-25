@@ -6,6 +6,7 @@ import {
     provide,
     cachedProxy,
     requirements,
+    restrictedNetwork,
     schema as s,
     share,
     type ContractIR,
@@ -23,13 +24,19 @@ it("retains outstanding imports through nested and partial provision", () => {
     const partial = provide(game, { play: cache });
     expect(requirements(partial)).toEqual([["play", "upstream"], ["score"]]);
     const scoreboard = defineModule({ ontology: board });
-    // The board's editor reference is itself a dependency, even without a declared import.
+    // Both property-selected slots are implicit, even behind a private export.
     expect(requirements(provide(partial, { score: share("leaderboard", scoreboard) }))).toEqual([
         ["play", "upstream"],
+        ["score", "directory"],
         ["score", "editor"],
     ]);
     const editor = defineModule({ ontology: s.ontology({ id: "editor" }) });
-    const score = share("leaderboard", provide(scoreboard, { editor }));
+    const directory = restrictedNetwork("public");
+    // @ts-expect-error A stored network grants HTTP, never an ontology.
+    expect(() => provide(scoreboard, { directory: editor })).toThrow(/binding kind/);
+    // @ts-expect-error A declared ontology cannot be provided with a network.
+    expect(() => provide(game, { score: directory })).toThrow(/binding kind/);
+    const score = share("leaderboard", provide(scoreboard, { editor, directory }));
     expect(requirements(provide(partial, { score }))).toEqual([["play", "upstream"]]);
     expect(requirements(game)).toEqual([["play"], ["score"]]);
     expectTypeOf<ContractIR<typeof game.imports.play>>().toEqualTypeOf<typeof board>();
@@ -52,7 +59,10 @@ it("retains outstanding imports through nested and partial provision", () => {
 it("exports a closed signature, including referenced value types without implicit object exports", () => {
     const selection = { objectTypes: { Task: ["id", "address"] } } as const;
     // Narrowing the public API cannot change how the implementation is linked.
-    expect(requirements(defineModule({ ontology: board, exports: selection }))).toEqual([["editor"]]);
+    expect(requirements(defineModule({ ontology: board, exports: selection }))).toEqual([
+        ["directory"],
+        ["editor"],
+    ]);
     const api = exportedOntology(board, selection);
     expect(api.types.map((t) => t.name)).toEqual(["Address"]);
     expect(api.objectTypes.map((t) => t.name)).toEqual(["Task"]);

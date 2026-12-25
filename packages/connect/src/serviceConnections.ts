@@ -165,14 +165,27 @@ export const makeServiceConnections = Effect.fn("Connect.connections")(function*
                 decrypted = { ciphertext: value.ciphertext, value: text };
                 return text;
             });
-            const currentCredential = Effect.fnUntraced(function* (
-                renewEarly = true
-            ): Effect.fn.Return<string, BackendError> {
+            const requireAuthentication = Effect.fnUntraced(function* () {
                 const current = yield* read(ref.objectType, ref.id);
                 if (!current || current.status === "inactive")
                     return yield* unavailable("The selected connection is disconnected.");
                 if (current.status !== "active")
                     return yield* unavailable("The selected connection requires authentication.");
+                // An open connector belongs to the same account and service. A
+                // credential rotation is safe, a retargeted connection must reopen.
+                if (
+                    current.userId !== row.userId ||
+                    ("application" in current
+                        ? !("application" in row) || current.application !== row.application
+                        : !("serviceInstance" in row) || current.serviceInstance !== row.serviceInstance)
+                )
+                    return yield* unavailable("The selected connection has changed.");
+                return current;
+            });
+            const currentCredential = Effect.fnUntraced(function* (
+                renewEarly = true
+            ): Effect.fn.Return<string, BackendError> {
+                const current = yield* requireAuthentication();
                 if (ref.objectType === "OAuthConnection") {
                     if (
                         renewEarly &&
@@ -536,14 +549,6 @@ export const makeServiceConnections = Effect.fn("Connect.connections")(function*
                         })
                     );
                 });
-            const requireAuthentication = Effect.fnUntraced(function* () {
-                const current = yield* read(ref.objectType, ref.id);
-                if (!current || current.status === "inactive")
-                    return yield* unavailable("The selected connection is disconnected.");
-                if (current.status !== "active")
-                    return yield* unavailable("The selected connection requires authentication.");
-                return current;
-            });
             const egress: ConnectionEgress = {
                 fetch: (input, init) =>
                     owned(

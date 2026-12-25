@@ -96,5 +96,9 @@ export {
     ontologyDefinitionContractHash,
 } from "./definition.js";
 
-export { collectReferences, containsOntologyReference } from "./ontology/references.js";
+export {
+    collectReferences,
+    containsOntologyReference,
+    containsNetworkReference,
+} from "./ontology/references.js";
 export { withObjectSources } from "./ontology/sources.js";

@@ -490,6 +490,7 @@ export type TypeDef = v.Union<{
     attachment: AttachmentTypeDef;
     objectReference: ObjectReferenceTypeDef;
     ontologyReference: OntologyReferenceTypeDef;
+    networkReference: NetworkReferenceTypeDef;
     unknown: UnknownTypeDef;
 }>;
 
@@ -556,6 +557,11 @@ export type AttachmentConstraint = {
 export type AttachmentTypeDef = {
     constraint?: AttachmentConstraint;
     meta?: Record<string, unknown>;
+};
+
+/** A handle to the network binding for the owning record. Credentials and destinations stay on the host. */
+export type NetworkReferenceTypeDef = {
+    network: string;
 };
 
 /** An opaque reference to an instance of the named ontology within this deployment. */

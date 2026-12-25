@@ -1,4 +1,9 @@
-import { exportedOntology, functionId, immutableDefinition } from "@party-stack/ontology-spec";
+import {
+    networkContract,
+    exportedOntology,
+    functionId,
+    immutableDefinition,
+} from "@party-stack/ontology-spec";
 import { OntologyIRSchema, ExpressionSchema } from "@party-stack/ontology-spec/effect";
 import { Schema } from "effect";
 import { satisfies, valid, validRange } from "semver";
@@ -11,7 +16,7 @@ import { moduleIdentity } from "./layout.js";
 import { revisionOf } from "./migration.js";
 import { compileUpgradePlan } from "./plan.js";
 import type {
-    ModuleContract,
+    ModuleRequirement,
     FunctionBinding,
     FunctionDef,
     ModuleRelease,
@@ -73,7 +78,11 @@ function frozenData(value: unknown): boolean {
         return property !== undefined && "value" in property && frozenData(property.value);
     });
 }
-export function contractId(contract: ModuleContract) {
+export function contractId(contract: ModuleRequirement) {
+    if ("kind" in contract) {
+        if (contract.kind !== "network") throw new TypeError("Unknown module requirement.");
+        return networkContract;
+    }
     const ir = "ontology" in contract ? contract.ontology : contract;
     const known = contracts.get(ir);
     if (known !== undefined) return known;
@@ -119,6 +128,7 @@ const moduleSchema = Schema.Struct({
             text,
             Schema.Union([
                 OntologyIRSchema,
+                Schema.Struct({ kind: Schema.Literal("network") }),
                 Schema.Struct({ ontology: OntologyIRSchema, version: versionRange }),
             ])
         )

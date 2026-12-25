@@ -1,5 +1,6 @@
 ---
 "@party-stack/ontology-host": minor
+"@party-stack/connect": minor
 "@party-stack/runtime": minor
 "@party-stack/ontology-spec": minor
 "@party-stack/ontology-storage": minor
@@ -22,3 +23,5 @@ Use `@party-stack/sql-ontology-storage/postgres-tenancy` for per-owner PostgreSQ
 Module functions receive `(parameters, { context, env, ontology })`. Use `ontology.query` and `ontology.open`, or their Effect equivalents, inside the function scope. The CLI bundles inline functions on nested static imports. Low-level adapters that used `moduleInvocation` can use `providerEnvironment` from `@party-stack/ontology-host/projection`.
 
 Bind storage with `owned(module, { storage: isolated() })`, `shared()` or `memory()`. PostgreSQL gives referenced isolated workspaces their own schemas. Provision any new owner and migrate existing preview data before switching. Shared siblings can reuse native PostgreSQL and SQLite tables and indexes while retaining independent row keys and migration state. Use the unique partition prefix for external bytes and alarms.
+
+Declare HTTP imports with `networkAccess()` and row-selected access with `networkReference(name)`. Bind a named driver with `restrictedNetwork` and install it in `makeHost({ networks })`. Trusted functions call `ontology.networks.open(handle)`. Use `connectionNetwork` from `@party-stack/connect/server` for an authorized saved connection. Reopen a Connect client after changing the account or service it selects.

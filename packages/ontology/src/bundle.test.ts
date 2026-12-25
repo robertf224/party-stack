@@ -12,6 +12,7 @@ import {
     buildModule,
     defineModule,
     exportedOntology,
+    networkAccess,
     resolveRelease,
 } from "./module.js";
 
@@ -19,6 +20,18 @@ test("standalone installation rejects unresolved imports and row targets", async
     const library = s.ontology({ id: "library" });
     const pending = [
         buildModule({ ontology: s.ontology({ id: "app" }), imports: { library } }),
+        buildModule({ ontology: s.ontology({ id: "app" }), imports: { api: networkAccess() } }),
+        buildModule({
+            ontology: s.ontology({
+                id: "app",
+                objectTypes: {
+                    Account: s.objectType({
+                        primaryKey: "id",
+                        properties: { id: s.string(), directory: s.networkReference() },
+                    }),
+                },
+            }),
+        }),
         buildModule({
             ontology: s.ontology({
                 id: "reader",
@@ -161,7 +174,7 @@ test("a packaged app resolves each nested module's inline functions from their o
     const directory = await mkdtemp(resolve(import.meta.dirname, "../.test-package-"));
     try {
         const header = [
-            'import {defineModule,provide} from "@party-stack/ontology/module";',
+            'import {defineModule,provide,networkAccess,restrictedNetwork} from "@party-stack/ontology/module";',
             'import * as s from "@party-stack/ontology/schema";',
             'import { queryBuilder } from "@party-stack/ontology/query";',
         ];
@@ -185,8 +198,8 @@ test("a packaged app resolves each nested module's inline functions from their o
                 'const prefix="public-";',
                 'const books=queryBuilder<typeof catalog.ontology.Type>().from({b:"Book"});',
                 'const ontology=s.ontology({id:"reader",context:{type:s.struct({user:s.string()})},functions:{label:s.functionSignature({parameters:{},returnType:s.string()})}});',
-                "const app=defineModule({ontology,imports:{library:catalog.ontology},functions:{label:async (_,{env,context,ontology})=>{const lib=await ontology.open(env.library);return prefix+context.user+(await lib.query(books)).length}}});",
-                "export default provide(app,{library:catalog});",
+                'const app=defineModule({ontology,imports:{library:catalog.ontology,api:networkAccess()},functions:{label:async (_,{env,context,ontology})=>{const lib=await ontology.open(env.library);const api=await ontology.networks.open(env.api);return prefix+context.user+(await lib.query(books)).length+await (await api.fetch("/status")).text()}}});',
+                'export default provide(app,{library:catalog,api:restrictedNetwork("health",{pathPrefix:"/status"})});',
             ].join("\n")
         );
         const graph = await Effect.runPromise(bundleDeployment(entry));
@@ -200,12 +213,28 @@ test("a packaged app resolves each nested module's inline functions from their o
         await Effect.runPromise(
             Effect.scoped(
                 Effect.gen(function* () {
-                    const host = yield* makeHost({ functions: { loadJavaScript: loadTrustedJavaScript } });
+                    const host = yield* makeHost({
+                        functions: { loadJavaScript: loadTrustedJavaScript },
+                        networks: {
+                            health: {
+                                version: "1",
+                                origin: "https://health.example",
+                                fetch: (request) =>
+                                    Effect.succeed(
+                                        new Response(
+                                            request.url === "https://health.example/status"
+                                                ? "-healthy"
+                                                : "-wrong"
+                                        )
+                                    ),
+                            },
+                        },
+                    });
                     yield* host.deploy("public", graph);
                     const view = yield* (yield* host.bind("public", parent.manifest.ontology)).get({
                         user: "me",
                     });
-                    expect(yield* view.backend.executeFunction("label", {})).toBe("public-me0");
+                    expect(yield* view.backend.executeFunction("label", {})).toBe("public-me0-healthy");
                     yield* host.deploy("private", buildGraph(child));
                     const view2 = yield* (yield* host.bind("private", child.manifest.ontology)).get({});
                     expect(yield* view2.backend.executeFunction("label", {})).toBe("library-0");

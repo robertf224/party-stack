@@ -5,7 +5,7 @@ import { Effect } from "effect";
 import { build } from "esbuild";
 import { createJiti } from "jiti";
 import { Node, Project, SyntaxKind, VariableDeclarationKind } from "ts-morph";
-import type { FunctionSource, ModuleNode, ModuleProvider } from "@party-stack/ontology-spec";
+import type { FunctionSource, ModuleNode, ModuleBinding } from "@party-stack/ontology-spec";
 import type { SourceFile } from "ts-morph";
 
 // Resolve the literal backing a named/default module. Do not stringify runtime closures:
@@ -240,8 +240,12 @@ const packageNode = Effect.fnUntraced(function* (
     route: readonly string[]
 ): Effect.fn.Return<Compiled, Error> {
     if (input.bindings) {
-        const bindings: Record<string, ModuleProvider> = Object.create(null);
+        const bindings: Record<string, ModuleBinding> = Object.create(null);
         for (const [slot, provider] of Object.entries(input.bindings)) {
+            if ("network" in provider) {
+                bindings[slot] = provider;
+                continue;
+            }
             const target = "shared" in provider ? provider.module : provider;
             if ("manifest" in target) {
                 bindings[slot] = provider;

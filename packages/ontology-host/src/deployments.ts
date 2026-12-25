@@ -1,4 +1,5 @@
 import { BackendError, classifyBackendFailure } from "@party-stack/ontology-backend";
+import { immutableDefinition } from "@party-stack/ontology-spec";
 import { digestBytesSync } from "@party-stack/ontology-storage/blobs";
 import {
     compositionPlan,
@@ -11,6 +12,7 @@ import {
 } from "@party-stack/ontology-storage/module";
 import { Table, type TablesService } from "@party-stack/ontology-storage/tables";
 import { Effect, Redacted } from "effect";
+import type { NetworkTarget } from "./network.js";
 
 export function failure(kind: BackendError["kind"], message: string, cause?: unknown) {
     return new BackendError({
@@ -37,6 +39,8 @@ export interface Deployment {
     readonly release: string;
     /** BackendAdapter versions belong to the installation and are pinned across host restarts. */
     readonly adapters?: Readonly<Record<string, string>>;
+    /** Public target configuration only. Credentials stay on the host. */
+    readonly networks?: Readonly<Record<string, NetworkTarget>>;
 }
 // A partition can sleep through any number of deployments. Every admitted owned
 // revision needs a path to the current one until an explicit retirement proves otherwise.
@@ -89,7 +93,7 @@ export function makeDeployments(tables: TablesService) {
     const current = Effect.fnUntraced(function* (name: string): Effect.fn.Return<Deployment, BackendError> {
         const head = yield* protect(tables.get(heads, name));
         if (!head) return yield* failure("NotFound", "Unknown deployment.");
-        return { ...head, ...(head.adapters && { adapters: Object.freeze(head.adapters) }) };
+        return immutableDefinition(head);
     });
     const check = Effect.fnUntraced(function* (deployment: Deployment) {
         const head = yield* current(deployment.name);
@@ -103,7 +107,8 @@ export function makeDeployments(tables: TablesService) {
         name: string,
         graph: ReleaseGraph,
         expected?: number | null,
-        adapters?: Readonly<Record<string, string>>
+        adapters?: Readonly<Record<string, string>>,
+        networks?: Deployment["networks"]
     ) {
         if (!name.trim()) return yield* failure("InvalidConfiguration", "Expected a deployment name.");
         const release = graph.id;
@@ -144,7 +149,7 @@ export function makeDeployments(tables: TablesService) {
                         return yield* failure("Conflict", "Deployment generation changed.");
                     if (
                         previous?.release === release &&
-                        identity([previous.adapters]) === identity([adapters])
+                        identity([previous.adapters, previous.networks]) === identity([adapters, networks])
                     )
                         return { previous, result: { ...previous, changed: false } };
                     for (const { id, key, revision, identities } of shapes) {
@@ -184,7 +189,13 @@ export function makeDeployments(tables: TablesService) {
                             });
                     }
                     const generation = (previous?.generation ?? 0) + 1;
-                    const next = { name, release, generation, ...(adapters && { adapters }) };
+                    const next = {
+                        name,
+                        release,
+                        generation,
+                        ...(adapters && { adapters }),
+                        ...(networks && { networks }),
+                    };
                     if (apply) {
                         if (previous) yield* tx.put(heads, name, next);
                         else if (!(yield* tx.insert(heads, name, next)))
@@ -199,13 +210,18 @@ export function makeDeployments(tables: TablesService) {
         name: string,
         release: string,
         expected?: number | null,
-        adapters?: Deployment["adapters"]
+        adapters?: Deployment["adapters"],
+        networks?: Deployment["networks"]
     ) {
         const graph = yield* resolve(release);
-        return (yield* transition(true, name, graph, expected, adapters)).result;
+        return (yield* transition(true, name, graph, expected, adapters, networks)).result;
     });
-    const preview = (name: string, graph: ReleaseGraph, pins?: Deployment["adapters"]) =>
-        transition(false, name, graph, undefined, pins);
+    const preview = (
+        name: string,
+        graph: ReleaseGraph,
+        pins?: Deployment["adapters"],
+        networks?: Deployment["networks"]
+    ) => transition(false, name, graph, undefined, pins, networks);
     return { inspect, publish, resolve, current, check, activate, preview };
 }
 export type Deployments = ReturnType<typeof makeDeployments>;

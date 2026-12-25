@@ -1,9 +1,10 @@
 import { linkTypeId, validate, type OntologyIR, type TypeDef } from "./ir/index.js";
 import { immutableDefinition, type OntologyModule, type ModuleRelease } from "./module.js";
-import { referenceTargets } from "./utils/handleTypes.js";
+import { networkContract, type NetworkAccess, type RestrictedNetwork } from "./network.js";
+import { referenceTargets, networkTargets } from "./utils/handleTypes.js";
 import type { TypedOntology } from "./author.js";
 import type { OntologyDefinition } from "./model.js";
-import type { OntologyReference } from "./utils/values.js";
+import type { OntologyReference, NetworkReference } from "./utils/values.js";
 
 type Model<IR> = IR extends TypedOntology<infer O extends OntologyDefinition> ? O : OntologyDefinition;
 type Objects<IR> = Model<IR>["objectTypes"];
@@ -27,7 +28,8 @@ export type ModuleContract<IR extends OntologyIR = OntologyIR> =
 export type ContractIR<C extends ModuleContract> = C extends { readonly ontology: infer I extends OntologyIR }
     ? I
     : C;
-export type ModuleImports = Readonly<Record<string, ModuleContract>>;
+export type ModuleRequirement = ModuleContract | NetworkAccess;
+export type ModuleImports = Readonly<Record<string, ModuleRequirement>>;
 
 /** Ordinary imports and reference targets are supplied together. A stored
  * reference declares a lazy requirement named by its target ontology ID. */
@@ -141,8 +143,9 @@ export type ModuleNode = (
     | ReturnType<typeof referenceSource>
 ) &
     ModuleComposition & {
-        readonly bindings?: Readonly<Record<string, ModuleProvider>>;
+        readonly bindings?: Readonly<Record<string, ModuleBinding>>;
     };
+export type ModuleBinding = ModuleProvider | RestrictedNetwork;
 export type ModuleProvider = ModuleNode | ModuleRelease | SharedModule;
 export interface SharedModule<M extends ModuleNode | ModuleRelease = ModuleNode | ModuleRelease> {
     readonly shared: string;
@@ -155,23 +158,31 @@ export function share<const M extends ModuleNode | ModuleRelease>(name: string, 
     return immutableDefinition({ shared: name, module });
 }
 
-type ReferenceIds<T, Depth extends 1[] = []> =
+type ReferenceIds<T, Kind extends "ontology" | "network", Depth extends 1[] = []> =
     T extends OntologyReference<infer Id>
-        ? Id
-        : Depth["length"] extends 6
-          ? never
-          : T extends ReadonlyArray<infer V>
-            ? ReferenceIds<V, [1, ...Depth]>
-            : T extends object
-              ? { [P in keyof T]: ReferenceIds<T[P], [1, ...Depth]> }[keyof T]
-              : never;
+        ? Kind extends "ontology"
+            ? Id
+            : never
+        : T extends NetworkReference<infer Network>
+          ? Kind extends "network"
+              ? Network
+              : never
+          : Depth["length"] extends 6
+            ? never
+            : T extends ReadonlyArray<infer V>
+              ? ReferenceIds<V, Kind, [1, ...Depth]>
+              : T extends object
+                ? { [P in keyof T]: ReferenceIds<T[P], Kind, [1, ...Depth]> }[keyof T]
+                : never;
 /** Ontology IDs declared by reference-valued properties, including nested records. */
-export type OntologyReferenceTargets<I> =
+type Targets<I, Kind extends "ontology" | "network"> =
     I extends TypedOntology<infer O extends OntologyDefinition>
         ? {
-              [K in keyof O["objectTypes"]]: ReferenceIds<O["objectTypes"][K]["properties"]>;
+              [K in keyof O["objectTypes"]]: ReferenceIds<O["objectTypes"][K]["properties"], Kind>;
           }[keyof O["objectTypes"]]
         : string;
+export type OntologyReferenceTargets<I> = Targets<I, "ontology">;
+export type NetworkReferenceTargets<I> = Targets<I, "network">;
 type Slots<M> =
     | (M extends { readonly imports: infer I } ? Keys<I> : never)
     | (M extends UpstreamModule | ComposedModule
@@ -179,7 +190,7 @@ type Slots<M> =
           : M extends { readonly release: ModuleRelease }
             ? string
             : M extends { readonly ontology: infer O }
-              ? OntologyReferenceTargets<O>
+              ? OntologyReferenceTargets<O> | NetworkReferenceTargets<O>
               : never);
 type Unbound<M> = Exclude<Slots<M>, M extends { readonly bindings: infer P } ? Keys<P> : never>;
 
@@ -190,21 +201,61 @@ export function moduleSlots(node: ModuleNode) {
     // Exports narrow what callers can see, never the implementation's dependencies.
     const targets = "upstream" in node || "compose" in node ? new Set<string>() : referenceTargets(ir);
     const imports = "release" in node ? node.release.manifest.imports : node.imports;
-    return { targets, slots: new Set([...Object.keys(imports ?? {}), ...targets]) };
+    const properties =
+        "upstream" in node || "compose" in node || "source" in node ? new Set<string>() : networkTargets(ir);
+    const networks = new Set(properties);
+    for (const [slot, requirement] of Object.entries(imports ?? {})) {
+        const network =
+            "kind" in requirement
+                ? requirement.kind === "network"
+                : "contract" in requirement && requirement.contract === networkContract;
+        if (properties.has(slot))
+            throw new TypeError("A network property already declares import " + slot + ".");
+        if (network) networks.add(slot);
+    }
+    for (const slot of networks)
+        if (targets.has(slot)) throw new TypeError("Ambiguous network and ontology binding " + slot + ".");
+    return {
+        targets,
+        networks,
+        properties,
+        slots: new Set([...Object.keys(imports ?? {}), ...targets, ...networks]),
+    };
 }
+
+// A pulled IR can have dynamic slots. Check concrete authoring sites here
+// and recheck decoded releases in moduleSlots and the graph verifier.
+type PropertyBinding<M, K> = M extends { readonly ontology: infer O }
+    ? string extends NetworkReferenceTargets<O>
+        ? ModuleBinding
+        : K extends NetworkReferenceTargets<O>
+          ? RestrictedNetwork
+          : ModuleProvider
+    : ModuleBinding;
+type BindingFor<M, K> = M extends { readonly imports: infer I }
+    ? K extends keyof I
+        ? I[K] extends NetworkAccess
+            ? RestrictedNetwork
+            : I[K] extends ModuleContract
+              ? ModuleProvider
+              : ModuleBinding
+        : PropertyBinding<M, K>
+    : PropertyBinding<M, K>;
 
 type Provided<M, B> = Omit<M, "bindings"> & {
     readonly bindings: (M extends { readonly bindings: infer P } ? P : {}) & B;
 };
 
 /** Fill any subset of the named imports. Build checks the public IR of every edge, including dynamic contracts. */
-export function provide<const M extends ModuleNode, const B extends Readonly<Record<string, ModuleProvider>>>(
+export function provide<const M extends ModuleNode, const B extends Readonly<Record<string, ModuleBinding>>>(
     module: M,
-    bindings: B & Record<Exclude<keyof B, Unbound<M>>, never>
+    bindings: B & { [K in keyof B]: K extends Unbound<M> ? BindingFor<M, K> : never }
 ): Provided<M, B> {
-    const { slots } = moduleSlots(module);
+    const { slots, networks } = moduleSlots(module);
     for (const slot of Object.keys(bindings)) {
         if (!slots.has(slot)) throw new TypeError("Unknown import " + slot);
+        if (networks.has(slot) !== "network" in bindings[slot]!)
+            throw new TypeError("Wrong binding kind for " + slot + ".");
         if (Object.hasOwn(module.bindings ?? {}, slot)) throw new TypeError("Already provided " + slot);
     }
     return immutableDefinition({
@@ -245,8 +296,8 @@ export function requirements(module: ModuleProvider): readonly (readonly string[
         active.add(node);
         for (const slot of [...moduleSlots(node).slots].sort()) {
             const supplied = Object.hasOwn(node.bindings ?? {}, slot) && node.bindings?.[slot];
-            if (supplied) visit(supplied, [...path, slot]);
-            else paths.push([...path, slot]);
+            if (!supplied) paths.push([...path, slot]);
+            else if (!("network" in supplied)) visit(supplied, [...path, slot]);
         }
         active.delete(node);
     }

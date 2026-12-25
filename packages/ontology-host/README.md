@@ -178,6 +178,93 @@ on its upstream before opening the replica. Delivery includes that user's select
 actions. It grants no access to replica administration. See the
 [RPC test](../ontology-server/src/hostedReplica.test.ts).
 
+## HTTP in a trusted function
+
+Declare a fixed network as a private import. The module knows the operation
+it wants to perform. Assembly names the driver and limits the request. The
+deployment pins the driver's version, HTTPS origin and any source property.
+
+```ts
+import { networkAccess, restrictedNetwork } from "@party-stack/ontology/module";
+
+const reader = defineModule({
+    ontology: s.ontology({
+        id: "reader",
+        functions: { status: s.functionSignature({ parameters: {}, returnType: s.string() }) },
+    }),
+    imports: { service: networkAccess() },
+    functions: {
+        status: async (_, { ontology, env }) => {
+            const service = await ontology.networks.open(env.service);
+            return (await service.fetch("/api/status")).text();
+        },
+    },
+});
+
+export default provide(reader, {
+    service: restrictedNetwork("directory", { pathPrefix: "/api" }),
+});
+```
+
+Bundle this source module as usual. In trusted deployment code, configure a
+driver with `makeHost({ networks: { directory }, functions })`. This example
+has no credentials. A driver that adds authentication must preserve the
+request destination, cancellation signal and redirect policy.
+
+```ts
+import { BackendError } from "@party-stack/ontology-backend";
+import type { NetworkProvider } from "@party-stack/ontology-host";
+
+const directory: NetworkProvider = {
+    version: "1",
+    origin: "https://directory.example",
+    fetch: (request) =>
+        Effect.tryPromise({
+            try: () => fetch(request),
+            catch: () =>
+                new BackendError({
+                    operation: "directory",
+                    kind: "Unavailable",
+                    message: "Directory unavailable.",
+                    retryable: true,
+                }),
+        }),
+};
+```
+
+A property such as `egress: s.networkReference("saved")` declares a row-selected
+slot. Bind it on the module that owns the property, for example
+`provide(inventory, { saved: restrictedNetwork("accounts", { pathPrefix: "/api" }) })`.
+The driver for `accounts` must declare the exact `source: { objectType, property }`.
+The issuing ontology attaches the row key when projecting the property. A
+handler in a different module can use the same API after opening that inventory.
+
+```ts
+const inventory = await ontology.open(env.inventory);
+const [row] = await inventory.query(myAccounts);
+if (!row) return "No account";
+const account = await inventory.networks.open(row.egress);
+return (await account.fetch("/api/me")).text();
+```
+
+Use `ontology.effect.networks.open` in Effect handlers. The
+[Connect example](../ontology/src/connectionNetwork.test.ts) scopes credentials
+to the same tenant as the inventory. The host verifies the readable source
+property on open and dispatch, including through compositions and caches.
+A function's own reads use its authorized transaction snapshot. Connect checks
+the current account before sending.
+
+- The default is GET. Paths are absolute within one origin and must fit the
+  permitted path segments. The host filters headers, rejects redirects and
+  omits ambient credentials. Keep escaped user data in the query string.
+- Opening a fixed import requires the original private handle. A record
+  reference can be serialized, but using it requires a new access check.
+  Public ontology RPC and browser replicas expose no HTTP tunnel.
+- This API controls calls through the host. Only run trusted JavaScript in a
+  loader with ambient network access. Use platform controls to restrict other
+  outbound calls. A function can run repeatedly, and sending a request cannot
+  participate in its database transaction. Prefer read-only operations here.
+
 ## Combining sources
 
 The [document editor](src/editor.test.ts) presents one public ontology using

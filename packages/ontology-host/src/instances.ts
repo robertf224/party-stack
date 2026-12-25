@@ -2,7 +2,7 @@ import { MemoryRuntime, Runtimes, RuntimePartition, type RuntimeService } from "
 import { Effect, Exit, Scope, Semaphore } from "effect";
 import { failure, protect, type Deployment } from "./deployments.js";
 import { makeInstancePool } from "./pool.js";
-import type { FollowReference } from "./binding.js";
+import type { BoundOntology, FollowReference } from "./binding.js";
 import type { BackendError, OntologyBackendService } from "@party-stack/ontology-backend";
 import type { OntologyIR } from "@party-stack/ontology-spec";
 
@@ -12,6 +12,7 @@ interface Instance {
     /** A cached read can skip the provider, but can never skip its access check. */
     readonly check?: Effect.Effect<void, BackendError>;
     readonly follow?: FollowReference;
+    readonly networks?: BoundOntology["networks"];
 }
 type Start = (runtime: RuntimeService) => Effect.Effect<Instance, BackendError, Scope.Scope>;
 

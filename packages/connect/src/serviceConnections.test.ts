@@ -299,6 +299,17 @@ test("session acquisition shares only scoped resources and reads current credent
                         yield* one.egress.fetch("https://test.example");
                         expect(decrypt).toHaveBeenCalledTimes(2);
                         const current = (yield* store.get("ApiKeyConnection", "alice"))!;
+                        for (const changed of [{ userId: "bob" }, { serviceInstance: "other" }]) {
+                            yield* store.put("ApiKeyConnection", {
+                                ...current,
+                                ...changed,
+                                apiKey: yield* encrypt("other-account"),
+                            });
+                            expect((yield* Effect.flip(one.egress.fetch("https://test.example"))).kind).toBe(
+                                "Unauthenticated"
+                            );
+                            expect(decrypt).toHaveBeenCalledTimes(2);
+                        }
                         yield* store.put("ApiKeyConnection", {
                             ...current,
                             status: "inactive",

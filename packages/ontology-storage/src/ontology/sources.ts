@@ -11,7 +11,10 @@ function containsHandle(node: unknown): boolean {
     return (
         Predicate.isObjectOrArray(node) &&
         (("kind" in node &&
-            (node.kind === "attachment" || node.kind === "encrypted" || node.kind === "ontologyReference")) ||
+            (node.kind === "attachment" ||
+                node.kind === "encrypted" ||
+                node.kind === "ontologyReference" ||
+                node.kind === "networkReference")) ||
             Object.values(node).some(containsHandle))
     );
 }

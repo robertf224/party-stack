@@ -5,8 +5,9 @@ export function* handleTypes(
     type: TypeDef,
     types: ReadonlyMap<string, TypeDef>,
     seen = new Set<string>()
-): Generator<Extract<TypeDef, { kind: "attachment" | "ontologyReference" }>> {
+): Generator<Extract<TypeDef, { kind: "attachment" | "ontologyReference" | "networkReference" }>> {
     switch (type.kind) {
+        case "networkReference":
         case "ontologyReference":
         case "attachment":
             yield type;
@@ -45,5 +46,17 @@ export function referenceTargets(ir: OntologyIR): Set<string> {
         for (const property of object.properties)
             for (const handle of handleTypes(property.type, types))
                 if (handle.kind === "ontologyReference") targets.add(handle.value.ontology);
+    return targets;
+}
+
+/** Network references, like ontology references, infer their binding from
+ * reachable properties. A parameter alone never grants access. */
+export function networkTargets(ir: OntologyIR): Set<string> {
+    const types = new Map(ir.types.map((t) => [t.name, t.type]));
+    const targets = new Set<string>();
+    for (const object of ir.objectTypes)
+        for (const property of object.properties)
+            for (const handle of handleTypes(property.type, types))
+                if (handle.kind === "networkReference") targets.add(handle.value.network);
     return targets;
 }

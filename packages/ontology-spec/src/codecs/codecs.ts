@@ -23,6 +23,16 @@ export const OntologyReference = <const Id extends string>(ontology: Id) =>
         source: Schema.optional(HandleSource),
     });
 
+export const SourcedNetworkReference = Schema.Struct({
+    network: Schema.NonEmptyString,
+    source: HandleSource,
+});
+export const NetworkReference = <const N extends string>(network: N) =>
+    Schema.Struct({
+        network: Schema.Literal(network),
+        source: Schema.optional(HandleSource),
+    });
+
 /** Validate only the handle. Parsing a record never decrypts its protected value. */
 export function Encrypted<A, AI>(
     _plaintext: Schema.Codec<A, AI>

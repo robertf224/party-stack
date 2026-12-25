@@ -66,3 +66,10 @@ export interface OntologyReference<
         readonly property: string;
     };
 }
+
+/** A network property identifies the binding, never a URL, credential or
+ * user-selected connection ID. The owning record determines the connection. */
+export interface NetworkReference<Network extends string = string> {
+    readonly network: Network;
+    readonly source?: OntologyReference["source"];
+}

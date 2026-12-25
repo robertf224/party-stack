@@ -1,5 +1,12 @@
 export {
     defineModule,
+    networkAccess,
+    restrictedNetwork,
+    type NetworkAccess,
+    type RestrictedNetwork,
+    type NetworkRequest,
+    type NetworkClient,
+    type NetworkReference,
     compose,
     referenceSource,
     type ComposedModule,

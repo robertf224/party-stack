@@ -37,7 +37,10 @@ export const actionReferenceIssues = Effect.fnUntraced(function* (
             ir,
             parameter.type,
             values[parameter.name],
-            (type, value, path) => (type.kind === "attachment" ? undefined : { type, value, path }),
+            (type, value, path) =>
+                type.kind === "attachment" || type.kind === "networkReference"
+                    ? undefined
+                    : { type, value, path },
             [parameter.name]
         );
         for (const { type, value, path } of refs) {

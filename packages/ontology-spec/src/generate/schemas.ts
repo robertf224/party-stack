@@ -112,6 +112,8 @@ export function generateEffectSchemas(ir: OntologyIR, opts: GenerateEffectSchema
                     throw new Error(`Cannot resolve primary key for object reference ${literal(name)}.`);
                 return render(key.type, new Set([...references, name]));
             }
+            case "networkReference":
+                return `__Values.NetworkReference(${literal(type.value.network)})`;
             case "ontologyReference":
                 return `__Values.OntologyReference(${literal(type.value.ontology)})`;
             case "attachment": {

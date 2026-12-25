@@ -381,6 +381,7 @@ export default {
                         name: "ontologyReference",
                         type: IRType.reference({ name: "OntologyReferenceTypeDef" }),
                     },
+                    { name: "networkReference", type: IRType.reference({ name: "NetworkReferenceTypeDef" }) },
                     { name: "unknown", type: IRType.reference({ name: "UnknownTypeDef" }) },
                 ],
             }),
@@ -583,6 +584,14 @@ export default {
                         }),
                     },
                 ],
+            }),
+        },
+        {
+            name: "NetworkReferenceTypeDef",
+            description:
+                "A handle to the network binding for the owning record. Credentials and destinations stay on the host.",
+            type: IRType.struct({
+                fields: [{ name: "network", displayName: "Network", type: IRType.string({}) }],
             }),
         },
         {

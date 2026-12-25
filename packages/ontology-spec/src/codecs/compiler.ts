@@ -6,6 +6,7 @@ import {
     Encrypted,
     HandleSource,
     OntologyReference,
+    NetworkReference,
     Result,
     TemporalDate,
     TemporalTimestamp,
@@ -178,6 +179,8 @@ function compile(source: OntologyIR): CompiledEffectSchemas {
             }
             case "objectReference":
                 return primaryKey(type.value.objectType, new Set());
+            case "networkReference":
+                return NetworkReference(type.value.network);
             case "ontologyReference":
                 return OntologyReference(type.value.ontology);
             case "attachment": {

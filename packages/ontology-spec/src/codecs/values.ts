@@ -9,6 +9,7 @@ export type {
     Union,
     attachment,
     OntologyReference,
+    NetworkReference,
     Encrypted,
 } from "../utils/values.js";
 export type { Result } from "effect/Result";

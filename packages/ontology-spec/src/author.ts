@@ -79,6 +79,9 @@ export const ontologyReference = <
     target: Id | (OntologyIR & { readonly id?: Id; readonly Type?: Model })
 ) => value<v.OntologyReference<Id, Model>>(IRType.ontologyReference(referenceTarget(target)));
 
+/** The property itself declares a record-scoped network requirement. */
+export const networkReference = <const N extends string = "network">(name?: N) =>
+    value<v.NetworkReference<N>>(IRType.networkReference({ network: name ?? "network" }));
 export function objectReference(object: string, key?: "string"): Value<string>;
 export function objectReference(object: string, key: "integer"): Value<number>;
 export function objectReference<T extends string | number>(object: string, key: Value<T>): Value<T>;

@@ -38,7 +38,12 @@ import { immutableDefinition } from "@party-stack/ontology-spec";
 import { compileEffectSchemas } from "@party-stack/ontology-spec/effect";
 import { validatePolicy } from "@party-stack/ontology-spec/query/ir";
 import { resolveType } from "@party-stack/ontology-spec/utils";
-import { field, inArray, containsOntologyReference } from "@party-stack/ontology-storage";
+import {
+    field,
+    inArray,
+    containsOntologyReference,
+    containsNetworkReference,
+} from "@party-stack/ontology-storage";
 import { attachmentByteSource, collectAttachments } from "@party-stack/ontology-storage/blobs";
 import { Table } from "@party-stack/ontology-storage/tables";
 import { Cause, Effect, Exit, Schema, Scope, Stream } from "effect";
@@ -57,7 +62,12 @@ import type {
 } from "@party-stack/ontology-backend";
 import type { OwnedReadTransaction, OwnedStorageService } from "@party-stack/ontology-backend/owned";
 import type { QueryReader } from "@party-stack/ontology-backend/query";
-import type { OntologyIR, OntologyReference, QueryDocument } from "@party-stack/ontology-spec";
+import type {
+    OntologyIR,
+    OntologyReference,
+    NetworkReference,
+    QueryDocument,
+} from "@party-stack/ontology-spec";
 
 export interface OntologyProjectionOptions {
     /** A compiled public surface can further restrict an existing policy. */
@@ -829,6 +839,14 @@ const project = Effect.fnUntraced(function* (
     return {
         view: { backend: serving, ir, context: definition.context },
         verify,
+        verifyNetwork: Effect.fnUntraced(
+            function* (ref: NetworkReference, snapshot?: ReferenceSnapshot) {
+                const row = yield* sourceRow(ref.source, snapshot);
+                if (!containsNetworkReference(ir, row.property.type, row.value, ref))
+                    return yield* unavailable("networks.open");
+            },
+            Effect.mapError((error) => projectFailure("networks.open", error))
+        ),
         // The descendant already owns admission and rechecks the full grant.
         // Only forward invalidations for the parent's readable source.
         watchSource: (name: string) => watches.watch(objectSubset(name)),

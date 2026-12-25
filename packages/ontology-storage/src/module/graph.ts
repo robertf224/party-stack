@@ -1,6 +1,14 @@
-import { exportedOntology, immutableDefinition, moduleSlots, validate } from "@party-stack/ontology-spec";
+import {
+    networkContract,
+    networkMethods,
+    restrictedNetwork,
+    exportedOntology,
+    immutableDefinition,
+    moduleSlots,
+    validate,
+} from "@party-stack/ontology-spec";
 import { OntologyIRSchema } from "@party-stack/ontology-spec/effect";
-import { referenceTargets } from "@party-stack/ontology-spec/utils";
+import { referenceTargets, networkTargets } from "@party-stack/ontology-spec/utils";
 import { Schema } from "effect";
 import { decodeValue, encodeValue } from "../storage/values.js";
 import {
@@ -58,6 +66,17 @@ const instance = Schema.Struct({
     ]),
     exports: Schema.optional(surface),
     version: Schema.optional(packageVersion),
+    networks: Schema.optional(
+        Schema.Record(
+            text,
+            Schema.Struct({
+                network: text,
+                pathPrefix: text,
+                methods: Schema.Array(Schema.Literals(networkMethods)),
+                reference: Schema.optional(Schema.Literal(true)),
+            })
+        )
+    ),
     imports: Schema.Record(
         text,
         Schema.Struct({
@@ -180,6 +199,27 @@ export function verifyGraph(input: unknown, expectedId?: string): ReleaseGraph {
         const manifest = impl.kind === "owned" ? releases[impl.release]!.manifest : undefined;
         if (manifest && node.version !== manifest.version) throw new TypeError("Mismatched module version.");
         const requirements = new Map(Object.entries(manifest?.imports ?? {}));
+        const networkProperties =
+            impl.kind === "owned" || impl.kind === "adapter" ? networkTargets(ir) : new Set<string>();
+        for (const [slot, binding] of Object.entries(node.networks ?? {})) {
+            const byRow = networkProperties.delete(slot);
+            const requirement = requirements.get(slot);
+            const checked = restrictedNetwork(binding.network, binding);
+            if (
+                (impl.kind !== "owned" && impl.kind !== "adapter") ||
+                Object.hasOwn(node.imports, slot) ||
+                expected.has(slot) ||
+                byRow !== !!binding.reference ||
+                (byRow
+                    ? !!requirement
+                    : !!manifest &&
+                      (requirement?.contract !== networkContract || requirement.version !== undefined)) ||
+                checked.methods.some((method, i) => method !== binding.methods[i])
+            )
+                throw new TypeError("Invalid network binding " + slot + ".");
+            requirements.delete(slot);
+        }
+        if (networkProperties.size) throw new TypeError("Missing network property binding at " + id);
         for (const [slot, edge] of Object.entries(node.imports)) {
             const ref = expected.delete(slot);
             if (ref !== !!edge.reference) throw new TypeError("Incorrect access to import " + slot);
@@ -273,7 +313,7 @@ export function build(
             storage,
             ...source
         } = definition as ModuleNode & { storage?: "isolated" | "shared" | "memory" };
-        const { targets, slots } = moduleSlots(definition);
+        const { targets, slots, networks, properties } = moduleSlots(definition);
         for (const slot of Object.keys(bindings ?? {}))
             if (!slots.has(slot)) throw new TypeError("Unexpected binding " + slot);
         let implementation: ReleaseNode["implementation"];
@@ -332,37 +372,49 @@ export function build(
             });
             implementation = owned(bundle, storage);
         }
-        const edges = [...slots].sort().map((slot) => {
-            const child = Object.hasOwn(bindings ?? {}, slot) && bindings?.[slot];
-            if (!child) throw new TypeError("Missing module import " + [...current, slot].join("."));
-            const ref = targets.has(slot);
-            if (ref && "shared" in child)
-                throw new TypeError("A reference already selects its own instance.");
-            const target = visit(child, ref ? referencePath(current, slot) : [...current, slot]);
-            const declared = imports && Object.hasOwn(imports, slot) ? imports[slot] : undefined;
-            const required =
-                bundle?.manifest.imports && Object.hasOwn(bundle.manifest.imports, slot)
-                    ? bundle.manifest.imports[slot]
-                    : undefined;
-            const range =
-                required?.version ?? (declared && "ontology" in declared ? declared.version : undefined);
-            const contract =
-                required?.contract ?? (declared ? contractId(declared) : contractId(surfaces.get(target)!));
-            return [
-                slot,
-                {
-                    target,
-                    contract,
-                    ...(range !== undefined && { version: range }),
-                    ...(ref && { reference: true as const }),
-                },
-            ] as const;
+        const networkBindings = [...networks].sort().map((slot) => {
+            const binding = Object.hasOwn(bindings ?? {}, slot) && bindings?.[slot];
+            if (!binding || !("network" in binding))
+                throw new TypeError("Missing network binding " + slot + ".");
+            return [slot, { ...binding, ...(properties.has(slot) && { reference: true as const }) }] as const;
         });
+        const edges = [...slots]
+            .filter((slot) => !networks.has(slot))
+            .sort()
+            .map((slot) => {
+                const child = Object.hasOwn(bindings ?? {}, slot) && bindings?.[slot];
+                if (!child || "network" in child)
+                    throw new TypeError("Missing module import " + [...current, slot].join("."));
+                const ref = targets.has(slot);
+                if (ref && "shared" in child)
+                    throw new TypeError("A reference already selects its own instance.");
+                const target = visit(child, ref ? referencePath(current, slot) : [...current, slot]);
+                const declared = imports && Object.hasOwn(imports, slot) ? imports[slot] : undefined;
+                const required =
+                    bundle?.manifest.imports && Object.hasOwn(bundle.manifest.imports, slot)
+                        ? bundle.manifest.imports[slot]
+                        : undefined;
+                const range =
+                    required?.version ?? (declared && "ontology" in declared ? declared.version : undefined);
+                const contract =
+                    required?.contract ??
+                    (declared ? contractId(declared) : contractId(surfaces.get(target)!));
+                return [
+                    slot,
+                    {
+                        target,
+                        contract,
+                        ...(range !== undefined && { version: range }),
+                        ...(ref && { reference: true as const }),
+                    },
+                ] as const;
+            });
         const semver = bundle?.manifest.version ?? version;
         const node: ReleaseNode = {
             implementation,
             ...(semver !== undefined && { version: semver }),
             imports: Object.fromEntries(edges),
+            ...(networkBindings.length && { networks: Object.fromEntries(networkBindings) }),
             ...(selection && {
                 exports: Schema.decodeUnknownSync(surface, { onExcessProperty: "error" })(selection),
             }),
@@ -402,6 +454,7 @@ export interface ModuleLock {
                 readonly ontology?: string;
                 readonly version?: string;
                 readonly resolution?: string;
+                readonly networks?: ReleaseNode["networks"];
                 readonly imports: Readonly<Record<string, string>>;
             }
         >
@@ -425,6 +478,7 @@ export function lockfile(input: ReleaseGraph): ModuleLock {
                                 ...(node.version && { version: node.version }),
                                 resolution: fingerprint(node),
                             }),
+                            ...(node.networks && { networks: node.networks }),
                             imports: Object.fromEntries(
                                 Object.entries(node.imports)
                                     .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))

@@ -1,3 +1,4 @@
+export { connectionNetwork, type ConnectionNetworkOptions } from "./network.js";
 import { Clock, Effect, Schema } from "effect";
 import { connectError, type ConnectError } from "../core/errors.js";
 import type { OAuthAuthorityService } from "../core/oauthAuthority.js";

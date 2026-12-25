@@ -27,6 +27,7 @@ export const board = s.ontology({
                 status: s.oneOf(["open", "done"]),
                 thumbnail: s.optional(image),
                 editor: s.optional(s.ontologyReference("editor")),
+                directory: s.optional(s.networkReference("directory")),
                 tags: s.list(s.string()),
                 address: reference("Address"),
             },
