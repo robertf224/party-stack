@@ -338,7 +338,7 @@ const baseOntologyRpcHandlers = <R>(options: OntologyRpcServerOptions<R>) => {
                 (root) => root.kind === "sub" && root.value.query.from.source.ontology === "system"
             )
         )
-            yield* bindingAuthorization({ operation: "System" }, headers);
+            yield* bindingAuthorization({ operation: "System", selection: "client" }, headers);
         if (!clientSync && clientSyncOperations.has(request.operation))
             return yield* new BackendError({
                 operation: request.operation,
@@ -1232,7 +1232,7 @@ const openProtocolClient = Effect.fnUntraced(function* (
     };
     if (!description.speculative) return common;
     const speculative: SpeculativeReplication = {
-        outbox: operations.outbox,
+        outbox: description.system ? operations.outbox : undefined,
         openClient: (resume) => client.OpenClient({ resume }).pipe(Effect.mapError(unavailable)),
         read: (session, view, consistency) =>
             client.Read({ session, view, consistency }).pipe(Effect.mapError(unavailable)),

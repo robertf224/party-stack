@@ -2,6 +2,7 @@ import { it } from "@effect/vitest";
 import { BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
 import { compileObjectSubset, objectSubset } from "@party-stack/ontology-backend/subset";
 import {
+    adapter,
     defineModule,
     provide,
     cachedProxy,
@@ -15,7 +16,7 @@ import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
 import { Effect } from "effect";
 import { expect } from "vite-plus/test";
 import { providerEnvironment } from "./projection.js";
-import { makeHost, type Provider } from "./index.js";
+import { makeHost, type BackendAdapter } from "./index.js";
 
 const coordinates = { x: s.integer(), y: s.integer(), zoom: s.integer() };
 const tile = s.ontology({
@@ -43,10 +44,8 @@ const map = defineModule({
     imports: { atlas },
     functions: { around: { external: "around", version: "1" } },
 });
-const cached = provide(cachedProxy(tile), { upstream: defineModule({ ontology: tile, external: true }) });
-const graph = build(
-    provide(map, { atlas: provide(defineModule({ ontology: atlas, external: true }), { tile: cached }) })
-);
+const cached = provide(cachedProxy(tile), { upstream: adapter(tile, "tile") });
+const graph = build(provide(map, { atlas: provide(adapter(atlas, "atlas"), { tile: cached }) }));
 const cells = [
     { x: 0, y: 2, zoom: 3 },
     { x: 1, y: 2, zoom: 3 },
@@ -56,7 +55,7 @@ const cells = [
     { x: 4, y: 1, zoom: 2 },
 ];
 const idFor = ({ x, y, zoom }: (typeof cells)[number]) => [x, y, zoom].join("/");
-const directory: Provider = {
+const directory: BackendAdapter = {
     version: "1",
     open: ({ partition }) =>
         Effect.succeed(
@@ -90,7 +89,7 @@ it.live(
     () =>
         Effect.gen(function* () {
             const opened: string[] = [];
-            const terrain: Provider = {
+            const terrain: BackendAdapter = {
                 version: "1",
                 open: ({ partition, reference }) =>
                     Effect.sync(() => {
@@ -116,7 +115,7 @@ it.live(
                     }),
             };
             const host = yield* makeHost({
-                providers: { tile: terrain, atlas: directory },
+                adapters: { tile: terrain, atlas: directory },
                 functions: {
                     externalFunctions: {
                         around: {

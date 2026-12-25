@@ -1,10 +1,11 @@
 import {
+    adapter,
     defineModule,
     exportedOntology,
     provide,
     cachedProxy,
     schema as s,
-    shared,
+    share,
 } from "@party-stack/ontology-spec";
 import { expect, test } from "vite-plus/test";
 import {
@@ -41,7 +42,7 @@ const directory = defineModule({
 const api = exportedOntology(data, fields);
 const app = defineModule({ ontology: home, imports: { primary: api, secondary: api } });
 const both = provide(app, { primary: directory, secondary: directory });
-const sharedOffice = shared("staff", directory);
+const sharedOffice = share("staff", directory);
 
 test("a shallow freeze or a getter cannot pin a stale import contract", () => {
     const objects = [...data.objectTypes];
@@ -89,7 +90,7 @@ test("isolates instances from artifact deduplication, binds the entire graph, an
         build(
             provide(app, {
                 primary: sharedOffice,
-                secondary: shared("staff", { ...directory, revision: "changed" }),
+                secondary: share("staff", { ...directory, revision: "changed" }),
             })
         )
     ).toThrow(/Conflicting/);
@@ -179,7 +180,7 @@ test("packages dependency ranges and locks the complete selection without freezi
 
 test("verifies pinned remote and replica implementations independently from local releases", () => {
     const contract = api;
-    const remote = defineModule({ ontology: api, external: true, version: "1.0.0" });
+    const remote = adapter(defineModule({ ontology: api, version: "1.0.0" }), "mock");
     const cache = provide(cachedProxy(contract), { upstream: remote });
     expect(() => build({ ...remote, migrations: [] })).toThrow(/Unexpected implementation/);
     expect(() => build({ ...cache, indexes: [] })).toThrow(/Unexpected implementation/);

@@ -66,6 +66,7 @@ import {
     type RevisionBinding,
 } from "./revision.js";
 export { resolveRelease, type FunctionResolvers };
+export { preflightRelease } from "./resolveModule.js";
 import { openUpgrade } from "./upgradeSchedule.js";
 export type { RevisionBinding } from "./revision.js";
 import { actionReferenceIssues } from "./references.js";

@@ -20,7 +20,7 @@ import {
 } from "./hostingBindings.js";
 import { claimDurableObjectOntology } from "./identity.js";
 import { makeDurableObjectRuntime, type DurableObjectRuntimeOptions } from "./runtime.js";
-import type { Provider, BoundOntology } from "@party-stack/ontology-host";
+import type { BackendAdapter, BoundOntology } from "@party-stack/ontology-host";
 
 /** Only the hosting Worker can call the object. Never reconstruct this envelope
  * from caller headers. The request body remains a streaming ontology RPC. */
@@ -56,7 +56,7 @@ const mismatch = () =>
 
 /** Pin a provider to a deployed release. The host already resolved
  * this key. Reuse the regular backend protocol including streaming transfers. */
-export const durableObjectProvider = (namespace: ObjectNamespace, version: string): Provider => ({
+export const durableObjectProvider = (namespace: ObjectNamespace, version: string): BackendAdapter => ({
     version,
     open: Effect.fn("DurableObject.provider")(function* ({ partition, context, ontology }) {
         const handler = yield* CurrentInvocation;

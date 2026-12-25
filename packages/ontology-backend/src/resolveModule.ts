@@ -30,7 +30,7 @@ const invalid = (message: string, cause?: unknown) =>
 
 /** Use the same bindings for immediate deployment and a resumable upgrade.
  * Resolution precedes storage changes and never runs inside retryable SQL. */
-export const resolveRelease = Effect.fn("Module.resolve")(function* (
+export const preflightRelease = Effect.fn("Module.preflight")(function* (
     bundle: ModuleRelease,
     bindings: FunctionResolvers = {}
 ) {
@@ -39,10 +39,14 @@ export const resolveRelease = Effect.fn("Module.resolve")(function* (
         catch: (cause) => invalid("Invalid module release.", cause),
     });
     const functions = new Map<string, Handler>();
-    const loaded = new Map<string, Readonly<Record<string, unknown>>>();
+
     const references = Object.entries(manifest.implementation.functions);
     for (const [name, ref] of references) {
-        if (ref.external === undefined) continue;
+        if (ref.external === undefined) {
+            if (!bindings.loadJavaScript)
+                return yield* invalid("No JavaScript loader was supplied for " + name + ".");
+            continue;
+        }
         const entry =
             bindings.externalFunctions && Object.hasOwn(bindings.externalFunctions, ref.external)
                 ? bindings.externalFunctions[ref.external]
@@ -51,7 +55,15 @@ export const resolveRelease = Effect.fn("Module.resolve")(function* (
             return yield* invalid("Unresolved import for " + name + ".");
         functions.set(name, entry.run);
     }
-    for (const [name, ref] of references) {
+    return { manifest, artifacts, functions };
+});
+export const resolveRelease = Effect.fn("Module.resolve")(function* (
+    bundle: ModuleRelease,
+    bindings: FunctionResolvers = {}
+) {
+    const { manifest, artifacts, functions } = yield* preflightRelease(bundle, bindings);
+    const loaded = new Map<string, Readonly<Record<string, unknown>>>();
+    for (const [name, ref] of Object.entries(manifest.implementation.functions)) {
         if (ref.artifact === undefined) continue;
         if (!bindings.loadJavaScript)
             return yield* invalid("No JavaScript loader was supplied for " + name + ".");

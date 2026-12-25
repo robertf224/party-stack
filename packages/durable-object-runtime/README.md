@@ -225,9 +225,9 @@ follows a readable pad reference. The host computes the partition and calls
 the same object. Another document or tenant gets a different object.
 
 1. Build the owned release with `buildModule`. Declare the public leaf with
-   `defineModule({ ontology: pad, imports, external: true })` and supply its
+   `adapter(defineModule({ ontology: pad, imports }), "pad")` and supply its
    dependencies with `provide`. For a contract with ID `"pad"`, register
-   `providers: { pad: durableObjectProvider(env.PADS, release.id) }` on the host.
+   `adapters: { pad: durableObjectProvider(env.PADS, release.id) }` on the host.
    The deployment pins the physical worker version. An object handler can call
    `providerEnvironment({ imports })`, then `open(env.upstream)`.
    Each fixed import has a request-scoped RPC capability. Opening the object

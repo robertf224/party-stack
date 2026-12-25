@@ -4,7 +4,13 @@ import { makeOntologyBackend } from "@party-stack/ontology-backend";
 import { objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { makeHost, makeReplicaHost } from "@party-stack/ontology-host";
-import { defineModule, provide, schema as s, type OntologyReference } from "@party-stack/ontology-spec";
+import {
+    adapter,
+    defineModule,
+    provide,
+    schema as s,
+    type OntologyReference,
+} from "@party-stack/ontology-spec";
 import { createOntology, deleteObject } from "@party-stack/ontology-spec/program";
 import { field, selectField, sub } from "@party-stack/ontology-spec/query/ir";
 import { contextPartition } from "@party-stack/ontology-spec/utils";
@@ -66,7 +72,7 @@ const library = s.ontology({
         }),
     }),
 });
-const storage = defineModule({ ontology: media, external: true });
+const storage = adapter(media, "media");
 const albums = provide(defineModule({ ontology: album }), { media: storage });
 const app = provide(defineModule({ ontology: library }), { album: albums });
 const data = (objectType: string) => ({
@@ -90,7 +96,7 @@ test.each(["http", "local", "worker"])(
                 Effect.gen(function* () {
                     const calls: unknown[] = [];
                     const host = yield* makeHost({
-                        providers: {
+                        adapters: {
                             media: {
                                 version: "1",
                                 open: ({ partition, reference, principal }) =>
@@ -227,7 +233,7 @@ test("a device reopens offline and may change its authorized route without chang
             Effect.gen(function* () {
                 const account = { tenant: "red", user: "alice" };
                 const host = yield* makeHost({
-                    providers: { media: { version: "1", open: () => Effect.die("no media should open") } },
+                    adapters: { media: { version: "1", open: () => Effect.die("no media should open") } },
                 });
                 yield* host.deploy("photos", build(app));
                 const binding = yield* host.bind("photos", library);

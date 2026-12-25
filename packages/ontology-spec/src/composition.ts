@@ -37,11 +37,58 @@ export interface ModuleComposition<IR extends OntologyIR = OntologyIR> {
     readonly version?: string;
 }
 
-/** The implementation must be supplied by the host. No provider location,
- * credentials or deployment-specific driver version enters the package. */
-export interface ExternalModule<IR extends OntologyIR = OntologyIR> extends ModuleComposition<IR> {
+/** A named deployment binding. The executable, credentials and target version
+ * stay on the host. Two slots for the same contract may use different adapters. */
+export interface AdapterModule<IR extends OntologyIR = OntologyIR> extends ModuleComposition<IR> {
     readonly ontology: IR;
-    readonly external: true;
+    readonly adapter: string;
+}
+type Adaptable = ModuleComposition & {
+    readonly ontology: OntologyIR;
+    readonly functions?: never;
+    readonly indexes?: never;
+    readonly migrations?: never;
+    readonly storage?: never;
+    readonly adapter?: never;
+    readonly upstream?: never;
+    readonly compose?: never;
+    readonly source?: never;
+};
+export function adapter<const IR extends OntologyIR>(
+    ontology: IR,
+    name: string
+): { readonly ontology: IR; readonly adapter: string };
+export function adapter<const M extends Adaptable>(
+    contract: M,
+    name: string
+): Omit<M, "adapter"> & { readonly adapter: string };
+export function adapter(contract: OntologyIR | Adaptable, name: string) {
+    if (!name.trim()) throw new TypeError("An adapter must have a binding name.");
+    const module = "ontology" in contract ? contract : { ontology: contract };
+    return immutableDefinition({ ...module, adapter: name });
+}
+export type StorageLayout = "isolated" | "shared" | "memory";
+/** Separate physical storage per instance. */
+export const isolated = () => "isolated" as const;
+/** Co-locate sibling instances under an enclosing authority. Row identities remain isolated. */
+export const shared = () => "shared" as const;
+/** Ephemeral state lasts only for the active instance. */
+export const memory = () => "memory" as const;
+/** A local implementation of a module. Placement belongs to the binding. */
+export function owned<
+    const M extends ModuleNode & {
+        readonly adapter?: never;
+        readonly upstream?: never;
+        readonly compose?: never;
+        readonly source?: never;
+        readonly storage?: never;
+    },
+    const S extends StorageLayout = "isolated",
+>(module: M, options?: { readonly storage: S }) {
+    return immutableDefinition({ ...module, storage: options?.storage ?? "isolated" }) as Omit<
+        M,
+        "storage"
+    > & { readonly storage: S };
 }
 
 export interface PackagedModule<IR extends OntologyIR = OntologyIR> extends Pick<
@@ -49,11 +96,10 @@ export interface PackagedModule<IR extends OntologyIR = OntologyIR> extends Pick
     "exports"
 > {
     readonly release: ModuleRelease<IR>;
-    readonly storage?: "memory";
 }
-export interface CachedProxyModule extends ModuleComposition {
+export interface UpstreamModule extends ModuleComposition {
     readonly ontology: OntologyIR;
-    readonly replica: "cache";
+    readonly upstream: "proxy" | "cachedProxy" | "replica";
     readonly imports: { readonly upstream: ModuleContract };
 }
 export interface ComposedModule extends ModuleComposition {
@@ -79,7 +125,7 @@ export function referenceSource<const IR extends OntologyIR>(ontology: IR) {
 }
 export type ModuleNode = (
     | (Omit<OntologyModule, "functions"> & {
-          readonly storage?: "memory";
+          readonly storage?: StorageLayout;
           /** Inline code survives assembly. The source bundler must replace it before publishing. */
           readonly functions?: Readonly<
               Record<
@@ -88,9 +134,9 @@ export type ModuleNode = (
               >
           >;
       })
-    | ExternalModule
-    | PackagedModule
-    | CachedProxyModule
+    | AdapterModule
+    | (PackagedModule & { readonly storage?: StorageLayout })
+    | UpstreamModule
     | ComposedModule
     | ReturnType<typeof referenceSource>
 ) &
@@ -104,7 +150,7 @@ export interface SharedModule<M extends ModuleNode | ModuleRelease = ModuleNode 
 }
 
 /** A label identifies state inside one installation and inherited partition. Matching digests alone never share. */
-export function shared<const M extends ModuleNode | ModuleRelease>(name: string, module: M): SharedModule<M> {
+export function share<const M extends ModuleNode | ModuleRelease>(name: string, module: M): SharedModule<M> {
     if (!name.trim()) throw new TypeError("Expected a non-empty shared instance name.");
     return immutableDefinition({ shared: name, module });
 }
@@ -128,7 +174,7 @@ export type OntologyReferenceTargets<I> =
         : string;
 type Slots<M> =
     | (M extends { readonly imports: infer I } ? Keys<I> : never)
-    | (M extends CachedProxyModule | ComposedModule
+    | (M extends UpstreamModule | ComposedModule
           ? never
           : M extends { readonly release: ModuleRelease }
             ? string
@@ -142,7 +188,7 @@ type Unbound<M> = Exclude<Slots<M>, M extends { readonly bindings: infer P } ? K
 export function moduleSlots(node: ModuleNode) {
     const ir = "release" in node ? node.release.manifest.ontology : node.ontology;
     // Exports narrow what callers can see, never the implementation's dependencies.
-    const targets = "replica" in node || "compose" in node ? new Set<string>() : referenceTargets(ir);
+    const targets = "upstream" in node || "compose" in node ? new Set<string>() : referenceTargets(ir);
     const imports = "release" in node ? node.release.manifest.imports : node.imports;
     return { targets, slots: new Set([...Object.keys(imports ?? {}), ...targets]) };
 }
@@ -167,20 +213,23 @@ export function provide<const M extends ModuleNode, const B extends Readonly<Rec
     }) as unknown as Provided<M, B>;
 }
 
-/** An authorized read-through replica. Writes must be confirmed by the
- * upstream. A device that needs a local outbox opens a replica host. */
-export function cachedProxy<const C extends ModuleContract>(contract: C) {
-    const value = "ontology" in contract ? contract : { ontology: contract };
-    return immutableDefinition({
-        ontology: value.ontology,
-        replica: "cache" as const,
-        imports: { upstream: contract },
-    }) as {
+function upstream<const C extends ModuleContract, const Mode extends UpstreamModule["upstream"]>(
+    contract: C,
+    mode: Mode
+) {
+    const ontology = "ontology" in contract ? contract.ontology : contract;
+    return immutableDefinition({ ontology, upstream: mode, imports: { upstream: contract } }) as {
         readonly ontology: ContractIR<C>;
-        readonly replica: "cache";
+        readonly upstream: Mode;
         readonly imports: { readonly upstream: C };
     };
 }
+/** Forward the caller's requests directly to a bound upstream. */
+export const proxy = <const C extends ModuleContract>(contract: C) => upstream(contract, "proxy");
+/** Cache reads and acknowledge writes only after upstream confirmation. */
+export const cachedProxy = <const C extends ModuleContract>(contract: C) => upstream(contract, "cachedProxy");
+/** A private intermediate replica. Local predictions and queued writes can flow to children. */
+export const replica = <const C extends ModuleContract>(contract: C) => upstream(contract, "replica");
 
 /** A module may be given a provider which itself has outstanding requirements. */
 export function requirements(module: ModuleProvider): readonly (readonly string[])[] {

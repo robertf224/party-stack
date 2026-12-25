@@ -2,6 +2,7 @@ import { it } from "@effect/vitest";
 import { materializeQuery } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { makeReplica } from "@party-stack/ontology-replica";
+import { owned, memory } from "@party-stack/ontology-spec";
 import {
     compose,
     defineModule,
@@ -93,7 +94,7 @@ const editing = compose({ ontology: editor, imports: { document, writing, cursor
 const session = provide(editing, {
     document: referenceSource(document),
     writing: defineModule({ ontology: writing }),
-    cursors: defineModule({ ontology: cursors, storage: "memory" }),
+    cursors: owned(defineModule({ ontology: cursors }), { storage: memory() }),
 });
 const handle = s.ontologyReference(editor);
 const workspace = s.ontology({
@@ -382,7 +383,7 @@ it.live(
                         {
                             document: referenceSource(document),
                             savedText: defineModule({ ontology: writing }),
-                            cursors: defineModule({ ontology: cursors, storage: "memory" }),
+                            cursors: owned(defineModule({ ontology: cursors }), { storage: memory() }),
                         }
                     );
                     const moved = yield* Effect.flip(
@@ -428,7 +429,7 @@ it.live(
             const restricted = provide(editing, {
                 document: referenceSource(document),
                 writing: defineModule({ ontology: writing }),
-                cursors: defineModule({ ontology: limited, storage: "memory" }),
+                cursors: owned(defineModule({ ontology: limited }), { storage: memory() }),
             });
             const host = yield* makeHost();
             yield* host.deploy(

@@ -71,7 +71,7 @@ export const makeInstances = Effect.fnUntraced(function* (idleRetentionMs: numbe
         deployment: Deployment,
         partition: RuntimePartition["Service"],
         start: Start,
-        storage?: "memory"
+        storage?: "memory" | "shared"
     ) {
         const activate = yield* slots.get(JSON.stringify([partition, storage === "memory"]));
         return yield* activate(deployment, start);

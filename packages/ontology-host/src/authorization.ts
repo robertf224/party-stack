@@ -153,7 +153,10 @@ const compileView = Effect.fnUntraced(function* (input: Pick<OntologyProjectionO
  * enter it. Retain no provider, principal, credentials, decisions or row data. */
 export function makeHostProjector() {
     const views = new WeakMap<OntologyIR, { surface?: OntologyIR; view: CompiledView }>();
-    return Effect.fnUntraced(function* (input: OntologyProjectionOptions, execution: "owned" | "upstream") {
+    return Effect.fnUntraced(function* (
+        input: OntologyProjectionOptions,
+        execution: "owned" | "upstream" | "private-replica"
+    ) {
         let entry = views.get(input.ir);
         if (!entry || entry.surface !== input.surface) {
             entry = { surface: input.surface, view: yield* compileView(input) };
@@ -176,7 +179,7 @@ export const projectOntologyBackend = Effect.fn("Ontology.projectBackend")(funct
 
 const project = Effect.fnUntraced(function* (
     input: OntologyProjectionOptions,
-    execution: "owned" | "upstream",
+    execution: "owned" | "upstream" | "private-replica",
     compiled: CompiledView
 ) {
     const options = { ...input, ir: compiled.ir, errors: "projected" as const };
@@ -771,6 +774,43 @@ const project = Effect.fnUntraced(function* (
                 expose("acknowledge", replication.acknowledgeDelivery.committed(position)),
         },
     };
+    // Only the host can create this session. Its data and outbox are already
+    // scoped to the authenticated caller's projected upstream. A raw adapter
+    // cannot opt into forwarding by advertising a speculative capability.
+    let serving = visibleBackend;
+    if (execution === "private-replica") {
+        const parent = backend.speculative;
+        const acknowledge = backend.acknowledgeDelivery?.speculative;
+        const open = backend.liveQuery;
+        if (!parent || !open || !acknowledge || input.ir.policy || !input.guard || input.surface !== input.ir)
+            return yield* unavailable("replica");
+        serving = {
+            ...visibleBackend,
+            speculative: {
+                openClient: (...args) => expose("openClient", parent.openClient(...args)),
+                read: (...args) => expose("read", parent.read(...args)),
+                updateView:
+                    parent.updateView && ((...args) => expose("updateView", parent.updateView!(...args))),
+                submit: (...args) => expose("submit", parent.submit(...args)),
+                acknowledge: (...args) => expose("acknowledge", parent.acknowledge(...args)),
+            },
+            liveQuery: liveQueryHandler(undefined, (document, settings) => {
+                if (!settings.delivery.client) return Effect.fail(unavailable("liveQuery"));
+                return expose(
+                    "liveQuery",
+                    open(document, settings).pipe(
+                        Effect.map((stream) => ({
+                            frames: recheck(stream.frames).pipe(
+                                Stream.mapError((error) => projectFailure("liveQuery", error))
+                            ),
+                            acknowledge: (position) => expose("acknowledge", stream.acknowledge(position)),
+                        }))
+                    )
+                );
+            }),
+            acknowledgeDelivery: { speculative: (position) => expose("acknowledge", acknowledge(position)) },
+        };
+    }
     // Check the published, policy-filtered row on every use. A source may be a
     // nested reference, but it must still belong to this exact visible property.
     const verify = Effect.fnUntraced(
@@ -783,7 +823,7 @@ const project = Effect.fnUntraced(function* (
         Effect.mapError((error) => projectFailure("ontology.open", error))
     );
     return {
-        view: { backend: visibleBackend, ir, context: definition.context },
+        view: { backend: serving, ir, context: definition.context },
         verify,
         // The descendant already owns admission and rechecks the full grant.
         // Only forward invalidations for the parent's readable source.

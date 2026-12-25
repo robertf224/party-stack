@@ -213,7 +213,10 @@ export type OntologyOperationRequest =
       }
     /** Reads and writes of the endpoint's system ontology (the `system` resource): its replica's
      * downloads and status. */
-    | { readonly operation: "System" }
+    | {
+          readonly operation: "System";
+          /** Only selected pending actions and settlement in a private child session. */ readonly selection?: "client";
+      }
     | { readonly operation: "ReplicaStatus" | "Traces" | "DeleteLocalData" | "ReleaseOwner" };
 
 const failure = (cause: unknown) => classifyBackendFailure("ontology.operations", cause);

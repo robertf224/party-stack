@@ -7,7 +7,7 @@ import {
     cachedProxy,
     requirements,
     schema as s,
-    shared,
+    share,
     type ContractIR,
 } from "./index.js";
 
@@ -24,12 +24,12 @@ it("retains outstanding imports through nested and partial provision", () => {
     expect(requirements(partial)).toEqual([["play", "upstream"], ["score"]]);
     const scoreboard = defineModule({ ontology: board });
     // The board's editor reference is itself a dependency, even without a declared import.
-    expect(requirements(provide(partial, { score: shared("leaderboard", scoreboard) }))).toEqual([
+    expect(requirements(provide(partial, { score: share("leaderboard", scoreboard) }))).toEqual([
         ["play", "upstream"],
         ["score", "editor"],
     ]);
     const editor = defineModule({ ontology: s.ontology({ id: "editor" }) });
-    const score = shared("leaderboard", provide(scoreboard, { editor }));
+    const score = share("leaderboard", provide(scoreboard, { editor }));
     expect(requirements(provide(partial, { score }))).toEqual([["play", "upstream"]]);
     expect(requirements(game)).toEqual([["play"], ["score"]]);
     expectTypeOf<ContractIR<typeof game.imports.play>>().toEqualTypeOf<typeof board>();

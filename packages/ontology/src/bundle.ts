@@ -319,8 +319,8 @@ export const bundleDeployment = Effect.fn("Module.package")(function* (
         input.exports ||
         "release" in input ||
         "compose" in input ||
-        "external" in input ||
-        "replica" in input ||
+        "adapter" in input ||
+        "upstream" in input ||
         "source" in input ||
         "storage" in input
     )

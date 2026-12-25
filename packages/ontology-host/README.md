@@ -159,10 +159,24 @@ ontology ID. Adding an import with that ID can specify a contract and version
 range, but access still requires a readable property.
 
 [Game sessions](src/composition.test.ts) show a handler opening both kinds.
-Use `shared("leaderboard", scores)` to share an instance across games in one
+Use `share("leaderboard", scores)` to share an instance across games in one
 root partition. Using the same code twice otherwise creates independent state.
-`cachedProxy(contract)` adds a read cache with upstream-confirmed writes.
 `bindingReader(view)` lets the planner query several authorized views.
+
+Select how a module uses its upstream at assembly time. Supply its `upstream`
+slot with `provide`. For example, `provide(cachedProxy(api), { upstream: adapter(api, "crm") })`
+keeps a read cache in front of a remote service. The host supplies the driver.
+
+| Binding            | Reads and writes                                  | Child synchronization                                          |
+| ------------------ | ------------------------------------------------- | -------------------------------------------------------------- |
+| `proxy(api)`       | Forward to the caller's authorized upstream.      | No local state.                                                |
+| `cachedProxy(api)` | Cache reads, confirm writes upstream.             | No local outbox.                                               |
+| `replica(api)`     | Keep an intermediate replica with pending writes. | Serve the same user's child sessions when realtime is enabled. |
+
+A speculative parent needs a verified `user`. Apply policy and narrow exports
+on its upstream before opening the replica. Delivery includes that user's selected
+actions. It grants no access to replica administration. See the
+[RPC test](../ontology-server/src/hostedReplica.test.ts).
 
 ## Combining sources
 
@@ -174,7 +188,7 @@ document. The other imports own text runs and cursor positions. Each action
 runs on one source. A separate, revision-checked save writes searchable content
 to the library. Coordinate retries explicitly when a workflow crosses sources.
 
-Use `storage: "memory"` on the cursor module for presence that expires when
+Use `owned(cursors, { storage: memory() })` for presence that expires when
 the local instance exits. It supports querying and watching without a replay
 journal. This controls the host's storage. Configure offline pins separately.
 
@@ -195,10 +209,17 @@ journal. This controls the host's storage. Configure offline pins separately.
   Supply concrete dependency choices with `provide`. The [CLI](../ontology/README.md#pull-build-and-deploy)
   records them in `ontology.lock`. For programmatic builds, use `lockfile(graph)`
   and `build(app, { lock })`. Deployment uses the exact verified graph.
-- Declare an external implementation with `defineModule({ ontology, external: true })`.
-  Configure `makeHost({ providers: { [ontology.id]: driver } })` on the target.
-  The host pins the driver's version when you deploy. Changing that version
-  requires another deployment even if the portable graph is unchanged.
+- Select a driver with `adapter(ontology, "billing")` or `adapter(module, "billing")`.
+  Install it with `makeHost({ adapters: { billing: driver } })`. Names identify
+  bindings, so two contracts with the same ontology ID can use independent
+  credentials. A deployment pins the driver version. Register the same name
+  and version after restarting the host.
+- Use `const plan = yield* host.plan(name, graphOrDigest)` to review changes
+  to storage, versions, adapter pins and dependencies. Planning validates
+  migrations against deployment history. It does not publish a graph, run
+  JavaScript, open a connection or enumerate future reference instances.
+  Pass the result to `yield* host.deploy(plan)` on the same host. If someone
+  deployed in between, review a fresh plan.
 - `host.publish(graph)` stores an immutable graph. `host.deploy(name, graphOrDigest)`
   checks providers and function resolvers, then advances the active generation.
   Configure JavaScript loading only for trusted artifacts. Keep the full graph

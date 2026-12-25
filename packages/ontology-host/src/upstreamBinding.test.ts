@@ -2,6 +2,7 @@ import { it } from "@effect/vitest";
 import { makeOntologyBackend, type OntologyBackendService } from "@party-stack/ontology-backend";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import {
+    adapter,
     defineModule,
     provide,
     cachedProxy,
@@ -16,7 +17,7 @@ import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
 import { Effect } from "effect";
 import { expect } from "vite-plus/test";
 import { providerEnvironment } from "./projection.js";
-import { makeHost, type Provider } from "./index.js";
+import { makeHost, type BackendAdapter } from "./index.js";
 
 const parameters = { id: s.string(), text: s.string() };
 const document = s.ontology({
@@ -54,17 +55,19 @@ const workspace = s.ontology({
 // A document is private to the editor. It inherits the instance address, so
 // no code needs to name the current document or construct its storage key.
 const cached = provide(cachedProxy(document), { upstream: defineModule({ ontology: document }) });
-const editing = defineModule({
-    ontology: editor,
-    imports: { upstream: document },
-    external: true,
-});
+const editing = adapter(
+    defineModule({
+        ontology: editor,
+        imports: { upstream: document },
+    }),
+    "editor"
+);
 const app = provide(defineModule({ ontology: workspace }), {
     editor: provide(editing, { upstream: cached }),
 });
 const lines = (backend: OntologyBackendService) =>
     backend.query(objectSubset("Line")).pipe(Effect.map(({ rows }) => rows.map((row) => row.value.text)));
-const provider: Provider = {
+const provider: BackendAdapter = {
     version: "1",
     open: ({ partition }) =>
         Effect.gen(function* () {
@@ -110,7 +113,7 @@ it.live(
         Effect.gen(function* () {
             const platform = yield* Runtimes;
             const acquired = new Set<string>();
-            const host = yield* makeHost({ providers: { editor: provider } }).pipe(
+            const host = yield* makeHost({ adapters: { editor: provider } }).pipe(
                 Effect.provideService(Runtimes, {
                     acquire: (partition) => {
                         acquired.add(partition.namespace);

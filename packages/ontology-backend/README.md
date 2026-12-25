@@ -223,7 +223,7 @@ export const openOwnedBackend = Effect.fn("App.openOwnedBackend")(function* (
 For ephemeral presence, `history: { maxCommits: 0 }` selects query and watch
 without a replay journal. This is a storage mode chosen at initial creation.
 The backend does not claim resumable delivery or provide a replication cursor.
-The [host](../ontology-host/README.md) selects it for `storage: "memory"`.
+The [host](../ontology-host/README.md) selects it for `owned(module, { storage: memory() })`.
 
 Result retention is measured from completion, independent of journal retention and
 replication delivery expiry. Infinity is supported for results and journal bounds;

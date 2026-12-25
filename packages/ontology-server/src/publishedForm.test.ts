@@ -1,6 +1,7 @@
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { makeHost } from "@party-stack/ontology-host";
 import {
+    adapter,
     defineModule,
     exportedOntology,
     provide,
@@ -38,11 +39,13 @@ const catalog = s.ontology({
 });
 const published = { objectTypes: { Listing: ["id", "title"] } } as const;
 const view = exportedOntology(catalog, published);
-const remote = defineModule({
-    ontology: catalog,
-    external: true,
-    exports: published,
-});
+const remote = adapter(
+    defineModule({
+        ontology: catalog,
+        exports: published,
+    }),
+    "catalog"
+);
 const form = provide(cachedProxy(view), { upstream: remote });
 const authorOnly = eq(context("reader"), literal("author"));
 const forms = s.ontology({
@@ -119,7 +122,7 @@ test("one published form binding follows the verified preview identity and revoc
                 );
                 let opens = 0;
                 const host = yield* makeHost({
-                    providers: {
+                    adapters: {
                         catalog: {
                             version: "1",
                             open: () =>

@@ -35,7 +35,7 @@ const instance = Schema.Struct({
         Schema.Struct({
             kind: Schema.Literal("owned"),
             release: text,
-            storage: Schema.optional(Schema.Literal("memory")),
+            storage: Schema.optional(Schema.Literals(["shared", "memory"])),
         }),
         Schema.Struct({
             kind: Schema.Literal("composed"),
@@ -46,11 +46,13 @@ const instance = Schema.Struct({
             ontology: OntologyIRSchema,
         }),
         Schema.Struct({
-            kind: Schema.Literal("external"),
+            kind: Schema.Literal("adapter"),
+            name: text,
             ontology: OntologyIRSchema,
         }),
         Schema.Struct({
-            kind: Schema.Literal("replica"),
+            kind: Schema.Literal("upstream"),
+            mode: Schema.Literals(["proxy", "cachedProxy", "replica"]),
             ontology: OntologyIRSchema,
         }),
     ]),
@@ -159,17 +161,22 @@ export function verifyGraph(input: unknown, expectedId?: string): ReleaseGraph {
             throw new TypeError("Invalid module " + id + ". " + result.value.map((i) => i.message).join(" "));
         const contract = Object.freeze(nodeContract(graph, id));
         if (
-            impl.kind === "replica" &&
+            impl.kind === "upstream" &&
             (Object.keys(node.imports).length !== 1 || node.imports.upstream?.contract !== contractId(ir))
         )
-            throw new TypeError("A replica needs one matching upstream.");
+            throw new TypeError("Expected one matching upstream.");
+        if (impl.kind === "upstream" && impl.mode === "replica" && (node.exports || ir.policy))
+            throw new TypeError(
+                "An intermediate replica requires an already authorized upstream with the same public contract."
+            );
+        if (impl.kind === "adapter" && !impl.name.trim()) throw new TypeError("Missing adapter name.");
         if (impl.kind === "source") {
             if (Object.keys(node.imports).length) throw new TypeError("Unexpected reference source import.");
             verifyReferenceSource(ir, origin);
         }
         const path = JSON.parse(id) as NodePath;
         const expected =
-            impl.kind === "replica" || impl.kind === "composed" ? new Set<string>() : referenceTargets(ir);
+            impl.kind === "upstream" || impl.kind === "composed" ? new Set<string>() : referenceTargets(ir);
         const manifest = impl.kind === "owned" ? releases[impl.release]!.manifest : undefined;
         if (manifest && node.version !== manifest.version) throw new TypeError("Mismatched module version.");
         const requirements = new Map(Object.entries(manifest?.imports ?? {}));
@@ -198,7 +205,7 @@ export function verifyGraph(input: unknown, expectedId?: string): ReleaseGraph {
                 throw new TypeError("Invalid module instance path for " + slot);
             const enclosing = ref
                 ? { ontology: contract.ontology, target: slot }
-                : shared || impl.kind === "replica"
+                : shared || impl.kind === "upstream"
                   ? undefined
                   : origin;
             if (verify(edge.target, enclosing) !== edge.contract)
@@ -239,10 +246,17 @@ export function build(
     const surfaces = new Map<string, OntologyIR>();
     const releases = new Map<string, ModuleRelease>();
     const active = new Set<ModuleNode>();
-    function owned(input: ModuleRelease, storage?: "memory"): ReleaseNode["implementation"] {
+    function owned(
+        input: ModuleRelease,
+        storage?: "isolated" | "shared" | "memory"
+    ): ReleaseNode["implementation"] {
         const release = verifyRelease(input);
         releases.set(release.id, release);
-        return { kind: "owned", release: release.id, ...(storage !== undefined && { storage }) };
+        return {
+            kind: "owned",
+            release: release.id,
+            ...(storage !== undefined && storage !== "isolated" && { storage }),
+        };
     }
     function visit(provider: ModuleProvider, path: NodePath): string {
         const current = "shared" in provider ? ["shared", provider.shared] : path;
@@ -258,7 +272,7 @@ export function build(
             exports: selection,
             storage,
             ...source
-        } = definition as ModuleNode & { storage?: "memory" };
+        } = definition as ModuleNode & { storage?: "isolated" | "shared" | "memory" };
         const { targets, slots } = moduleSlots(definition);
         for (const slot of Object.keys(bindings ?? {}))
             if (!slots.has(slot)) throw new TypeError("Unexpected binding " + slot);
@@ -289,15 +303,14 @@ export function build(
             )
                 throw new TypeError("Unexpected options for a reference source.");
             implementation = { kind: "source", ontology: source.ontology };
-        } else if ("external" in source || "replica" in source) {
-            const kind = "external" in source ? "external" : "replica";
-            if (
-                storage !== undefined ||
-                Object.keys(source).some((k) => k !== "ontology" && k !== kind) ||
-                ("external" in source ? source.external !== true : source.replica !== "cache")
-            )
+        } else if ("adapter" in source || "upstream" in source) {
+            const kind = "adapter" in source ? "adapter" : "upstream";
+            if (storage !== undefined || Object.keys(source).some((k) => k !== "ontology" && k !== kind))
                 throw new TypeError("Unexpected implementation options for " + kind);
-            implementation = { kind, ontology: source.ontology };
+            implementation =
+                "adapter" in source
+                    ? { kind: "adapter", name: source.adapter, ontology: source.ontology }
+                    : { kind: "upstream", mode: source.upstream, ontology: source.ontology };
         } else {
             const { functions, ...data } = source;
             const artifacts =

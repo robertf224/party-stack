@@ -72,14 +72,14 @@ export interface Invocation {
     /** Original verified caller, even when the imported contract consumes less context. */
     readonly principal: Values;
 }
-export interface ProviderRequest extends Invocation {
+export interface AdapterRequest extends Invocation {
     readonly partition: RuntimePartition["Service"];
 }
-export interface Provider {
+export interface BackendAdapter {
     readonly version: string;
     /** Supply the backend to which the module's own policy and exports will be applied. */
     readonly open: (
-        request: ProviderRequest
+        request: AdapterRequest
     ) => Effect.Effect<OntologyBackendService, BackendError, Scope.Scope>;
 }
 /** Low-level adapters may need to open imports from an Effect callback.

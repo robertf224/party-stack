@@ -2,7 +2,7 @@ import { it } from "@effect/vitest";
 import { makeOntologyBackend } from "@party-stack/ontology-backend";
 import { objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
-import { defineModule, exportedOntology, provide, schema as s } from "@party-stack/ontology-spec";
+import { adapter, defineModule, exportedOntology, provide, schema as s } from "@party-stack/ontology-spec";
 import { context, field, eq, selectField, sub, literal } from "@party-stack/ontology-spec/query/ir";
 import { build, generateMigration } from "@party-stack/ontology-storage/module";
 import { MemoryRuntime, Runtime, Runtimes } from "@party-stack/runtime";
@@ -198,11 +198,15 @@ it.effect("rolls compatible updates through a stable binding, rejects stale oper
             )
         ).toBe(true);
         const ontology = { ...notes, description: "updated" };
+        expect(yield* Effect.isFailure(host.plan("writing", build({ ...module, ontology })))).toBe(true);
         expect(yield* Effect.isFailure(host.deploy("writing", build({ ...module, ontology })))).toBe(true);
         expect((yield* old.backend.query(rows)).rows).toHaveLength(1);
         const next = build({ ...module, ontology, migrations: [generateMigration(notes, ontology)] });
         expect(yield* Effect.isFailure(host.deploy("writing", next, { expected: 42 }))).toBe(true);
-        const receipt = yield* host.deploy("writing", next, { expected: first.generation });
+        const reviewed = yield* host.plan("writing", next);
+        expect(reviewed.nodes[0]).toMatchObject({ change: "update", ontology: "notes" });
+        expect(reviewed.expected).toBe(first.generation);
+        const receipt = yield* host.deploy(reviewed);
         expect(receipt.generation).toBe(2);
         expect(yield* Effect.isFailure(old.backend.applyAction({ ...request, id: "obsolete" }))).toBe(true);
         const current = yield* binding.get(principal);
@@ -336,7 +340,7 @@ it.effect("rejects new graphs before replacing a working head when a dependency 
         const other = s.ontology({ id: "other" });
         const unresolved = build(
             provide(defineModule({ ...module, imports: { other } }), {
-                other: defineModule({ ontology: other, external: true }),
+                other: adapter(other, "other"),
             })
         );
         const id = yield* host.publish(unresolved);
@@ -352,7 +356,7 @@ it.effect("malformed untyped callers never reach a provider, even with an empty 
         let checks = 0;
         const welcome = s.ontology({ id: "welcome" });
         const host = yield* makeHost({
-            providers: {
+            adapters: {
                 welcome: {
                     version: "1",
                     open: () =>
@@ -371,7 +375,7 @@ it.effect("malformed untyped callers never reach a provider, even with an empty 
                 },
             },
         });
-        yield* host.deploy("site", build(defineModule({ ontology: welcome, external: true })));
+        yield* host.deploy("site", build(adapter(welcome, "welcome")));
         const site = yield* host.bind("site", welcome);
         // @ts-expect-error Do not silently discard a retired access policy on an untyped host.
         expect(yield* Effect.isFailure(makeHost({ authorize: () => Effect.void }))).toBe(true);
@@ -394,7 +398,7 @@ it.effect("malformed untyped callers never reach a provider, even with an empty 
 it.effect("pins the driver on the deployment independently of the portable release", () =>
     Effect.gen(function* () {
         const external = s.ontology({ id: "directory" });
-        const graph = build(defineModule({ ontology: external, external: true, version: "1.0.0" }));
+        const graph = build(adapter(defineModule({ ontology: external, version: "1.0.0" }), "directory"));
         const catalog = makeDeployments(
             (yield* (yield* Runtimes).acquire({ namespace: "site", owner: "deployments" })).tables
         );
@@ -402,7 +406,7 @@ it.effect("pins the driver on the deployment independently of the portable relea
         const start = (version: string) =>
             makeHost({
                 deployments: catalog,
-                providers: {
+                adapters: {
                     directory: {
                         version,
                         open: () =>
@@ -423,7 +427,7 @@ it.effect("pins the driver on the deployment independently of the portable relea
             });
         const one = yield* start("driver-1");
         const initial = yield* one.deploy("site", graph);
-        expect(initial).toMatchObject({ changed: true, generation: 1, providers: { directory: "driver-1" } });
+        expect(initial).toMatchObject({ changed: true, generation: 1, adapters: { directory: "driver-1" } });
         expect(yield* Effect.isFailure(one.bind("site", { ontology: external, version: "^2.0.0" }))).toBe(
             true
         );
@@ -438,7 +442,7 @@ it.effect("pins the driver on the deployment independently of the portable relea
             changed: true,
             release: initial.release,
             generation: 2,
-            providers: { directory: "driver-2" },
+            adapters: { directory: "driver-2" },
         });
         expect((yield* two.deploy("site", graph, { expected: 2 })).changed).toBe(false);
         expect(yield* Effect.isFailure(binding.get({}))).toBe(true);
@@ -449,4 +453,96 @@ it.effect("pins the driver on the deployment independently of the portable relea
         yield* fresh.get({});
         expect(opened).toEqual(["driver-1", "driver-2"]);
     }).pipe(Effect.provide(memory))
+);
+
+it.live(
+    "a reviewed plan is deterministic, does not publish, open adapters or load code, and fences stale deployments",
+    () =>
+        Effect.gen(function* () {
+            let loads = 0;
+            const opens: string[] = [];
+            const data = s.ontology({ id: "source" });
+            const app = s.ontology({
+                id: "showcase",
+                objectTypes: {
+                    Item: s.objectType({
+                        primaryKey: "id",
+                        properties: { id: s.string(), source: s.ontologyReference(data) },
+                    }),
+                },
+                functions: { lookup: s.functionSignature({ parameters: {}, returnType: s.string() }) },
+            });
+            const source = (label: string) => ({
+                version: label + "-1",
+                open: () =>
+                    Effect.sync(() => {
+                        opens.push(label);
+                        return makeOntologyBackend({
+                            name: label,
+                            ir: data,
+                            sourceId: label,
+                            applyAction: () => Effect.die("not called"),
+                            executeFunction: () => Effect.die("not called"),
+                            networks: [],
+                            supportsIdempotency: false,
+                            scan: () => Effect.succeed({ rows: [], complete: true }),
+                        });
+                    }),
+            });
+            const host = yield* makeHost({
+                adapters: { remote: source("public"), local: source("member") },
+                functions: {
+                    loadJavaScript: () =>
+                        Effect.sync(() => {
+                            loads++;
+                            return { lookup: () => "test" };
+                        }),
+                },
+            });
+            const graph = build(
+                provide(
+                    defineModule({
+                        ontology: app,
+                        functions: { lookup: { javascript: "private executable" } },
+                        imports: { defaultSource: data },
+                    }),
+                    { source: adapter(data, "local"), defaultSource: adapter(data, "remote") }
+                )
+            );
+            const plan = yield* host.plan("site", graph);
+            expect(plan).toEqual(yield* host.plan("site", graph));
+            expect(plan).toMatchObject({
+                name: "site",
+                adapters: { remote: "public-1", local: "member-1" },
+                expected: null,
+                changed: true,
+                generation: 1,
+            });
+            expect(plan.nodes.find((n) => n.ontology === "showcase")).toMatchObject({
+                storage: "isolated",
+                change: "add",
+                imports: { source: { via: "reference" }, defaultSource: { via: "import" } },
+            });
+            expect(
+                plan.nodes
+                    .map((n) => n.adapter?.name)
+                    .filter(Boolean)
+                    .sort()
+            ).toEqual(["local", "remote"]);
+            expect(JSON.stringify(plan)).not.toContain("private executable");
+            expect(yield* Effect.isFailure(host.current("site"))).toBe(true);
+            expect(yield* Effect.isFailure(host.plan("site", graph.id))).toBe(true);
+            expect(yield* Effect.isFailure(host.deploy({ ...plan }))).toBe(true);
+            expect(loads).toBe(0);
+            expect(opens).toEqual([]);
+            yield* host.deploy(plan);
+            expect(loads).toBe(1);
+            expect(opens).toEqual([]);
+            expect(yield* Effect.flip(host.deploy(plan))).toMatchObject({ kind: "Conflict" });
+            const again = yield* host.plan("site", graph.id);
+            expect(again.changed).toBe(false);
+            expect(again.nodes.every((node) => node.change === "keep")).toBe(true);
+            const other = yield* makeHost();
+            expect(yield* Effect.isFailure(other.plan("plan", graph))).toBe(true);
+        }).pipe(Effect.scoped, Effect.provide(memory))
 );

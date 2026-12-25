@@ -3,11 +3,12 @@ import { makeOntologyBackend, type OntologyBackendService } from "@party-stack/o
 import { executeQuery } from "@party-stack/ontology-backend/query";
 import { compileObjectSubset, objectSubset } from "@party-stack/ontology-backend/subset";
 import {
+    adapter,
     defineModule,
     provide,
     cachedProxy,
     schema as s,
-    shared,
+    share,
     type OntologyReference,
 } from "@party-stack/ontology-spec";
 import { createOntology } from "@party-stack/ontology-spec/program";
@@ -18,7 +19,7 @@ import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
 import { Effect } from "effect";
 import { expect } from "vite-plus/test";
 import { providerEnvironment } from "./projection.js";
-import { type BoundOntology, bindingReader, makeHost, type Provider } from "./index.js";
+import { type BoundOntology, bindingReader, makeHost, type BackendAdapter } from "./index.js";
 
 const context = { type: s.struct({ tenant: s.string(), user: s.string() }), partition: [["tenant"]] };
 const caller = { tenant: "one", user: "alice" };
@@ -35,19 +36,21 @@ const scores = s.ontology({
     }),
 });
 const storage = defineModule({ ontology: scores });
-const board = shared("leaderboard", storage);
+const board = share("leaderboard", storage);
 const events = provide(cachedProxy(scores), { upstream: storage });
 const round = s.ontology({
     id: "match",
     actionTypes: { record: s.actionType({ parameters }) },
     functions: { standings: s.functionSignature({ parameters: {}, returnType: s.unknown() }) },
 });
-const game = defineModule({
-    ontology: round,
-    version: "1.2.0",
-    external: true,
-    imports: { events: scores, board: scores },
-});
+const game = adapter(
+    defineModule({
+        ontology: round,
+        version: "1.2.0",
+        imports: { events: scores, board: scores },
+    }),
+    "match"
+);
 const lobby = s.ontology({
     id: "lobby",
     context,
@@ -77,7 +80,7 @@ const points = (backend: OntologyBackendService) =>
         .query(scoreRows)
         .pipe(Effect.map((r) => r.rows.map((row) => row.value.points).sort((a, b) => Number(a) - Number(b))));
 
-const games: Provider = {
+const games: BackendAdapter = {
     version: "1",
     open: ({ ontology, partition, reference }) =>
         Effect.succeed(
@@ -174,7 +177,7 @@ it.live(
                     })
                 );
             const host = yield* makeHost({
-                providers: {
+                adapters: {
                     match: {
                         ...games,
                         open: (input) =>
@@ -248,9 +251,9 @@ it.live(
                 imports: { east: scores, west: scores },
                 functions: { compare: { external: "compare", version: "1" } },
             });
-            const site = defineModule({ ontology: scores, external: true });
+            const site = adapter(scores, "scores");
             const graph = build(provide(module, { east: site, west: site }));
-            const siteProvider = (points: number): Provider => ({
+            const siteProvider = (points: number): BackendAdapter => ({
                 version: "1",
                 open: () =>
                     Effect.succeed(
@@ -290,7 +293,7 @@ it.live(
                 ],
             };
             const host = yield* makeHost({
-                providers: {
+                adapters: {
                     scores: {
                         version: "1",
                         open: (request) =>

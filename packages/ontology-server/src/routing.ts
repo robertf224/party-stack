@@ -7,7 +7,7 @@ import { Table } from "@party-stack/ontology-storage/tables";
 import { Context, Effect, Equal, Hash, Layer, RcMap, Schema, Scope, Stream } from "effect";
 import { Rpc, RpcGroup, RpcSchema } from "effect/rpc";
 import { makeUploadRegistry, withUploadRegistry } from "./attachmentTransfers.js";
-import { authorizePublic } from "./authorization.js";
+import { authorizeHosted } from "./authorization.js";
 import { contractHash } from "./bindingFence.js";
 import { prepareOntologyServer, bindOntologyServer } from "./composition.js";
 import { errorProjectionLayer, errorContext, OntologyErrorProjection } from "./errorProjection.js";
@@ -389,7 +389,7 @@ const constructServer = Effect.fn("OntologyServer.make")(function* <R = never>(
                     context,
                     backend,
                     errors: "projected",
-                    authorize: authorizePublic(backend),
+                    authorize: authorizeHosted(view, enableRealtime ?? settings.enableRealtime ?? false),
                     enableRealtime: enableRealtime ?? settings.enableRealtime ?? false,
                     delivery,
                     deliveryStrategy,

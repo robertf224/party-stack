@@ -8,7 +8,7 @@ import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
 import { evaluateQuery } from "@party-stack/ontology-storage";
 import { Effect } from "effect";
 import { failure, identity } from "./deployments.js";
-import type { ProviderRequest } from "./binding.js";
+import type { AdapterRequest } from "./binding.js";
 import type { OntologyReference, ObjectTypeDef } from "@party-stack/ontology-spec";
 
 /** The grant reads one authorized record. It contains neither a general
@@ -25,7 +25,7 @@ export interface ReferenceGrant {
 /** Turn a grant into an ordinary, read-only query source. Type projection is
  * done at build time, then narrowed again for this caller. A conditional
  * property can be absent even when the module declared it required. */
-export function makeReferenceSource(request: ProviderRequest, grant: ReferenceGrant) {
+export function makeReferenceSource(request: AdapterRequest, grant: ReferenceGrant) {
     const ir = request.ontology;
     const object = ir.objectTypes[0]!;
     const columns = new Map(grant.type.properties.map((p) => [p.name, p]));

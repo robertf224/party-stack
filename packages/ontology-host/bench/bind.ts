@@ -1,7 +1,7 @@
 // After building the package, run node packages/ontology-host/bench/bind.ts.
 // This isolates binding costs from database queries, transport and provider startup.
 import { makeOntologyBackend } from "@party-stack/ontology-backend";
-import { defineModule, provide, schema as s } from "@party-stack/ontology-spec";
+import { adapter, defineModule, provide, schema as s } from "@party-stack/ontology-spec";
 import { build } from "@party-stack/ontology-storage/module";
 import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
 import { Effect } from "effect";
@@ -34,7 +34,7 @@ for (const [types, fields] of [
             ])
         ),
     });
-    const source = defineModule({ ontology, external: true });
+    const source = adapter(ontology, "catalog");
     const release = build(source);
     const app = defineModule({
         ontology: s.ontology({
@@ -71,7 +71,7 @@ for (const [types, fields] of [
             Effect.gen(function* () {
                 const host = yield* makeHost({
                     functions: { externalFunctions: { inspect: { version: "1", run: inspect } } },
-                    providers: { catalog: { version: "1", open: () => Effect.succeed(backend) } },
+                    adapters: { catalog: { version: "1", open: () => Effect.succeed(backend) } },
                 });
                 yield* host.deploy("catalog", release);
                 const catalog = yield* host.bind("catalog", ontology);

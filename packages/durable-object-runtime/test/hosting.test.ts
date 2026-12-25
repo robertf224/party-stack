@@ -1,15 +1,16 @@
 import { BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
-import { makeHost, type Provider } from "@party-stack/ontology-host";
+import { makeHost, type BackendAdapter } from "@party-stack/ontology-host";
 import { providerEnvironment } from "@party-stack/ontology-host/projection";
 import { makeOntologyServer } from "@party-stack/ontology-server";
 import { makeOntologyLocalClient } from "@party-stack/ontology-server/rpc/local";
 import {
+    adapter,
     defineModule,
     provide,
     cachedProxy,
     schema as s,
-    shared,
+    share,
     type OntologyReference,
 } from "@party-stack/ontology-spec";
 import { createOntology, deleteObject } from "@party-stack/ontology-spec/program";
@@ -70,7 +71,7 @@ const library = s.ontology({
     },
 });
 const comments = defineModule({ ontology: notes, version: "3.1.0" });
-const padModule = provide(defineModule({ ontology: contract, imports, external: true }), { notes: comments });
+const padModule = provide(adapter(defineModule({ ontology: contract, imports }), "pad"), { notes: comments });
 const localPad = provide(padModule, { upstream: defineModule({ ontology: document, version: "1.2.0" }) });
 const pages = {
     select: [
@@ -100,7 +101,7 @@ it("hosts one object per tenant and document, including after eviction and alarm
             Effect.gen(function* () {
                 const platform = yield* Runtimes;
                 const disk = yield* Effect.scope;
-                const start = makeHost({ providers: { pad: provider } }).pipe(
+                const start = makeHost({ adapters: { pad: provider } }).pipe(
                     Effect.provideService(Runtimes, {
                         acquire: (partition) => Scope.provide(platform.acquire(partition), disk),
                     })
@@ -195,7 +196,7 @@ it("a worker handler can open a readable row reference but never a guessed or su
         Effect.scoped(
             Effect.gen(function* () {
                 const host = yield* makeHost({
-                    providers: { pad: durableObjectProvider(namespace, release.id) },
+                    adapters: { pad: durableObjectProvider(namespace, release.id) },
                 });
                 const install = crypto.randomUUID();
                 // The host narrows a more permissive worker. Only contributors can
@@ -313,20 +314,22 @@ it.each([
                         : mismatch === "reference contract"
                           ? { ...comments, ontology: s.ontology({ id: "notes" }) }
                           : comments;
-                const host = yield* makeHost({ providers: { [requested.id!]: provider } });
+                const host = yield* makeHost({ adapters: { [requested.id!]: provider } });
                 yield* host.deploy(
                     "mismatch",
                     build(
                         mismatch === "missing import"
-                            ? provide(defineModule({ ontology: requested, external: true }), {
+                            ? provide(adapter(requested, requested.id!), {
                                   notes: comments,
                               })
                             : provide(
-                                  defineModule({
-                                      ontology: requested,
-                                      external: true,
-                                      imports: { upstream },
-                                  }),
+                                  adapter(
+                                      defineModule({
+                                          ontology: requested,
+                                          imports: { upstream },
+                                      }),
+                                      requested.id!
+                                  ),
                                   {
                                       notes: discussion,
                                       upstream: defineModule({
@@ -354,19 +357,21 @@ it("one workspace endpoint can edit and preview a private Durable Object import"
         actionTypes: { write: s.actionType({ parameters: { text: s.string() } }) },
         functions: { preview: s.functionSignature({ parameters: {}, returnType: s.list(s.string()) }) },
     });
-    const application = defineModule({
-        ontology: workspace,
-        external: true,
-        imports: { writer: contract, reader: contract },
-    });
-    const pad = shared("pads", localPad);
+    const application = adapter(
+        defineModule({
+            ontology: workspace,
+            imports: { writer: contract, reader: contract },
+        }),
+        "workspace"
+    );
+    const pad = share("pads", localPad);
     const graph = build(
         provide(application, {
             writer: pad,
             reader: provide(cachedProxy(contract), { upstream: pad }),
         })
     );
-    const app: Provider = {
+    const app: BackendAdapter = {
         version: "1",
         open: ({ partition }) =>
             Effect.succeed(
@@ -408,7 +413,7 @@ it("one workspace endpoint can edit and preview a private Durable Object import"
                 const install = crypto.randomUUID();
                 let allow = true;
                 const host = yield* makeHost({
-                    providers: { workspace: app, pad: durableObjectProvider(namespace, release.id) },
+                    adapters: { workspace: app, pad: durableObjectProvider(namespace, release.id) },
                 });
                 yield* host.deploy(install, graph);
                 const root = yield* host.bind(install, workspace);
@@ -450,7 +455,7 @@ it("one workspace endpoint can edit and preview a private Durable Object import"
 
 it("opens a referenced pad lazily and rebinds its one upstream on every call, including after eviction", async () => {
     const pad = provide(padModule, {
-        upstream: defineModule({ ontology: document, external: true, version: "1.1.0" }),
+        upstream: adapter(defineModule({ ontology: document, version: "1.1.0" }), "document"),
     });
     const graph = build(provide(defineModule({ ontology: library }), { pad }));
     const names: string[] = [];
@@ -464,7 +469,7 @@ it("opens a referenced pad lazily and rebinds its one upstream on every call, in
         release.id
     );
     const documentsOpened: string[] = [];
-    const documents: Provider = {
+    const documents: BackendAdapter = {
         version: "1",
         open: ({ reference, partition, principal }) =>
             Effect.sync(() => {
@@ -490,7 +495,7 @@ it("opens a referenced pad lazily and rebinds its one upstream on every call, in
         Effect.scoped(
             Effect.gen(function* () {
                 const install = crypto.randomUUID();
-                const host = yield* makeHost({ providers: { pad: object, document: documents } });
+                const host = yield* makeHost({ adapters: { pad: object, document: documents } });
                 yield* host.deploy(install, graph);
                 const root = yield* host.bind(install, library);
                 const alice = yield* root.get({ tenant: "one", user: "alice" });

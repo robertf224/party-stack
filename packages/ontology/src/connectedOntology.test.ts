@@ -1,7 +1,7 @@
 import { connectSchema } from "@party-stack/connect/spec";
 import { makeOntologyBackend } from "@party-stack/ontology-backend";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
-import { makeHost, type Provider } from "@party-stack/ontology-host";
+import { makeHost, type BackendAdapter } from "@party-stack/ontology-host";
 import { makeOntologyServer } from "@party-stack/ontology-server";
 import { schema as s } from "@party-stack/ontology-spec";
 import { queryBuilder, related } from "@party-stack/ontology-spec/query";
@@ -12,7 +12,7 @@ import { Effect, Layer } from "effect";
 import { expect, test } from "vite-plus/test";
 import { createOntologyReplica } from "./live/OntologyReplica.js";
 import { localClient } from "./local.js";
-import { build, compose, defineModule, provide } from "./module.js";
+import { build, compose, adapter, provide } from "./module.js";
 
 const crm = s.ontology({
     id: "crm",
@@ -73,8 +73,8 @@ const workspace = s.ontology({
         },
     },
 });
-const accounts = defineModule({ ontology: crm, external: true });
-const application = provide(defineModule({ ontology: workspace, external: true }), { crm: accounts });
+const accounts = adapter(crm, "crm");
+const application = provide(adapter(workspace, "workspace"), { crm: accounts });
 
 const query = queryBuilder<typeof workspace.Type>();
 const forms = query.from({ form: "Form" }).select(({ form }) => ({
@@ -116,7 +116,7 @@ test.each([
             Account: [{ id: "account", name: "Alpine" }],
         };
         const opened: unknown[] = [];
-        const provider: Provider = {
+        const provider: BackendAdapter = {
             version: "1",
             open: ({ ontology, partition, principal, reference }) =>
                 Effect.sync(() => {
@@ -146,7 +146,7 @@ test.each([
             Effect.gen(function* () {
                 const platform = yield* Layer.build(Runtimes.layer(MemoryRuntime.layer));
                 const host = yield* makeHost({
-                    providers: { workspace: provider, crm: provider },
+                    adapters: { workspace: provider, crm: provider },
                 }).pipe(Effect.provideContext(platform));
                 yield* host.deploy("app", build(module));
                 const app = yield* host.bind("app", workspace);

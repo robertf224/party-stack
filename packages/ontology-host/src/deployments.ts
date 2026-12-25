@@ -35,8 +35,8 @@ export interface Deployment {
     readonly name: string;
     readonly generation: number;
     readonly release: string;
-    /** Provider versions belong to the installation and are pinned across host restarts. */
-    readonly providers?: Readonly<Record<string, string>>;
+    /** BackendAdapter versions belong to the installation and are pinned across host restarts. */
+    readonly adapters?: Readonly<Record<string, string>>;
 }
 // A partition can sleep through any number of deployments. Every admitted owned
 // revision needs a path to the current one until an explicit retirement proves otherwise.
@@ -62,7 +62,7 @@ export function makeDeployments(tables: TablesService) {
         recent.set(graph.id, graph);
         return graph;
     };
-    const publish = Effect.fn("Deployment.publish")(function* (input: ReleaseGraph) {
+    const inspect = Effect.fn("Deployment.inspect")(function* (input: ReleaseGraph) {
         const graph = yield* attempt(() => verifyGraph(input), "Invalid release graph.");
         for (const node of Object.values(graph.nodes))
             if (!nodeOntology(graph, node).id?.trim())
@@ -70,6 +70,10 @@ export function makeDeployments(tables: TablesService) {
                     "InvalidConfiguration",
                     "Every published module requires an ontology ID."
                 );
+        return graph;
+    });
+    const publish = Effect.fn("Deployment.publish")(function* (input: ReleaseGraph) {
+        const graph = yield* inspect(input);
         const encoded = yield* attempt(() => encodeGraph(graph), "Invalid release encoding.");
         yield* protect(tables.insert(graphs, graph.id, encoded));
         remember(graph);
@@ -85,21 +89,24 @@ export function makeDeployments(tables: TablesService) {
     const current = Effect.fnUntraced(function* (name: string): Effect.fn.Return<Deployment, BackendError> {
         const head = yield* protect(tables.get(heads, name));
         if (!head) return yield* failure("NotFound", "Unknown deployment.");
-        return { ...head, ...(head.providers && { providers: Object.freeze(head.providers) }) };
+        return { ...head, ...(head.adapters && { adapters: Object.freeze(head.adapters) }) };
     });
     const check = Effect.fnUntraced(function* (deployment: Deployment) {
         const head = yield* current(deployment.name);
         if (head.generation !== deployment.generation || head.release !== deployment.release)
             return yield* stale();
     });
-    const activate = Effect.fn("Deployment.activate")(function* (
+    // Planning and activation run the same lineage and migration checks.
+    // Only activation writes history, together with the new deployment head.
+    const transition = Effect.fn("Deployment.transition")(function* (
+        apply: boolean,
         name: string,
-        release: string,
+        graph: ReleaseGraph,
         expected?: number | null,
-        providers?: Readonly<Record<string, string>>
+        adapters?: Readonly<Record<string, string>>
     ) {
         if (!name.trim()) return yield* failure("InvalidConfiguration", "Expected a deployment name.");
-        const graph = yield* resolve(release);
+        const release = graph.id;
         const shapes = Object.entries(graph.nodes).map(([id, node]) => {
             const ir = nodeOntology(graph, node);
             const { implementation: impl } = node;
@@ -122,6 +129,8 @@ export function makeDeployments(tables: TablesService) {
                     ir.context?.partition ?? [],
                     {},
                     ...(impl.kind === "owned" && impl.storage ? [impl.storage] : []),
+                    ...(impl.kind === "upstream" ? [impl.mode] : []),
+                    ...(impl.kind === "adapter" ? [impl.name] : []),
                 ]),
                 revision: manifest?.revision,
                 identities,
@@ -130,17 +139,17 @@ export function makeDeployments(tables: TablesService) {
         return yield* protect(
             tables.transaction((tx) =>
                 Effect.gen(function* () {
-                    const previous = yield* tx.get(heads, name, { forUpdate: true });
+                    const previous = yield* tx.get(heads, name, { forUpdate: apply });
                     if (expected !== undefined && expected !== (previous?.generation ?? null))
                         return yield* failure("Conflict", "Deployment generation changed.");
                     if (
                         previous?.release === release &&
-                        identity([previous.providers]) === identity([providers])
+                        identity([previous.adapters]) === identity([adapters])
                     )
-                        return { ...previous, changed: false };
+                        return { previous, result: { ...previous, changed: false } };
                     for (const { id, key, revision, identities } of shapes) {
                         const path = JSON.stringify([name, id]);
-                        const history = yield* tx.get(histories, path, { forUpdate: true });
+                        const history = yield* tx.get(histories, path, { forUpdate: apply });
                         if (history && history.key !== key)
                             return yield* failure(
                                 "Conflict",
@@ -167,22 +176,36 @@ export function makeDeployments(tables: TablesService) {
                                 );
                             recorded[entry] = value;
                         }
-                        yield* tx.put(histories, path, {
-                            key,
-                            revisions: [...revisions],
-                            identities: recorded,
-                        });
+                        if (apply)
+                            yield* tx.put(histories, path, {
+                                key,
+                                revisions: [...revisions],
+                                identities: recorded,
+                            });
                     }
                     const generation = (previous?.generation ?? 0) + 1;
-                    const next = { name, release, generation, ...(providers && { providers }) };
-                    if (previous) yield* tx.put(heads, name, next);
-                    else if (!(yield* tx.insert(heads, name, next)))
-                        return yield* failure("Conflict", "Deployment already exists.");
-                    return { ...next, changed: true };
+                    const next = { name, release, generation, ...(adapters && { adapters }) };
+                    if (apply) {
+                        if (previous) yield* tx.put(heads, name, next);
+                        else if (!(yield* tx.insert(heads, name, next)))
+                            return yield* failure("Conflict", "Deployment already exists.");
+                    }
+                    return { previous, result: { ...next, changed: true } };
                 })
             )
         );
     });
-    return { publish, resolve, current, check, activate };
+    const activate = Effect.fn("Deployment.activate")(function* (
+        name: string,
+        release: string,
+        expected?: number | null,
+        adapters?: Deployment["adapters"]
+    ) {
+        const graph = yield* resolve(release);
+        return (yield* transition(true, name, graph, expected, adapters)).result;
+    });
+    const preview = (name: string, graph: ReleaseGraph, pins?: Deployment["adapters"]) =>
+        transition(false, name, graph, undefined, pins);
+    return { inspect, publish, resolve, current, check, activate, preview };
 }
 export type Deployments = ReturnType<typeof makeDeployments>;
