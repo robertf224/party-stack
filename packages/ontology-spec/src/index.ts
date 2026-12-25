@@ -12,3 +12,4 @@ export type { OntologyReference } from "./utils/values.js";
 export type { TypedOntology } from "./author.js";
 
 export { ensureContent, slice, validByteRange, type AttachmentSlice, type ByteRange } from "./slice.js";
+export type { OntologyClient, EffectOntologyClient, ModuleEnvironment, FunctionContext } from "./client.js";

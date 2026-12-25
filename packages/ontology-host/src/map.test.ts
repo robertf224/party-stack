@@ -14,7 +14,8 @@ import { build } from "@party-stack/ontology-storage/module";
 import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
 import { Effect } from "effect";
 import { expect } from "vite-plus/test";
-import { makeHost, moduleInvocation, type Provider } from "./index.js";
+import { providerEnvironment } from "./projection.js";
+import { makeHost, type Provider } from "./index.js";
 
 const coordinates = { x: s.integer(), y: s.integer(), zoom: s.integer() };
 const tile = s.ontology({
@@ -126,7 +127,7 @@ it.live(
                                         const x = Number(params.x),
                                             y = Number(params.y),
                                             zoom = Number(params.zoom);
-                                        const { env, open } = yield* moduleInvocation(map);
+                                        const { env, open } = yield* providerEnvironment(map);
                                         const index = yield* open(env.atlas);
                                         // A finite neighborhood selected at runtime. Neighboring
                                         // views can overlap without cyclic package imports.

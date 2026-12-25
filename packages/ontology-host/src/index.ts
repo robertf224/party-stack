@@ -1,7 +1,6 @@
 export { bindingReader } from "./authorization.js";
 export { makeHost, type Host, type HostOptions } from "./host.js";
 export {
-    moduleInvocation,
     type BoundOntology,
     type Invocation,
     type OntologyBinding,

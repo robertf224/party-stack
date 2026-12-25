@@ -122,46 +122,33 @@ supply it with `provide`, then open it through the handler's `env`.
 For example, a publishing module can read the same catalog for every book.
 
 ```ts
-import { moduleInvocation } from "@party-stack/ontology-host";
+import { queryBuilder } from "@party-stack/ontology-spec/query";
 
+const entries = queryBuilder<typeof library.Type>().from({ e: "Entry" });
 const publishing = defineModule({
     ontology: s.ontology({
         id: "publishing",
-        context: {
-            type: s.struct({ tenant: s.string(), user: s.string() }),
-            partition: [["tenant"]],
-        },
+        context: { type: s.struct({ user: s.string() }) },
         functions: { entryIds: s.functionSignature({ parameters: {}, returnType: s.list(s.string()) }) },
     }),
     imports: { catalog: { ontology: library, version: "^1.0.0" } },
-    functions: { entryIds: { external: "entryIds", version: "1" } },
+    functions: {
+        entryIds: async (_, { ontology, env }) => {
+            const library = await ontology.open(env.catalog);
+            return (await library.query(entries)).map((row) => row.id);
+        },
+    },
 });
-const complete = provide(publishing, { catalog: { ...app, version: "1.1.0" } });
-
-const entryIds = () =>
-    Effect.scoped(
-        Effect.gen(function* () {
-            const { env, open } = yield* moduleInvocation(publishing);
-            const catalog = yield* open(env.catalog);
-            const { entries } = yield* catalog.backend.query({
-                select: [
-                    sub("entries", {
-                        from: { source: { objectType: "Entry" }, binding: "e" },
-                        select: [selectField("id", field("e", "id"))],
-                    }),
-                ],
-            });
-            return (entries as { id: string }[]).map((row) => row.id);
-        })
-    );
-
-const install = Effect.gen(function* () {
-    const host = yield* makeHost({
-        functions: { externalFunctions: { entryIds: { version: "1", run: entryIds } } },
-    });
-    return yield* host.deploy("publishing", build(complete));
-});
+export default provide(publishing, { catalog: { ...app, version: "1.1.0" } });
 ```
+
+A function can also return an Effect and use `ontology.effect.query` and
+`ontology.effect.open`. The current ontology reads the same authorized snapshot
+as the function. Imports use their own storage and policy. The client, including
+any open children, expires when the handler exits. A grant to aggregate over
+extra rows gives no additional rights to open references on those rows.
+Low-level provider code can use `providerEnvironment` from
+`@party-stack/ontology-host/projection` inside an active provider operation.
 
 The handler's `context` contains the authenticated fields declared by its ontology.
 Its `env` contains private references supplied by the host. The two can use
@@ -194,8 +181,9 @@ journal. This controls the host's storage. Configure offline pins separately.
 ## Build and roll out
 
 - Use `buildModule` to package one owned leaf. `build` accepts modules and packaged
-  leaves and deduplicates identical bundles in a verified graph. Package inline
-  TypeScript as a leaf before composing it. Use
+  leaves and deduplicates identical bundles in a verified graph. The CLI can
+  bundle inline functions in static `provide` trees, including child modules
+  imported from relative files. Package dynamic choices as leaves first. Use
   `defineModule({ release, exports: { functions: ["label"] } })` to expose
   a smaller public contract from a packaged release. Exports never change the
   dependencies the implementation needs. An unexported reference field cannot
@@ -282,6 +270,6 @@ private device controls to explicitly trusted peers.
 - [Document editing](../ontology-server/src/hosted.test.ts) exercises encoded document IDs and caller isolation.
 - [Form previews](../ontology-server/src/publishedForm.test.ts) use a separate gateway identity and test revocation.
 - After building this package, run `node packages/ontology-host/bench/bind.ts`
-  to measure hosted lookups with a synthetic provider. The `moduleInvocation`
+  to measure hosted lookups with a synthetic provider. The `providerEnvironment`
   measurement isolates repeated import checks inside a handler and excludes
   the first call, database reads and network time.

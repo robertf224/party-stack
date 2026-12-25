@@ -5,7 +5,7 @@ import { schema as s } from "@party-stack/ontology-spec";
 import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
 import { Effect } from "effect";
 import { expect, test } from "vite-plus/test";
-import { bundleModule } from "./bundle.js";
+import { bundleDeployment, bundleModule } from "./bundle.js";
 import { loadTrustedJavaScript, localTarget } from "./module-node.js";
 import {
     build as buildGraph,
@@ -156,3 +156,63 @@ test("the source build bundles just the code each handler reaches and rejects dy
         await rm(directory, { recursive: true, force: true });
     }
 }, 20000);
+
+test("a packaged app resolves each nested module's inline functions from their own static scope", async () => {
+    const directory = await mkdtemp(resolve(import.meta.dirname, "../.test-package-"));
+    try {
+        const header = [
+            'import {defineModule,provide} from "@party-stack/ontology/module";',
+            'import * as s from "@party-stack/ontology/schema";',
+            'import { queryBuilder } from "@party-stack/ontology/query";',
+        ];
+        await writeFile(
+            resolve(directory, "catalog.ts"),
+            [
+                ...header,
+                'import {Effect} from "effect";',
+                'const prefix="library-";',
+                'const catalog=s.ontology({id:"catalog",objectTypes:{Book:s.objectType({primaryKey:"title",properties:{title:s.string()}})},functions:{label:s.functionSignature({parameters:{},returnType:s.string()})}});',
+                'const books=queryBuilder<typeof catalog.Type>().from({b:"Book"});',
+                "export default defineModule({ontology:catalog,functions:{label:(_,{ontology})=>Effect.map(ontology.effect.query(books),rows=>prefix+rows.length)}});",
+            ].join("\n")
+        );
+        const entry = resolve(directory, "index.ts");
+        await writeFile(
+            entry,
+            [
+                ...header,
+                'import catalog from "./catalog.js";',
+                'const prefix="public-";',
+                'const books=queryBuilder<typeof catalog.ontology.Type>().from({b:"Book"});',
+                'const ontology=s.ontology({id:"reader",context:{type:s.struct({user:s.string()})},functions:{label:s.functionSignature({parameters:{},returnType:s.string()})}});',
+                "const app=defineModule({ontology,imports:{library:catalog.ontology},functions:{label:async (_,{env,context,ontology})=>{const lib=await ontology.open(env.library);return prefix+context.user+(await lib.query(books)).length}}});",
+                "export default provide(app,{library:catalog});",
+            ].join("\n")
+        );
+        const graph = await Effect.runPromise(bundleDeployment(entry));
+        if (!("nodes" in graph)) throw new Error("Expected graph");
+        const releases = Object.values(graph.releases);
+        expect(releases).toHaveLength(2);
+        const child = releases.find((r) => r.manifest.ontology.id === "catalog")!;
+        const parent = releases.find((r) => r.manifest.ontology.id === "reader")!;
+        expect(Object.values(child.artifacts).join("")).not.toContain("public-");
+        expect(Object.values(parent.artifacts).join("")).not.toContain("library-");
+        await Effect.runPromise(
+            Effect.scoped(
+                Effect.gen(function* () {
+                    const host = yield* makeHost({ functions: { loadJavaScript: loadTrustedJavaScript } });
+                    yield* host.deploy("public", graph);
+                    const view = yield* (yield* host.bind("public", parent.manifest.ontology)).get({
+                        user: "me",
+                    });
+                    expect(yield* view.backend.executeFunction("label", {})).toBe("public-me0");
+                    yield* host.deploy("private", buildGraph(child));
+                    const view2 = yield* (yield* host.bind("private", child.manifest.ontology)).get({});
+                    expect(yield* view2.backend.executeFunction("label", {})).toBe("library-0");
+                })
+            ).pipe(Effect.provide(Runtimes.layer(MemoryRuntime.layer)))
+        );
+    } finally {
+        await rm(directory, { recursive: true, force: true });
+    }
+}, 30_000);

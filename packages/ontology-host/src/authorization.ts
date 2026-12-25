@@ -347,11 +347,17 @@ const project = Effect.fnUntraced(function* (
             inputDefinitions: query.parameters,
         }).evaluate(rule.check);
         if (!permitted(check)) return yield* unavailable("executeFunction");
-        return (yield* policyView(source, context, {
+        const { tx } = yield* policyView(source, context, {
             additionalObjects: rule.additionalObjects,
             inputs: parameters,
             inputDefinitions: query.parameters,
-        })).tx;
+        });
+        if (!rule.additionalObjects) return tx;
+        return {
+            ...tx,
+            referenceRow: (type: string, key: string | number) =>
+                Effect.flatMap(policyView(source, context), (view) => view.tx.get(type, key)),
+        };
     });
     const projected: OntologyBackendService = {
         name: backend.name,

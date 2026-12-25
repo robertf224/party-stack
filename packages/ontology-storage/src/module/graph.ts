@@ -299,8 +299,21 @@ export function build(
                 throw new TypeError("Unexpected implementation options for " + kind);
             implementation = { kind, ontology: source.ontology };
         } else {
+            const { functions, ...data } = source;
+            const artifacts =
+                functions &&
+                Object.fromEntries(
+                    Object.entries(functions).map(([name, value]) => {
+                        if (typeof value === "function")
+                            throw new TypeError(
+                                "Bundle inline function " + name + " before building a release."
+                            );
+                        return [name, value] as const;
+                    })
+                );
             bundle = buildModule({
-                ...source,
+                ...data,
+                ...(artifacts && { functions: artifacts }),
                 ...(version !== undefined && { version }),
                 ...(imports && { imports }),
             });

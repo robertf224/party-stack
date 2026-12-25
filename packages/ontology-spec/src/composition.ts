@@ -78,7 +78,16 @@ export function referenceSource<const IR extends OntologyIR>(ontology: IR) {
     return immutableDefinition({ ontology, source: "reference" as const });
 }
 export type ModuleNode = (
-    | (OntologyModule & { readonly storage?: "memory" })
+    | (Omit<OntologyModule, "functions"> & {
+          readonly storage?: "memory";
+          /** Inline code survives assembly. The source bundler must replace it before publishing. */
+          readonly functions?: Readonly<
+              Record<
+                  string,
+                  NonNullable<OntologyModule["functions"]>[string] | ((...args: never[]) => unknown)
+              >
+          >;
+      })
     | ExternalModule
     | PackagedModule
     | CachedProxyModule

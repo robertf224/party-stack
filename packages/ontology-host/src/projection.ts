@@ -1,5 +1,6 @@
 export {
     CurrentInvocation,
+    providerEnvironment,
     isBoundOntology,
     type InvocationImport,
     type ReferenceSnapshot,

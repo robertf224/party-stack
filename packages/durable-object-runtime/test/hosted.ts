@@ -1,5 +1,5 @@
 import { objectSubset } from "@party-stack/ontology-backend/subset";
-import { moduleInvocation } from "@party-stack/ontology-host";
+import { providerEnvironment } from "@party-stack/ontology-host/projection";
 import { DurableObject } from "cloudflare:workers";
 import { Effect, Scope } from "effect";
 import { makeDurableObjectEndpoint, type ObjectInvocation } from "../src/hosting.js";
@@ -26,7 +26,7 @@ export class HostedPad extends DurableObject<unknown> {
                                     run: (_, { notes }) =>
                                         Effect.scoped(
                                             Effect.gen(function* () {
-                                                const { env, open } = yield* moduleInvocation({
+                                                const { env, open } = yield* providerEnvironment({
                                                     imports: dependencies,
                                                 });
                                                 const view = yield* open(

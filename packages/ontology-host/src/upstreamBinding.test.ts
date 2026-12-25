@@ -15,7 +15,8 @@ import { build, decodeGraph, encodeGraph } from "@party-stack/ontology-storage/m
 import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
 import { Effect } from "effect";
 import { expect } from "vite-plus/test";
-import { makeHost, moduleInvocation, type Provider } from "./index.js";
+import { providerEnvironment } from "./projection.js";
+import { makeHost, type Provider } from "./index.js";
 
 const parameters = { id: s.string(), text: s.string() };
 const document = s.ontology({
@@ -67,13 +68,17 @@ const provider: Provider = {
     version: "1",
     open: ({ partition }) =>
         Effect.gen(function* () {
-            expect(yield* Effect.isFailure(moduleInvocation({ imports: { sibling: document } }))).toBe(true);
-            const { context, env, open } = yield* moduleInvocation(editing);
+            expect(yield* Effect.isFailure(providerEnvironment({ imports: { sibling: document } }))).toBe(
+                true
+            );
+            const { context, env, open } = yield* providerEnvironment(editing);
             expect(Object.keys(context)).toEqual([]);
             expect(env.upstream.ontology).toBe("document");
             // Serialized references and caller-constructed IDs never carry private access.
             expect(yield* Effect.isFailure(open({ ...env.upstream }))).toBe(true);
-            const upstream = Effect.flatMap(moduleInvocation(editing), ({ env, open }) => open(env.upstream));
+            const upstream = Effect.flatMap(providerEnvironment(editing), ({ env, open }) =>
+                open(env.upstream)
+            );
             return makeOntologyBackend({
                 ir: editor,
                 name: "editor",
@@ -135,7 +140,7 @@ it.live(
             const b = yield* home.open(ref("b"));
             expect(acquired.size).toBe(0);
             expect(a.context).toEqual({});
-            expect(yield* Effect.isFailure(moduleInvocation(editing))).toBe(true);
+            expect(yield* Effect.isFailure(providerEnvironment(editing))).toBe(true);
             yield* a.backend.applyAction({
                 name: "append",
                 id: "write",

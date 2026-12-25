@@ -23,7 +23,12 @@ import type { ConnectionMonitor } from "@party-stack/connect";
 import type { OntologyBackendService } from "@party-stack/ontology-backend";
 import type { BackendError } from "@party-stack/ontology-backend";
 import type { OntologyEndpoint, OntologyServerClient } from "@party-stack/ontology-server/rpc";
-import type { OntologyIR, OntologyReference, QueryDocument } from "@party-stack/ontology-spec";
+import type {
+    OntologyClient,
+    OntologyIR,
+    OntologyReference,
+    QueryDocument,
+} from "@party-stack/ontology-spec";
 import type { AnyTypedQuery, QueryInputs, QueryResult } from "@party-stack/ontology-spec/query";
 import type { Runtime } from "@party-stack/runtime";
 
@@ -196,7 +201,9 @@ export type ReferenceContract<Id extends string, Model extends OntologyDefinitio
     readonly Type?: Model;
 };
 
-export interface OntologyReplica<Ontology extends OntologyDefinition = OntologyDefinition> {
+export interface OntologyReplica<
+    Ontology extends OntologyDefinition = OntologyDefinition,
+> extends OntologyClient<Ontology> {
     readonly ir: OntologyIR;
     /** Whether the server still serves `ir`. Reopen the view when it becomes stale. */
     readonly definition: OntologyReplicaDefinition;

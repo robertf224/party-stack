@@ -1,10 +1,12 @@
 import { cloneDefinition } from "./ir/clone.js";
 import { inputReferences, exprIr, type Expr, type Ref } from "./query/typed.js";
 import type { TypedOntology } from "./author.js";
+import type { FunctionContext } from "./client.js";
 import type { ExternalModule, ModuleComposition, ModuleImports, PackagedModule } from "./composition.js";
 import type { OntologyIR, Expression } from "./ir/index.js";
 import type { OntologyDefinition } from "./model.js";
 import type { RecordExpression } from "./records.js";
+import type { Effect, Scope } from "effect";
 
 /** One immutable, named contract. Versions may be names or content IDs. */
 export interface OntologyRevision {
@@ -139,19 +141,23 @@ export interface ModuleRelease<IR extends OntologyIR = OntologyIR> {
 }
 
 /** The host calls implementations with validated parameter values, including attachment handles. */
-export type FunctionHandlers<IR extends TypedOntology> = {
+type FunctionResult<T> = T | Promise<T> | Effect.Effect<T, unknown, Scope.Scope>;
+export type FunctionHandlers<IR extends TypedOntology, I extends ModuleImports = {}> = {
     readonly [K in keyof IR["Type"]["functions"]]: (
-        parameters: IR["Type"]["functions"][K]["parameters"]
-    ) => IR["Type"]["functions"][K]["returnType"] | Promise<IR["Type"]["functions"][K]["returnType"]>;
+        parameters: IR["Type"]["functions"][K]["parameters"],
+        invocation: FunctionContext<IR, I>
+    ) => FunctionResult<IR["Type"]["functions"][K]["returnType"]>;
 };
 
-type Sources<IR extends OntologyIR> =
+type Sources<IR extends OntologyIR, I extends ModuleImports> =
     IR extends TypedOntology<infer O extends OntologyDefinition>
-        ? { readonly [K in keyof O["functions"]]: FunctionSource | FunctionHandlers<TypedOntology<O>>[K] }
+        ? { readonly [K in keyof O["functions"]]: FunctionSource | FunctionHandlers<TypedOntology<O>, I>[K] }
         : Readonly<Record<string, FunctionSource>>;
 
 /** Functions may be authored inline in a source module. Only compiled sources can enter a release. */
-type SourceModule<IR extends OntologyIR> = ModuleComposition<IR> & { readonly release?: never } & (
+type SourceModule<IR extends OntologyIR, I extends ModuleImports = ModuleImports> = ModuleComposition<IR> & {
+    readonly release?: never;
+} & (
         | (Omit<OntologyModule<IR>, "functions" | "indexes"> & {
               /** For presence and other transient data. Lifetime is one active
                * host instance, including its configured idle retention. */
@@ -159,7 +165,7 @@ type SourceModule<IR extends OntologyIR> = ModuleComposition<IR> & { readonly re
               readonly external?: never;
               readonly replica?: never;
               readonly indexes?: readonly ModuleIndex[] | IndexFactory<IR>;
-              readonly functions?: Sources<IR>;
+              readonly functions?: Sources<IR, I>;
           })
         | (ExternalModule<IR> & {
               readonly replica?: never;
@@ -179,8 +185,12 @@ export function defineModule<const IR extends OntologyIR, const M extends Packag
     module: { readonly release: ModuleRelease<IR> } & M &
         Record<Exclude<keyof M, keyof PackagedModule>, never>
 ): M;
-export function defineModule<const IR extends OntologyIR, const M extends SourceModule<NoInfer<IR>>>(
-    module: { readonly ontology: IR } & M &
+export function defineModule<
+    const IR extends OntologyIR,
+    const I extends ModuleImports = {},
+    const M extends SourceModule<NoInfer<IR>, NoInfer<I>> = SourceModule<NoInfer<IR>, NoInfer<I>>,
+>(
+    module: { readonly ontology: IR; readonly imports?: I } & M &
         Record<
             Exclude<
                 keyof M,

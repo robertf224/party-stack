@@ -95,7 +95,17 @@ import type { BlobStorageOptions, BlobStorageService, ByteInput } from "@party-s
 import type { TablesService } from "@party-stack/ontology-storage/tables";
 import type { Scope } from "effect";
 
+export {
+    bindInvocation,
+    CurrentInvocation,
+    type OntologyView,
+    type ReferenceSnapshot,
+    type InvocationImport,
+} from "./invocation.js";
 export interface OwnedReadTransaction {
+    /** A function may be allowed extra rows for an aggregate. Opening a child
+     * still requires the ordinary principal's grant on the source property. */
+    readonly referenceRow?: OwnedReadTransaction["get"];
     readonly projectRows?: QueryReader["projectRows"];
     readonly semijoin?: QueryReader["semijoin"];
     readonly aggregateSubset?: (

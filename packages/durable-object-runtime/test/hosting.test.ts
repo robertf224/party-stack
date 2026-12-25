@@ -1,6 +1,7 @@
 import { BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
-import { makeHost, moduleInvocation, type Provider } from "@party-stack/ontology-host";
+import { makeHost, type Provider } from "@party-stack/ontology-host";
+import { providerEnvironment } from "@party-stack/ontology-host/projection";
 import { makeOntologyServer } from "@party-stack/ontology-server";
 import { makeOntologyLocalClient } from "@party-stack/ontology-server/rpc/local";
 import {
@@ -379,7 +380,7 @@ it("one workspace endpoint can edit and preview a private Durable Object import"
                     applyAction: ({ id, parameters }) =>
                         Effect.scoped(
                             Effect.gen(function* () {
-                                const { env, open } = yield* moduleInvocation(application);
+                                const { env, open } = yield* providerEnvironment(application);
                                 const pad = yield* open(env.writer);
                                 return yield* pad.backend.applyAction({
                                     name: "append",
@@ -391,7 +392,7 @@ it("one workspace endpoint can edit and preview a private Durable Object import"
                     executeFunction: () =>
                         Effect.scoped(
                             Effect.gen(function* () {
-                                const { env, open } = yield* moduleInvocation(application);
+                                const { env, open } = yield* providerEnvironment(application);
                                 const pad = yield* open(env.reader);
                                 return (yield* pad.backend.query(rows)).rows.map(
                                     ({ value }) => String(value.author) + " wrote " + String(value.text)

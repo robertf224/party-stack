@@ -17,7 +17,8 @@ import { build } from "@party-stack/ontology-storage/module";
 import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
 import { Effect } from "effect";
 import { expect } from "vite-plus/test";
-import { type BoundOntology, bindingReader, makeHost, moduleInvocation, type Provider } from "./index.js";
+import { providerEnvironment } from "./projection.js";
+import { type BoundOntology, bindingReader, makeHost, type Provider } from "./index.js";
 
 const context = { type: s.struct({ tenant: s.string(), user: s.string() }), partition: [["tenant"]] };
 const caller = { tenant: "one", user: "alice" };
@@ -90,7 +91,7 @@ const games: Provider = {
                 applyAction: (invocation) =>
                     Effect.scoped(
                         Effect.gen(function* () {
-                            const { env, open } = yield* moduleInvocation(game);
+                            const { env, open } = yield* providerEnvironment(game);
                             const local = yield* open(env.events);
                             const global = yield* open(env.board);
                             // Separate idempotent submissions. Retry the same pair after any partial success.
@@ -110,7 +111,7 @@ const games: Provider = {
                 executeFunction: () =>
                     Effect.scoped(
                         Effect.gen(function* () {
-                            const { env, open } = yield* moduleInvocation(game);
+                            const { env, open } = yield* providerEnvironment(game);
                             return {
                                 here: yield* points((yield* open(env.events)).backend),
                                 all: yield* points((yield* open(env.board)).backend),
@@ -150,7 +151,7 @@ it.live(
             const totals = () =>
                 Effect.scoped(
                     Effect.gen(function* () {
-                        const { context, env, open } = yield* moduleInvocation(home);
+                        const { context, env, open } = yield* providerEnvironment(home);
                         expect(context.tenant).toBe(caller.tenant);
                         // @ts-expect-error A version constraint does not create a private access path.
                         expect(env.match).toBeUndefined();
@@ -162,7 +163,7 @@ it.live(
                             here: [4],
                             all: [4, 8],
                         });
-                        const handler = yield* moduleInvocation({ ontology: lobby });
+                        const handler = yield* providerEnvironment({ ontology: lobby });
                         expect(yield* Effect.isFailure(handler.open({ ...source!, id: "forged" }))).toBe(
                             true
                         );
@@ -178,7 +179,7 @@ it.live(
                         ...games,
                         open: (input) =>
                             Effect.gen(function* () {
-                                const { env } = yield* moduleInvocation(game);
+                                const { env } = yield* providerEnvironment(game);
                                 ids.push(env.board.id);
                                 return yield* games.open(input);
                             }),
@@ -305,16 +306,18 @@ it.live(
                             run: () =>
                                 Effect.scoped(
                                     Effect.gen(function* () {
-                                        const subset = yield* moduleInvocation({ imports: { east: scores } });
+                                        const subset = yield* providerEnvironment({
+                                            imports: { east: scores },
+                                        });
                                         expect(subset.context).toEqual({ ...caller, east: "region" });
                                         expect(Object.keys(subset.env)).toEqual(["east"]);
                                         expect(subset.env.east.ontology).toBe("scores");
                                         expect(
                                             yield* Effect.isFailure(
-                                                moduleInvocation({ imports: { west: lobby } })
+                                                providerEnvironment({ imports: { west: lobby } })
                                             )
                                         ).toBe(true);
-                                        const { env, open } = yield* moduleInvocation(module);
+                                        const { env, open } = yield* providerEnvironment(module);
                                         const east = yield* open(env.east);
                                         const west = yield* open(env.west);
                                         const options = {

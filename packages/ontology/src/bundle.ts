@@ -1,11 +1,11 @@
-import { readFile } from "node:fs/promises";
+import { readFileSync } from "node:fs";
 import { basename, dirname, resolve } from "node:path";
 import { build as link, buildModule, type ModuleLock } from "@party-stack/ontology-storage/module";
 import { Effect } from "effect";
 import { build } from "esbuild";
 import { createJiti } from "jiti";
 import { Node, Project, SyntaxKind, VariableDeclarationKind } from "ts-morph";
-import type { FunctionSource, ModuleNode } from "@party-stack/ontology-spec";
+import type { FunctionSource, ModuleNode, ModuleProvider } from "@party-stack/ontology-spec";
 import type { SourceFile } from "ts-morph";
 
 // Resolve the literal backing a named/default module. Do not stringify runtime closures:
@@ -18,7 +18,7 @@ function literal(source: SourceFile, node: Node | undefined) {
         if (Node.isIdentifier(node)) node = source.getVariableDeclaration(node.getText())?.getInitializer();
         else if (
             Node.isCallExpression(node) &&
-            ["defineModule", "provide"].includes(node.getExpression().getText())
+            ["defineModule", "owned", "provide"].includes(node.getExpression().getText())
         )
             node = node.getArguments()[0];
         else if (
@@ -38,19 +38,77 @@ function initializer(node: Node | undefined) {
     if (Node.isShorthandPropertyAssignment(node)) return node.getNameNode();
     return;
 }
-function entries(path: string, text: string) {
+/** Resolve a handler through a chain of static provide calls. A dynamic
+ * choice of deployment may bind compiled releases, never capture its closure. */
+function entries(path: string, route: readonly string[]) {
     const project = new Project({
         useInMemoryFileSystem: true,
         compilerOptions: { noLib: true, noResolve: true },
     });
-    const source = project.createSourceFile(basename(path), text);
-    const module = literal(
-        source,
+    const load = (file: string) =>
+        project.getSourceFile(file) ?? project.createSourceFile(file, readFileSync(file, "utf8"));
+    const main = (source: SourceFile) =>
         source
             .getExportAssignments()
             .find((item) => !item.isExportEquals())
-            ?.getExpression()
-    );
+            ?.getExpression();
+    let source = load(path);
+    let node: Node | undefined = main(source);
+    let next = 0;
+    const seen = new Set<Node>();
+    while (node && !seen.has(node)) {
+        seen.add(node);
+        if (Node.isIdentifier(node)) {
+            const name = node.getText();
+            const local = source.getVariableDeclaration(name);
+            if (local) {
+                node = local.getInitializer();
+                continue;
+            }
+            const imported = source
+                .getImportDeclarations()
+                .find(
+                    (i) =>
+                        i.getDefaultImport()?.getText() === name ||
+                        i
+                            .getNamedImports()
+                            .some((n) => (n.getAliasNode() ?? n.getNameNode()).getText() === name)
+                );
+            if (!imported || !imported.getModuleSpecifierValue().startsWith(".")) break;
+            const named = imported
+                .getNamedImports()
+                .find((n) => (n.getAliasNode() ?? n.getNameNode()).getText() === name);
+            source = load(createJiti(source.getFilePath()).resolve(imported.getModuleSpecifierValue()));
+            node = named ? source.getVariableDeclaration(named.getName())?.getInitializer() : main(source);
+        } else if (Node.isCallExpression(node)) {
+            const args = node.getArguments();
+            const callee = node.getExpression().getText();
+            if (callee === "provide" && next < route.length) {
+                const bindings = literal(source, args[1]);
+                if (bindings.getProperties().some(Node.isSpreadAssignment))
+                    throw new Error("Use static bindings when bundling inline functions.");
+                const child = initializer(bindings.getProperty(route[next]!));
+                if (child) {
+                    node = child;
+                    next++;
+                    continue;
+                }
+            }
+            if (callee === "shared") node = args[1];
+            else if (["defineModule", "owned", "provide"].includes(callee)) node = args[0];
+            else break;
+        } else if (
+            Node.isParenthesizedExpression(node) ||
+            Node.isSatisfiesExpression(node) ||
+            Node.isAsExpression(node)
+        ) {
+            node = node.getExpression();
+        } else break;
+    }
+    if (next !== route.length)
+        throw new Error("Cannot statically resolve inline functions for " + route.join("."));
+    const module = literal(source, node);
+    path = source.getFilePath();
     const functions = literal(source, initializer(module.getProperty("functions")));
     for (const record of [module, functions]) {
         const names = new Set<string>();
@@ -65,7 +123,7 @@ function entries(path: string, text: string) {
             names.add(name);
         }
     }
-    return (name: string) => {
+    const render = (name: string) => {
         const property = functions.getProperties().find((p) => {
             if (!Node.isPropertyAssignment(p) && !Node.isShorthandPropertyAssignment(p)) return false;
             const key = p.getNameNode();
@@ -91,6 +149,10 @@ function entries(path: string, text: string) {
                     ? project.getTypeChecker().getShorthandAssignmentValueSymbol(parent)
                     : ref.getSymbol();
                 for (const declaration of symbol?.getDeclarations() ?? []) {
+                    // Destructured handler parameters and local variables travel
+                    // with the handler, even when it lives inside a module constant.
+                    if (node.getStart() <= declaration.getStart() && declaration.getEnd() <= node.getEnd())
+                        continue;
                     const stmt =
                         declaration.getParent() === source
                             ? declaration
@@ -148,6 +210,7 @@ function entries(path: string, text: string) {
             .concat("export default (" + root.getText() + ");")
             .join("\n");
     };
+    return { path, render };
 }
 
 const buildError = (cause: unknown) =>
@@ -167,11 +230,29 @@ const loadEntry = Effect.fnUntraced(function* (entry: string) {
             return mod;
         },
     });
-    if (
-        !("functions" in input) ||
-        !Object.values(input.functions ?? {}).some((value) => typeof value === "function")
-    )
-        return input;
+    return yield* packageNode(path, input, []);
+});
+
+type Compiled = ModuleNode & { readonly functions?: Readonly<Record<string, FunctionSource>> };
+const packageNode = Effect.fnUntraced(function* (
+    entry: string,
+    input: ModuleNode,
+    route: readonly string[]
+): Effect.fn.Return<Compiled, Error> {
+    if (input.bindings) {
+        const bindings: Record<string, ModuleProvider> = Object.create(null);
+        for (const [slot, provider] of Object.entries(input.bindings)) {
+            const target = "shared" in provider ? provider.module : provider;
+            if ("manifest" in target) {
+                bindings[slot] = provider;
+                continue;
+            }
+            const module = yield* packageNode(entry, target, [...route, slot]);
+            bindings[slot] = "shared" in provider ? { ...provider, module } : module;
+        }
+        input = { ...input, bindings };
+    }
+    if (!("functions" in input)) return input as Compiled;
     const sources: Record<string, FunctionSource> = Object.create(null);
     let select: ReturnType<typeof entries> | undefined;
     for (const [name, value] of Object.entries(input.functions ?? {})) {
@@ -182,10 +263,11 @@ const loadEntry = Effect.fnUntraced(function* (entry: string) {
         const source = yield* Effect.tryPromise({
             catch: buildError,
             try: async () => {
-                select ??= entries(path, await readFile(path, "utf8"));
+                select ??= entries(entry, route);
+                const { path } = select;
                 const result = await build({
                     stdin: {
-                        contents: select(name),
+                        contents: select.render(name),
                         sourcefile: basename(path),
                         loader: "ts",
                         resolveDir: dirname(path),

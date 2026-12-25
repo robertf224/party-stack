@@ -229,7 +229,7 @@ the same object. Another document or tenant gets a different object.
    dependencies with `provide`. For a contract with ID `"pad"`, register
    `providers: { pad: durableObjectProvider(env.PADS, release.id) }` on the host.
    The deployment pins the physical worker version. An object handler can call
-   `moduleInvocation({ imports })`, then `open(env.upstream)`.
+   `providerEnvironment({ imports })`, then `open(env.upstream)`.
    Each fixed import has a request-scoped RPC capability. Opening the object
    leaves its private imports idle until a handler uses them. The handler
    can also call `open(row.notes)` on a stored reference. The host

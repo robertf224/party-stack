@@ -1,6 +1,7 @@
 import { verifyRelease } from "@party-stack/ontology-storage/module";
 import { Effect, Redacted } from "effect";
-import { BackendError, classifyBackendFailure } from "./errors.js";
+import { BackendError } from "./errors.js";
+import { executeModuleFunction } from "./invocation.js";
 import type { OwnedModuleOptions } from "./owned.js";
 import type { ModuleRelease } from "@party-stack/ontology-spec";
 
@@ -61,11 +62,8 @@ export const resolveRelease = Effect.fn("Module.resolve")(function* (
         }
         const run = Object.hasOwn(exports, ref.export) ? exports[ref.export] : undefined;
         if (typeof run !== "function") return yield* invalid("Missing JavaScript export for " + name + ".");
-        functions.set(name, (_tx, parameters) =>
-            Effect.tryPromise({
-                try: async () => run(parameters) as unknown,
-                catch: (cause) => classifyBackendFailure("executeFunction", cause),
-            })
+        functions.set(name, (tx, parameters) =>
+            executeModuleFunction(manifest, tx, parameters, (params, api) => run(params, api) as unknown)
         );
     }
     return { module: manifest, functions: Object.fromEntries(functions) };
