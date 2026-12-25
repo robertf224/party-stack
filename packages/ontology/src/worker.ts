@@ -5,7 +5,7 @@ import {
     makeOntologyWorkerClient,
     serveOntologyWorker as serveNativeOntologyWorker,
 } from "@party-stack/ontology-server/rpc/worker";
-import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
+import { MemoryRuntime, Platform } from "@party-stack/runtime";
 import { TraceRecording } from "@party-stack/runtime/tracing";
 import { Effect, Fiber } from "effect";
 import { makeOntologyResource } from "./runtime/resource.js";
@@ -59,7 +59,7 @@ export function serveOntologyWorker<Context extends Record<string, unknown> = Re
         Effect.flatMap(Fiber.join),
         Effect.scoped,
         Effect.provideService(TraceRecording, options.traceRecording ?? "live"),
-        Effect.provide(options.runtime ?? Runtimes.layer(MemoryRuntime.layer)),
+        Effect.provide(options.platform ?? Platform.layer(MemoryRuntime.layer)),
         Effect.provide(BrowserWorkerRunner.layer)
     );
     const fiber = Effect.runFork(work);

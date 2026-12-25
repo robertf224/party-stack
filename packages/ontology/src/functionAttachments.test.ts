@@ -5,7 +5,7 @@ import { replicaResolver, makeOntologyServer } from "@party-stack/ontology-serve
 import { serveOntologyWorker } from "@party-stack/ontology-server/rpc/worker";
 import { Type, AttachmentContentConstraint, type OntologyIR } from "@party-stack/ontology-spec";
 import { collectByteBlob } from "@party-stack/ontology-storage/blobs";
-import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
+import { MemoryRuntime, Platform } from "@party-stack/runtime";
 import { Effect, Layer } from "effect";
 import { expect, test } from "vite-plus/test";
 import { createOntologyServerClient } from "./client.js";
@@ -81,7 +81,7 @@ const provider = (executeFunction: Handler) =>
 
 const serve = (executeFunction: Handler) =>
     Effect.gen(function* () {
-        const platform = yield* Layer.build(Runtimes.layer(MemoryRuntime.layer));
+        const platform = yield* Layer.build(Platform.layer(MemoryRuntime.layer));
         const localReplicas = yield* makeReplicaHost({
             resolve: {
                 visits: {

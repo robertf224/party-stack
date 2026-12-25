@@ -19,7 +19,7 @@ import {
     satisfiesModuleVersion,
     type ReleaseGraph,
 } from "@party-stack/ontology-storage/module";
-import { Runtime, Runtimes } from "@party-stack/runtime";
+import { Runtime, Platform } from "@party-stack/runtime";
 import { Effect, RcMap, Schema, Scope } from "effect";
 import { makeAdmission, type Admission } from "./admission.js";
 import { makeHostProjector } from "./authorization.js";
@@ -170,7 +170,7 @@ const rootContext = Effect.fnUntraced(function* (ir: OntologyIR, input: Values) 
 
 export const makeHost = Effect.fn("Host.make")(function* (
     options: HostOptions = {}
-): Effect.fn.Return<Host, BackendError, Scope.Scope | Runtimes> {
+): Effect.fn.Return<Host, BackendError, Scope.Scope | Platform> {
     // Reject stale JavaScript callers rather than silently ignoring an admission policy.
     for (const key of Object.keys(options))
         if (!["deployments", "adapters", "networks", "functions", "idleRetentionMs"].includes(key))
@@ -178,11 +178,11 @@ export const makeHost = Effect.fn("Host.make")(function* (
     const ttl = options.idleRetentionMs ?? 60_000;
     if (!Number.isSafeInteger(ttl) || ttl < 0)
         return yield* failure("InvalidConfiguration", "Invalid instance retention.");
-    const runtimes = yield* Runtimes;
+    const platform = yield* Platform;
     const catalog =
         options.deployments ??
         makeDeployments(
-            (yield* protect(runtimes.acquire({ namespace: "ontology-host", owner: "deployments" }))).tables
+            (yield* protect(platform.acquire({ namespace: "ontology-host", owner: "deployments" }))).tables
         );
     const activate = yield* makeInstances(ttl);
     const projectOntologyBackend = makeHostProjector();

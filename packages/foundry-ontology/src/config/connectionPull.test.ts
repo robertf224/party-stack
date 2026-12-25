@@ -1,4 +1,4 @@
-import { Runtimes, MemoryRuntime } from "@party-stack/runtime";
+import { Platform, MemoryRuntime } from "@party-stack/runtime";
 import { Effect } from "effect";
 import { beforeEach, expect, test, vi } from "vite-plus/test";
 const mocks = vi.hoisted(() => ({ manager: vi.fn(), acquire: vi.fn(), metadata: vi.fn() }));
@@ -26,7 +26,7 @@ const open = (connection: Parameters<typeof makeFoundryPullBackend>[0]["connecti
                 ontologyRid: "ri.ontology.main",
                 connection,
             })
-        ).pipe(Effect.provide(Runtimes.layer(MemoryRuntime.layer)))
+        ).pipe(Effect.provide(Platform.layer(MemoryRuntime.layer)))
     );
 
 test("pull configures the current Connect manager and opens metadata with its acquired egress", async () => {

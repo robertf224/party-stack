@@ -3,7 +3,7 @@ import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
 import { Type } from "@party-stack/ontology-spec";
 import { evaluateQuery } from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
-import { MemoryRuntime, Runtime, Runtimes } from "@party-stack/runtime";
+import { MemoryRuntime, Runtime, Platform } from "@party-stack/runtime";
 import { Effect, Exit, Schedule, Scope, Stream } from "effect";
 import { expect, test } from "vite-plus/test";
 import { makeReplica as makeFollowingReplica } from "./make.js";
@@ -57,7 +57,7 @@ const reopen = (
                         value: { id, ...(objectType === "Item" && labelled(ir) ? { label: id } : {}) },
                     }));
                 const metadata = yield* editableMetadata(v1);
-                const runtime = yield* (yield* Runtimes).acquire({ owner: "anonymous", namespace: "parent" });
+                const runtime = yield* (yield* Platform).acquire({ owner: "anonymous", namespace: "parent" });
                 const parent = yield* makeFollowingReplica({
                     definition: { kind: "dynamic", meta: metadata.backend },
                     backend: (ir) =>
@@ -183,7 +183,7 @@ const reopen = (
                 const sent = { delivered: [...delivered], streams: streams.size, removedAfterMs: 0 };
                 yield* second.close;
                 return sent;
-            }).pipe(Effect.provide(Runtimes.layer(MemoryRuntime.layer)))
+            }).pipe(Effect.provide(Platform.layer(MemoryRuntime.layer)))
         )
     );
 

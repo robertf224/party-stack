@@ -13,9 +13,9 @@ Storage backends and tools that only need ontology descriptions can depend on
 
 Start with a [typed schema](../ontology-spec/README.md#author-a-typed-definition) or
 a pulled definition. Pass `ir` and a backend to `makeOntologyReplica` in an Effect
-scope. Provide the application’s `Runtimes` layer around the scoped program.
-For example, `program.pipe(Effect.scoped, Effect.provide(nodeRuntime()))` keeps
-SQLite open until all replica finalizers have finished. Import `nodeRuntime`
+scope. Provide the application’s `Platform` layer around the scoped program.
+For example, `program.pipe(Effect.scoped, Effect.provide(nodePlatform()))` keeps
+SQLite open until all replica finalizers have finished. Import `nodePlatform`
 from `@party-stack/node-runtime` for this example.
 
 ```ts

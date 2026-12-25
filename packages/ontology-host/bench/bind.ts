@@ -3,7 +3,7 @@
 import { makeOntologyBackend } from "@party-stack/ontology-backend";
 import { adapter, defineModule, provide, schema as s } from "@party-stack/ontology-spec";
 import { build } from "@party-stack/ontology-storage/module";
-import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
+import { MemoryRuntime, Platform } from "@party-stack/runtime";
 import { Effect } from "effect";
 
 // Type-check against source before the first build. Measure the same compiled entry as consumers.
@@ -95,6 +95,6 @@ for (const [types, fields] of [
                 }
                 report("warm providerEnvironment", lookups.slice(1));
             })
-        ).pipe(Effect.provide(Runtimes.layer(MemoryRuntime.layer)))
+        ).pipe(Effect.provide(Platform.layer(MemoryRuntime.layer)))
     );
 }

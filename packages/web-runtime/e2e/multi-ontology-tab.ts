@@ -24,7 +24,7 @@ const client = await createOntologyServerClient(
 );
 const connections = await createAuthenticationClient({
     client,
-    runtime: WebRuntime.webRuntime({ storage: "memory" }),
+    platform: WebRuntime.webPlatform({ storage: "memory" }),
 }).catch((error: unknown) => {
     Reflect.set(window, "serverFailure", error);
     return undefined;
@@ -38,7 +38,7 @@ const open = async (ontologyId: string) =>
     createOntologyReplica({
         client,
         ontology: `counters/${encodeURIComponent((await selected()).id)}/${ontologyId}`,
-        runtime: WebRuntime.webRuntime({ storage: "memory" }),
+        platform: WebRuntime.webPlatform({ storage: "memory" }),
         traceRecording: "buffer",
         writes: { defaultVisibility: "optimistic" },
     });

@@ -359,7 +359,7 @@ export const openDeviceServer = Effect.fn("App.openDeviceServer")(function* (
 });
 ```
 
-Provide persistent `Runtimes` to `makeReplicaHost`. Keep this handle alongside
+Provide persistent `Platform` to `makeReplicaHost`. Keep this handle alongside
 the server. Pull to refresh can call `replicas.syncOnce(name, { revalidate: true })`.
 A headless task can list `replicas.partitions` and call `replicas.syncOnce(name)`.
 Use `replicas.invalidate(name)` to release an owner and `replicas.forget(name)`

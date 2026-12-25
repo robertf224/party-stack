@@ -5,7 +5,7 @@ import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { Type } from "@party-stack/ontology-spec";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Table } from "@party-stack/ontology-storage/tables";
-import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
+import { MemoryRuntime, Platform } from "@party-stack/runtime";
 import { Effect, Exit, Scope } from "effect";
 import { expect, test } from "vite-plus/test";
 import { makeReplicaPartitionCatalog } from "./registry.js";
@@ -57,7 +57,7 @@ const pending: PendingAction = {
 };
 
 const setup = Effect.gen(function* () {
-    const runtime = yield* (yield* Runtimes).acquire({ owner: "anonymous", namespace: "issues" });
+    const runtime = yield* (yield* Platform).acquire({ owner: "anonymous", namespace: "issues" });
     const backend = yield* ownedFixture({
         ir,
         namespace: "source",
@@ -128,7 +128,7 @@ test("reopening under a new definition drops changed types' rows and keeps outco
                 });
                 for (const part of outcomes)
                     expect(yield* runtime.tables.get(table(part), "retained")).toEqual(outcome);
-            }).pipe(Effect.provide(Runtimes.layer(MemoryRuntime.layer)))
+            }).pipe(Effect.provide(Platform.layer(MemoryRuntime.layer)))
         )
     );
 });
@@ -146,7 +146,7 @@ test("reopening under a new definition keeps own pending intent and accepted par
                     expect(
                         (yield* runtime.tables.get(table<PendingAction>(part), "pending"))?.invocation
                     ).toEqual(pending.invocation);
-                }).pipe(Effect.provide(Runtimes.layer(MemoryRuntime.layer)))
+                }).pipe(Effect.provide(Platform.layer(MemoryRuntime.layer)))
             )
         );
 });
@@ -196,7 +196,7 @@ test("a dynamic replica reopens its partition offline, without reading its metad
                 };
                 const catalog = yield* makeReplicaPartitionCatalog();
                 // The partition's storage outlives each owner, as on a device.
-                yield* (yield* Runtimes).acquire({ owner: "anonymous", namespace: "issues" });
+                yield* (yield* Platform).acquire({ owner: "anonymous", namespace: "issues" });
                 const open = catalog.open("issues", {
                     definition: { kind: "dynamic", meta },
                     backend,
@@ -212,7 +212,7 @@ test("a dynamic replica reopens its partition offline, without reading its metad
                 const restarted = yield* Effect.scoped(Effect.map(open, (opened) => opened.replica.ir));
                 expect(restarted).toEqual(first);
                 expect(reads).toBe(before);
-            }).pipe(Effect.provide(Runtimes.layer(MemoryRuntime.layer)))
+            }).pipe(Effect.provide(Platform.layer(MemoryRuntime.layer)))
         )
     );
 });
@@ -245,7 +245,7 @@ test("a dynamic replica opens directly through its metadata replica without a de
                     ),
                 };
                 const catalog = yield* makeReplicaPartitionCatalog();
-                yield* (yield* Runtimes).acquire({ owner: "anonymous", namespace: "issues" });
+                yield* (yield* Platform).acquire({ owner: "anonymous", namespace: "issues" });
                 const opened = yield* Effect.scoped(
                     Effect.map(
                         catalog.open("issues", { definition: { kind: "dynamic", meta }, backend }),
@@ -256,7 +256,7 @@ test("a dynamic replica opens directly through its metadata replica without a de
                 // Metadata is cached by the normal replica. No separate descriptor query
                 // is needed to choose an account.
                 expect(queried).toEqual([]);
-            }).pipe(Effect.provide(Runtimes.layer(MemoryRuntime.layer)))
+            }).pipe(Effect.provide(Platform.layer(MemoryRuntime.layer)))
         )
     );
 });

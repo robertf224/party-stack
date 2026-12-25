@@ -32,7 +32,7 @@ import { replicaResolver, makeOntologyServer } from "@party-stack/ontology-serve
 import { Type, Expression, ActionLogicStep } from "@party-stack/ontology-spec";
 import { count, like, or, queryBuilder } from "@party-stack/ontology-spec/query";
 import { evaluateQuery } from "@party-stack/ontology-storage";
-import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
+import { MemoryRuntime, Platform } from "@party-stack/runtime";
 import { Effect, Exit, Layer, Scope, Stream } from "effect";
 import { Temporal } from "temporal-polyfill";
 import { makePlatform, makeSpanRecorder, makeStallProbe, time } from "./harness.ts";
@@ -389,7 +389,7 @@ const view = await phase("open view", async () => {
         Effect.gen(function* () {
             const client = yield* localClient(server, { ontology: "host" });
             return yield* makeOntologyView({ client, parent: { label: "Device" } }).pipe(
-                Effect.provide(Runtimes.layer(MemoryRuntime.layer))
+                Effect.provide(Platform.layer(MemoryRuntime.layer))
             );
         })
     );

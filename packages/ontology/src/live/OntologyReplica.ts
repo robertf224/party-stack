@@ -9,7 +9,7 @@ import type { OntologyDefinition } from "@party-stack/ontology-spec";
 import type { Encrypted } from "@party-stack/ontology-spec/values";
 import type { TraceStore, TraceRecordingMode } from "@party-stack/runtime/tracing";
 export type { OntologyDefinition } from "@party-stack/ontology-spec";
-import { MemoryRuntime, Runtimes, type RuntimesLayer } from "@party-stack/runtime";
+import { MemoryRuntime, Platform, type PlatformLayer } from "@party-stack/runtime";
 import { Effect, Exit, Scope, Layer } from "effect";
 import { makeOntologyResource } from "../runtime/resource.js";
 import type { OntologyEffects, EffectOntologyReplica } from "./effects.js";
@@ -315,7 +315,7 @@ interface BackendOntologyOptions<
     /** Borrow an acquired backend, or acquire one in the view's Scope with its Runtime. */
     backend:
         | OntologyBackendService
-        | Effect.Effect<OntologyBackendService, BackendError, Scope.Scope | Runtime | Runtimes>;
+        | Effect.Effect<OntologyBackendService, BackendError, Scope.Scope | Runtime | Platform>;
     client?: never;
     ontology?: never;
 }
@@ -336,7 +336,7 @@ export type OntologyReplicaOptions<Context extends Record<string, unknown> = Rec
     | ClientOntologyOptions<Context>;
 
 export type CreateOntologyReplicaOpts<Context extends Record<string, unknown> = Record<string, unknown>> =
-    OntologyReplicaOptions<Context> & { runtime?: RuntimesLayer };
+    OntologyReplicaOptions<Context> & { platform?: PlatformLayer };
 
 /** Generated factories supply their IR while preserving the backend/client choice. */
 export type ScopedOntologyReplicaOptions<Context extends Record<string, unknown> = Record<string, unknown>> =
@@ -344,7 +344,7 @@ export type ScopedOntologyReplicaOptions<Context extends Record<string, unknown>
     | Omit<ClientOntologyOptions<Context>, "ir">;
 export type OntologyReplicaFactoryOptions<Context extends Record<string, unknown> = Record<string, unknown>> =
     ScopedOntologyReplicaOptions<Context> & {
-        runtime?: RuntimesLayer;
+        platform?: PlatformLayer;
     };
 
 /** Open the typed SDK view for the lifetime of the current Effect scope. */
@@ -375,7 +375,7 @@ export async function createOntologyReplica<
     const scope = Effect.runSync(Scope.make());
     try {
         const context = await Effect.runPromise(
-            Layer.buildWithScope(opts.runtime ?? Runtimes.layer(MemoryRuntime.layer), scope)
+            Layer.buildWithScope(opts.platform ?? Platform.layer(MemoryRuntime.layer), scope)
         );
         const live = await Effect.runPromise(
             Scope.provide(

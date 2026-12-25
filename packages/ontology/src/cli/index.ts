@@ -51,9 +51,9 @@ const pull = Command.make(
         run(async () => {
             const config = (await target(options.target)).pull;
             if (!config) throw new Error("This target does not provide metadata.");
-            const { nodeRuntime } = await import("@party-stack/node-runtime");
+            const { nodePlatform } = await import("@party-stack/node-runtime");
             const path = resolve(ONTOLOGY_IR_PATH);
-            await writePulledOntology(config, path, { runtime: nodeRuntime() }, options);
+            await writePulledOntology(config, path, { platform: nodePlatform() }, options);
             return "Generated ontology and declarations in " + dirname(path);
         })
 ).pipe(Command.withDescription("Pull ontology metadata using " + ONTOLOGY_PULL_CONFIG_PATH));
@@ -138,9 +138,9 @@ const deploy = Command.make(
             );
             const destination = await target(options.target);
             if (!destination.deploy) throw new Error("This target does not support deployment.");
-            const { nodeRuntime } = await import("@party-stack/node-runtime");
+            const { nodePlatform } = await import("@party-stack/node-runtime");
             const result = await Effect.runPromise(
-                Effect.scoped(destination.deploy(release)).pipe(Effect.provide(nodeRuntime()))
+                Effect.scoped(destination.deploy(release)).pipe(Effect.provide(nodePlatform()))
             );
             if (result.id !== release.id) throw new Error("The target returned a different release ID.");
             return (

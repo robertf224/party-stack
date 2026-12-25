@@ -8,7 +8,7 @@ import { queryBuilder } from "@party-stack/ontology-spec/query";
 import { OntologyStorageError, ConfigurationError } from "@party-stack/ontology-storage";
 import { collectByteBlob } from "@party-stack/ontology-storage/blobs";
 import { Runtime, MemoryBlobBytesStore } from "@party-stack/runtime";
-import { asRuntimeLayer } from "@party-stack/runtime/testing";
+import { asPlatformLayer } from "@party-stack/runtime/testing";
 import { Effect } from "effect";
 import { Temporal } from "temporal-polyfill";
 import { describe, expect, it, vi } from "vite-plus/test";
@@ -98,7 +98,7 @@ describe("native OntologyReplica construction", () => {
         const live = await createOntologyReplica<UploadDefinition>({
             ir: uploadIR,
             backend: Effect.succeed(backend),
-            runtime: asRuntimeLayer(() => platform()),
+            platform: asPlatformLayer(() => platform()),
         });
         try {
             const file = new File(["hello"], "hello.txt", { type: "text/plain" });
@@ -139,7 +139,7 @@ describe("native OntologyReplica construction", () => {
         const live = await createOntologyReplica({
             ir: notesIR,
             backend: adapter(native({ scan: loadSubset }, notesIR)),
-            runtime: asRuntimeLayer(() => platform()),
+            platform: asPlatformLayer(() => platform()),
         });
         const notes = queryBuilder<{
             objectTypes: { Note: { primaryKey: "id"; properties: { id: string; title: string } } };
@@ -170,7 +170,7 @@ describe("native OntologyReplica construction", () => {
                     },
                 ],
             },
-            runtime: asRuntimeLayer(() => platform(false)),
+            platform: asPlatformLayer(() => platform(false)),
             backend: adapter(),
         });
         const replay = { now: "2026-11-03T12:00:00Z", seed: "edit-test" };
@@ -216,7 +216,7 @@ describe("native OntologyReplica construction", () => {
                 ...ir,
                 functions: [{ ...ir.functions[0]!, returnType: Type.timestamp({}) }],
             },
-            runtime: asRuntimeLayer(() => platform()),
+            platform: asPlatformLayer(() => platform()),
             backend: adapter(native({ executeFunction })),
         });
         try {
@@ -232,7 +232,7 @@ describe("native OntologyReplica construction", () => {
     it("decodes authoritative action results after confirmation", async () => {
         const live = await createOntologyReplica({
             ir: { ...ir, actionTypes: [{ ...ir.actionTypes[0]!, returnType: Type.timestamp({}) }] },
-            runtime: asRuntimeLayer(() => platform()),
+            platform: asPlatformLayer(() => platform()),
             backend: adapter(
                 native({
                     applyAction: (request) =>
@@ -266,7 +266,7 @@ describe("native OntologyReplica construction", () => {
                     },
                 ],
             },
-            runtime: asRuntimeLayer(() => platform()),
+            platform: asPlatformLayer(() => platform()),
             backend: adapter(
                 native({
                     applyAction: ({ id }) =>
@@ -298,7 +298,7 @@ describe("native OntologyReplica construction", () => {
         const applyAction = vi.fn(() => Effect.die("must not submit"));
         const live = await createOntologyReplica({
             ir,
-            runtime: asRuntimeLayer(() => platform()),
+            platform: asPlatformLayer(() => platform()),
             backend: adapter(native({ resolveActionParameters: resolve, applyAction })),
         });
         try {
@@ -321,7 +321,7 @@ describe("native OntologyReplica construction", () => {
             ir,
             context,
             id: "ontology-a",
-            runtime: asRuntimeLayer((owner, namespace) => {
+            platform: asPlatformLayer((owner, namespace) => {
                 expect(owner).toBe("user-42");
                 expect(namespace).toBe("ontology-a");
                 return runtime;
@@ -350,7 +350,7 @@ describe("native OntologyReplica construction", () => {
             createOntologyReplica({
                 ir,
                 backend: Effect.sync(openBackend),
-                runtime: asRuntimeLayer(() => ({
+                platform: asPlatformLayer(() => ({
                     ...runtime,
                     tables: Effect.fail(
                         new OntologyStorageError({
@@ -373,7 +373,7 @@ describe("native OntologyReplica construction", () => {
         await expect(
             createOntologyReplica({
                 ir,
-                runtime: asRuntimeLayer(() => ({ ...runtime, cleanup: cleanupRuntime })),
+                platform: asPlatformLayer(() => ({ ...runtime, cleanup: cleanupRuntime })),
                 backend: Effect.acquireRelease(Effect.void, () => Effect.sync(cleanup)).pipe(
                     Effect.andThen(
                         Effect.fail(
@@ -398,7 +398,7 @@ describe("native OntologyReplica construction", () => {
         const live = await createOntologyReplica({
             ir,
             backend: adapter(native({ applyAction })),
-            runtime: asRuntimeLayer(() => runtime),
+            platform: asPlatformLayer(() => runtime),
         });
         try {
             const queued = await live.outbox.enqueue({
@@ -462,7 +462,7 @@ describe("native OntologyReplica construction", () => {
             const applyAction = vi.fn(native().applyAction);
             const live = await createOntologyReplica({
                 ir,
-                runtime: asRuntimeLayer(() => runtime),
+                platform: asPlatformLayer(() => runtime),
                 backend: adapter(native({ applyAction })),
             });
             try {
@@ -505,7 +505,7 @@ describe("native OntologyReplica construction", () => {
         const applyAction = vi.fn(() => Effect.fail(failure));
         const live = await createOntologyReplica({
             ir,
-            runtime: asRuntimeLayer(() => platform()),
+            platform: asPlatformLayer(() => platform()),
             backend: adapter(native({ applyAction })),
             writes: { outbox: { failureStrategy: "discard-all" } },
         });

@@ -9,7 +9,7 @@ export type OntologyViewOptions = Omit<CreateOntologyReplicaOpts, "ir" | "backen
 export function useViewOptions({
     id,
     live,
-    runtime,
+    platform,
     writes,
     demand,
     cache,
@@ -26,7 +26,7 @@ export function useViewOptions({
         const values = {
             id,
             live,
-            runtime,
+            platform,
             writes,
             demand,
             cache,
@@ -45,7 +45,7 @@ export function useViewOptions({
     }, [
         id,
         live,
-        runtime,
+        platform,
         writes,
         demand,
         cache,

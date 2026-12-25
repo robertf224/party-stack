@@ -7,7 +7,7 @@ import { makeReplicaHost } from "@party-stack/ontology-host";
 import { Type } from "@party-stack/ontology-spec";
 import { replicaOwner } from "@party-stack/ontology-spec/utils";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
-import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
+import { MemoryRuntime, Platform } from "@party-stack/runtime";
 import { Effect } from "effect";
 import { expect, test } from "vite-plus/test";
 import { replicaResolver, makeOntologyServer } from "./routing.js";
@@ -38,10 +38,10 @@ test("managed routes reopen retained data without a Describe preflight", async (
     await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
-                const runtimes = yield* Runtimes;
+                const platform = yield* Platform;
                 // Keep the memory driver alive between owners to model durable storage.
-                yield* runtimes.acquire({ owner: "replica-registry", namespace: "default" });
-                yield* runtimes.acquire({ owner: replicaOwner(context), namespace: "notes" });
+                yield* platform.acquire({ owner: "replica-registry", namespace: "default" });
+                yield* platform.acquire({ owner: replicaOwner(context), namespace: "notes" });
                 const backend = yield* ownedFixture({
                     ir,
                     tables: yield* Memory.make(),
@@ -138,7 +138,7 @@ test("managed routes reopen retained data without a Describe preflight", async (
                     failure: { kind: "Unavailable" },
                 });
                 expect(descriptions).toBe(2);
-            }).pipe(Effect.provide(Runtimes.layer(MemoryRuntime.layer)))
+            }).pipe(Effect.provide(Platform.layer(MemoryRuntime.layer)))
         )
     );
 });
@@ -155,9 +155,9 @@ test("a context written in any key order reopens its retained bootstrap offline"
     await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
-                const runtimes = yield* Runtimes;
-                yield* runtimes.acquire({ owner: "replica-registry", namespace: "default" });
-                yield* runtimes.acquire({ owner: replicaOwner(account), namespace: "notes" });
+                const platform = yield* Platform;
+                yield* platform.acquire({ owner: "replica-registry", namespace: "default" });
+                yield* platform.acquire({ owner: replicaOwner(account), namespace: "notes" });
                 const backend = yield* ownedFixture({
                     ir: accountIr,
                     tables: yield* Memory.make(),
@@ -220,7 +220,7 @@ test("a context written in any key order reopens its retained bootstrap offline"
                         ]);
                     })
                 );
-            }).pipe(Effect.provide(Runtimes.layer(MemoryRuntime.layer)))
+            }).pipe(Effect.provide(Platform.layer(MemoryRuntime.layer)))
         )
     );
 });
@@ -229,10 +229,10 @@ test("a dynamic route reopens its account's partition from cached metadata", asy
     await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
-                const runtimes = yield* Runtimes;
+                const platform = yield* Platform;
                 // Keep the memory driver alive between owners to model durable storage.
-                yield* runtimes.acquire({ owner: "replica-registry", namespace: "default" });
-                yield* runtimes.acquire({ owner: replicaOwner(context), namespace: "notes" });
+                yield* platform.acquire({ owner: "replica-registry", namespace: "default" });
+                yield* platform.acquire({ owner: replicaOwner(context), namespace: "notes" });
                 const backend = yield* ownedFixture({
                     ir,
                     tables: yield* Memory.make(),
@@ -284,7 +284,7 @@ test("a dynamic route reopens its account's partition from cached metadata", asy
                 selected = { user: "bob" };
                 yield* acquire;
                 expect(reads).toBeGreaterThan(first);
-            }).pipe(Effect.provide(Runtimes.layer(MemoryRuntime.layer)))
+            }).pipe(Effect.provide(Platform.layer(MemoryRuntime.layer)))
         )
     );
 });

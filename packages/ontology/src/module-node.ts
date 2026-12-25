@@ -1,5 +1,5 @@
 import { Buffer } from "node:buffer";
-import { layer, nodeRuntime } from "@party-stack/node-runtime";
+import { layer, nodePlatform } from "@party-stack/node-runtime";
 import { BackendError } from "@party-stack/ontology-backend";
 import { deploy } from "@party-stack/ontology-backend/owned";
 import { makeHost, type HostOptions } from "@party-stack/ontology-host";
@@ -42,7 +42,7 @@ export function localTarget(
                     const host = yield* makeHost(options.host);
                     const installed = yield* host.deploy(options.deployment, release);
                     return { id: installed.release, changed: installed.changed };
-                }).pipe(Effect.provide(nodeRuntime({ dataDirectory: options.dataDirectory })));
+                }).pipe(Effect.provide(nodePlatform({ dataDirectory: options.dataDirectory })));
             if ("deployment" in options || "nodes" in release)
                 return Effect.fail(
                     new Error(

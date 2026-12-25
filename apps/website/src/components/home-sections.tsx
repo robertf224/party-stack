@@ -30,7 +30,7 @@ const guests = [
             "Node.js",
             "Cloudflare Workers & Durable Objects",
         ],
-        code: `// One persistent owner, many local views.\n<OntologyProvider\n  client={workerClient(spawnWorker)}\n  runtime={webRuntime({ storage: "memory" })}\n>\n  <App />\n</OntologyProvider>`,
+        code: `// One persistent owner, many local views.\n<OntologyProvider\n  client={workerClient(spawnWorker)}\n  platform={webPlatform({ storage: "memory" })}\n>\n  <App />\n</OntologyProvider>`,
         href: "tanstack-start",
     },
     {

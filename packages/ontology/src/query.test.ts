@@ -5,7 +5,7 @@ import { Type } from "@party-stack/ontology-spec";
 import { count, eq, exists, map, concat, queryBuilder, related, sum } from "@party-stack/ontology-spec/query";
 import * as q from "@party-stack/ontology-spec/query/ir";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
-import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
+import { MemoryRuntime, Platform } from "@party-stack/runtime";
 import { Effect, Layer } from "effect";
 import { expect, expectTypeOf, test, vi } from "vite-plus/test";
 import { createOntologyServerClient } from "./client.js";
@@ -89,7 +89,7 @@ type TasksOntology = {
 
 const taskServer = () =>
     Effect.gen(function* () {
-        const platform = yield* Layer.build(Runtimes.layer(MemoryRuntime.layer));
+        const platform = yield* Layer.build(Platform.layer(MemoryRuntime.layer));
         const backend = yield* ownedFixture({
             namespace: "query",
             ir,

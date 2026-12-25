@@ -2,7 +2,7 @@ import { createOntologyReplica } from "@party-stack/ontology";
 import { queryBuilder } from "@party-stack/ontology/query";
 import { workerClient } from "@party-stack/ontology/worker";
 import { Effect } from "effect";
-import { webRuntime } from "../src/index.js";
+import { webPlatform } from "../src/index.js";
 import type { OntologyDefinition } from "@party-stack/ontology";
 
 const scope = new URL(location.href).searchParams.get("scope")!;
@@ -12,7 +12,7 @@ const ontology = await createOntologyReplica({
         url.searchParams.set("scope", scope);
         return new SharedWorker(url, { name: scope, type: "module" });
     }),
-    runtime: webRuntime({ storage: "memory" }),
+    platform: webPlatform({ storage: "memory" }),
     writes: { defaultVisibility: "optimistic" },
 });
 let outcome: "idle" | "pending" | "confirmed" | { error: string } = "idle";

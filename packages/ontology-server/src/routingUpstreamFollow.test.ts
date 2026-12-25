@@ -8,7 +8,7 @@ import {
     ontologyDefinitionContractSignature,
 } from "@party-stack/ontology-storage";
 import { Table } from "@party-stack/ontology-storage/tables";
-import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
+import { MemoryRuntime, Platform } from "@party-stack/runtime";
 import { Effect, Fiber } from "effect";
 import { expect, test } from "vite-plus/test";
 import { replicaResolver, makeOntologyServer } from "./routing.js";
@@ -51,9 +51,9 @@ const until = <A, E, R>(read: Effect.Effect<A, E, R>, ready: (value: A) => boole
         }
     });
 const setup = Effect.fnUntraced(function* (bundled = false) {
-    const runtimes = yield* Runtimes;
-    yield* runtimes.acquire({ owner: "replica-registry", namespace: "default" });
-    const runtime = yield* runtimes.acquire({ owner: "anonymous", namespace: "notes" });
+    const platform = yield* Platform;
+    yield* platform.acquire({ owner: "replica-registry", namespace: "default" });
+    const runtime = yield* platform.acquire({ owner: "anonymous", namespace: "notes" });
     const backend = (ir: OntologyIR) =>
         makeOntologyBackend({
             ir,
@@ -202,7 +202,7 @@ test("an upstream definition change reopens the route's replica in place, withou
                     (entries) => entries[0]?.bootstrap?.contractHash === contract
                 );
                 expect(saved?.definition).toBeUndefined();
-            }).pipe(Effect.provide(Runtimes.layer(MemoryRuntime.layer)))
+            }).pipe(Effect.provide(Platform.layer(MemoryRuntime.layer)))
         )
     );
 });
@@ -237,7 +237,7 @@ test("queued actions are kept and replayed when the replica follows a new upstre
                     (row) => row?.prediction !== undefined
                 );
                 expect(kept?.invocation).toEqual(pending.invocation);
-            }).pipe(Effect.provide(Runtimes.layer(MemoryRuntime.layer)))
+            }).pipe(Effect.provide(Platform.layer(MemoryRuntime.layer)))
         )
     );
 });
@@ -259,7 +259,7 @@ test("a bundled application contract is never replaced by a different upstream c
                 expect((yield* f.localReplicas.partitions)[0]?.bootstrap?.contractHash).toBe(
                     yield* ontologyDefinitionContractHash(original)
                 );
-            }).pipe(Effect.provide(Runtimes.layer(MemoryRuntime.layer)))
+            }).pipe(Effect.provide(Platform.layer(MemoryRuntime.layer)))
         )
     );
 });

@@ -2,6 +2,10 @@
 "@party-stack/ontology-host": minor
 "@party-stack/connect": minor
 "@party-stack/runtime": minor
+"@party-stack/web-runtime": minor
+"@party-stack/expo-runtime": minor
+"@party-stack/node-runtime": minor
+"@party-stack/ontology-react": minor
 "@party-stack/ontology-spec": minor
 "@party-stack/ontology-storage": minor
 "@party-stack/ontology": minor
@@ -11,6 +15,8 @@
 "@party-stack/sql-ontology-storage": minor
 "@party-stack/durable-object-runtime": minor
 ---
+
+Use `Platform` and `PlatformLayer` in place of `Runtimes` and `RuntimesLayer`. A platform acquires a scoped `Runtime` for each partition. Use `webPlatform`, `expoPlatform`, `nodePlatform`, or `postgresPlatform` and pass the layer as `platform` to SDK clients, React providers, worker startup and CLI pull. In tests, use `asPlatformLayer`.
 
 Compose modules with `imports`, `exports` and `provide`. Use `share` to share a named instance within one deployment, or `cachedProxy` for an upstream-backed read cache. Declare semantic dependency versions and assemble the complete graph before deployment. `ontology build` records exact dependency choices in `ontology.lock` for assembled applications. Use `--frozen-lockfile` in CI and `--update-lockfile` to record intentional changes.
 

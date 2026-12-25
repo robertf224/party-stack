@@ -1,6 +1,6 @@
 import { makeConnectManager, acquireConfiguredConnection } from "@party-stack/connect";
-import { nodeRuntime } from "@party-stack/node-runtime";
-import { Runtime, Runtimes } from "@party-stack/runtime";
+import { nodePlatform } from "@party-stack/node-runtime";
+import { Runtime, Platform } from "@party-stack/runtime";
 import { makeSalesforceServiceConnector } from "@party-stack/salesforce-ontology";
 import { makeSalesforceConnectionClient } from "@party-stack/salesforce-ontology/connect";
 import { Effect, Scope, Exit, Layer, Schema } from "effect";
@@ -23,10 +23,10 @@ export async function createLocalSalesforceSession() {
         const opened = await Effect.runPromise(
             Scope.provide(
                 Effect.gen(function* () {
-                    const environment = yield* Layer.build(nodeRuntime());
+                    const environment = yield* Layer.build(nodePlatform());
                     return yield* Effect.gen(function* () {
-                        const runtimes = yield* Runtimes;
-                        const runtime = yield* runtimes.acquire({
+                        const platform = yield* Platform;
+                        const runtime = yield* platform.acquire({
                             owner: "connect",
                             namespace: `salesforce:${instanceUrl}:${clientId}`,
                         });
@@ -77,7 +77,7 @@ export async function createLocalSalesforceSession() {
                                 serviceInstanceId: instanceUrl,
                                 userId: process.env.SALESFORCE_USER_ID,
                                 oauth: { applicationId: clientId, redirectUrl },
-                                browserAuthentication: runtimes.browserAuthentication,
+                                browserAuthentication: platform.browserAuthentication,
                             });
                         return {
                             client: yield* makeSalesforceConnectionClient({

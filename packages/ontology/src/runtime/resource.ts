@@ -6,7 +6,7 @@ import { ontologyDefinitionSignature } from "@party-stack/ontology-storage";
 import { digestBytes, digestBytesSync } from "@party-stack/ontology-storage/blobs";
 import { contractId } from "@party-stack/ontology-storage/module";
 import { Table } from "@party-stack/ontology-storage/tables";
-import { Runtime, Runtimes } from "@party-stack/runtime";
+import { Runtime, Platform } from "@party-stack/runtime";
 import { Effect, Exit, RcMap, Schema, Scope, Tracer, Stream } from "effect";
 import { makeLiveDefinition } from "./definition.js";
 import { makeReplicaResource } from "./live.js";
@@ -124,7 +124,7 @@ export const makeOntologyResource = Effect.fn("Ontology.acquire")(function* <
                 }),
         });
         const runtime = yield* Scope.provide(
-            Effect.flatMap(Runtimes, (runtimes) => runtimes.acquire({ owner, namespace: ontologyId })),
+            Effect.flatMap(Platform, (platform) => platform.acquire({ owner, namespace: ontologyId })),
             platformScope
         );
         const resources = yield* Scope.fork(yield* Effect.scope);
@@ -221,9 +221,9 @@ const makeReferenceViews = Effect.fnUntraced(function* (
     client: OntologyEndpoint,
     parent: OntologyReplicaOptions,
     namespace: string
-): Effect.fn.Return<OntologyEffects["open"], never, Scope.Scope | Runtimes> {
+): Effect.fn.Return<OntologyEffects["open"], never, Scope.Scope | Platform> {
     const owner = yield* Effect.scope;
-    const runtimes = yield* Runtimes;
+    const platform = yield* Platform;
     const children = yield* RcMap.make({
         lookup: Effect.fnUntraced(function* (key: string) {
             const ref = Schema.decodeUnknownSync(referenceKey)(key);
@@ -259,7 +259,7 @@ const makeReferenceViews = Effect.fnUntraced(function* (
                     traceRecording: parent.traceRecording,
                 }).pipe(
                     Effect.flatMap((resource) => resource.view),
-                    Effect.provideService(Runtimes, runtimes),
+                    Effect.provideService(Platform, platform),
                     Scope.provide(scope)
                 )
             );

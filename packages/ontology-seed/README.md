@@ -81,7 +81,7 @@ The timer excludes setup, writes and assertions.
 import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
 import { seedOntology, syntheticOntology } from "@party-stack/ontology-seed";
 import * as q from "@party-stack/ontology-spec/query/ir";
-import { MemoryRuntime, Runtime, Runtimes } from "@party-stack/runtime";
+import { MemoryRuntime, Runtime, Platform } from "@party-stack/runtime";
 import { Effect } from "effect";
 
 const seed = 42;
@@ -99,7 +99,7 @@ const document = {
 };
 
 const test = Effect.gen(function* () {
-    const runtime = yield* (yield* Runtimes).acquire({ owner: "test", namespace: "demo" });
+    const runtime = yield* (yield* Platform).acquire({ owner: "test", namespace: "demo" });
     const backend = yield* makeOwnedBackend({ ir }).pipe(Effect.provideService(Runtime, runtime));
     for (const type of data.objectTypes) {
         const count = data.count(type);
@@ -121,7 +121,7 @@ const test = Effect.gen(function* () {
     }
 });
 
-await Effect.runPromise(test.pipe(Effect.scoped, Effect.provide(Runtimes.layer(MemoryRuntime.layer))));
+await Effect.runPromise(test.pipe(Effect.scoped, Effect.provide(Platform.layer(MemoryRuntime.layer))));
 ```
 
 To exercise an app, substitute its IR, recipe and query document. If using

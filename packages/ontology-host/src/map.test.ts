@@ -12,7 +12,7 @@ import {
 import { eq, field, literal, sub, selectField } from "@party-stack/ontology-spec/query/ir";
 import { evaluateQuery } from "@party-stack/ontology-storage";
 import { build } from "@party-stack/ontology-storage/module";
-import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
+import { MemoryRuntime, Platform } from "@party-stack/runtime";
 import { Effect } from "effect";
 import { expect } from "vite-plus/test";
 import { providerEnvironment } from "./projection.js";
@@ -210,6 +210,6 @@ it.live(
             yield* visit("blue", "a", 0);
             expect(new Set(opened).size).toBe(7);
             expect(yield* Effect.isFailure(visit("red", "a", 8))).toBe(true);
-        }).pipe(Effect.scoped, Effect.provide(Runtimes.layer(MemoryRuntime.layer)), Effect.timeout(8000)),
+        }).pipe(Effect.scoped, Effect.provide(Platform.layer(MemoryRuntime.layer)), Effect.timeout(8000)),
     10000
 );

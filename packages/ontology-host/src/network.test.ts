@@ -15,7 +15,7 @@ import { createOntology, deleteObject } from "@party-stack/ontology-spec/program
 import { queryBuilder } from "@party-stack/ontology-spec/query";
 import { context, eq, field, literal, selectField, sub } from "@party-stack/ontology-spec/query/ir";
 import { build, buildModule, decodeGraph, encodeGraph, lockfile } from "@party-stack/ontology-storage/module";
-import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
+import { MemoryRuntime, Platform } from "@party-stack/runtime";
 import { Effect, Scope } from "effect";
 import { expect } from "vite-plus/test";
 import { makeHost, makeDeployments, type Host, type NetworkProvider, type NetworkGrant } from "./index.js";
@@ -63,7 +63,7 @@ const provideNetwork = { api: restrictedNetwork("clock"), saved: restrictedNetwo
 const graph = build(provide(module, provideNetwork));
 const deployment = decodeGraph(encodeGraph(graph));
 const create = { name: "add", id: "new", parameters: { id: "one", egress: { network: "saved" } } };
-const environment = Runtimes.layer(MemoryRuntime.layer);
+const environment = Platform.layer(MemoryRuntime.layer);
 
 it("stores requirements in releases, restricts each binding and locks the public network choices", () => {
     expect(requirements(module)).toEqual([["api"], ["saved"]]);
@@ -249,8 +249,8 @@ it.live(
     () =>
         Effect.gen(function* () {
             const f = fixture();
-            const runtimes = yield* Runtimes;
-            const store = yield* runtimes.acquire({ owner: "test", namespace: "network-deployment" });
+            const platform = yield* Platform;
+            const store = yield* platform.acquire({ owner: "test", namespace: "network-deployment" });
             const deployments = makeDeployments(store.tables);
             const { networks, functions } = f.options;
             for (const origin of [
@@ -269,7 +269,7 @@ it.live(
             }
             // A restart retires the previous scheduler and preserves only storage.
             const disk = yield* Effect.scope;
-            const retained = Runtimes.of({ acquire: (key) => Scope.provide(runtimes.acquire(key), disk) });
+            const retained = Platform.of({ acquire: (key) => Scope.provide(platform.acquire(key), disk) });
             const session = (host: Host) =>
                 host.bind("docs", app).pipe(Effect.flatMap((bound) => bound.get({ user: "alice" })));
             const restart = Effect.fnUntraced(
@@ -310,14 +310,14 @@ it.live(
                     ]);
                 },
                 Effect.scoped,
-                Effect.provideService(Runtimes, retained)
+                Effect.provideService(Platform, retained)
             );
             yield* Effect.gen(function* () {
                 const first = yield* makeHost({ deployments, ...f.options });
                 yield* first.deploy("docs", deployment);
                 const before = yield* session(first);
                 yield* before.backend.applyAction(create);
-            }).pipe(Effect.scoped, Effect.provideService(Runtimes, retained));
+            }).pipe(Effect.scoped, Effect.provideService(Platform, retained));
             yield* restart({ origin: "https://next.example" });
             yield* restart({ version: "3" });
         }).pipe(Effect.scoped, Effect.provide(environment))

@@ -2,7 +2,7 @@ import { connectDeviceRoute, makeConnectManager } from "@party-stack/connect";
 import { BackendError, unauthenticated } from "@party-stack/ontology-backend";
 import { makeOntologyServer } from "@party-stack/ontology-server";
 import { makeOntologyHttpHandler } from "@party-stack/ontology-server/rpc/http";
-import { MemoryBlobBytesStore, MemoryRuntime, Runtime, Runtimes } from "@party-stack/runtime";
+import { MemoryBlobBytesStore, MemoryRuntime, Runtime, Platform } from "@party-stack/runtime";
 import { makeTestRuntime } from "@party-stack/runtime/testing";
 import { Effect } from "effect";
 import { expect, test, vi } from "vite-plus/test";
@@ -70,7 +70,7 @@ test.each([false, true])(
                     const live = yield* makeOntologyView<ConnectOntology>({
                         client: root,
                         ontology: "connect",
-                    }).pipe(Effect.provide(Runtimes.layer(MemoryRuntime.layer)));
+                    }).pipe(Effect.provide(Platform.layer(MemoryRuntime.layer)));
                     const lostReply = new BackendError({
                         operation: "applyAction",
                         kind: "Unavailable",

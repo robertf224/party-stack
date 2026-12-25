@@ -4,7 +4,7 @@ import { adapter, defineModule, provide, cachedProxy, schema as s } from "@party
 import { selectField, field, sub } from "@party-stack/ontology-spec/query/ir";
 import { collectByteBlob } from "@party-stack/ontology-storage/blobs";
 import { build } from "@party-stack/ontology-storage/module";
-import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
+import { MemoryRuntime, Platform } from "@party-stack/runtime";
 import { Effect } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { expect, expectTypeOf, test } from "vite-plus/test";
@@ -124,7 +124,7 @@ test("a hosted editing route resolves each caller and document without granting 
                 expect(first.systemBackend).toBeUndefined();
                 expect("partitions" in server).toBe(false);
             })
-        ).pipe(Effect.provide(Runtimes.layer(MemoryRuntime.layer)), Effect.timeout("12 seconds"))
+        ).pipe(Effect.provide(Platform.layer(MemoryRuntime.layer)), Effect.timeout("12 seconds"))
     );
 }, 15000);
 
@@ -145,7 +145,7 @@ test("a hosted endpoint rejects a raw backend even when it has the same fields a
                     failure: { kind: "InvalidConfiguration" },
                 });
             })
-        ).pipe(Effect.provide(Runtimes.layer(MemoryRuntime.layer)))
+        ).pipe(Effect.provide(Platform.layer(MemoryRuntime.layer)))
     );
 });
 
@@ -203,6 +203,6 @@ test("a chunked function upload remains bound to the same view across independen
                 );
                 expect(binds).toBeGreaterThan(3);
             })
-        ).pipe(Effect.provide(Runtimes.layer(MemoryRuntime.layer)), Effect.timeout(3500))
+        ).pipe(Effect.provide(Platform.layer(MemoryRuntime.layer)), Effect.timeout(3500))
     );
 });

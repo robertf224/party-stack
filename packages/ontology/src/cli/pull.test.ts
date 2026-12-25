@@ -5,7 +5,7 @@ import { BackendError } from "@party-stack/ontology-backend";
 import { makeMetadataBackend } from "@party-stack/ontology-backend/meta";
 import { schema as s } from "@party-stack/ontology-spec";
 import { revisionOf } from "@party-stack/ontology-storage/module";
-import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
+import { MemoryRuntime, Platform } from "@party-stack/runtime";
 import { Effect } from "effect";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { writePulledOntology, loadDefault } from "./pull.js";
@@ -42,7 +42,7 @@ describe("native metadata CLI", () => {
         );
         const closed = vi.fn();
         const config = configuration(closed);
-        await writePulledOntology(config, path, { runtime: Runtimes.layer(MemoryRuntime.layer) });
+        await writePulledOntology(config, path, { platform: Platform.layer(MemoryRuntime.layer) });
         expect(await readFile(path, "utf8")).toContain("export default");
         expect(closed).toHaveBeenCalledOnce();
     });
@@ -52,7 +52,7 @@ describe("native metadata CLI", () => {
             configuration(() => {}),
             path,
             {
-                runtime: Runtimes.layer(MemoryRuntime.layer),
+                platform: Platform.layer(MemoryRuntime.layer),
             }
         );
         const output = await readFile(path, "utf8");
@@ -74,7 +74,7 @@ describe("native metadata CLI", () => {
             },
         };
         await expect(
-            writePulledOntology(updated, path, { runtime: Runtimes.layer(MemoryRuntime.layer) })
+            writePulledOntology(updated, path, { platform: Platform.layer(MemoryRuntime.layer) })
         ).rejects.toThrow("transform failed");
         expect(closed).toHaveBeenCalledOnce();
     });
@@ -100,7 +100,7 @@ describe("native metadata CLI", () => {
             ),
         };
         await expect(
-            writePulledOntology(updated, path, { runtime: Runtimes.layer(MemoryRuntime.layer) })
+            writePulledOntology(updated, path, { platform: Platform.layer(MemoryRuntime.layer) })
         ).rejects.toThrow("load failed");
         expect(closed).toHaveBeenCalledOnce();
     });
@@ -131,7 +131,7 @@ describe("native metadata CLI", () => {
             objectTypeNames: ["Task"],
             actionTypeNames: ["edit"],
         };
-        const context = { runtime: Runtimes.layer(MemoryRuntime.layer) };
+        const context = { platform: Platform.layer(MemoryRuntime.layer) };
         const reduced = await destination();
         await writePulledOntology(config, reduced, context);
         expect(await readFile(reduced, "utf8")).not.toContain("source-");

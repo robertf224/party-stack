@@ -3,7 +3,7 @@ import { makeEncryptionKeyring } from "@party-stack/indexeddb-ontology-storage/e
 import * as IndexedDbTables from "@party-stack/indexeddb-ontology-storage/tables";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { makeMemoryEncryptionKeyring, MemoryBlobBytesStore } from "@party-stack/runtime";
-import { Runtime, RuntimeError, RuntimePartition, Runtimes } from "@party-stack/runtime";
+import { Runtime, RuntimeError, RuntimePartition, Platform } from "@party-stack/runtime";
 import { Effect, Layer } from "effect";
 import { createWebBrowserAuthentication } from "./createWebBrowserAuthentication.js";
 import { createWebGeolocation } from "./createWebGeolocation.js";
@@ -123,8 +123,8 @@ export const make = Effect.fn("WebRuntime.make")(function* (options: WebRuntimeO
 export const layer = (options: WebRuntimeOptions = {}) => Layer.effect(Runtime, make(options));
 
 /** Browser capabilities are available before any partition storage is acquired. */
-export const webRuntime = (options: WebRuntimeOptions = {}) =>
-    Runtimes.layer(layer(options), {
+export const webPlatform = (options: WebRuntimeOptions = {}) =>
+    Platform.layer(layer(options), {
         browserAuthentication: typeof window !== "undefined" ? createWebBrowserAuthentication() : undefined,
         geolocation: createWebGeolocation(),
     });

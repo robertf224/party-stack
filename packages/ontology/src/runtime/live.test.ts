@@ -5,7 +5,7 @@ import { Type, ActionLogicStep, Expression, type OntologyIR } from "@party-stack
 import { queryBuilder } from "@party-stack/ontology-spec/query";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { MemoryBlobBytesStore } from "@party-stack/runtime";
-import { asRuntimeLayer } from "@party-stack/runtime/testing";
+import { asPlatformLayer } from "@party-stack/runtime/testing";
 import { defineRuntimeFixture, runtimeFixtureContext } from "@party-stack/runtime/testing";
 import { Effect, Exit, Scope, Layer, Deferred } from "effect";
 import { expect, test, vi, onTestFinished } from "vite-plus/test";
@@ -182,7 +182,7 @@ test("OntologyReplica persists and restores offline projections, exposes local-o
     const settings = {
         ir,
         backend: adapter(),
-        runtime: asRuntimeLayer(runtime),
+        platform: asPlatformLayer(runtime),
         traceRecording: "buffer" as const,
         writes: { defaultVisibility: "optimistic" as const },
     };
@@ -240,7 +240,7 @@ test("closing the owning Effect scope closes DbClient collections and replica fi
     const scope = Effect.runSync(Scope.make());
     const services = await Effect.runPromise(
         Layer.buildWithScope(
-            asRuntimeLayer(() => runtime),
+            asPlatformLayer(() => runtime),
             scope
         )
     );

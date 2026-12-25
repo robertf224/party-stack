@@ -25,7 +25,7 @@ import {
     eq,
 } from "@party-stack/ontology-spec/query/ir";
 import { build } from "@party-stack/ontology-storage/module";
-import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
+import { MemoryRuntime, Platform } from "@party-stack/runtime";
 import { evictDurableObject, runInDurableObject, runDurableObjectAlarm } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { Deferred, Effect, Fiber, Scope } from "effect";
@@ -99,10 +99,10 @@ it("hosts one object per tenant and document, including after eviction and alarm
     await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
-                const platform = yield* Runtimes;
+                const platform = yield* Platform;
                 const disk = yield* Effect.scope;
                 const start = makeHost({ adapters: { pad: provider } }).pipe(
-                    Effect.provideService(Runtimes, {
+                    Effect.provideService(Platform, {
                         acquire: (partition) => Scope.provide(platform.acquire(partition), disk),
                     })
                 );
@@ -190,7 +190,7 @@ it("hosts one object per tenant and document, including after eviction and alarm
                     { value: { text: "gold", author: "bob" } },
                 ]);
             })
-        ).pipe(Effect.provide(Runtimes.layer(MemoryRuntime.layer)))
+        ).pipe(Effect.provide(Platform.layer(MemoryRuntime.layer)))
     );
 }, 30_000);
 
@@ -287,7 +287,7 @@ it("a worker handler can open a readable row reference but never a guessed or su
                 expect(yield* Effect.isFailure(preview({ ...b!, id: a!.id }))).toBe(true);
                 expect(yield* Effect.isFailure(preview({ id: a!.id, ontology: a!.ontology }))).toBe(true);
             })
-        ).pipe(Effect.provide(Runtimes.layer(MemoryRuntime.layer)))
+        ).pipe(Effect.provide(Platform.layer(MemoryRuntime.layer)))
     );
 }, 15000);
 
@@ -349,7 +349,7 @@ it.each([
                     failure: { kind: "SourceMismatch" },
                 });
             })
-        ).pipe(Effect.provide(Runtimes.layer(MemoryRuntime.layer)))
+        ).pipe(Effect.provide(Platform.layer(MemoryRuntime.layer)))
     );
 });
 
@@ -456,7 +456,7 @@ it("one workspace endpoint can edit and preview a private Durable Object import"
                 allow = false;
                 expect(yield* Effect.isFailure(preview())).toBe(true);
             })
-        ).pipe(Effect.provide(Runtimes.layer(MemoryRuntime.layer)))
+        ).pipe(Effect.provide(Platform.layer(MemoryRuntime.layer)))
     );
 }, 30000);
 
@@ -540,6 +540,6 @@ it("opens a referenced pad lazily and rebinds its one upstream on every call, in
                 yield* alice.backend.applyAction({ id: "delete", name: "remove", parameters: { page: "a" } });
                 expect(yield* Effect.isFailure(preview())).toBe(true);
             })
-        ).pipe(Effect.provide(Runtimes.layer(MemoryRuntime.layer)))
+        ).pipe(Effect.provide(Platform.layer(MemoryRuntime.layer)))
     );
 }, 30_000);

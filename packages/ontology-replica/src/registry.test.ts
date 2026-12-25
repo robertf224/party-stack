@@ -4,7 +4,7 @@ import { Type } from "@party-stack/ontology-spec";
 import { TemporalTimestamp } from "@party-stack/ontology-spec/effect";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Table } from "@party-stack/ontology-storage/tables";
-import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
+import { MemoryRuntime, Platform } from "@party-stack/runtime";
 import { Effect, Schema } from "effect";
 import { expect, test } from "vite-plus/test";
 import { makeReplicaPartitionCatalog } from "./registry.js";
@@ -73,7 +73,7 @@ test("catalog retains a portable accepted bootstrap before the next replica open
                 yield* reopened.forget("issues");
                 expect(yield* reopened.lookup("issues")).toBeUndefined();
                 expect(yield* reopened.partitions).toEqual([]);
-            }).pipe(Effect.provide(Runtimes.layer(MemoryRuntime.layer)))
+            }).pipe(Effect.provide(Platform.layer(MemoryRuntime.layer)))
         )
     );
 });
@@ -115,7 +115,7 @@ test("a tenant partition keeps separate device data for authenticated users", as
                 const first = yield* open("alice");
                 expect(yield* open("bob")).not.toEqual(first);
                 expect(yield* open("alice")).toEqual(first);
-            }).pipe(Effect.provide(Runtimes.layer(MemoryRuntime.layer)))
+            }).pipe(Effect.provide(Platform.layer(MemoryRuntime.layer)))
         )
     );
 });
@@ -141,7 +141,7 @@ test("catalog bootstrap updates preserve the accepted record on source or contex
                 const catalog = yield* makeReplicaPartitionCatalog();
                 // Keep the volatile test store alive across replica owner
                 // scopes, as a durable driver would across process restarts.
-                yield* (yield* Runtimes).acquire({ owner: "alice", namespace: "issues" });
+                yield* (yield* Platform).acquire({ owner: "alice", namespace: "issues" });
                 yield* Effect.scoped(
                     catalog.open("issues", {
                         definition: { kind: "static", ir: boundIR },
@@ -169,7 +169,7 @@ test("catalog bootstrap updates preserve the accepted record on source or contex
                 const refreshed = { ...bootstrap, definitionHash: "accepted-current-hash", watch: true };
                 yield* catalog.saveBootstrap("issues", refreshed);
                 expect((yield* catalog.lookup("issues"))?.bootstrap).toEqual(refreshed);
-            }).pipe(Effect.provide(Runtimes.layer(MemoryRuntime.layer)))
+            }).pipe(Effect.provide(Platform.layer(MemoryRuntime.layer)))
         )
     );
 });
@@ -178,7 +178,7 @@ test("catalog reads legacy inventory entries without inventing an offline bootst
     await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
-                const metadata = yield* (yield* Runtimes).acquire({
+                const metadata = yield* (yield* Platform).acquire({
                     owner: "replica-registry",
                     namespace: "default",
                 });
@@ -189,7 +189,7 @@ test("catalog reads legacy inventory entries without inventing an offline bootst
                 expect(yield* catalog.lookup("legacy")).toEqual(old);
                 expect(yield* catalog.partitions).toEqual([old]);
                 expect((yield* metadata.tables.get(inventory, "legacy"))?.bootstrap).toBeUndefined();
-            }).pipe(Effect.provide(Runtimes.layer(MemoryRuntime.layer)))
+            }).pipe(Effect.provide(Platform.layer(MemoryRuntime.layer)))
         )
     );
 });
@@ -198,8 +198,8 @@ test("only an exact legacy account selector can reclaim queued work, including a
     await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
-                const runtimes = yield* Runtimes;
-                const metadata = yield* runtimes.acquire({ owner: "replica-registry", namespace: "default" });
+                const platform = yield* Platform;
+                const metadata = yield* platform.acquire({ owner: "replica-registry", namespace: "default" });
                 const inventory = Table.make<unknown>({ name: "replica-partitions" });
                 const backend = yield* ownedFixture({
                     ir,
@@ -240,6 +240,6 @@ test("only an exact legacy account selector can reclaim queued work, including a
                     expect((yield* catalog.lookup("notes"))?.partition).toEqual(legacy("userId").partition);
                 }
             })
-        ).pipe(Effect.provide(Runtimes.layer(MemoryRuntime.layer)))
+        ).pipe(Effect.provide(Platform.layer(MemoryRuntime.layer)))
     );
 });

@@ -7,7 +7,7 @@ import { makeHost } from "@party-stack/ontology-host";
 import { schema as s } from "@party-stack/ontology-spec";
 import { queryBuilder } from "@party-stack/ontology-spec/query";
 import { context, eq, field, literal, selectField, sub } from "@party-stack/ontology-spec/query/ir";
-import { MemoryBlobBytesStore, MemoryRuntime, Runtime, Runtimes } from "@party-stack/runtime";
+import { MemoryBlobBytesStore, MemoryRuntime, Runtime, Platform } from "@party-stack/runtime";
 import { makeTestRuntime } from "@party-stack/runtime/testing";
 import { Effect } from "effect";
 import { expect } from "vite-plus/test";
@@ -201,5 +201,5 @@ for (const [name, connect] of [
             expect(sent).toEqual(["session-a", "session-b", "rotated"]);
             expect(yield* read("a", "guest")).toBe("profile-a");
             expect(sent).toEqual(["session-a", "session-b", "rotated", "session-a"]);
-        }).pipe(Effect.scoped, Effect.provide(Runtimes.layer(MemoryRuntime.layer)))
+        }).pipe(Effect.scoped, Effect.provide(Platform.layer(MemoryRuntime.layer)))
     );

@@ -2,7 +2,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { makeHost } from "@party-stack/ontology-host";
 import { schema as s } from "@party-stack/ontology-spec";
-import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
+import { MemoryRuntime, Platform } from "@party-stack/runtime";
 import { Effect } from "effect";
 import { expect, test } from "vite-plus/test";
 import { bundleDeployment, bundleModule } from "./bundle.js";
@@ -51,7 +51,7 @@ test("standalone installation rejects unresolved imports and row targets", async
             await expect(
                 Effect.runPromise(
                     Effect.scoped(target.deploy(release)).pipe(
-                        Effect.provide(Runtimes.layer(MemoryRuntime.layer))
+                        Effect.provide(Platform.layer(MemoryRuntime.layer))
                     )
                 )
             ).rejects.toThrow(/unresolved/i);
@@ -155,7 +155,7 @@ test("the source build bundles just the code each handler reaches and rejects dy
                     );
                     expect(yield* after.backend.executeFunction("label", params)).toBe("Priority 7!");
                 })
-            ).pipe(Effect.provide(Runtimes.layer(MemoryRuntime.layer)))
+            ).pipe(Effect.provide(Platform.layer(MemoryRuntime.layer)))
         );
         await write("({priority})=>format(priority)", "let");
         await expect(build()).rejects.toThrow();
@@ -239,7 +239,7 @@ test("a packaged app resolves each nested module's inline functions from their o
                     const view2 = yield* (yield* host.bind("private", child.manifest.ontology)).get({});
                     expect(yield* view2.backend.executeFunction("label", {})).toBe("library-0");
                 })
-            ).pipe(Effect.provide(Runtimes.layer(MemoryRuntime.layer)))
+            ).pipe(Effect.provide(Platform.layer(MemoryRuntime.layer)))
         );
     } finally {
         await rm(directory, { recursive: true, force: true });

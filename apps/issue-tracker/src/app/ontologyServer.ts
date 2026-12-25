@@ -7,7 +7,7 @@ import { BackendError } from "@party-stack/ontology-backend";
 import { makeReplicaHost } from "@party-stack/ontology-host";
 import { replicaResolver, makeOntologyServer } from "@party-stack/ontology-server";
 import { makeOntologyHttpBackend } from "@party-stack/ontology-server/rpc/http";
-import { Runtime, RuntimePartition, Runtimes } from "@party-stack/runtime";
+import { Runtime, RuntimePartition, Platform } from "@party-stack/runtime";
 import { make as makeWebRuntime } from "@party-stack/web-runtime";
 import { Effect, Layer, Schema } from "effect";
 import { FetchHttpClient } from "effect/http";
@@ -54,8 +54,8 @@ const unknown = () =>
 
 /** One worker serves Connect and both issue backends. Credentials stay beside the adapters. */
 export const makeTrackerOntologyServer = Effect.fn("Tracker.server")(function* () {
-    const runtimes = yield* Runtimes;
-    const runtime = yield* runtimes.acquire({ owner: "installation", namespace: "issue-tracker-services" });
+    const platform = yield* Platform;
+    const runtime = yield* platform.acquire({ owner: "installation", namespace: "issue-tracker-services" });
     const authority = yield* makeConnectManager({
         namespace: "issue-tracker-connect",
         services: [
@@ -93,7 +93,7 @@ export const makeTrackerOntologyServer = Effect.fn("Tracker.server")(function* (
         ],
     }).pipe(Effect.provideService(Runtime, runtime));
     yield* migrateTrackerConnections({
-        runtimes,
+        platform,
         store: authority.store,
         values: authority.values,
         tables: runtime.tables,

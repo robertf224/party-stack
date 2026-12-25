@@ -8,7 +8,7 @@ import {
     MemoryRuntime,
     Runtime,
     RuntimePartition,
-    Runtimes,
+    Platform,
 } from "@party-stack/runtime";
 import { Effect, Layer } from "effect";
 import { expect, test, vi } from "vite-plus/test";
@@ -77,7 +77,7 @@ test("registry shares scoped replicas and can forget a stored partition after cr
                 expect(resolved).toHaveBeenCalledTimes(1);
                 expect(destroyed).toEqual(["cached-issues"]);
                 expect(yield* registry.partitions).toEqual([]);
-            }).pipe(Effect.provide(Runtimes.layer(platform)))
+            }).pipe(Effect.provide(Platform.layer(platform)))
         )
     );
 });
@@ -114,7 +114,7 @@ test("registry rejects two simultaneous replica owners for the same persistent p
                     _tag: "Failure",
                     failure: { kind: "InvalidConfiguration" },
                 });
-            }).pipe(Effect.provide(Runtimes.layer(platform)))
+            }).pipe(Effect.provide(Platform.layer(platform)))
         )
     );
 });
@@ -123,8 +123,8 @@ test("default registry preserves existing data namespaces and leaves legacy cata
     await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
-                const runtimes = yield* Runtimes;
-                const legacyCatalog = yield* runtimes.acquire({
+                const platform = yield* Platform;
+                const legacyCatalog = yield* platform.acquire({
                     owner: "replica-registry",
                     namespace: "old-notes-id",
                 });
@@ -134,7 +134,7 @@ test("default registry preserves existing data namespaces and leaves legacy cata
                     partition: { owner: "anonymous", namespace: "notes-v1" },
                 };
                 yield* legacyCatalog.tables.put(inventory, "notes", stored);
-                const cached = yield* runtimes.acquire(stored.partition);
+                const cached = yield* platform.acquire(stored.partition);
                 const marker = Table.make<string>({ name: "existing-data" });
                 yield* cached.tables.put(marker, "saved", "preserved");
                 const backend = yield* ownedFixture({
@@ -158,12 +158,12 @@ test("default registry preserves existing data namespaces and leaves legacy cata
                 expect(yield* current.runtime.tables.get(marker, "saved")).toBe("preserved");
                 expect(yield* registry.partitions).toEqual([{ ...stored, context: {} }]);
                 expect(yield* legacyCatalog.tables.get(inventory, "notes")).toEqual(stored);
-                const defaultCatalog = yield* runtimes.acquire({
+                const defaultCatalog = yield* platform.acquire({
                     owner: "replica-registry",
                     namespace: "default",
                 });
                 expect(yield* defaultCatalog.tables.get(inventory, "notes")).toMatchObject(stored);
-            }).pipe(Effect.provide(Runtimes.layer(MemoryRuntime.layer)))
+            }).pipe(Effect.provide(Platform.layer(MemoryRuntime.layer)))
         )
     );
 });
@@ -229,7 +229,7 @@ test("explicit scopes isolate catalog and default or overridden data namespaces"
                         .filter((partition) => partition.owner === "replica-registry")
                         .map((p) => p.namespace)
                 ).toEqual([JSON.stringify(["replica-scope", "a:b"]), JSON.stringify(["replica-scope", "a"])]);
-            }).pipe(Effect.provide(Runtimes.layer(platform)))
+            }).pipe(Effect.provide(Platform.layer(platform)))
         )
     );
 });
@@ -250,7 +250,7 @@ test("registry and catalog reject an explicitly empty scope", async () => {
                         })
                     )
                 ).toMatchObject({ _tag: "Failure", failure: { kind: "InvalidConfiguration" } });
-            }).pipe(Effect.provide(Runtimes.layer(MemoryRuntime.layer)))
+            }).pipe(Effect.provide(Platform.layer(MemoryRuntime.layer)))
         )
     );
 });

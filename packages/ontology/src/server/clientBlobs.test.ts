@@ -8,7 +8,7 @@ import {
     OntologyRpcs,
 } from "@party-stack/ontology-server/rpc";
 import { byteSource, collectByteBlob, makeBlobStorage } from "@party-stack/ontology-storage/blobs";
-import { MemoryBlobBytesStore, Runtime, Runtimes } from "@party-stack/runtime";
+import { MemoryBlobBytesStore, Runtime, Platform } from "@party-stack/runtime";
 import { makeTestRuntime } from "@party-stack/runtime/testing";
 import { Deferred, Effect, Fiber, Stream } from "effect";
 import { RpcTest } from "effect/rpc";
@@ -91,8 +91,8 @@ test("an owned RPC parent accepts locally staged child attachments through its c
                     writes: { defaultVisibility: "optimistic", mutators },
                 }).pipe(
                     Effect.provideService(
-                        Runtimes,
-                        Runtimes.of({ acquire: () => Effect.succeed(childRuntime) })
+                        Platform,
+                        Platform.of({ acquire: () => Effect.succeed(childRuntime) })
                     )
                 );
                 const { attachment } = yield* Effect.promise(() =>
@@ -212,8 +212,8 @@ test("a speculative client stages locally, transfers before acceptance, and stre
                     writes: { defaultVisibility: "optimistic", mutators },
                 }).pipe(
                     Effect.provideService(
-                        Runtimes,
-                        Runtimes.of({ acquire: () => Effect.succeed(childRuntime) })
+                        Platform,
+                        Platform.of({ acquire: () => Effect.succeed(childRuntime) })
                     )
                 );
                 expect(
@@ -362,8 +362,8 @@ test("a speculative child sends staged bytes with its first submit instead of af
                     writes: { defaultVisibility: "optimistic", mutators },
                 }).pipe(
                     Effect.provideService(
-                        Runtimes,
-                        Runtimes.of({ acquire: () => Effect.succeed(childRuntime) })
+                        Platform,
+                        Platform.of({ acquire: () => Effect.succeed(childRuntime) })
                     )
                 );
                 const { attachment } = yield* Effect.promise(() =>

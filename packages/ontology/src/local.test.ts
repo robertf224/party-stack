@@ -6,7 +6,7 @@ import { replicaResolver, makeOntologyServer } from "@party-stack/ontology-serve
 import { Type } from "@party-stack/ontology-spec";
 import { queryBuilder } from "@party-stack/ontology-spec/query";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
-import { INTERNET, makeNetworkLinks, MemoryRuntime, Runtime, Runtimes } from "@party-stack/runtime";
+import { INTERNET, makeNetworkLinks, MemoryRuntime, Runtime, Platform } from "@party-stack/runtime";
 import { Effect, Exit, Layer, Scope } from "effect";
 import { expect, test } from "vite-plus/test";
 import { createOntologyServerClient } from "./client.js";
@@ -52,7 +52,7 @@ test("localClient lazily opens a server and an SDK memory view over a hosted par
             Effect.sync(() => opened++),
             () => Effect.sync(() => closed++)
         );
-        const platform = yield* Layer.build(Runtimes.layer(MemoryRuntime.layer));
+        const platform = yield* Layer.build(Platform.layer(MemoryRuntime.layer));
         const localReplicas = yield* makeReplicaHost({
             resolve: {
                 "workspaces/demo": {
@@ -152,7 +152,7 @@ test("a failed local server factory releases its partial acquisition immediately
 
 test("a view over a server on the same device syncs while the device's internet link is down", async () => {
     const server = Effect.gen(function* () {
-        const platform = yield* Layer.build(Runtimes.layer(MemoryRuntime.layer));
+        const platform = yield* Layer.build(Platform.layer(MemoryRuntime.layer));
         return yield* makeOntologyServer({
             enableRealtime: true,
             routes: {
@@ -166,7 +166,7 @@ test("a view over a server on the same device syncs while the device's internet 
         }).pipe(Effect.provideContext(platform));
     });
     // The view's runtime reports the internet as down, as a stale platform monitor would.
-    const offline = Runtimes.layer(
+    const offline = Platform.layer(
         Layer.effect(
             Runtime,
             Effect.gen(function* () {
@@ -180,7 +180,7 @@ test("a view over a server on the same device syncs while the device's internet 
     );
     const client = await createOntologyServerClient(localClient(server));
     try {
-        const live = await createOntologyReplica({ client, ontology: "workspaces/demo", runtime: offline });
+        const live = await createOntologyReplica({ client, ontology: "workspaces/demo", platform: offline });
         try {
             expect(
                 await live.query(queryBuilder<OntologyDefinition>().from({ item: "Item" }), {
@@ -201,7 +201,7 @@ test("a view reads its serving replica's status from the server's system ontolog
     let setLinks!: (networkLinks: readonly NetworkLink[]) => Effect.Effect<void>;
     const server = Effect.gen(function* () {
         const platform = yield* Layer.build(
-            Runtimes.layer(
+            Platform.layer(
                 Layer.effect(
                     Runtime,
                     Effect.gen(function* () {

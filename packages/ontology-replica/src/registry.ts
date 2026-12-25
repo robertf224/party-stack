@@ -4,7 +4,7 @@ import { protocolValueCodec } from "@party-stack/ontology-backend/protocol";
 import { OntologyIRSchema } from "@party-stack/ontology-spec/effect";
 import { replicaOwner } from "@party-stack/ontology-spec/utils";
 import { Table } from "@party-stack/ontology-storage/tables";
-import { Runtime, Runtimes } from "@party-stack/runtime";
+import { Runtime, Platform } from "@party-stack/runtime";
 import { makeTraceCapture } from "@party-stack/runtime/tracing";
 import { Effect, Exit, Scope, Schema, Semaphore, Tracer } from "effect";
 import { replicaBackend } from "./internal.js";
@@ -65,11 +65,11 @@ export const makeReplicaPartitionCatalog = Effect.fn("ReplicaPartitions.make")(f
             retryable: false,
             message: "Replica scope must be nonempty when provided.",
         });
-    const runtimes = yield* Runtimes;
+    const platform = yield* Platform;
     const protect = <A, E, R>(work: Effect.Effect<A, E, R>, operation = "replica-registry") =>
         work.pipe(Effect.mapError((error) => classifyBackendFailure(operation, error)));
     const metadata = yield* protect(
-        runtimes.acquire({
+        platform.acquire({
             owner: "replica-registry",
             namespace: scope === undefined ? "default" : JSON.stringify(["replica-scope", scope]),
         })
@@ -277,7 +277,7 @@ export const makeReplicaPartitionCatalog = Effect.fn("ReplicaPartitions.make")(f
                             message: "The bootstrap does not describe the selected backend.",
                         });
                 }
-                const runtime = yield* protect(runtimes.acquire(partition));
+                const runtime = yield* protect(platform.acquire(partition));
                 const traces = yield* makeTraceCapture();
                 const work = makeReplica({
                     ...configuration,
@@ -385,7 +385,7 @@ export const makeReplicaPartitionCatalog = Effect.fn("ReplicaPartitions.make")(f
                     if (!shared) {
                         const scope = yield* Scope.make();
                         const runtime = yield* Scope.provide(
-                            protect(runtimes.acquire(stored.partition), "replica.forget.open"),
+                            protect(platform.acquire(stored.partition), "replica.forget.open"),
                             scope
                         ).pipe(
                             Effect.onExit((exit) =>

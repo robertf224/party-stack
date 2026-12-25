@@ -13,11 +13,11 @@ import {
 import { createOntology } from "@party-stack/ontology-spec/program";
 import { sub, selectField, field } from "@party-stack/ontology-spec/query/ir";
 import { build, generateMigration } from "@party-stack/ontology-storage/module";
-import { MemoryBlobBytesStore, Runtimes } from "@party-stack/runtime";
+import { MemoryBlobBytesStore, Platform } from "@party-stack/runtime";
 import { Effect, Layer, Redacted } from "effect";
 import * as SqlClient from "effect/sql/SqlClient";
 import { expect, inject, test } from "vitest";
-import { postgresPartition, postgresRuntimes, type PostgresPartition } from "./postgres-tenancy.js";
+import { postgresPartition, postgresPlatform, type PostgresPartition } from "./postgres-tenancy.js";
 
 const url = inject("postgresUrl");
 const fields = { id: s.string(), body: s.string() };
@@ -96,7 +96,7 @@ const tenants = Effect.fnUntraced(function* () {
     // Only this fixture has DDL privileges over other tenants. Every runtime
     // connection authenticates as an independent, non-administrator role.
     const platform = () =>
-        postgresRuntimes({
+        postgresPlatform({
             scope,
             connect: ({ schema }) =>
                 Layer.unwrap(
@@ -237,12 +237,12 @@ test("rejects missing or unscoped PostgreSQL routing before creating application
     expect(postgresPartition("test", partition).schema).toMatch(/^ps_[a-f0-9]{48}$/);
     const result = await Effect.runPromise(
         Effect.gen(function* () {
-            const runtimes = yield* Runtimes;
-            return yield* Effect.result(runtimes.acquire(partition));
+            const platform = yield* Platform;
+            return yield* Effect.result(platform.acquire(partition));
         }).pipe(
             Effect.scoped,
             Effect.provide(
-                postgresRuntimes({
+                postgresPlatform({
                     scope: "test",
                     connect: () => PgClient.layer({ url: Redacted.make(url) }),
                     resources: () => Effect.die("Storage was opened under the wrong role"),

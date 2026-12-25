@@ -13,7 +13,7 @@ import {
 } from "@party-stack/ontology-spec";
 import { context, field, eq, selectField, sub, literal } from "@party-stack/ontology-spec/query/ir";
 import { build, generateMigration } from "@party-stack/ontology-storage/module";
-import { MemoryRuntime, Runtime, Runtimes } from "@party-stack/runtime";
+import { MemoryRuntime, Runtime, Platform } from "@party-stack/runtime";
 import { Effect, Layer, Stream, Fiber, Scope, Exit } from "effect";
 import { TestClock } from "effect/testing";
 import { expect } from "vite-plus/test";
@@ -66,7 +66,7 @@ const api = exportedOntology(notes, exports);
 const graph = build(module);
 const request = { id: "same", name: "post", parameters: { id: "1", title: "first" } };
 const rows = objectSubset("Note");
-const memory = Runtimes.layer(MemoryRuntime.layer);
+const memory = Platform.layer(MemoryRuntime.layer);
 
 it.live(
     "keeps private fields and bound inputs out of the definition, queries, change feed and live frames",
@@ -135,7 +135,7 @@ it.effect(
     () =>
         Effect.gen(function* () {
             let opens = 0;
-            const tracked = Runtimes.layer(
+            const tracked = Platform.layer(
                 Layer.effect(
                     Runtime,
                     MemoryRuntime.make().pipe(
@@ -227,8 +227,8 @@ it.effect("rolls compatible updates through a stable binding, rejects stale oper
 it.effect("deployment drains in-flight reads and cuts over under uninterrupted new demand", () =>
     Effect.gen(function* () {
         let busy = false;
-        const runtimes = yield* Runtimes;
-        const store = yield* runtimes.acquire({ owner: "test", namespace: "deployment" });
+        const platform = yield* Platform;
+        const store = yield* platform.acquire({ owner: "test", namespace: "deployment" });
         const catalog = makeDeployments(store.tables);
         const host = yield* makeHost({
             deployments: {
@@ -408,7 +408,7 @@ it.effect("pins the driver on the deployment independently of the portable relea
         const external = s.ontology({ id: "directory" });
         const graph = build(adapter(defineModule({ ontology: external, version: "1.0.0" }), "directory"));
         const catalog = makeDeployments(
-            (yield* (yield* Runtimes).acquire({ namespace: "site", owner: "deployments" })).tables
+            (yield* (yield* Platform).acquire({ namespace: "site", owner: "deployments" })).tables
         );
         const opened: string[] = [];
         const start = (version: string) =>

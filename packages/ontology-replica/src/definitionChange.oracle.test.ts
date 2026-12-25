@@ -8,7 +8,7 @@ import { eq, evaluateQuery, field } from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Table } from "@party-stack/ontology-storage/tables";
 import { notesUpgradeFixture } from "@party-stack/ontology-storage/testing";
-import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
+import { MemoryRuntime, Platform } from "@party-stack/runtime";
 import { Cause, Deferred, Effect, Exit, Fiber, Schema, Scope } from "effect";
 import { TestClock } from "effect/testing";
 import { expect } from "vite-plus/test";
@@ -277,7 +277,7 @@ const run = (scenario: typeof Scenario.Type) =>
             });
             // Hold the partition's storage for the whole run, as a device keeps its database
             // across restarts; a memory runtime nobody holds is discarded.
-            const storage = yield* (yield* Runtimes).acquire({
+            const storage = yield* (yield* Platform).acquire({
                 owner: "anonymous",
                 namespace: "definition-oracle",
             });
@@ -592,7 +592,7 @@ const run = (scenario: typeof Scenario.Type) =>
             if (violation) return yield* Effect.fail(new Error(violation));
             return true;
         })
-    ).pipe(Effect.provide(Runtimes.layer(MemoryRuntime.layer)));
+    ).pipe(Effect.provide(Platform.layer(MemoryRuntime.layer)));
 
 it.effect(
     "read and scheduled sync during a type change report schema errors without losing a queued edit",

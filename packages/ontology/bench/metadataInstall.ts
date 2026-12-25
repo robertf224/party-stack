@@ -29,7 +29,7 @@ import { makeReplicaHost } from "@party-stack/ontology-host";
 import { describeOntology, syntheticOntology } from "@party-stack/ontology-seed";
 import { replicaResolver, makeOntologyServer } from "@party-stack/ontology-server";
 import { evaluateQuery } from "@party-stack/ontology-storage";
-import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
+import { MemoryRuntime, Platform } from "@party-stack/runtime";
 import { Effect, Exit, Layer, Scope } from "effect";
 import { makePlatform, makeSpanRecorder, makeStallProbe, time } from "./harness.ts";
 import type { StatementStats, Totals } from "./harness.ts";
@@ -155,7 +155,7 @@ const openRoute = async (label: string) => {
         Effect.gen(function* () {
             const client = yield* localClient(server, { ontology: "host" });
             return yield* makeOntologyView({ client }).pipe(
-                Effect.provide(Runtimes.layer(MemoryRuntime.layer))
+                Effect.provide(Platform.layer(MemoryRuntime.layer))
             );
         })
     );

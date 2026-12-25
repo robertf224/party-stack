@@ -10,7 +10,7 @@ import { replicaResolver, makeOntologyServer } from "@party-stack/ontology-serve
 import { Type } from "@party-stack/ontology-spec";
 import { evaluateQuery } from "@party-stack/ontology-storage";
 import { localClient } from "@party-stack/ontology/local";
-import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
+import { MemoryRuntime, Platform } from "@party-stack/runtime";
 import { createLiveQueryCollection, eq, inArray, queryOnce, upper } from "@tanstack/db";
 import { Effect, Exit, Layer, Queue, Scope, Stream } from "effect";
 import { afterEach, beforeEach, expect, test, vi } from "vite-plus/test";
@@ -482,7 +482,7 @@ test("a second collection cannot relax the underlying replica read limits", asyn
 test("a client uses its own candidate budget independently of the server", async () => {
     const s = source({ maxOverfetchFactor: 1, maxUnboundedRows: 100 });
     const server = Effect.gen(function* () {
-        const platform = yield* Layer.build(Runtimes.layer(MemoryRuntime.layer));
+        const platform = yield* Layer.build(Platform.layer(MemoryRuntime.layer));
         const localReplicas = yield* makeReplicaHost({
             resolve: {
                 tasks: {

@@ -2,7 +2,7 @@ import { makeOntologyBackend } from "@party-stack/ontology-backend";
 import { Type, AttachmentContentConstraint, slice as byteSlice } from "@party-stack/ontology-spec";
 import { collectByteBlob } from "@party-stack/ontology-storage/blobs";
 import { MemoryBlobBytesStore } from "@party-stack/runtime";
-import { asRuntimeLayer } from "@party-stack/runtime/testing";
+import { asPlatformLayer } from "@party-stack/runtime/testing";
 import { Effect, Exit, Scope, Stream } from "effect";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { makeReplicaAttachments } from "../../../../ontology-replica/lib/attachments/service.js";
@@ -239,7 +239,7 @@ describe("createOntologyReplicaAttachments", () => {
         const ontology = await createOntologyReplica({
             ir,
             backend: backendAdapter,
-            runtime: asRuntimeLayer(() => runtime),
+            platform: asPlatformLayer(() => runtime),
         });
 
         const creation = await ontology.attachments.create(new Blob(["hello"]), {
@@ -273,7 +273,7 @@ describe("createOntologyReplicaAttachments", () => {
         const original = new Blob(["abcdef"]);
         const ontology = await createOntologyReplica({
             ir,
-            runtime: asRuntimeLayer(() => ({ owner: "reader", namespace: "slices", blobBytes: bytes })),
+            platform: asPlatformLayer(() => ({ owner: "reader", namespace: "slices", blobBytes: bytes })),
             backend: Effect.succeed(
                 makeOntologyBackend({
                     ir,
@@ -341,7 +341,7 @@ describe("createOntologyReplicaAttachments", () => {
         const ontology = await createOntologyReplica({
             ir,
             backend: backendAdapter,
-            runtime: asRuntimeLayer(() => runtime),
+            platform: asPlatformLayer(() => runtime),
         });
 
         const creation = await ontology.attachments.create(new Blob(["hello"]));
@@ -373,7 +373,7 @@ describe("createOntologyReplicaAttachments", () => {
         const ontology = await createOntologyReplica({
             ir,
             backend: backendAdapter,
-            runtime: asRuntimeLayer(() => runtime),
+            platform: asPlatformLayer(() => runtime),
         });
 
         const creation = await ontology.attachments.create(new Blob(["hello"]), {
@@ -417,7 +417,7 @@ describe("createOntologyReplicaAttachments", () => {
         const ontology = await createOntologyReplica({
             ir: actionIr,
             backend: backendAdapter,
-            runtime: asRuntimeLayer(() => runtime),
+            platform: asPlatformLayer(() => runtime),
         });
         const { attachment } = await ontology.attachments.create(new Blob(["hello"]), {
             id: "local-id",

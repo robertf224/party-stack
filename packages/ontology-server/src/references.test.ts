@@ -15,7 +15,7 @@ import { createOntology, deleteObject } from "@party-stack/ontology-spec/program
 import { field, selectField, sub } from "@party-stack/ontology-spec/query/ir";
 import { collectByteBlob } from "@party-stack/ontology-storage/blobs";
 import { build } from "@party-stack/ontology-storage/module";
-import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
+import { MemoryRuntime, Platform } from "@party-stack/runtime";
 import { Effect } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { expect, test } from "vite-plus/test";
@@ -220,7 +220,7 @@ test.each(["http", "local", "worker"])(
                     expect(yield* Effect.isFailure(last.definition.refresh)).toBe(true);
                     expect(calls).toHaveLength(count);
                 })
-            ).pipe(Effect.provide(Runtimes.layer(MemoryRuntime.layer)), Effect.timeout("15 seconds"))
+            ).pipe(Effect.provide(Platform.layer(MemoryRuntime.layer)), Effect.timeout("15 seconds"))
         );
     },
     20000
@@ -261,7 +261,7 @@ test("identical public contexts cannot cross hidden accounts, even on a shared s
                 user = "alice";
                 expect((yield* row(alice, "Item")).id).toEqual(first.id);
             })
-        ).pipe(Effect.provide(Runtimes.layer(MemoryRuntime.layer)))
+        ).pipe(Effect.provide(Platform.layer(MemoryRuntime.layer)))
     );
 });
 
@@ -294,11 +294,11 @@ test("a device reopens offline and may change its authorized route without chang
                 expect(
                     (yield* Effect.flip((yield* connect).ontology({ ...target.address, path: [] }))).kind
                 ).toBe("InvalidRequest");
-                const runtimes = yield* Runtimes;
+                const platform = yield* Platform;
                 // Keep only the device's disk between starts. The workers, HTTP
                 // clients, host, definition and replica are rebuilt from scratch.
-                yield* runtimes.acquire({ owner: "replica-registry", namespace: "default" });
-                yield* runtimes.acquire({
+                yield* platform.acquire({ owner: "replica-registry", namespace: "default" });
+                yield* platform.acquire({
                     owner: "hosted:" + target.description.replicaIdentity!.key,
                     namespace: "photos",
                 });
@@ -434,6 +434,6 @@ test("a device reopens offline and may change its authorized route without chang
                     })
                 );
             })
-        ).pipe(Effect.provide(Runtimes.layer(MemoryRuntime.layer)), Effect.timeout("15 seconds"))
+        ).pipe(Effect.provide(Platform.layer(MemoryRuntime.layer)), Effect.timeout("15 seconds"))
     );
 }, 20000);

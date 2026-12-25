@@ -3,7 +3,7 @@ import { Effect, Layer } from "effect";
 import { Component, StrictMode, Suspense, useEffect, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { BackendError } from "../../ontology-backend/lib/index.js";
-import { MemoryRuntime, Runtimes } from "../../runtime/lib/index.js";
+import { MemoryRuntime, Platform } from "../../runtime/lib/index.js";
 import { AuthenticationProvider, useAuthentication } from "../src/authentication.js";
 import { OntologyProvider, OntologyEnvironmentProvider, useOntology } from "../src/index.js";
 import type {
@@ -173,7 +173,7 @@ const ownedTransport = (client: OntologyServerClient, held = false) =>
     );
 const shared = params.has("owned") ? ownedTransport(clients, params.has("held")) : clients;
 const replacement = ownedTransport({ ontology: () => clients.ontology("bob") });
-const openingRuntime = Runtimes.layer(MemoryRuntime.layer).pipe(
+const openingRuntime = Platform.layer(MemoryRuntime.layer).pipe(
     Layer.tap(() =>
         Effect.sync(() => {
             startup.childOpens++;
@@ -209,7 +209,7 @@ function EnvironmentApp() {
             <OntologyEnvironmentProvider
                 client={client}
                 label="Environment"
-                runtime={params.has("held") ? openingRuntime : undefined}
+                platform={params.has("held") ? openingRuntime : undefined}
             >
                 {params.has("connect") ? (
                     <Suspense fallback={<span>Opening Connect</span>}>

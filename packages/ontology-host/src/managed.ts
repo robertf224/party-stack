@@ -10,7 +10,7 @@ import { makeAddressMatcher, normalizePath, type AddressParams } from "./address
 import { makeInstancePool } from "./pool.js";
 import { upstreamReplicaRegistration, type UpstreamReplicaRegistration } from "./upstream.js";
 import type { ReplicaService, PinRecord } from "@party-stack/ontology-replica";
-import type { Runtimes } from "@party-stack/runtime";
+import type { Platform } from "@party-stack/runtime";
 
 export type ManagedReplica =
     | Omit<ReplicaRegistration, "source" | "bootstrap" | "referenceKey">
@@ -42,7 +42,7 @@ export const makeReplicaHost = Effect.fn("Host.replicas")(function* <
     readonly scope?: string;
     readonly idleRetentionMs?: number;
     readonly resolve: ((name: string) => Load<R>) | { readonly [Name in Names]: Declaration<R, Name> };
-}): Effect.fn.Return<ReplicaHost, BackendError, R | Runtimes | Scope.Scope> {
+}): Effect.fn.Return<ReplicaHost, BackendError, R | Platform | Scope.Scope> {
     const store = yield* makeReplicaPartitionCatalog(options.scope);
     const resolve = options.resolve;
     const dynamic = typeof resolve === "function" ? resolve : undefined;

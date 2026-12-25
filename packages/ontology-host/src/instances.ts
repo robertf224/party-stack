@@ -1,4 +1,4 @@
-import { MemoryRuntime, Runtimes, RuntimePartition, type RuntimeService } from "@party-stack/runtime";
+import { MemoryRuntime, Platform, RuntimePartition, type RuntimeService } from "@party-stack/runtime";
 import { Effect, Exit, Scope, Semaphore } from "effect";
 import { failure, protect, type Deployment } from "./deployments.js";
 import { makeInstancePool } from "./pool.js";
@@ -19,11 +19,11 @@ type Start = (runtime: RuntimeService) => Effect.Effect<Instance, BackendError, 
 /** One runtime per durable address. A rollout must retire the prior scheduler
  * registrations before opening the replacement under the same storage owner. */
 export const makeInstances = Effect.fnUntraced(function* (idleRetentionMs: number) {
-    const runtimes = yield* Runtimes;
+    const platform = yield* Platform;
     const slots = yield* makeInstancePool(
         Effect.fnUntraced(function* (key: string) {
             const [partition, memory] = JSON.parse(key) as [RuntimePartition["Service"], boolean];
-            const persistent = memory ? undefined : yield* protect(runtimes.acquire(partition));
+            const persistent = memory ? undefined : yield* protect(platform.acquire(partition));
             const owner = yield* Effect.scope;
             const gate = yield* Semaphore.make(1);
             let active: { scope: Scope.Closeable; generation: number; instance: Instance } | undefined;

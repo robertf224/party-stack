@@ -8,7 +8,7 @@ import { makeInstancePool, makeReplicaHost } from "@party-stack/ontology-host";
 import { Type } from "@party-stack/ontology-spec";
 import { field, selectField, sub } from "@party-stack/ontology-spec/query/ir";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
-import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
+import { MemoryRuntime, Platform } from "@party-stack/runtime";
 import { Context, Deferred, Effect, Fiber, Hash, Stream } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { expect, expectTypeOf, test, vi } from "vite-plus/test";
@@ -740,7 +740,7 @@ test.each([undefined, {}])("managed replica routes share one owner with replicas
                         }),
                     },
                 });
-                expectTypeOf<Effect.Services<typeof open>>().toEqualTypeOf<Runtimes | Scope.Scope>();
+                expectTypeOf<Effect.Services<typeof open>>().toEqualTypeOf<Platform | Scope.Scope>();
                 const localReplicas = yield* open;
                 const server = yield* makeOntologyServer({
                     enableRealtime: true,
@@ -761,7 +761,7 @@ test.each([undefined, {}])("managed replica routes share one owner with replicas
                 yield* localReplicas.forget("issues/one");
                 expect(acquired).toBe(1);
                 expect(yield* localReplicas.partitions).toEqual([]);
-            }).pipe(Effect.provide(Runtimes.layer(MemoryRuntime.layer)))
+            }).pipe(Effect.provide(Platform.layer(MemoryRuntime.layer)))
         )
     );
 });
@@ -799,7 +799,7 @@ test("managed replica scope prefixes a configured namespace after concrete route
                         },
                     },
                 ]);
-            }).pipe(Effect.provide(Runtimes.layer(MemoryRuntime.layer)))
+            }).pipe(Effect.provide(Platform.layer(MemoryRuntime.layer)))
         )
     );
 });
@@ -809,7 +809,7 @@ test("replica host rejects an explicitly empty scope", async () => {
         await Effect.runPromise(
             Effect.scoped(
                 Effect.result(makeReplicaHost({ scope: "", resolve: {} })).pipe(
-                    Effect.provide(Runtimes.layer(MemoryRuntime.layer))
+                    Effect.provide(Platform.layer(MemoryRuntime.layer))
                 )
             )
         )

@@ -88,8 +88,8 @@ for restart and cancellation semantics.
 
 ## Tenant schemas
 
-Use `postgresRuntimes` from `@party-stack/sql-ontology-storage/postgres-tenancy`
-as the `Runtimes` layer for a [host](../ontology-host/README.md). Keep `scope`
+Use `postgresPlatform` from `@party-stack/sql-ontology-storage/postgres-tenancy`
+as the `Platform` layer for a [host](../ontology-host/README.md). Keep `scope`
 stable and unique per environment. Each deployment root and each referenced
 `isolated()` workspace gets an owner with its own schema and connection pool.
 The deployment catalog also needs an owner. Changing a scope or key changes

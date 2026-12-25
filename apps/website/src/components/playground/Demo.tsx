@@ -2,7 +2,7 @@ import { OntologyDevtoolsPanel } from "@party-stack/ontology-devtools";
 import { OntologyProvider, useOntology, useLiveSuspenseQuery } from "@party-stack/ontology-react";
 import { and, eq, ilike, or, queryBuilder } from "@party-stack/ontology/query";
 import { workerClient } from "@party-stack/ontology/worker";
-import { webRuntime } from "@party-stack/web-runtime";
+import { webPlatform } from "@party-stack/web-runtime";
 import { Play, RotateCcw, Trash2 } from "lucide-react";
 import { Component, Suspense, useState, type ReactNode } from "react";
 const builder = queryBuilder<{
@@ -19,7 +19,7 @@ const options = {
                 name: "party-stack-playground-v1",
             })
     ),
-    runtime: webRuntime({ storage: "memory" }),
+    platform: webPlatform({ storage: "memory" }),
     writes: { defaultVisibility: "optimistic" as const },
 };
 const initialQuery = (q: typeof builder) => q.from({ todo: "Todo" }).orderBy(({ todo }) => todo.title);

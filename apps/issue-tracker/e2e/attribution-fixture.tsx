@@ -7,7 +7,7 @@ import { OntologyDevtoolsPanel } from "@party-stack/ontology-devtools";
 import { useLiveQuery, useFragment, type FragmentRef } from "@party-stack/ontology-react";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { eq, queryBuilder, type FragmentData } from "@party-stack/ontology/query";
-import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
+import { MemoryRuntime, Platform } from "@party-stack/runtime";
 import { createTraceCapture } from "@party-stack/runtime/tracing";
 import { Effect, Exit, Scope, Tracer } from "effect";
 import { StrictMode, useEffect, useState } from "react";
@@ -65,7 +65,7 @@ const fixtureTraces = createTraceCapture();
 const ontology = await createOntologyReplica<Definition>({
     id: "attribution-fixture",
     ir,
-    runtime: Runtimes.layer(MemoryRuntime.layer),
+    platform: Platform.layer(MemoryRuntime.layer),
     backend: Effect.succeed({
         ...backend,
         // This fixture specifically exercises finite-load pushdown diagnostics.

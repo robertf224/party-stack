@@ -13,7 +13,7 @@ import { createOntology, updateObject } from "@party-stack/ontology-spec/program
 import { context, eq, or, literal, field, selectField, sub } from "@party-stack/ontology-spec/query/ir";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { build } from "@party-stack/ontology-storage/module";
-import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
+import { MemoryRuntime, Platform } from "@party-stack/runtime";
 import { Effect } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { expect, test } from "vite-plus/test";
@@ -176,6 +176,6 @@ test("one published form binding follows the verified preview identity and revoc
                 expect(yield* author.backend.query(query)).toEqual({ data: [{ title: "draft" }] });
                 expect(opens).toBe(2);
             })
-        ).pipe(Effect.provide(Runtimes.layer(MemoryRuntime.layer)))
+        ).pipe(Effect.provide(Platform.layer(MemoryRuntime.layer)))
     );
 });

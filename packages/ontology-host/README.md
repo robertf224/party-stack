@@ -18,7 +18,7 @@ import { defineModule, provide, schema as s, type OntologyReference } from "@par
 import { createOntology } from "@party-stack/ontology-spec/program";
 import { field, selectField, sub } from "@party-stack/ontology-spec/query/ir";
 import { build } from "@party-stack/ontology-storage/module";
-import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
+import { MemoryRuntime, Platform } from "@party-stack/runtime";
 import { Effect } from "effect";
 
 const fields = { id: s.string(), text: s.string() };
@@ -81,7 +81,7 @@ const program = Effect.gen(function* () {
     });
 });
 
-await Effect.runPromise(program.pipe(Effect.scoped, Effect.provide(Runtimes.layer(MemoryRuntime.layer))));
+await Effect.runPromise(program.pipe(Effect.scoped, Effect.provide(Platform.layer(MemoryRuntime.layer))));
 ```
 
 The server authenticates the caller before `get`. Never copy a caller's identity

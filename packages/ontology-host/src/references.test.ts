@@ -14,7 +14,7 @@ import {
 import { createOntology, deleteObject, updateObject } from "@party-stack/ontology-spec/program";
 import { context, field, eq, selectField, sub, literal } from "@party-stack/ontology-spec/query/ir";
 import { build, decodeGraph, encodeGraph } from "@party-stack/ontology-storage/module";
-import { MemoryRuntime, Runtime, Runtimes } from "@party-stack/runtime";
+import { MemoryRuntime, Runtime, Platform } from "@party-stack/runtime";
 import { Deferred, Effect, Fiber, Layer, Schema, Stream } from "effect";
 import { expect, expectTypeOf } from "vite-plus/test";
 import { makeHost, type BoundOntology } from "./index.js";
@@ -113,7 +113,7 @@ const handles = Effect.fnUntraced(function* (view: BoundOntology) {
     });
     return value.documents as { id: string; editor: OntologyReference<"editor">; decoy: OntologyReference }[];
 });
-const memory = Runtimes.layer(MemoryRuntime.layer);
+const memory = Platform.layer(MemoryRuntime.layer);
 
 it("the property declares a reference without giving the application a selector for arbitrary instances", () => {
     expectTypeOf<typeof handle.Type>().toEqualTypeOf<OntologyReference<"editor", typeof editor.Type>>();
@@ -143,7 +143,7 @@ it.effect(
     "allocates in an action, opens once on demand, and keeps current grants and child policy independent",
     () => {
         let starts = 0;
-        const tracked = Runtimes.layer(
+        const tracked = Platform.layer(
             Layer.effect(
                 Runtime,
                 MemoryRuntime.make().pipe(
@@ -253,9 +253,9 @@ it.effect.prop(
             const entered = yield* Deferred.make<void>();
             const resume = yield* Deferred.make<void>();
             let delayed = false;
-            const platform = yield* Runtimes;
+            const platform = yield* Platform;
             const host = yield* makeHost().pipe(
-                Effect.provideService(Runtimes, {
+                Effect.provideService(Platform, {
                     acquire: (partition) =>
                         Effect.gen(function* () {
                             if (delayed) {

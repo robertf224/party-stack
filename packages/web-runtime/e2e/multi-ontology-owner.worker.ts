@@ -15,7 +15,7 @@ import { serveOntologyWorker } from "@party-stack/ontology-server/rpc/worker";
 import { Type } from "@party-stack/ontology-spec";
 import * as q from "@party-stack/ontology-spec/query/ir";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
-import { Runtime, Runtimes } from "@party-stack/runtime";
+import { Runtime, Platform } from "@party-stack/runtime";
 import { TraceRecording } from "@party-stack/runtime/tracing";
 import { Effect, Fiber, Schema } from "effect";
 import * as WebRuntime from "../src/WebRuntime.js";
@@ -61,7 +61,7 @@ const publicIR = {
 };
 
 const server = Effect.gen(function* () {
-    const runtime = yield* (yield* Runtimes).acquire({ owner: "connections", namespace: identity });
+    const runtime = yield* (yield* Platform).acquire({ owner: "connections", namespace: identity });
     const authority = yield* Memory.make();
     let localReplicas: ReplicaHost;
     const connect: ConnectManagerService = yield* makeConnectManager({
@@ -165,7 +165,7 @@ const server = Effect.gen(function* () {
 serveOntologyWorker(server).pipe(
     Effect.flatMap(Fiber.join),
     Effect.scoped,
-    Effect.provide(WebRuntime.webRuntime({ persistEncryptionKeys: true })),
+    Effect.provide(WebRuntime.webPlatform({ persistEncryptionKeys: true })),
     Effect.provide(workerRunner),
     Effect.provideService(TraceRecording, "live"),
     runMain

@@ -26,11 +26,11 @@ Generation writes the typed `query` builder to `src/ontology/generated/query.ts`
 
 ```ts title="src/app/ontology-options.ts"
 import { httpClient } from "@party-stack/ontology/http";
-import { webRuntime } from "@party-stack/web-runtime";
+import { webPlatform } from "@party-stack/web-runtime";
 
 export const ontologyOptions = {
     client: httpClient("/api/ontology/rpc"),
-    runtime: webRuntime({ storage: "memory" }),
+    platform: webPlatform({ storage: "memory" }),
     writes: { defaultVisibility: "optimistic" },
 } as const;
 ```
@@ -117,12 +117,12 @@ memory replica and byte cache.
 ```ts title="src/app/ontology.worker.ts"
 import { httpClient } from "@party-stack/ontology/http";
 import { serveOntologyWorker } from "@party-stack/ontology/worker";
-import { webRuntime } from "@party-stack/web-runtime";
+import { webPlatform } from "@party-stack/web-runtime";
 
 serveOntologyWorker({
     enableRealtime: true,
     client: httpClient("/api/ontology/rpc"),
-    runtime: webRuntime(),
+    platform: webPlatform(),
 });
 ```
 
@@ -130,7 +130,7 @@ Replace the tab configuration with:
 
 ```ts title="src/app/ontology-options.ts"
 import { workerClient } from "@party-stack/ontology/worker";
-import { webRuntime } from "@party-stack/web-runtime";
+import { webPlatform } from "@party-stack/web-runtime";
 
 export const ontologyOptions = {
     client: workerClient(
@@ -140,7 +140,7 @@ export const ontologyOptions = {
                 name: "issues",
             })
     ),
-    runtime: webRuntime({ storage: "memory" }),
+    platform: webPlatform({ storage: "memory" }),
     writes: { defaultVisibility: "optimistic" },
 } as const;
 ```
@@ -165,10 +165,10 @@ opens a local view, and supplies its TanStack DB client to descendants.
 ```tsx
 import { OntologyProvider, OntologyEnvironmentProvider } from "@party-stack/ontology-react";
 import { httpClient } from "@party-stack/ontology/http";
-import { webRuntime } from "@party-stack/web-runtime";
+import { webPlatform } from "@party-stack/web-runtime";
 
 const client = httpClient("/api/ontology/rpc");
-const options = { runtime: webRuntime({ storage: "memory" }) };
+const options = { platform: webPlatform({ storage: "memory" }) };
 
 <OntologyEnvironmentProvider client={client} {...options}>
     <Suspense fallback={<p>Loading…</p>}>
@@ -184,7 +184,7 @@ closing a selected view leaves the other views connected.
 Set view-specific props directly, such as
 `<OntologyProvider ontology="issues" label="Issues" demand={issueDemand}>`.
 They override the environment defaults. The merge is shallow: a view's `writes`
-or `cache` replaces that whole group. Keep object-valued inputs such as `runtime`,
+or `cache` replaces that whole group. Keep object-valued inputs such as `platform`,
 `backend`, `writes`, and `cache` stable between renders.
 
 Changing the selected name releases the previous tab view. Query components keep
@@ -201,15 +201,15 @@ Supply the definition and a native backend acquisition as props instead of a ser
 ```tsx
 import { OntologyProvider } from "@party-stack/ontology-react";
 import { makeFoundryOntologyBackend } from "@party-stack/foundry-ontology";
-import { webRuntime } from "@party-stack/web-runtime";
+import { webPlatform } from "@party-stack/web-runtime";
 import { ir } from "./ontology";
 import { authenticatedFoundryClient } from "./foundry-client";
 
-const runtime = webRuntime({ storage: "memory" });
+const platform = webPlatform({ storage: "memory" });
 const context = { userId: "alice" }; // Use the verified identity from your authentication setup.
 const backend = makeFoundryOntologyBackend({ ir, client: authenticatedFoundryClient, context });
 
-<OntologyProvider ir={ir} backend={backend} context={context} runtime={runtime}>
+<OntologyProvider ir={ir} backend={backend} context={context} platform={platform}>
     <Issues />
 </OntologyProvider>;
 ```
@@ -234,8 +234,8 @@ from `Describe`, so omit the prop unless you want to assert an expected value.
 | Memory tab        | Memory        | Memory           | No               |
 | Persistent worker | IndexedDB     | OPFS             | Yes              |
 
-All replicas cache loaded objects. `webRuntime()` selects persistent browser
-storage; `webRuntime({ storage: "memory" })` selects an isolated memory replica.
+All replicas cache loaded objects. `webPlatform()` selects persistent browser
+storage; `webPlatform({ storage: "memory" })` selects an isolated memory replica.
 Use one designated owner for persistent browser storage.
 
 The same setup options accept `cache`, `demand`, `writes`, and `authentication`,

@@ -3,7 +3,7 @@ import { makeOntologyView, type MetaOntology } from "@party-stack/ontology";
 import { makeMetadataBackend } from "@party-stack/ontology-backend/meta";
 import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
 import metaOntology from "@party-stack/ontology-spec/meta";
-import { MemoryRuntime, Runtimes, Runtime } from "@party-stack/runtime";
+import { MemoryRuntime, Platform, Runtime } from "@party-stack/runtime";
 import { Effect, Exit, Layer, Scope } from "effect";
 import { Temporal } from "temporal-polyfill";
 import { taskSeed, startMs } from "../scripts/taskSeed";
@@ -25,9 +25,9 @@ export function restoreSalesforceOntologies(): Promise<SalesforceOntologies> {
     return Effect.runPromise(
         Scope.provide(
             Effect.gen(function* () {
-                const context = yield* Layer.build(Runtimes.layer(MemoryRuntime.layer));
+                const context = yield* Layer.build(Platform.layer(MemoryRuntime.layer));
                 return yield* Effect.gen(function* () {
-                    const owner = yield* (yield* Runtimes).acquire({ owner: "scenario", namespace: "tasks" });
+                    const owner = yield* (yield* Platform).acquire({ owner: "scenario", namespace: "tasks" });
                     const backend = yield* makeOwnedBackend({ ir: ontology, mutators: {} }).pipe(
                         Effect.provideService(Runtime, owner)
                     );

@@ -6,12 +6,12 @@ pass typed queries directly to the hooks.
 ```tsx
 import { OntologyProvider } from "@party-stack/ontology-react";
 import { httpClient } from "@party-stack/ontology/http";
-import { webRuntime } from "@party-stack/web-runtime";
+import { webPlatform } from "@party-stack/web-runtime";
 import { Suspense } from "react";
 
 const options = {
     client: httpClient("/api/ontology/rpc"),
-    runtime: webRuntime({ storage: "memory" }),
+    platform: webPlatform({ storage: "memory" }),
 };
 
 <Suspense fallback={<p>Opening…</p>}>
@@ -95,7 +95,7 @@ saved connection ID.
 ```tsx
 import { OntologyProvider, OntologyEnvironmentProvider } from "@party-stack/ontology-react";
 import { workerClient } from "@party-stack/ontology/worker";
-import { webRuntime } from "@party-stack/web-runtime";
+import { webPlatform } from "@party-stack/web-runtime";
 
 const client = workerClient(
     () =>
@@ -104,7 +104,7 @@ const client = workerClient(
             name: "app",
         })
 );
-const options = { runtime: webRuntime({ storage: "memory" }) };
+const options = { platform: webPlatform({ storage: "memory" }) };
 
 <OntologyEnvironmentProvider client={client} {...options}>
     <Suspense fallback={<p>Opening…</p>}>

@@ -7,13 +7,13 @@ import { replicaResolver, makeOntologyServer } from "@party-stack/ontology-serve
 import { serveOntologyWorker } from "@party-stack/ontology-server/rpc/worker";
 import { Type } from "@party-stack/ontology-spec";
 import metaOntology from "@party-stack/ontology-spec/meta";
-import { Runtime, Runtimes } from "@party-stack/runtime";
+import { Runtime, Platform } from "@party-stack/runtime";
 import { makeSalesforceServiceConnector } from "@party-stack/salesforce-ontology";
 import {
     makeSalesforceBackend,
     makeSalesforceMetadataBackend,
 } from "@party-stack/salesforce-ontology/connect";
-import { webRuntime } from "@party-stack/web-runtime";
+import { webPlatform } from "@party-stack/web-runtime";
 import { Effect, Fiber, Schema } from "effect";
 import ontology from "../ontology/ontology";
 import { SALESFORCE_TASK_MANAGER_ONTOLOGY_ID } from "../settings";
@@ -26,7 +26,7 @@ const metadata = {
     },
 };
 const server = Effect.gen(function* () {
-    const runtime = yield* (yield* Runtimes).acquire({
+    const runtime = yield* (yield* Platform).acquire({
         owner: "connect",
         namespace: `salesforce:${instanceUrl}`,
     });
@@ -103,7 +103,7 @@ const server = Effect.gen(function* () {
 serveOntologyWorker(server).pipe(
     Effect.flatMap(Fiber.join),
     Effect.scoped,
-    Effect.provide(webRuntime({ persistEncryptionKeys: true })),
+    Effect.provide(webPlatform({ persistEncryptionKeys: true })),
     Effect.provide(workerRunner),
     runMain
 );

@@ -2,7 +2,7 @@ import { makeHost } from "@party-stack/ontology-host";
 import { makeOntologyServer } from "@party-stack/ontology-server";
 import { schema as s, type OntologyReference } from "@party-stack/ontology-spec";
 import { queryBuilder } from "@party-stack/ontology-spec/query";
-import { MemoryRuntime, Runtime, Runtimes, type RuntimesLayer } from "@party-stack/runtime";
+import { MemoryRuntime, Runtime, Platform, type PlatformLayer } from "@party-stack/runtime";
 import { Deferred, Effect, Layer } from "effect";
 import { expect, expectTypeOf, test } from "vite-plus/test";
 import { createOntologyReplica, type ReferencedReplica } from "./live/OntologyReplica.js";
@@ -45,9 +45,9 @@ const documents = queryBuilder<typeof workspace.Type>()
     .from({ d: "Document" })
     .select(({ d }) => ({ editor: d.editor }));
 const runs = queryBuilder<typeof editor.Type>().from({ r: "Run" });
-const open = (runtime?: RuntimesLayer, beforeSubmit: Effect.Effect<void> = Effect.void) =>
+const open = (runtime?: PlatformLayer, beforeSubmit: Effect.Effect<void> = Effect.void) =>
     createOntologyReplica<typeof workspace.Type>({
-        runtime,
+        platform: runtime,
         // This access path belongs only to the parent. "Document" does not exist in a child.
         cache: {
             indexes: {
@@ -63,7 +63,7 @@ const open = (runtime?: RuntimesLayer, beforeSubmit: Effect.Effect<void> = Effec
         },
         client: localClient(
             Effect.gen(function* () {
-                const platform = yield* Layer.build(Runtimes.layer(MemoryRuntime.layer));
+                const platform = yield* Layer.build(Platform.layer(MemoryRuntime.layer));
                 const host = yield* makeHost().pipe(Effect.provideContext(platform));
                 yield* host.deploy("docs", build(app));
                 const root = yield* host.bind("docs", workspace);
@@ -153,7 +153,7 @@ test("reopening a released child reuses committed state and cannot outlive the p
 test("a mismatched contract never starts a local child replica or its outbox", async () => {
     let starts = 0;
     const root = await open(
-        Runtimes.layer(
+        Platform.layer(
             Layer.effect(
                 Runtime,
                 MemoryRuntime.make().pipe(

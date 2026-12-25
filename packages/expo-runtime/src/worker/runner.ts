@@ -4,7 +4,7 @@ import { Effect, Fiber, Layer } from "effect";
 import { WorkerRunner } from "effect/workers";
 import { workerRunner, type ExpoWorkerPort } from "./platform.js";
 import type { OntologyServer } from "@party-stack/ontology-server";
-import type { Runtimes, RuntimesLayer } from "@party-stack/runtime";
+import type { Platform, PlatformLayer } from "@party-stack/runtime";
 import type { Scope } from "effect";
 
 interface ReplicaOwner<C> {
@@ -49,8 +49,8 @@ export function runExpoReplicaWorker<C>(
 /** Install a dedicated worker handler that owns the persistent Expo runtime and ontology RPC server. */
 export function serveOntologyWorker<C>(
     options: ReplicaOwner<C> & {
-        readonly open: (config: C) => Effect.Effect<OntologyServer, unknown, Scope.Scope | Runtimes>;
-        readonly runtime?: RuntimesLayer;
+        readonly open: (config: C) => Effect.Effect<OntologyServer, unknown, Scope.Scope | Platform>;
+        readonly platform?: PlatformLayer;
     }
 ) {
     runExpoReplicaWorker<C>({
@@ -65,10 +65,10 @@ export function serveOntologyWorker<C>(
                 yield* Fiber.join(rpc);
             }).pipe(
                 Effect.provide(
-                    options.runtime ??
+                    options.platform ??
                         Layer.unwrap(
                             Effect.promise(async () =>
-                                (await import("../createExpoRuntime.js")).expoRuntime({ geolocation: false })
+                                (await import("../createExpoRuntime.js")).expoPlatform({ geolocation: false })
                             )
                         )
                 )

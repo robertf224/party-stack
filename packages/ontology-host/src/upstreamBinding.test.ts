@@ -13,7 +13,7 @@ import {
 import { createOntology } from "@party-stack/ontology-spec/program";
 import { sub, selectField, field } from "@party-stack/ontology-spec/query/ir";
 import { build, decodeGraph, encodeGraph } from "@party-stack/ontology-storage/module";
-import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
+import { MemoryRuntime, Platform } from "@party-stack/runtime";
 import { Effect } from "effect";
 import { expect } from "vite-plus/test";
 import { providerEnvironment } from "./projection.js";
@@ -111,10 +111,10 @@ it.live(
     "a referenced editor can use a private replicated upstream without any instance selectors",
     () =>
         Effect.gen(function* () {
-            const platform = yield* Runtimes;
+            const platform = yield* Platform;
             const acquired = new Set<string>();
             const host = yield* makeHost({ adapters: { editor: provider } }).pipe(
-                Effect.provideService(Runtimes, {
+                Effect.provideService(Platform, {
                     acquire: (partition) => {
                         acquired.add(partition.namespace);
                         return platform.acquire(partition);
@@ -155,7 +155,7 @@ it.live(
             expect(acquired.size).toBe(4);
         }).pipe(
             Effect.scoped,
-            Effect.provide(Runtimes.layer(MemoryRuntime.layer)),
+            Effect.provide(Platform.layer(MemoryRuntime.layer)),
             Effect.timeout("10 seconds")
         ),
     15000

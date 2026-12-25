@@ -2,7 +2,7 @@ import { createOntologyReplica, createOntologyServerClient } from "@party-stack/
 import { BackendError } from "@party-stack/ontology-backend";
 import { createAuthenticationClient } from "@party-stack/ontology/authentication";
 import { workerClient } from "@party-stack/ontology/worker";
-import { webRuntime } from "@party-stack/web-runtime";
+import { webPlatform } from "@party-stack/web-runtime";
 import { TRACKER_CACHE_EPOCH, trackerWrites } from "./trackerConfig";
 import type { IssueTrackerOntology } from "../ontology/generated/types";
 import type { AccountRef } from "@party-stack/ontology/authentication";
@@ -30,7 +30,7 @@ export const trackerClient = await createOntologyServerClient(
 );
 export const trackerViewOptions = {
     traceRecording: "buffer" as const,
-    runtime: webRuntime({ storage: "memory" }),
+    platform: webPlatform({ storage: "memory" }),
     writes: trackerWrites,
     parent: { label: "SharedWorker", location: "Shared worker" },
 };
@@ -44,7 +44,7 @@ export const issueOntologyName = (account: AccountRef) => {
 };
 export const authentication = await createAuthenticationClient({
     client: trackerClient,
-    runtime: webRuntime({ storage: "memory" }),
+    platform: webPlatform({ storage: "memory" }),
 });
 export async function openIssueOntology(connection: AccountRef) {
     const view = await createOntologyReplica<IssueTrackerOntology>({

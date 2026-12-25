@@ -8,7 +8,7 @@ import { Type } from "@party-stack/ontology-spec";
 import * as q from "@party-stack/ontology-spec/query/ir";
 import { collectByteBlob } from "@party-stack/ontology-storage/blobs";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
-import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
+import { MemoryRuntime, Platform } from "@party-stack/runtime";
 import { Deferred, Effect, Exit, Fiber, Scope, Stream } from "effect";
 import { expect, test } from "vite-plus/test";
 import { makeReplica } from "../../ontology-replica/lib/service.js";
@@ -378,7 +378,7 @@ test("managed replica routes resolve action parameters from the replica without 
                 ).toMatchObject({
                     title: "Kept",
                 });
-            }).pipe(Effect.provide(Runtimes.layer(MemoryRuntime.layer)))
+            }).pipe(Effect.provide(Platform.layer(MemoryRuntime.layer)))
         )
     );
 });

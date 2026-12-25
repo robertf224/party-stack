@@ -10,7 +10,7 @@ import { makeReplica, materializeQuery, type ReplicaService } from "@party-stack
 import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import { evaluateQuery } from "@party-stack/ontology-storage";
 import { field, inArray, like } from "@party-stack/ontology-storage/tables";
-import { Runtime, Runtimes } from "@party-stack/runtime";
+import { Runtime, Platform } from "@party-stack/runtime";
 import { Effect, Stream } from "effect";
 import { makePlatform, type StatementStats } from "./harness.ts";
 
@@ -88,7 +88,7 @@ const session = async <A, E>(
     const result = await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
-                const runtime = yield* (yield* Runtimes).acquire({ owner: "benchmark", namespace });
+                const runtime = yield* (yield* Platform).acquire({ owner: "benchmark", namespace });
                 const replica = yield* makeReplica({
                     definition: { kind: "static", ir },
                     backend,

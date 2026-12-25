@@ -7,14 +7,14 @@ import { runExpoWorker } from "@party-stack/expo-worker/runner";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { makeOntologyServer } from "@party-stack/ontology-server";
 import * as MemoryTables from "@party-stack/ontology-storage/memory/tables";
-import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
+import { MemoryRuntime, Platform } from "@party-stack/runtime";
 import { Effect, Exit, Scope } from "effect";
 import { expect, it, vi } from "vite-plus/test";
 import { serveOntologyWorker, workerClient, type ExpoWorkerPort } from "./index.js";
 
 const state = vi.hoisted(() => ({ directory: "", events: [] as string[] }));
 vi.mock("@party-stack/expo-worker/runner", () => ({ runExpoWorker: vi.fn() }));
-vi.mock("../createExpoRuntime.js", () => ({ expoRuntime: vi.fn() }));
+vi.mock("../createExpoRuntime.js", () => ({ expoPlatform: vi.fn() }));
 vi.mock("../hashStorageName.js", () => ({
     hashStorageName: async (value: string) => createHash("sha256").update(value).digest("hex"),
 }));
@@ -74,7 +74,7 @@ it("serves RPC only after acquiring the owner, rejects an independent host and r
             });
         })
     );
-    serveOntologyWorker({ owner: () => "one", open, runtime: Runtimes.layer(MemoryRuntime.layer) });
+    serveOntologyWorker({ owner: () => "one", open, platform: Platform.layer(MemoryRuntime.layer) });
     const run = vi.mocked(runExpoWorker).mock.calls[0]![0];
     const first = ports();
     let signalReady!: () => void;

@@ -6,7 +6,7 @@ import { Type } from "@party-stack/ontology-spec";
 import metaOntology from "@party-stack/ontology-spec/meta";
 import { evaluateQuery } from "@party-stack/ontology-storage";
 import * as MemoryTables from "@party-stack/ontology-storage/memory/tables";
-import { alwaysOnlineConnectivity, MemoryRuntime, Runtime, Runtimes } from "@party-stack/runtime";
+import { alwaysOnlineConnectivity, MemoryRuntime, Runtime, Platform } from "@party-stack/runtime";
 import { Effect, PubSub, Stream, SubscriptionRef } from "effect";
 import { expect, test } from "vite-plus/test";
 import { makeReplica } from "./make.js";
@@ -116,7 +116,7 @@ test("a dynamic definition opens under the selected metadata and follows edits t
         Effect.scoped(
             Effect.gen(function* () {
                 const metadata = yield* editableMetadata(v1);
-                const runtime = yield* (yield* Runtimes).acquire({ owner: "anonymous", namespace: "meta" });
+                const runtime = yield* (yield* Platform).acquire({ owner: "anonymous", namespace: "meta" });
                 const replica = yield* makeReplica({
                     definition: {
                         kind: "dynamic",
@@ -154,7 +154,7 @@ test("a dynamic definition opens under the selected metadata and follows edits t
                 expect(
                     yield* replica.readSubset({ from: { source: { objectType: "Item" }, binding: "item" } })
                 ).toEqual([]);
-            }).pipe(Effect.provide(Runtimes.layer(MemoryRuntime.layer)))
+            }).pipe(Effect.provide(Platform.layer(MemoryRuntime.layer)))
         )
     );
 });
@@ -167,7 +167,7 @@ test("a dynamic definition opens offline from the metadata it read before", asyn
                 objectTypes: [type("Item", [label]), type("Other")],
             });
             // The storage outlives each replica, as a device's does across restarts.
-            const runtime = yield* (yield* Runtimes).acquire({ owner: "anonymous", namespace: "offline" });
+            const runtime = yield* (yield* Platform).acquire({ owner: "anonymous", namespace: "offline" });
             const open = Effect.gen(function* () {
                 return yield* makeReplica({
                     definition: {
@@ -188,7 +188,7 @@ test("a dynamic definition opens offline from the metadata it read before", asyn
                 Effect.map(open, (replica) => expect(itemProperties(replica.ir)).toEqual(["id", "label"]))
             );
             expect(metadata.reads.length).toBe(reads);
-        }).pipe(Effect.scoped, Effect.provide(Runtimes.layer(MemoryRuntime.layer)))
+        }).pipe(Effect.scoped, Effect.provide(Platform.layer(MemoryRuntime.layer)))
     );
 });
 
@@ -200,7 +200,7 @@ test("a SchemaMismatch from the data backend revalidates the metadata", async ()
                 // No watch: only the mismatch can tell the replica the metadata changed.
                 const meta = { ...metadata.backend, watch: undefined };
                 let provider = v1;
-                const runtime = yield* (yield* Runtimes).acquire({
+                const runtime = yield* (yield* Platform).acquire({
                     owner: "anonymous",
                     namespace: "mismatch",
                 });
@@ -241,7 +241,7 @@ test("a SchemaMismatch from the data backend revalidates the metadata", async ()
                     Stream.runHead
                 );
                 expect(itemProperties(replica.ir)).toEqual(["id", "label"]);
-            }).pipe(Effect.provide(Runtimes.layer(MemoryRuntime.layer)))
+            }).pipe(Effect.provide(Platform.layer(MemoryRuntime.layer)))
         )
     );
 });
@@ -251,7 +251,7 @@ test("an edit whose metadata arrives in parts reopens the replica once, under al
         Effect.scoped(
             Effect.gen(function* () {
                 const metadata = yield* editableMetadata(v1, { slow: "ValueType" });
-                const runtime = yield* (yield* Runtimes).acquire({ owner: "anonymous", namespace: "parts" });
+                const runtime = yield* (yield* Platform).acquire({ owner: "anonymous", namespace: "parts" });
                 const replica = yield* makeReplica({
                     definition: {
                         kind: "dynamic",
@@ -290,7 +290,7 @@ test("an edit whose metadata arrives in parts reopens the replica once, under al
                 // Give a second reopen time to happen, then check there was none.
                 yield* Effect.sleep("500 millis");
                 expect((yield* SubscriptionRef.get(seen)).length).toBe(2);
-            }).pipe(Effect.provide(Runtimes.layer(MemoryRuntime.layer)))
+            }).pipe(Effect.provide(Platform.layer(MemoryRuntime.layer)))
         )
     );
 });
@@ -299,7 +299,7 @@ test("a one-shot replica reads its definition under the same freshness rules as 
     await Effect.runPromise(
         Effect.gen(function* () {
             const metadata = yield* editableMetadata(v1);
-            const runtime = yield* (yield* Runtimes).acquire({ owner: "anonymous", namespace: "one-shot" });
+            const runtime = yield* (yield* Platform).acquire({ owner: "anonymous", namespace: "one-shot" });
             const open = (maxCoverageAgeMs: number) =>
                 Effect.scoped(
                     Effect.map(
@@ -322,7 +322,7 @@ test("a one-shot replica reads its definition under the same freshness rules as 
             // Recent metadata is current enough; metadata older than the coverage age is read again.
             expect(yield* open(60_000)).toEqual(["id"]);
             expect(yield* open(0)).toEqual(["id", "label"]);
-        }).pipe(Effect.scoped, Effect.provide(Runtimes.layer(MemoryRuntime.layer)))
+        }).pipe(Effect.scoped, Effect.provide(Platform.layer(MemoryRuntime.layer)))
     );
 });
 
@@ -334,7 +334,7 @@ test("a dynamic definition that never synced says why it cannot load", async () 
     await Effect.runPromise(
         Effect.gen(function* () {
             const metadata = yield* editableMetadata(v1);
-            const runtime = yield* (yield* Runtimes).acquire({ owner: "anonymous", namespace: "signed-out" });
+            const runtime = yield* (yield* Platform).acquire({ owner: "anonymous", namespace: "signed-out" });
             // A signed-out account cannot sync, and nothing was cached before: report the sign-in,
             // not malformed metadata.
             const failure = yield* makeReplica({
@@ -345,7 +345,7 @@ test("a dynamic definition that never synced says why it cannot load", async () 
             }).pipe(Effect.provideService(Runtime, runtime), Effect.scoped, Effect.flip);
             expect(failure).toMatchObject({ kind: "Unauthenticated", operation: "metadata.read" });
             expect(metadata.reads).toEqual([]);
-        }).pipe(Effect.scoped, Effect.provide(Runtimes.layer(MemoryRuntime.layer)))
+        }).pipe(Effect.scoped, Effect.provide(Platform.layer(MemoryRuntime.layer)))
     );
 });
 
@@ -353,7 +353,7 @@ test("a definition source that dies fails the open instead of leaving it waiting
     await Effect.runPromise(
         Effect.gen(function* () {
             const metadata = yield* editableMetadata(v1);
-            const runtime = yield* (yield* Runtimes).acquire({ owner: "anonymous", namespace: "defect" });
+            const runtime = yield* (yield* Platform).acquire({ owner: "anonymous", namespace: "defect" });
             const failure = yield* makeReplica({
                 definition: {
                     kind: "dynamic",
@@ -374,7 +374,7 @@ test("a definition source that dies fails the open instead of leaving it waiting
                 Effect.timeout("3 seconds")
             );
             expect(failure).toMatchObject({ _tag: "BackendError" });
-        }).pipe(Effect.scoped, Effect.provide(Runtimes.layer(MemoryRuntime.layer)))
+        }).pipe(Effect.scoped, Effect.provide(Platform.layer(MemoryRuntime.layer)))
     );
 });
 

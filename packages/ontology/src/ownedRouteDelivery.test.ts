@@ -6,7 +6,7 @@ import { serveOntologyWorker } from "@party-stack/ontology-server/rpc/worker";
 import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import { queryBuilder } from "@party-stack/ontology-spec/query";
 import { makeBlobStorage, type BlobStorageService } from "@party-stack/ontology-storage/blobs";
-import { MemoryRuntime, Runtime, RuntimePartition, Runtimes } from "@party-stack/runtime";
+import { MemoryRuntime, Runtime, RuntimePartition, Platform } from "@party-stack/runtime";
 import { makeStorage, type SQLiteDatabase } from "@party-stack/sql-ontology-storage/sqlite";
 import { Effect, Exit, Layer, Scope } from "effect";
 import { expect, test } from "vite-plus/test";
@@ -163,9 +163,9 @@ test("a UI child over a worker port reads an owned route with a context partitio
         const runtime = await Effect.runPromise(
             Scope.provide(
                 Effect.gen(function* () {
-                    const platform = yield* Layer.build(Runtimes.layer(MemoryRuntime.layer));
-                    return yield* Effect.flatMap(Runtimes, (runtimes) =>
-                        runtimes.acquire({ owner: "user-1", namespace: "local" })
+                    const platform = yield* Layer.build(Platform.layer(MemoryRuntime.layer));
+                    return yield* Effect.flatMap(Platform, (platform) =>
+                        platform.acquire({ owner: "user-1", namespace: "local" })
                     ).pipe(Effect.provideContext(platform));
                 }),
                 platformScope

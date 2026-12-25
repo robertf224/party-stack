@@ -16,7 +16,7 @@ import {
     RuntimePartition,
     Runtime,
     MemoryRuntime,
-    Runtimes,
+    Platform,
 } from "@party-stack/runtime";
 import { makeTestRuntime, memoryRuntimeFixture } from "@party-stack/runtime/testing";
 import { Effect, FileSystem, Layer, Stream } from "effect";
@@ -46,7 +46,7 @@ it.live(
             }));
             // The device layer lives outside each replica's scope. Closing it
             // first would close SQLite before the outbox and query finalizers run.
-            const device = Runtimes.layer(
+            const device = Platform.layer(
                 Layer.effect(
                     Runtime,
                     makeNodeRuntime({ dataDirectory }).pipe(
@@ -230,7 +230,7 @@ it.effect("edits a draft using the typed replica and builds the result without d
         expect(yield* draft.query(info)).toEqual([{ version: clear.result.version, label: undefined }]);
         // @ts-expect-error every edit requires the version of the draft the author read
         draft.actions.patchOntology({ description: "unsafe" });
-    }).pipe(Effect.scoped, Effect.provide(Runtimes.layer(MemoryRuntime.layer)))
+    }).pipe(Effect.scoped, Effect.provide(Platform.layer(MemoryRuntime.layer)))
 );
 
 it.effect(

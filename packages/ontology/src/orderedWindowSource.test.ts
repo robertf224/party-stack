@@ -5,7 +5,7 @@ import { replicaResolver, makeOntologyServer } from "@party-stack/ontology-serve
 import { Type } from "@party-stack/ontology-spec";
 import { queryBuilder } from "@party-stack/ontology-spec/query";
 import { evaluateQuery } from "@party-stack/ontology-storage";
-import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
+import { MemoryRuntime, Platform } from "@party-stack/runtime";
 import { Effect, Layer, Queue, Stream } from "effect";
 import { expect, test } from "vite-plus/test";
 import { createOntologyServerClient } from "./client.js";
@@ -82,7 +82,7 @@ const open = async () => {
             }),
     });
     const server = Effect.gen(function* () {
-        const platform = yield* Layer.build(Runtimes.layer(MemoryRuntime.layer));
+        const platform = yield* Layer.build(Platform.layer(MemoryRuntime.layer));
         const localReplicas = yield* makeReplicaHost({
             resolve: {
                 tasks: {

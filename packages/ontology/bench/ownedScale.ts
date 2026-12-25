@@ -9,7 +9,7 @@ import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
 import { seedOntology, syntheticOntology } from "@party-stack/ontology-seed";
 import { Type, type QueryDocument } from "@party-stack/ontology-spec";
 import * as q from "@party-stack/ontology-spec/query/ir";
-import { Runtime, Runtimes } from "@party-stack/runtime";
+import { Runtime, Platform } from "@party-stack/runtime";
 import { Effect } from "effect";
 import { makePlatform } from "./harness.ts";
 
@@ -39,7 +39,7 @@ const measure = <A, E, R>(name: string, effect: Effect.Effect<A, E, R>) =>
     });
 const platform = makePlatform(storage);
 const run = Effect.gen(function* () {
-    const runtime = yield* (yield* Runtimes).acquire({ owner: "bench", namespace: "owned" });
+    const runtime = yield* (yield* Platform).acquire({ owner: "bench", namespace: "owned" });
     const backend = yield* measure(
         "open",
         makeOwnedBackend({ ir }).pipe(Effect.provideService(Runtime, runtime))

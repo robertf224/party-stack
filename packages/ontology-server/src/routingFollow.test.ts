@@ -4,7 +4,7 @@ import { makeMetadataBackend, pull } from "@party-stack/ontology-backend/meta";
 import { makeReplicaHost } from "@party-stack/ontology-host";
 import { makeReplica } from "@party-stack/ontology-replica";
 import { Type } from "@party-stack/ontology-spec";
-import { MemoryRuntime, Runtime, Runtimes } from "@party-stack/runtime";
+import { MemoryRuntime, Runtime, Platform } from "@party-stack/runtime";
 import { Effect, Fiber, PubSub, Stream } from "effect";
 import { expect, test } from "vite-plus/test";
 import { replicaResolver, makeOntologyServer } from "./routing.js";
@@ -82,7 +82,7 @@ test("a replica binding serves the definition and backend its replica is open un
                     return backend;
                 };
                 const metadata = yield* editableMetadata(v1);
-                const runtime = yield* (yield* Runtimes).acquire({ owner: "anonymous", namespace: "follow" });
+                const runtime = yield* (yield* Platform).acquire({ owner: "anonymous", namespace: "follow" });
                 const replica = yield* makeReplica({
                     definition: { kind: "dynamic", meta: metadata.backend },
                     backend: (ir) => Effect.sync(() => backendFor(ir)),
@@ -104,7 +104,7 @@ test("a replica binding serves the definition and backend its replica is open un
                 expect(after.options.ir).toBe(replica.ir);
                 expect(labelled(after.options.ir!)).toBe(true);
                 expect(after).not.toBe(before);
-            }).pipe(Effect.provide(Runtimes.layer(MemoryRuntime.layer)))
+            }).pipe(Effect.provide(Platform.layer(MemoryRuntime.layer)))
         )
     );
 });
@@ -152,7 +152,7 @@ test("a managed route can follow a definition and build its backend for each one
                 expect(labelled(after.options.ir!)).toBe(true);
                 expect(after.options.replica).toBe(replica);
                 expect(built.map(labelled)).toEqual([false, true]);
-            }).pipe(Effect.provide(Runtimes.layer(MemoryRuntime.layer)))
+            }).pipe(Effect.provide(Platform.layer(MemoryRuntime.layer)))
         )
     );
 });
@@ -213,7 +213,7 @@ test("a client bound to the old definition gets SchemaMismatch after the replica
                 const fresh = yield* transport.ontology("items");
                 expect(labelled(fresh.ir!)).toBe(true);
                 expect(yield* fresh.backend.query(item)).toMatchObject({ rows: [] });
-            }).pipe(Effect.provide(Runtimes.layer(MemoryRuntime.layer)))
+            }).pipe(Effect.provide(Platform.layer(MemoryRuntime.layer)))
         )
     );
 });
@@ -252,7 +252,7 @@ test("a route serves its definition as meta ontology rows", async () => {
                 expect(client.description.meta).toBe(true);
                 const served = yield* pull(yield* client.metaBackend!);
                 expect(served).toEqual(client.ir);
-            }).pipe(Effect.provide(Runtimes.layer(MemoryRuntime.layer)))
+            }).pipe(Effect.provide(Platform.layer(MemoryRuntime.layer)))
         )
     );
 });
@@ -280,7 +280,7 @@ test("a client that makes no requests learns that the route's definition changed
                 yield* metadata.edit(v2);
                 const status = yield* Fiber.join(incompatible);
                 expect(status).toMatchObject({ _tag: "Some", value: { error: { kind: "SchemaMismatch" } } });
-            }).pipe(Effect.provide(Runtimes.layer(MemoryRuntime.layer)))
+            }).pipe(Effect.provide(Platform.layer(MemoryRuntime.layer)))
         )
     );
 });

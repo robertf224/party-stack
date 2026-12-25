@@ -1,13 +1,13 @@
 import { createOntologyReplica, createOntologyServerClient } from "@party-stack/ontology";
 import { createAuthenticationClient } from "@party-stack/ontology/authentication";
 import { workerClient } from "@party-stack/ontology/worker";
-import { webRuntime } from "@party-stack/web-runtime";
+import { webPlatform } from "@party-stack/web-runtime";
 import { clientId, redirectUrl, useDevelopmentCredentials } from "./salesforce-config";
 import type { SalesforceTaskManagerOntology } from "../ontology/generated/types";
 import type { OntologyReplica, MetaOntology } from "@party-stack/ontology";
 import type { AccountRef } from "@party-stack/ontology/authentication";
 
-const runtime = webRuntime({ storage: "memory" });
+const platform = webPlatform({ storage: "memory" });
 let clients: Promise<Awaited<ReturnType<typeof openClients>>> | undefined;
 async function openClients() {
     const client = await createOntologyServerClient(
@@ -20,7 +20,7 @@ async function openClients() {
         )
     );
     try {
-        const authentication = await createAuthenticationClient({ client, runtime });
+        const authentication = await createAuthenticationClient({ client, platform });
         return {
             client,
             authentication,
@@ -55,10 +55,10 @@ async function openOntologies(connection: AccountRef): Promise<SalesforceOntolog
         createOntologyReplica<SalesforceTaskManagerOntology>({
             client,
             ontology: `data/${key}`,
-            runtime,
+            platform,
             writes: { defaultVisibility: "optimistic" },
         }),
-        createOntologyReplica<MetaOntology>({ client, ontology: `metadata/${key}`, runtime }),
+        createOntologyReplica<MetaOntology>({ client, ontology: `metadata/${key}`, platform }),
     ]);
     if (opened[0].status === "rejected" || opened[1].status === "rejected") {
         await Promise.allSettled(

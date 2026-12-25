@@ -16,7 +16,7 @@ import { seedOntology, type SeedDescription } from "@party-stack/ontology-seed";
 import { replicaResolver, makeOntologyServer } from "@party-stack/ontology-server";
 import { Type, type OntologyIR, type TypeDef } from "@party-stack/ontology-spec";
 import { Table, field, like } from "@party-stack/ontology-storage/tables";
-import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
+import { MemoryRuntime, Platform } from "@party-stack/runtime";
 import { Effect, Exit, Layer, Scope, Stream } from "effect";
 import { makePlatform, makeStallProbe, type StatementStats } from "./harness.ts";
 import type { attachment } from "@party-stack/ontology-spec/values";
@@ -126,7 +126,7 @@ const photoIds = new Set<string>();
 const started = performance.now();
 let sourceBytes = 0;
 const load = Effect.gen(function* () {
-    const runtime = yield* (yield* Runtimes).acquire({ owner: "benchmark", namespace: "source" });
+    const runtime = yield* (yield* Platform).acquire({ owner: "benchmark", namespace: "source" });
     const api = runtime.tables;
     for (const [name, table] of tables) {
         const expected: { key: string; title: string; index: number }[] = [];
@@ -294,7 +294,7 @@ const open = Effect.gen(function* () {
     });
     const client = yield* localClient(server, { ontology: "parks" });
     return yield* makeOntologyView({ client, parent: { label: "SQLite" } }).pipe(
-        Effect.provide(Runtimes.layer(MemoryRuntime.layer))
+        Effect.provide(Platform.layer(MemoryRuntime.layer))
     );
 });
 try {

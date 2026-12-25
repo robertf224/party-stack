@@ -3,7 +3,7 @@ import { makeReplicaHost } from "@party-stack/ontology-host";
 import { Type } from "@party-stack/ontology-spec";
 import { field, selectField, sub } from "@party-stack/ontology-spec/query/ir";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
-import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
+import { MemoryRuntime, Platform } from "@party-stack/runtime";
 import { Effect } from "effect";
 import { expect, test } from "vite-plus/test";
 import { replicaResolver, makeOntologyServer } from "./routing.js";
@@ -91,7 +91,7 @@ test("native checkpoints share the managed route owner and return its installed 
                 expect(opened).toBe(1);
                 expect(active).toBe(1);
                 expect(yield* localReplicas.partitions).toMatchObject([{ ontology: target }]);
-            }).pipe(Effect.provide(Runtimes.layer(MemoryRuntime.layer)))
+            }).pipe(Effect.provide(Platform.layer(MemoryRuntime.layer)))
         )
     );
     expect(active).toBe(0);

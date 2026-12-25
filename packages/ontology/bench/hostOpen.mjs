@@ -9,7 +9,7 @@ import { makeOntologyServer } from "@party-stack/ontology-server";
 import { OntologyIRSchema } from "@party-stack/ontology-spec/effect";
 import { replicaOwner } from "@party-stack/ontology-spec/utils";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
-import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
+import { MemoryRuntime, Platform } from "@party-stack/runtime";
 import { Effect, Exit, Layer, Schema, Scope, Tracer } from "effect";
 import { createOntologyServerClient } from "../lib/client.js";
 import { createOntologyReplica } from "../lib/live/OntologyReplica.js";
@@ -40,14 +40,14 @@ console.log("decode IR", (now() - started).toFixed(0), "ms");
 const context = { user: "bench-user" };
 const platformScope = Effect.runSync(Scope.make());
 const platform = await Effect.runPromise(
-    Layer.buildWithScope(Runtimes.layer(MemoryRuntime.layer), platformScope)
+    Layer.buildWithScope(Platform.layer(MemoryRuntime.layer), platformScope)
 );
 // Keep the memory drivers alive between server instances, like durable storage.
 await Effect.runPromise(
     Effect.gen(function* () {
-        const runtimes = yield* Runtimes;
-        yield* runtimes.acquire({ owner: "replica-registry", namespace: "default" });
-        yield* runtimes.acquire({ owner: replicaOwner(context), namespace: "host" });
+        const platform = yield* Platform;
+        yield* platform.acquire({ owner: "replica-registry", namespace: "default" });
+        yield* platform.acquire({ owner: replicaOwner(context), namespace: "host" });
     }).pipe(Effect.provideContext(platform), Scope.provide(platformScope))
 );
 const backendScope = Effect.runSync(Scope.make());

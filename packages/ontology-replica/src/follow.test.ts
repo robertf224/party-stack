@@ -3,7 +3,7 @@ import { objectDocument } from "@party-stack/ontology-backend/query";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
 import { Type } from "@party-stack/ontology-spec";
 import { evaluateQuery, ontologyDefinitionContractHash } from "@party-stack/ontology-storage";
-import { MemoryRuntime, Runtime, Runtimes } from "@party-stack/runtime";
+import { MemoryRuntime, Runtime, Platform } from "@party-stack/runtime";
 import { Effect, Queue, Stream } from "effect";
 import { expect, test } from "vite-plus/test";
 import { makeReplica } from "./make.js";
@@ -84,7 +84,7 @@ test("a replica that follows its definition reopens behind the same handle", asy
                     });
                 const metadata = yield* editableMetadata(v1);
                 const built: OntologyIR[] = [];
-                const runtime = yield* (yield* Runtimes).acquire({ owner: "anonymous", namespace: "follow" });
+                const runtime = yield* (yield* Platform).acquire({ owner: "anonymous", namespace: "follow" });
                 const replica = yield* makeReplica({
                     definition: { kind: "dynamic", meta: metadata.backend },
                     backend: (ir) => Effect.sync(() => (built.push(ir), source(ir))),
@@ -143,7 +143,7 @@ test("a replica that follows its definition reopens behind the same handle", asy
                 yield* Effect.sleep("200 millis");
                 expect(yield* replica.get("Item", "a")).toMatchObject({ id: "a" });
                 expect(built.map(labelled)).toEqual([false, true]);
-            }).pipe(Effect.provide(Runtimes.layer(MemoryRuntime.layer)))
+            }).pipe(Effect.provide(Platform.layer(MemoryRuntime.layer)))
         )
     );
 });
@@ -184,7 +184,7 @@ test("a definition that cannot open is reported in status until one opens", asyn
                                       }),
                               })
                           );
-                const runtime = yield* (yield* Runtimes).acquire({
+                const runtime = yield* (yield* Platform).acquire({
                     owner: "anonymous",
                     namespace: "failing",
                 });
@@ -212,7 +212,7 @@ test("a definition that cannot open is reported in status until one opens", asyn
                 yield* metadata.edit(v3);
                 yield* statusWhere((status) => status.definition?.hash === h3 && !status.definition?.error);
                 expect(has(replica.ir, "size")).toBe(true);
-            }).pipe(Effect.provide(Runtimes.layer(MemoryRuntime.layer)))
+            }).pipe(Effect.provide(Platform.layer(MemoryRuntime.layer)))
         )
     );
 });

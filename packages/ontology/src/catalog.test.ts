@@ -4,7 +4,7 @@ import { makeOntologyServer } from "@party-stack/ontology-server";
 import { schema as s, type OntologyReference } from "@party-stack/ontology-spec";
 import { queryBuilder } from "@party-stack/ontology-spec/query";
 import { context, eq, field, literal, selectField, sub } from "@party-stack/ontology-spec/query/ir";
-import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
+import { MemoryRuntime, Platform } from "@party-stack/runtime";
 import { Effect, Layer } from "effect";
 import { expect, test } from "vite-plus/test";
 import { makeOntologyReplica } from "./live/OntologyReplica.js";
@@ -121,7 +121,7 @@ test("a hostname selects a shared workspace through the catalog, then membership
                 const host = yield* makeHost();
                 yield* host.deploy("docs", release);
                 const root = yield* host.bind("docs", catalog);
-                const device = yield* Layer.build(Runtimes.layer(MemoryRuntime.layer));
+                const device = yield* Layer.build(Platform.layer(MemoryRuntime.layer));
                 // The ingress supplies a validated host and a verified identity for that host.
                 // A new session after sign-in always goes back through the catalog.
                 const connect = Effect.fnUntraced(function* (hostname: string, user?: string) {
@@ -175,7 +175,7 @@ test("a hostname selects a shared workspace through the catalog, then membership
                 expect(yield* Effect.isFailure(south.open(doc!.editor))).toBe(true);
                 const [other] = yield* south.query(documents);
                 expect(yield* (yield* south.open(other!.editor)).query(runs)).toEqual([]);
-            }).pipe(Effect.provide(Runtimes.layer(MemoryRuntime.layer)))
+            }).pipe(Effect.provide(Platform.layer(MemoryRuntime.layer)))
         )
     );
 }, 15000);

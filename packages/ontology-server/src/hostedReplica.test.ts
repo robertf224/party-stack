@@ -13,7 +13,7 @@ import {
 } from "@party-stack/ontology-spec";
 import { context, eq, field, selectField, sub, literal } from "@party-stack/ontology-spec/query/ir";
 import { build } from "@party-stack/ontology-storage/module";
-import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
+import { MemoryRuntime, Platform } from "@party-stack/runtime";
 import { Effect, Stream } from "effect";
 import { test } from "vite-plus/test";
 import { expect } from "vite-plus/test";
@@ -127,7 +127,7 @@ test(
                     expect((yield* alice.query(rows)).rows.map((r) => r.value)).toEqual([{ id: "private" }]);
                     expect((yield* bob.query(rows)).rows).toEqual([]);
                 }
-            }).pipe(Effect.scoped, Effect.provide(Runtimes.layer(MemoryRuntime.layer)))
+            }).pipe(Effect.scoped, Effect.provide(Platform.layer(MemoryRuntime.layer)))
         ),
     15000
 );

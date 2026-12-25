@@ -82,7 +82,7 @@ callback to Connect directly. This native flow needs no web callback-relay page.
 
 ## Run a dedicated worker
 
-As in the [web SharedWorker setup](/docs/tanstack-start#share-persistent-state-with-a-sharedworker), the worker owns the durable replica and the UI opens a memory view. `expoRuntime()` builds storage in whichever JS runtime calls it. The app supplies a worker entry and tells the UI how to start it.
+As in the [web SharedWorker setup](/docs/tanstack-start#share-persistent-state-with-a-sharedworker), the worker owns the durable replica and the UI opens a memory view. `expoPlatform()` builds storage in whichever JS runtime calls it. The app supplies a worker entry and tells the UI how to start it.
 
 ### Worker and UI entries
 
@@ -90,13 +90,13 @@ Import the bootstrap first so the worker has its native modules before loading t
 
 ```ts title="src/issues.worker.ts"
 import "@party-stack/expo-runtime/worker/bootstrap";
-import { expoRuntime } from "@party-stack/expo-runtime";
+import { expoPlatform } from "@party-stack/expo-runtime";
 import { serveOntologyWorker } from "@party-stack/expo-runtime/worker";
 import { openIssuesServer } from "./issues-server";
 
 serveOntologyWorker({
     owner: () => "issues",
-    runtime: expoRuntime({ geolocation: false }),
+    platform: expoPlatform({ geolocation: false }),
     open: openIssuesServer,
 });
 ```
@@ -104,7 +104,7 @@ serveOntologyWorker({
 In the UI, the factory starts a dedicated Hermes worker when the view opens. The literal URL names the entry relative to this file. The worker can keep a fixed upstream RPC URL in its own module.
 
 ```ts title="src/ontology-options.ts"
-import { expoRuntime } from "@party-stack/expo-runtime";
+import { expoPlatform } from "@party-stack/expo-runtime";
 import { workerClient } from "@party-stack/expo-runtime/worker";
 import { ExpoWorker } from "@party-stack/expo-worker";
 
@@ -113,7 +113,7 @@ export const ontologyOptions = {
         () => new ExpoWorker(new URL("./issues.worker.ts", import.meta.url), { name: "issues" })
     ),
     ontology: "issues",
-    runtime: expoRuntime({ storage: "memory" }),
+    platform: expoPlatform({ storage: "memory" }),
 } as const;
 ```
 
@@ -191,7 +191,7 @@ later credential restoration:
 
 ```ts title="src/device.ts"
 import { connectDeviceRoute, makeConnectManager } from "@party-stack/connect";
-import { expoRuntime } from "@party-stack/expo-runtime";
+import { expoPlatform } from "@party-stack/expo-runtime";
 import {
     foundryPlatformOntology,
     makeFoundryBackend,
@@ -203,15 +203,15 @@ import { localClient } from "@party-stack/ontology/local";
 import { classifyBackendFailure } from "@party-stack/ontology-backend";
 import { makeReplicaHost } from "@party-stack/ontology-host";
 import { makeOntologyServer, replicaResolver } from "@party-stack/ontology-server";
-import { Runtime, Runtimes } from "@party-stack/runtime";
+import { Runtime, Platform } from "@party-stack/runtime";
 import { Context, Effect, Layer, ManagedRuntime } from "effect";
 import type { OntologyIR } from "@party-stack/ontology-spec";
 import { foundry } from "./foundry-config";
 
 const openDevice = Effect.gen(function* () {
-    const platform = yield* Layer.build(expoRuntime());
+    const platform = yield* Layer.build(expoPlatform());
     return yield* Effect.gen(function* () {
-        const credentialRuntime = yield* (yield* Runtimes).acquire({
+        const credentialRuntime = yield* (yield* Platform).acquire({
             owner: "device",
             namespace: "connect",
         });
@@ -301,7 +301,7 @@ export const client = Effect.gen(function* () {
     const context = yield* deviceRuntime.contextEffect;
     return yield* localClient(Context.get(context, Device).server);
 }).pipe(Effect.mapError((cause) => classifyBackendFailure("device.open", cause)));
-export const uiRuntime = expoRuntime({ storage: "memory" });
+export const uiRuntime = expoPlatform({ storage: "memory" });
 ```
 
 Connect encrypts saved credentials in the native credential partition. Acquiring
@@ -358,7 +358,7 @@ export function App() {
     const [account, setAccount] = useState<string>();
     const [ontology, setOntology] = useState<string>();
     return (
-        <OntologyEnvironmentProvider client={client} runtime={uiRuntime}>
+        <OntologyEnvironmentProvider client={client} platform={uiRuntime}>
             <Suspense fallback={<ActivityIndicator accessibilityLabel="Loading accounts" />}>
                 <AuthenticationProvider>
                     <Accounts

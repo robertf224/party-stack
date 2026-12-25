@@ -8,12 +8,12 @@ import { deepStrictEqual, ok } from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { nodeRuntime } from "@party-stack/node-runtime";
+import { nodePlatform } from "@party-stack/node-runtime";
 import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
 import { objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { compileQuery } from "@party-stack/ontology/query";
-import { MemoryRuntime, Runtimes, Runtime } from "@party-stack/runtime";
+import { MemoryRuntime, Platform, Runtime } from "@party-stack/runtime";
 import { Effect, Stream } from "effect";
 import { Temporal } from "temporal-polyfill";
 import { recentTasks } from "../src/app/queries.js";
@@ -41,7 +41,7 @@ const record = (phase: string, start: number) => {
 };
 
 const benchmark = Effect.gen(function* () {
-    const owner = yield* (yield* Runtimes).acquire({ owner: "benchmark", namespace: "tasks" });
+    const owner = yield* (yield* Platform).acquire({ owner: "benchmark", namespace: "tasks" });
     const backend = yield* makeOwnedBackend({
         ir: ontology,
         mutators: {},
@@ -157,7 +157,7 @@ try {
         benchmark.pipe(
             Effect.scoped,
             Effect.provide(
-                directory ? nodeRuntime({ dataDirectory: directory }) : Runtimes.layer(MemoryRuntime.layer)
+                directory ? nodePlatform({ dataDirectory: directory }) : Platform.layer(MemoryRuntime.layer)
             ),
             Effect.timeout("30 minutes")
         )

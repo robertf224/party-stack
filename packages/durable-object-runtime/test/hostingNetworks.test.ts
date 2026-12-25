@@ -3,7 +3,7 @@ import { makeHost, type NetworkProvider } from "@party-stack/ontology-host";
 import { adapter, defineModule, provide, restrictedNetwork } from "@party-stack/ontology-spec";
 import { eq, field, literal, selectField, sub } from "@party-stack/ontology-spec/query/ir";
 import { build } from "@party-stack/ontology-storage/module";
-import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
+import { MemoryRuntime, Platform } from "@party-stack/runtime";
 import { env } from "cloudflare:workers";
 import { Effect } from "effect";
 import { expect, it } from "vite-plus/test";
@@ -142,6 +142,6 @@ it("a hosted function uses private and projected grants without trusting the obj
             );
             expect(requests).toHaveLength(7);
             expect(signals.every((signal) => signal.aborted)).toBe(true);
-        }).pipe(Effect.scoped, Effect.provide(Runtimes.layer(MemoryRuntime.layer)))
+        }).pipe(Effect.scoped, Effect.provide(Platform.layer(MemoryRuntime.layer)))
     );
 }, 20000);

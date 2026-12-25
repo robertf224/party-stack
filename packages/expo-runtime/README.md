@@ -11,13 +11,13 @@ import "@party-stack/expo-runtime/polyfill";
 import "expo-router/entry";
 ```
 
-Use the lazy `expoRuntime()` layer from `@party-stack/expo-runtime` for native persistence:
+Use the lazy `expoPlatform()` layer from `@party-stack/expo-runtime` for native persistence:
 
 ```ts
-import { expoRuntime } from "@party-stack/expo-runtime";
+import { expoPlatform } from "@party-stack/expo-runtime";
 
-const runtime = expoRuntime(); // persistent SQLite, filesystem bytes, SecureStore keys
-const uiRuntime = expoRuntime({ storage: "memory" });
+const runtime = expoPlatform(); // persistent SQLite, filesystem bytes, SecureStore keys
+const uiRuntime = expoPlatform({ storage: "memory" });
 ```
 
 `storage: "memory"` uses memory tables, attachment bytes, and ephemeral native encryption
@@ -28,13 +28,13 @@ Both modes acquire partitions lazily and release their NetInfo listeners with th
 
 ### Serve a replica from a worker
 
-`expoRuntime()` builds storage in the JS runtime that calls it. To move the durable replica off the UI thread, define a worker entry that imports `@party-stack/expo-runtime/worker/bootstrap` and calls `serveOntologyWorker({ owner, runtime, open })` from `@party-stack/expo-runtime/worker`. The runner acquires the SQLite writer lease before invoking the app’s server factory. Opening replica databases and deleting partitions are internal operations.
+`expoPlatform()` builds storage in the JS runtime that calls it. To move the durable replica off the UI thread, define a worker entry that imports `@party-stack/expo-runtime/worker/bootstrap` and calls `serveOntologyWorker({ owner, runtime, open })` from `@party-stack/expo-runtime/worker`. The runner acquires the SQLite writer lease before invoking the app’s server factory. Opening replica databases and deleting partitions are internal operations.
 
-In the UI, pass `workerClient(() => new ExpoWorker(new URL("./issues.worker.ts", import.meta.url)))` and `expoRuntime({ storage: "memory" })` to the provider. For an app-owned session, pass `workerClient(session.port)` and close the session when its callers finish. The [Expo guide](../../apps/website/content/docs/expo.mdx#run-a-dedicated-worker) includes both entries, the server factory, the Android NetInfo configuration and the Metro setup.
+In the UI, pass `workerClient(() => new ExpoWorker(new URL("./issues.worker.ts", import.meta.url)))` and `expoPlatform({ storage: "memory" })` to the provider. For an app-owned session, pass `workerClient(session.port)` and close the session when its callers finish. The [Expo guide](../../apps/website/content/docs/expo.mdx#run-a-dedicated-worker) includes both entries, the server factory, the Android NetInfo configuration and the Metro setup.
 
 ### Serve a replica in the app runtime
 
-For a durable parent plus a memory UI replica, build this layer in the application's Effect scope, provide its context while constructing the ontology server, then connect with `localClient(server)` from `@party-stack/ontology/local`. Use `expoRuntime({ storage: "memory" })` for React views that need Expo's native browser authentication without persistent UI storage. The [Expo guide](../../apps/website/content/docs/expo.mdx) shows Connect sign-in, saved Foundry accounts, ontology selection, object browsing, and background checkpoints through one shared device owner. Passing the default persistent runtime directly to `OntologyProvider` or `createOntologyReplica` instead creates one persistent UI replica.
+For a durable parent plus a memory UI replica, build this layer in the application's Effect scope, provide its context while constructing the ontology server, then connect with `localClient(server)` from `@party-stack/ontology/local`. Use `expoPlatform({ storage: "memory" })` for React views that need Expo's native browser authentication without persistent UI storage. The [Expo guide](../../apps/website/content/docs/expo.mdx) shows Connect sign-in, saved Foundry accounts, ontology selection, object browsing, and background checkpoints through one shared device owner. Passing the default persistent runtime directly to `OntologyProvider` or `createOntologyReplica` instead creates one persistent UI replica.
 
 The polyfill replaces global `Blob` with Expo Blob and global `File` with a compatible class extending Expo Blob. It also supplies secure native randomness when the host lacks it and leaves Expo’s installed fetch unchanged. Import it once at startup; it is a separate entry point so importing the runtime alone does not replace Blob or File. Attachment uploads use Expo’s default fetch; do not opt back into React Native fetch with `EXPO_PUBLIC_USE_RN_FETCH`.
 
@@ -48,7 +48,7 @@ The file store's `localUri(key)` takes the storage key of one stored copy and re
 
 ## Effect lifetime
 
-`expoRuntime()` provides `Runtimes`, which lazily acquires each requested partition.
+`expoPlatform()` provides `Platform`, which lazily acquires each requested partition.
 The lower-level `make()` requires `RuntimePartition` and `Scope`; `layer()` provides
 one `Runtime` from that partition. Both accept the same optional `storage` setting; neither accepts owner/namespace arguments.
 The view or [replica host](../ontology-host/README.md#work-offline-without-a-server) selects the partition and owns its scope. Completion, failure
@@ -92,11 +92,11 @@ the iOS "when in use" purpose string (keeping yours, or pass
 
 ## Device location
 
-`Runtime.geolocation` (and `Runtimes.geolocation`) reads the device location through
+`Runtime.geolocation` (and `Platform.geolocation`) reads the device location through
 expo-location. The native module loads and requests permission on first use. Failures are a
 `GeolocationError` whose `reason` is `PermissionDenied`, `PositionUnavailable` or
 `Timeout`; without a fresh fix it falls back to one at most five minutes old. Pass
-`geolocation: false` to `expoRuntime` to leave it out. The web runtime provides the
+`geolocation: false` to `expoPlatform` to leave it out. The web runtime provides the
 same service over `navigator.geolocation`.
 
 If you maintain custom Android backup rules, include equivalent SecureStore

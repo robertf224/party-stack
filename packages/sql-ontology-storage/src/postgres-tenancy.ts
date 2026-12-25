@@ -3,8 +3,8 @@ import {
     Runtime,
     RuntimeError,
     RuntimePartition,
-    Runtimes,
-    type RuntimesLayer,
+    Platform,
+    type PlatformLayer,
     type RuntimeAcquisitionError,
     type RuntimeOptions,
 } from "@party-stack/runtime";
@@ -50,7 +50,7 @@ const failure = (cause: unknown) => new RuntimeError({ operation: "postgres.tena
  * Provision a dedicated login with rights only to this schema. Configure the
  * search path at connection startup for every connection in the pool.
  * No request changes session state on a connection borrowed by another tenant. */
-export const postgresRuntimes = <E>(options: {
+export const postgresPlatform = <E>(options: {
     readonly scope: string;
     readonly connect: (tenant: PostgresTenant) => Layer.Layer<SqlClient.SqlClient, E>;
     /** Supply scoped bytes, keys and optionally a durable alarm. The tables
@@ -58,7 +58,7 @@ export const postgresRuntimes = <E>(options: {
     readonly resources: (
         partition: PostgresPartition
     ) => Effect.Effect<Omit<RuntimeOptions, "tables">, RuntimeAcquisitionError, Scope.Scope>;
-}): RuntimesLayer =>
+}): PlatformLayer =>
     Layer.unwrap(
         Effect.gen(function* () {
             if (!options.scope) return yield* failure("A database environment scope is required.");
@@ -86,7 +86,7 @@ export const postgresRuntimes = <E>(options: {
                     })
                 ).pipe(Layer.provide(Layer.fresh(options.connect({ owner, schema }))));
             });
-            return Runtimes.layer(
+            return Platform.layer(
                 Layer.effect(
                     Runtime,
                     Effect.gen(function* () {

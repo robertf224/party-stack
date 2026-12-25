@@ -3,9 +3,9 @@ import { Table } from "@party-stack/ontology-storage/tables";
 import { Effect, Exit, Layer, Scope } from "effect";
 import { expect, test } from "vite-plus/test";
 import { MemoryBlobBytesStore } from "./memory/MemoryBlobBytesStore.js";
+import { Platform } from "./Platform.js";
 import { Runtime } from "./Runtime.js";
 import { RuntimePartition } from "./RuntimePartition.js";
-import { Runtimes } from "./Runtimes.js";
 
 test("platform browser capabilities are available without opening partition storage", async () => {
     let opened = 0;
@@ -19,8 +19,8 @@ test("platform browser capabilities are available without opening partition stor
     );
     await Effect.runPromise(
         Effect.gen(function* () {
-            expect((yield* Runtimes).browserAuthentication).toBe(browserAuthentication);
-        }).pipe(Effect.provide(Runtimes.layer(platform, { browserAuthentication })))
+            expect((yield* Platform).browserAuthentication).toBe(browserAuthentication);
+        }).pipe(Effect.provide(Platform.layer(platform, { browserAuthentication })))
     );
     expect(opened).toBe(0);
 });
@@ -53,7 +53,7 @@ test("partition Layers isolate resources, share active acquisitions, and release
     await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
-                const registry = yield* Runtimes;
+                const registry = yield* Platform;
                 const firstScope = yield* Scope.fork(yield* Effect.scope);
                 const secondScope = yield* Scope.fork(yield* Effect.scope);
                 const first = yield* Scope.provide(
@@ -78,7 +78,7 @@ test("partition Layers isolate resources, share active acquisitions, and release
                 yield* Scope.close(secondScope, Exit.void);
                 expect(closed).toEqual(["first"]);
             })
-        ).pipe(Effect.provide(Runtimes.layer(platform)))
+        ).pipe(Effect.provide(Platform.layer(platform)))
     );
     expect(closed).toEqual(["first", "second"]);
 });

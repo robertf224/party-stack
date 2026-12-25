@@ -15,7 +15,7 @@ import { createOntology } from "@party-stack/ontology-spec/program";
 import { eq, field, selectField, sub } from "@party-stack/ontology-spec/query/ir";
 import { evaluateQuery } from "@party-stack/ontology-storage";
 import { build } from "@party-stack/ontology-storage/module";
-import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
+import { MemoryRuntime, Platform } from "@party-stack/runtime";
 import { Effect } from "effect";
 import { expect } from "vite-plus/test";
 import { providerEnvironment } from "./projection.js";
@@ -23,7 +23,7 @@ import { type BoundOntology, bindingReader, makeHost, type BackendAdapter } from
 
 const context = { type: s.struct({ tenant: s.string(), user: s.string() }) };
 const caller = { tenant: "one", user: "alice" };
-const memory = Runtimes.layer(MemoryRuntime.layer);
+const memory = Platform.layer(MemoryRuntime.layer);
 const parameters = { id: s.string(), points: s.integer() };
 const scores = s.ontology({
     id: "scores",

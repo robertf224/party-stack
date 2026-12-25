@@ -78,14 +78,14 @@ import { makeOntologyServer, replicaResolver } from "@party-stack/ontology-serve
 import { serveOntologyWorker } from "@party-stack/ontology-server/rpc/worker";
 import { runMain } from "@effect/platform-browser/BrowserRuntime";
 import { layer as workerRunner } from "@effect/platform-browser/BrowserWorkerRunner";
-import { Runtime, Runtimes } from "@party-stack/runtime";
-import { webRuntime } from "@party-stack/web-runtime";
+import { Runtime, Platform } from "@party-stack/runtime";
+import { webPlatform } from "@party-stack/web-runtime";
 import { Effect, Fiber } from "effect";
 import ontology from "../ontology/ontology";
 import { foundry } from "./foundry-config";
 
 const server = Effect.gen(function* () {
-    const runtime = yield* (yield* Runtimes).acquire({ owner: "device", namespace: "my-app:connect" });
+    const runtime = yield* (yield* Platform).acquire({ owner: "device", namespace: "my-app:connect" });
     const connect = yield* makeConnectManager({
         services: [
             {
@@ -144,7 +144,7 @@ const server = Effect.gen(function* () {
 serveOntologyWorker(server).pipe(
     Effect.flatMap(Fiber.join),
     Effect.scoped,
-    Effect.provide(webRuntime({ persistEncryptionKeys: true })),
+    Effect.provide(webPlatform({ persistEncryptionKeys: true })),
     Effect.provide(workerRunner),
     runMain
 );
@@ -199,7 +199,7 @@ storage; the React environment below owns those resources.
 
 ```ts title="src/app/ontology-client.ts"
 import { workerClient } from "@party-stack/ontology/worker";
-import { webRuntime } from "@party-stack/web-runtime";
+import { webPlatform } from "@party-stack/web-runtime";
 
 export const client = workerClient(
     () =>
@@ -208,7 +208,7 @@ export const client = workerClient(
             name: "my-app",
         })
 );
-export const tabOptions = { runtime: webRuntime({ storage: "memory" }) };
+export const tabOptions = { platform: webPlatform({ storage: "memory" }) };
 ```
 
 Add the popup callback route:

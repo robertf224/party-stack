@@ -5,7 +5,7 @@ import { replicaResolver, makeOntologyServer } from "@party-stack/ontology-serve
 import { makeOntologyLocalClient } from "@party-stack/ontology-server/rpc/local";
 import { byteChunkSize } from "@party-stack/ontology-storage/blobs";
 import * as MemoryTables from "@party-stack/ontology-storage/memory/tables";
-import { Runtime, Runtimes } from "@party-stack/runtime";
+import { Runtime, Platform } from "@party-stack/runtime";
 import { Cause, Deferred, Effect, Exit, Fiber, Layer, Stream } from "effect";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { ExpoFileSystemBlobBytesStore } from "./ExpoFileSystemBlobBytesStore.js";
@@ -156,7 +156,7 @@ describe("ExpoFileSystemBlobBytesStore", () => {
 
     it("creates an unnamed attachment again under the same ID", async () => {
         const ir = { types: [], objectTypes: [], linkTypes: [], actionTypes: [], functions: [] };
-        const runtimes = Runtimes.layer(
+        const runtimes = Platform.layer(
             Layer.effect(
                 Runtime,
                 Effect.gen(function* () {

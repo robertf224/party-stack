@@ -1,7 +1,7 @@
 import { makeOntologyView } from "@party-stack/ontology";
 import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
 import { compileQuery } from "@party-stack/ontology/query";
-import { MemoryRuntime, Runtimes, Runtime } from "@party-stack/runtime";
+import { MemoryRuntime, Platform, Runtime } from "@party-stack/runtime";
 import { Effect } from "effect";
 import { Temporal } from "temporal-polyfill";
 import { expect, test, vi } from "vite-plus/test";
@@ -13,7 +13,7 @@ test("the board follows the newest tasks when an edit displaces a row from its w
     await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
-                const owner = yield* (yield* Runtimes).acquire({ owner: "test", namespace: "board-owner" });
+                const owner = yield* (yield* Platform).acquire({ owner: "test", namespace: "board-owner" });
                 const backend = yield* makeOwnedBackend({ ir: ontology, mutators: {} }).pipe(
                     Effect.provideService(Runtime, owner)
                 );
@@ -53,7 +53,7 @@ test("the board follows the newest tasks when an edit displaces a row from its w
                 yield* put("third", 3);
                 yield* expectTask("third");
             })
-        ).pipe(Effect.provide(Runtimes.layer(MemoryRuntime.layer)))
+        ).pipe(Effect.provide(Platform.layer(MemoryRuntime.layer)))
     );
 });
 

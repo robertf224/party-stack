@@ -10,7 +10,7 @@ import { seedOntology } from "@party-stack/ontology-seed";
 import { makeOntologyServer } from "@party-stack/ontology-server";
 import { Type, type QueryDocument, type OntologyIR } from "@party-stack/ontology-spec";
 import * as q from "@party-stack/ontology-spec/query/ir";
-import { Runtime, Runtimes } from "@party-stack/runtime";
+import { Runtime, Platform } from "@party-stack/runtime";
 import { Effect } from "effect";
 import { makePlatform, type StatementStats } from "./harness.ts";
 
@@ -82,7 +82,7 @@ const samples: Record<string, { ms: number; changes: number; statements: number 
 const stats: StatementStats = new Map();
 const platform = makePlatform(storage, stats);
 const run = Effect.gen(function* () {
-    const runtime = yield* (yield* Runtimes).acquire({ owner: "bench", namespace: "authorized" });
+    const runtime = yield* (yield* Platform).acquire({ owner: "bench", namespace: "authorized" });
     const owned = yield* makeOwnedBackend({ ir }).pipe(Effect.provideService(Runtime, runtime));
     yield* owned.storage.transaction((tx) =>
         Effect.gen(function* () {

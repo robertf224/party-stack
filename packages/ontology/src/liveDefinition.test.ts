@@ -7,7 +7,7 @@ import { replicaResolver, makeOntologyServer } from "@party-stack/ontology-serve
 import { Type } from "@party-stack/ontology-spec";
 import { queryBuilder } from "@party-stack/ontology-spec/query";
 import { evaluateQuery } from "@party-stack/ontology-storage";
-import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
+import { MemoryRuntime, Platform } from "@party-stack/runtime";
 import { Effect, Exit, Layer, PubSub, Scope, Stream } from "effect";
 import { expect, test } from "vite-plus/test";
 import { createOntologyServerClient } from "./client.js";
@@ -86,7 +86,7 @@ test("an idle view over a replica that follows its definition becomes stale, and
             Scope.provide(
                 Effect.gen(function* () {
                     const metadata = yield* editableMetadata(v1);
-                    const platform = yield* Layer.build(Runtimes.layer(MemoryRuntime.layer));
+                    const platform = yield* Layer.build(Platform.layer(MemoryRuntime.layer));
                     const localReplicas = yield* makeReplicaHost({
                         resolve: {
                             items: {

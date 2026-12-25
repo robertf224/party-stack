@@ -1,6 +1,6 @@
 import { makeConnectManager, acquireConfiguredConnection } from "@party-stack/connect";
 import { classifyBackendFailure } from "@party-stack/ontology-backend";
-import { Runtimes, Runtime } from "@party-stack/runtime";
+import { Platform, Runtime } from "@party-stack/runtime";
 import { Effect } from "effect";
 import { makeFoundryMetadataBackend } from "../backend.js";
 import { makeFoundryServiceConnector } from "../serviceConnector.js";
@@ -33,8 +33,8 @@ export const makeFoundryPullBackend = Effect.fn("Foundry.makePullBackend")(funct
     const scopes = options.connection.oauth?.scopes ?? DEFAULT_FOUNDRY_SCOPES;
     const oauth = options.connection.oauth;
     const identity = `foundry:${options.baseUrl}:${oauth?.clientId ?? "api-key"}:${[...scopes].sort().join(",")}`;
-    const runtimes = yield* Runtimes;
-    const runtime = yield* runtimes
+    const platform = yield* Platform;
+    const runtime = yield* platform
         .acquire({ owner: "connect", namespace: identity })
         .pipe(Effect.mapError((cause) => classifyBackendFailure("pull.runtime", cause)));
     const manager = yield* makeConnectManager({
@@ -72,7 +72,7 @@ export const makeFoundryPullBackend = Effect.fn("Foundry.makePullBackend")(funct
         userId: options.connection.userId,
         apiKey: options.connection.token,
         oauth: oauth ? { applicationId: oauth.clientId, redirectUrl: oauth.redirectUrl } : undefined,
-        browserAuthentication: runtimes.browserAuthentication ?? runtime.browserAuthentication,
+        browserAuthentication: platform.browserAuthentication ?? runtime.browserAuthentication,
     });
     return yield* makeFoundryMetadataBackend({
         baseUrl: options.baseUrl,
@@ -81,4 +81,4 @@ export const makeFoundryPullBackend = Effect.fn("Foundry.makePullBackend")(funct
     });
 });
 
-export type FoundryOntologyPullConfig = OntologyPullConfig<Runtimes>;
+export type FoundryOntologyPullConfig = OntologyPullConfig<Platform>;

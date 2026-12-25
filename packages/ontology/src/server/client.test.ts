@@ -9,7 +9,7 @@ import {
 import { queryBuilder } from "@party-stack/ontology-spec/query";
 import { replicaOwner } from "@party-stack/ontology-spec/utils";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
-import { MemoryBlobBytesStore, Runtime, RuntimePartition, Runtimes } from "@party-stack/runtime";
+import { MemoryBlobBytesStore, Runtime, RuntimePartition, Platform } from "@party-stack/runtime";
 import { makeTestRuntime } from "@party-stack/runtime/testing";
 import { Effect, Layer, Stream } from "effect";
 import { RpcTest } from "effect/rpc";
@@ -103,7 +103,7 @@ test("framework composition retains platform/transport after acquisition, confir
         actionTypes: { increment: { parameters: Record<string, never> } };
         functions: {};
     }>({
-        runtime: Runtimes.layer(runtime),
+        platform: Platform.layer(runtime),
         client,
         label: "Client",
         traceRecording: "buffer",
@@ -191,7 +191,7 @@ test("automatic client namespaces separate sources under the declared context ow
             supportsIdempotency: false,
         };
         return createOntologyReplica({
-            runtime: Runtimes.layer(runtime),
+            platform: Platform.layer(runtime),
             id,
             client: Effect.succeed({
                 description,
@@ -272,7 +272,7 @@ test("failed description closes the partial transport before platform acquisitio
         );
         return yield* failure;
     });
-    await expect(createOntologyReplica({ ir, runtime: Runtimes.layer(runtime), client })).rejects.toBe(
+    await expect(createOntologyReplica({ ir, platform: Platform.layer(runtime), client })).rejects.toBe(
         failure
     );
     expect(released).toEqual(["transport"]);

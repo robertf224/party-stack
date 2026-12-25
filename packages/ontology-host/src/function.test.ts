@@ -10,7 +10,7 @@ import { createOntology } from "@party-stack/ontology-spec/program";
 import { queryBuilder } from "@party-stack/ontology-spec/query";
 import { context, eq, field, literal, selectField, sub } from "@party-stack/ontology-spec/query/ir";
 import { build } from "@party-stack/ontology-storage/module";
-import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
+import { MemoryRuntime, Platform } from "@party-stack/runtime";
 import { Effect } from "effect";
 import { expect } from "vite-plus/test";
 import { makeHost } from "./index.js";
@@ -150,5 +150,5 @@ it.live(
             expect(yield* other.backend.executeFunction("summary", {})).toBe("guest-empty");
             expect(yield* Effect.isFailure(other.backend.executeFunction("count", {}))).toBe(true);
             expect(granted).toEqual([1, 1]);
-        }).pipe(Effect.scoped, Effect.provide(Runtimes.layer(MemoryRuntime.layer)))
+        }).pipe(Effect.scoped, Effect.provide(Platform.layer(MemoryRuntime.layer)))
 );

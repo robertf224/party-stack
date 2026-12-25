@@ -85,7 +85,7 @@ export async function writePulledOntology(
                     transform: config.transform,
                 });
             })
-        ).pipe(Effect.provide(context.runtime))
+        ).pipe(Effect.provide(context.platform))
     );
     for (const entry of omitted) {
         const target = entry.parameter ? `${entry.name}.${entry.parameter} default` : entry.name;

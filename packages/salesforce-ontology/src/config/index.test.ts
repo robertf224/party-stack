@@ -1,5 +1,5 @@
 import { Type, type OntologyIR } from "@party-stack/ontology";
-import { Runtimes, MemoryRuntime } from "@party-stack/runtime";
+import { Platform, MemoryRuntime } from "@party-stack/runtime";
 import { Effect } from "effect";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { createSalesforceOntologyPullConfig, makeSalesforcePullBackend } from "./index.js";
@@ -12,7 +12,7 @@ vi.mock("@party-stack/connect", async (original) => ({
 vi.mock("../connect.js", () => ({ makeSalesforceMetadataBackend: mocks.metadata }));
 const open = () =>
     Effect.runPromise(
-        Effect.scoped(createBackend()).pipe(Effect.provide(Runtimes.layer(MemoryRuntime.layer)))
+        Effect.scoped(createBackend()).pipe(Effect.provide(Platform.layer(MemoryRuntime.layer)))
     );
 
 function createBackend() {

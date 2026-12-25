@@ -3,7 +3,7 @@ import { makeReplica } from "@party-stack/ontology-replica";
 import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import { eq as typedEq, queryBuilder } from "@party-stack/ontology-spec/query";
 import { field, selectField, sub, input, eq as queryEq } from "@party-stack/ontology-spec/query/ir";
-import { MemoryRuntime, Runtimes, Runtime } from "@party-stack/runtime";
+import { MemoryRuntime, Platform, Runtime } from "@party-stack/runtime";
 import { Deferred, Effect } from "effect";
 import { expect, expectTypeOf, test, vi } from "vite-plus/test";
 import { observe } from "./observe.test-support.js";
@@ -38,8 +38,8 @@ test("pin entries use ordinary optimistic replica writes before the owner confir
     await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
-                const runtimes = yield* Runtimes;
-                const runtime = yield* runtimes.acquire({ owner: "device", namespace: "pin-sdk" });
+                const platform = yield* Platform;
+                const runtime = yield* platform.acquire({ owner: "device", namespace: "pin-sdk" });
                 const source = makeOntologyBackend({
                     ir,
                     name: "notes",
@@ -93,7 +93,7 @@ test("pin entries use ordinary optimistic replica writes before the owner confir
                 yield* Effect.promise(() => Promise.all([setting!, removing!]));
                 expect(yield* owner.demand.pins.list).toEqual([]);
             })
-        ).pipe(Effect.provide(Runtimes.layer(MemoryRuntime.layer)))
+        ).pipe(Effect.provide(Platform.layer(MemoryRuntime.layer)))
     );
 });
 

@@ -5,7 +5,7 @@ import { count, eq, ne, exists, queryBuilder, related } from "@party-stack/ontol
 import * as q from "@party-stack/ontology-spec/query/ir";
 import { evaluateQuery } from "@party-stack/ontology-storage";
 import { MemoryBlobBytesStore, Runtime } from "@party-stack/runtime";
-import { asRuntimeLayer, makeTestRuntime, memoryRuntimeFixture } from "@party-stack/runtime/testing";
+import { asPlatformLayer, makeTestRuntime, memoryRuntimeFixture } from "@party-stack/runtime/testing";
 import { Deferred, Effect, Queue, Stream, Fiber } from "effect";
 import { expect, expectTypeOf, test, vi } from "vite-plus/test";
 import { replicaController } from "../../../ontology-replica/lib/internal.js";
@@ -87,7 +87,7 @@ type Load = { objectType: string; limit?: number };
 /** A live view over a source that counts its loads, reports its changes, and can be held. */
 const open = async (
     initial: readonly Edit[],
-    runtime?: CreateOntologyReplicaOpts["runtime"],
+    runtime?: CreateOntologyReplicaOpts["platform"],
     limits?: Pick<CreateOntologyReplicaOpts, "maxOverfetchFactor" | "maxUnboundedRows">
 ) => {
     const rows: Record<string, Map<string, Task | Project>> = { Task: new Map(), Project: new Map() };
@@ -195,7 +195,7 @@ const open = async (
                 backend.query
             ),
         },
-        runtime,
+        platform: runtime,
         ...limits,
         demand: { idleRetentionMs: 0 },
         writes: {
@@ -954,7 +954,7 @@ test("localOnly reads the rows on this device, and groups them, without upstream
 test("parameterized local existence fills the next slot and reverses an optimistic relationship change", async () => {
     const f = await open(
         [],
-        asRuntimeLayer(() => ({
+        asPlatformLayer(() => ({
             owner: "user",
             namespace: "existence-rollback",
             blobBytes: new MemoryBlobBytesStore(),
@@ -991,7 +991,7 @@ test("parameterized local existence fills the next slot and reverses an optimist
 test("an offline group window and singleton retract predictions together when the action is removed", async () => {
     const f = await open(
         [],
-        asRuntimeLayer(() => ({
+        asPlatformLayer(() => ({
             owner: "user",
             namespace: "group-rollback",
             blobBytes: new MemoryBlobBytesStore(),
@@ -1146,7 +1146,7 @@ test("asks the source for reference keys once per subscription, and not at all o
     const f = await open([task("a", "p1"), task("b", "p2"), task("c", "p3"), ...others, ...projects]);
     const offline = await open(
         [],
-        asRuntimeLayer(() => ({
+        asPlatformLayer(() => ({
             owner: "user",
             namespace: "offline",
             blobBytes: new MemoryBlobBytesStore(),

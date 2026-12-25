@@ -27,7 +27,7 @@ import {
 } from "@party-stack/ontology-spec/query/ir";
 import { collectByteBlob } from "@party-stack/ontology-storage/blobs";
 import { build, decodeGraph, encodeGraph } from "@party-stack/ontology-storage/module";
-import { MemoryRuntime, Runtimes, RuntimePartition } from "@party-stack/runtime";
+import { MemoryRuntime, Platform, RuntimePartition } from "@party-stack/runtime";
 import { Effect, Stream, Scope } from "effect";
 import { expect } from "vite-plus/test";
 import { makeHost, type BoundOntology } from "./index.js";
@@ -310,7 +310,7 @@ it.live(
             });
         }).pipe(
             Effect.scoped,
-            Effect.provide(Runtimes.layer(MemoryRuntime.layer)),
+            Effect.provide(Platform.layer(MemoryRuntime.layer)),
             Effect.timeout("8 seconds")
         ),
     12000
@@ -323,16 +323,16 @@ it.live(
             // Only the platform's storage survives. Recreate the host, deployment
             // lookup and editor from the saved workspace reference.
             const disk = yield* Effect.scope;
-            const platform = yield* Runtimes;
+            const platform = yield* Platform;
             const opened = new Map<string, RuntimePartition["Service"]>();
-            const retainStorage = Runtimes.of({
+            const retainStorage = Platform.of({
                 acquire: (partition) => {
                     opened.set(partition.namespace, partition);
                     return Scope.provide(platform.acquire(partition), disk);
                 },
             });
             const start = makeHost({ idleRetentionMs: 0 }).pipe(
-                Effect.provideService(Runtimes, retainStorage)
+                Effect.provideService(Platform, retainStorage)
             );
             const ref = yield* Effect.scoped(
                 Effect.gen(function* () {
@@ -398,7 +398,7 @@ it.live(
             );
         }).pipe(
             Effect.scoped,
-            Effect.provide(Runtimes.layer(MemoryRuntime.layer)),
+            Effect.provide(Platform.layer(MemoryRuntime.layer)),
             Effect.timeout("6 seconds")
         ),
     10000
@@ -471,7 +471,7 @@ it.live(
             expect(yield* replica.get("Document", "a")).toEqual({ id: "a" });
         }).pipe(
             Effect.scoped,
-            Effect.provide(Runtimes.layer(MemoryRuntime.layer)),
+            Effect.provide(Platform.layer(MemoryRuntime.layer)),
             Effect.timeout("7 seconds")
         ),
     10000
@@ -534,7 +534,7 @@ it.effect("a parent attachment can only be read through the projected document a
         expect(yield* Effect.isFailure(read("b", "cover"))).toBe(true);
         expect(yield* Effect.isFailure(read("b", "cover", "a"))).toBe(true);
         expect(yield* Effect.isFailure(read("a", "notes"))).toBe(true);
-    }).pipe(Effect.provide(Runtimes.layer(MemoryRuntime.layer)))
+    }).pipe(Effect.provide(Platform.layer(MemoryRuntime.layer)))
 );
 
 it("rejects missing, ambiguous and incompatible composition sources before deployment", () => {
@@ -629,5 +629,5 @@ it.live(
             expect(yield* home.backend.query(search)).toEqual(winner);
             expect(yield* view.backend.query(search)).toEqual(winner);
             expect(yield* Effect.isFailure(view.backend.applyAction(save("direct", 2, "bad")))).toBe(true);
-        }).pipe(Effect.scoped, Effect.provide(Runtimes.layer(MemoryRuntime.layer)))
+        }).pipe(Effect.scoped, Effect.provide(Platform.layer(MemoryRuntime.layer)))
 );
