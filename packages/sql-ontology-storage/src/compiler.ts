@@ -204,7 +204,7 @@ export function compileQuery(
             const member = columns?.member(left.field);
             if (member && right.kind === "literal")
                 return {
-                    sql: `row_key IN (SELECT row_key FROM "${member}" WHERE value_key = ${needle})`,
+                    sql: `row_key IN (SELECT row_key FROM "${member}" WHERE ${columns?.shared ? "table_name=" + literal(dialect, columns.spec.table) + " AND " : ""}value_key = ${needle})`,
                     complete: true,
                 };
             if (!index) return unsupported();

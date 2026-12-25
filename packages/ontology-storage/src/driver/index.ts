@@ -267,6 +267,9 @@ export interface DriverTransaction {
     ) => Effect.Effect<void, OntologyStorageError>;
 }
 export interface Driver {
+    /** A driver co-locating instances in one physical store supplies an opaque
+     * discriminator. The entire public transaction API sees logical tables. */
+    readonly instance?: string;
     readonly transaction: <A, E, R>(
         mode: "readonly" | "readwrite",
         body: (tx: DriverTransaction) => Effect.Effect<A, E, R>

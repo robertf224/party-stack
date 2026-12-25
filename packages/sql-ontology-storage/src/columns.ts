@@ -156,10 +156,16 @@ export function compileColumns(
     dialect: Dialect,
     legacy = false,
     nativeValues = !legacy,
-    nativeLists = nativeValues
+    nativeLists = nativeValues,
+    shared = false
 ) {
     const pg = dialect === "pg" && !legacy;
-    const name = `${prefix.slice(0, 20)}_o_${hash(prefix, spec.table)}`;
+    // Shared relations are immutable per physical shape. The old and new
+    // shapes can coexist during a rolling migration of independent instances.
+    const suffix = shared
+        ? hash(prefix, "shared-1", spec.objectType, spec.primaryKey, spec.columns, spec.indexes)
+        : hash(prefix, spec.table);
+    const name = `${prefix.slice(0, 20)}_o_${suffix}`;
     const text = dialect === "pg" ? 'TEXT COLLATE "C"' : "TEXT COLLATE BINARY";
     const fields: FieldCell[] = [];
     const columns = new Map<string, string>();
@@ -243,6 +249,10 @@ export function compileColumns(
         const expressions = index.keys.map(({ property, size }) =>
             size && lengths.has(property) ? dialect : null
         );
+        if (shared) {
+            keys.unshift("table_name");
+            expressions.unshift(null);
+        }
         const computed = expressions.some(Boolean) ? expressions : undefined;
         const shape = computed
             ? { keys, lengths: computed, nullsFirst }
@@ -375,6 +385,7 @@ export function compileColumns(
     return {
         name,
         spec,
+        shared,
         legacy,
         columns,
         fields,
@@ -423,7 +434,7 @@ function readIndex(index: StoredIndex): ColumnLayout["indexes"][number] {
 /** Initial SQL layouts represented booleans as 0/1 and lists in the sparse
  * remainder. Decode those layouts until their install transaction commits. */
 export function storedColumns(prefix: string, data: string, dialect: Dialect) {
-    const { postgresFormat, scalarFormat, listFormat, indexes, ...spec } = JSON.parse(data) as Omit<
+    const { postgresFormat, scalarFormat, listFormat, shared, indexes, ...spec } = JSON.parse(data) as Omit<
         ColumnLayout,
         "indexes"
     > & {
@@ -431,6 +442,7 @@ export function storedColumns(prefix: string, data: string, dialect: Dialect) {
         postgresFormat?: number;
         scalarFormat?: number;
         listFormat?: number;
+        shared?: true;
     };
     if (listFormat !== undefined && listFormat !== 1) throw new Error("Unsupported list key format.");
     if (scalarFormat !== undefined && scalarFormat !== 1) throw new Error("Unsupported scalar key format.");
@@ -442,6 +454,7 @@ export function storedColumns(prefix: string, data: string, dialect: Dialect) {
         dialect,
         dialect === "pg" && postgresFormat === undefined,
         scalarFormat === 1,
-        listFormat === 1
+        listFormat === 1,
+        shared === true
     );
 }

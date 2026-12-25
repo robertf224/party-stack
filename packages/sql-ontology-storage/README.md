@@ -90,15 +90,29 @@ for restart and cancellation semantics.
 
 Use `postgresRuntimes` from `@party-stack/sql-ontology-storage/postgres-tenancy`
 as the `Runtimes` layer for a [host](../ontology-host/README.md). Keep `scope`
-stable and unique per environment. The host derives an owner from the deployment
-and trusted root key. One active owner uses one schema and one shared connection
-pool. Each module instance in it has a separate table prefix. The default
-deployment catalog also needs a dedicated owner. Changing a scope or key changes
+stable and unique per environment. Each deployment root and each referenced
+`isolated()` workspace gets an owner with its own schema and connection pool.
+The deployment catalog also needs an owner. Changing a scope or key changes
 where the host looks for existing data.
 
+`owned(module, { storage: shared() })` reuses physical tables inside the
+enclosing owner. The host passes a stable `layout` for that binding. The driver
+uses `tablePrefix` for those tables and qualifies every logical name with the
+instance namespace. Two documents can use the same row and action IDs. The
+driver scopes primary keys, membership, query indexes, byte accounting and
+publication clocks. For direct SQLite or PostgreSQL use, give
+`Tables.make({ prefix, instance })` a dedicated shared prefix and a stable
+instance ID. Keep unscoped handles on separate prefixes.
+
+An upgrade installs the new physical shape once. Each sibling switches
+transactionally on activation. The old shape stays live until its final user
+moves or drops the table. Dormant instances can retain old shapes. Schedule a
+rollout across all instances if physical retirement must finish by a deadline.
+The standalone PostgreSQL concurrent index builder targets isolated layouts.
+
 Provision schemas and credentials independently of application requests.
-`postgresPartition(scope, { owner, namespace })` computes the same opaque
-`schema` and `prefix` for a provisioner. Have `connect({ owner, schema })`
+`postgresPartition(scope, { owner, namespace, layout })` computes the same opaque
+`schema`, `tablePrefix` and `prefix` for a provisioner. Have `connect({ owner, schema })`
 return a tenant-scoped SQL layer such as
 `PgClient.layer({ url, startupParameters: { search_path: schema } })`. Use a
 restricted login that can create objects in its own schema. The layer checks
@@ -108,8 +122,9 @@ grants and inherited privileges separately. A
 only selects names. The role's grants enforce isolation.
 
 Use `resources({ owner, namespace, schema, prefix })` to supply partition-scoped
-blob storage, encryption keys and any durable alarm. Scope bucket paths to the
-same partition as the tables. Budget pools across active owners. Keep one
+blob storage, encryption keys and any durable alarm. `prefix` is unique per
+instance even when several instances share a `tablePrefix`. Use the unique
+prefix for bucket paths and alarms. Budget pools across active owners. Keep one
 active runtime owner per partition when scaling to multiple processes.
 
 The [PostgreSQL integration test](src/postgres-tenancy.test.ts) provisions

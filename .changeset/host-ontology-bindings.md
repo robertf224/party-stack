@@ -1,5 +1,6 @@
 ---
 "@party-stack/ontology-host": minor
+"@party-stack/runtime": minor
 "@party-stack/ontology-spec": minor
 "@party-stack/ontology-storage": minor
 "@party-stack/ontology": minor
@@ -10,7 +11,7 @@
 "@party-stack/durable-object-runtime": minor
 ---
 
-Compose modules with `imports`, `exports` and `provide`. Use `share` to share a named instance within one tenant, or `cachedProxy` for an upstream-backed read cache. Declare semantic dependency versions and assemble the complete graph before deployment. `ontology build` records exact dependency choices in `ontology.lock` for assembled applications. Use `--frozen-lockfile` in CI and `--update-lockfile` to record intentional changes.
+Compose modules with `imports`, `exports` and `provide`. Use `share` to share a named instance within one deployment, or `cachedProxy` for an upstream-backed read cache. Declare semantic dependency versions and assemble the complete graph before deployment. `ontology build` records exact dependency choices in `ontology.lock` for assembled applications. Use `--frozen-lockfile` in CI and `--update-lockfile` to record intentional changes.
 
 Use `makeHost` from `@party-stack/ontology-host` to deploy the graph. Use `adapter(contract, name)` and install a driver under that name in `makeHost({ adapters })`. Preview with `host.plan(name, graph)` and deploy a reviewed plan with `host.deploy(plan)`. Use `proxy` for forwarding, `cachedProxy` for upstream-confirmed writes, or `replica` for private intermediate synchronization. The deployment pins each provider version. Call `host.bind(name, contract)` once and `binding.get(verifiedContext)` per session. Authenticate at the server and apply ontology policies for access control. A deployment and its stored references identify the authority. The verified account scopes local storage. Rename the owned loader's `ModuleBindings.imports` to `FunctionResolvers.externalFunctions`.
 
@@ -19,3 +20,5 @@ The remote target for a managed replica is now `UpstreamAddress` in the host pac
 Use `@party-stack/sql-ontology-storage/postgres-tenancy` for per-owner PostgreSQL schemas and pools. Use `@party-stack/durable-object-runtime/hosting` to dispatch a versioned leaf to one Durable Object per partition. Configure the caller and object with Workers RPC abort signal support.
 
 Module functions receive `(parameters, { context, env, ontology })`. Use `ontology.query` and `ontology.open`, or their Effect equivalents, inside the function scope. The CLI bundles inline functions on nested static imports. Low-level adapters that used `moduleInvocation` can use `providerEnvironment` from `@party-stack/ontology-host/projection`.
+
+Bind storage with `owned(module, { storage: isolated() })`, `shared()` or `memory()`. PostgreSQL gives referenced isolated workspaces their own schemas. Provision any new owner and migrate existing preview data before switching. Shared siblings can reuse native PostgreSQL and SQLite tables and indexes while retaining independent row keys and migration state. Use the unique partition prefix for external bytes and alarms.

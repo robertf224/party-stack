@@ -29,8 +29,9 @@ const run = <A extends object>(query: Effect.Effect<readonly A[], unknown>) =>
         )
     );
 
-const contents = (layout: ColumnLayout & { postgresFormat?: 2; scalarFormat?: 1; listFormat?: 1 }) =>
-    JSON.stringify(layout);
+const contents = (
+    layout: ColumnLayout & { postgresFormat?: 2; scalarFormat?: 1; listFormat?: 1; shared?: true }
+) => JSON.stringify(layout);
 const chunked = <A>(values: readonly A[], size: number) => {
     const result: A[][] = [];
     for (let i = 0; i < values.length; i += size) result.push(values.slice(i, i + size));
@@ -68,7 +69,8 @@ export function columnStore(
     dialect: Dialect,
     prefix: string,
     budget: number,
-    compile: ReturnType<typeof columnCodecs>
+    compile: ReturnType<typeof columnCodecs>,
+    shared = false
 ) {
     const definitions = `${prefix}_definitions`;
     const rows = `${prefix}_rows`;
@@ -76,7 +78,7 @@ export function columnStore(
     const text = dialect === "pg" ? 'TEXT COLLATE "C"' : "TEXT COLLATE BINARY";
     const describe = (table: string, data: string) => {
         const layout = compile(data);
-        if (layout.spec.table !== table)
+        if (layout.spec.table !== table || shared !== layout.shared)
             throw new Error("Column metadata points to the wrong physical table.");
         layouts.set(table, layout);
         return layout;
@@ -95,6 +97,7 @@ export function columnStore(
             }))
         );
     });
+    const restriction = (table: string) => (shared ? sql`table_name=${table} AND ` : sql.literal(""));
     const write = Effect.fnUntraced(function* (
         layout: ObjectColumns,
         batch: readonly (Omit<StoredRow, "table"> & { readonly projection: string })[],
@@ -119,7 +122,8 @@ export function columnStore(
             const values = packed.map((row) => row.attrs);
             const target = q(layout.name);
             const names = columns.map(q).join(",");
-            const upsert = ` ON CONFLICT ${insert ? "" : "(row_key)"} ${conflict}`;
+            const primaryKey = shared ? "(table_name,row_key)" : "(row_key)";
+            const upsert = ` ON CONFLICT ${insert ? "" : primaryKey} ${conflict}`;
             const params = values.flatMap((item) => Object.values(item));
             let index = 0;
             const bindings = values
@@ -144,15 +148,16 @@ export function columnStore(
             for (const { table } of layout.members.values()) {
                 if (!insert)
                     yield* run(
-                        sql`DELETE FROM ${sql(table)} WHERE row_key IN ${sql.in(group.map((r) => r.key))}`
+                        sql`DELETE FROM ${sql(table)} WHERE ${restriction(layout.spec.table)}row_key IN ${sql.in(group.map((r) => r.key))}`
                     );
                 const entries = packed.flatMap((row, i) =>
                     Array.from(row.membership.get(table)!, (value_key) => ({
+                        ...(shared && { table_name: layout.spec.table }),
                         row_key: group[i]!.key,
                         value_key,
                     }))
                 );
-                for (const chunk of chunked(entries, Math.floor(budget / 2))) {
+                for (const chunk of chunked(entries, Math.floor(budget / (shared ? 3 : 2)))) {
                     const [first, ...rest] = chunk;
                     if (first) yield* run(sql`INSERT INTO ${sql(table)} ${sql.insert([first, ...rest])}`);
                 }
@@ -162,34 +167,64 @@ export function columnStore(
     });
     const remove = Effect.fnUntraced(function* (table: string, key?: string) {
         for (const member of layouts.get(table)?.members.values() ?? []) {
-            if (key === undefined) yield* run(sql`DELETE FROM ${sql(member.table)}`);
-            else yield* run(sql`DELETE FROM ${sql(member.table)} WHERE row_key=${key}`);
+            if (key === undefined)
+                yield* run(sql`DELETE FROM ${sql(member.table)} WHERE ${restriction(table)}1=1`);
+            else yield* run(sql`DELETE FROM ${sql(member.table)} WHERE ${restriction(table)}row_key=${key}`);
         }
+    });
+    // Scoped logical table names are JSON tuples. These reserved records cannot
+    // alias an application's table. They live in the same transaction as the
+    // DDL and the logical layout assignment, including during a rollback.
+    const claim = Effect.fnUntraced(function* (relation: string, table: string, adding: boolean) {
+        const family = "layout:" + relation;
+        if (dialect === "pg") yield* run(sql`SELECT pg_advisory_xact_lock(hashtextextended(${family},0))`);
+        if (!adding)
+            yield* run(
+                sql`DELETE FROM ${sql(definitions)} WHERE table_name=${family} AND index_name=${table}`
+            );
+        const others = yield* run(sql`SELECT 1 FROM ${sql(definitions)} WHERE table_name=${family} LIMIT 1`);
+        if (adding)
+            yield* run(sql`INSERT INTO ${sql(definitions)} (table_name,index_name,data)
+                VALUES (${family},${table},'') ON CONFLICT (table_name,index_name) DO NOTHING`);
+        // Only the first/last user needs to issue DDL.
+        return others.length === 0;
+    });
+    const release = Effect.fnUntraced(function* (layout: ObjectColumns) {
+        if (shared) {
+            const table = layout.spec.table;
+            for (const member of layout.members.values())
+                yield* run(sql`DELETE FROM ${sql(member.table)} WHERE table_name=${table}`);
+            yield* run(sql`DELETE FROM ${sql(layout.name)} WHERE table_name=${table}`);
+            if (!(yield* claim(layout.name, table, false))) return;
+        }
+        for (const member of layout.members.values()) yield* run(sql`DROP TABLE ${sql(member.table)}`);
+        yield* run(sql`DROP TABLE ${sql(layout.name)}`);
+        for (const id of layout.domains.keys()) yield* run(sql`DROP DOMAIN ${sql(id)}`);
     });
     const drop = Effect.fnUntraced(function* (table: string) {
         const layout = yield* load(table);
         if (!layout) return;
-        for (const member of layout.members.values()) yield* run(sql`DROP TABLE ${sql(member.table)}`);
-        yield* run(sql`DROP TABLE ${sql(layout.name)}`);
-        for (const id of layout.domains.keys()) yield* run(sql`DROP DOMAIN ${sql(id)}`);
+        yield* release(layout);
         yield* run(sql`DELETE FROM ${sql(definitions)} WHERE table_name=${table}`);
         layouts.delete(table);
     });
 
     const createMember = Effect.fnUntraced(function* (table: string) {
+        const scope = shared ? "table_name," : "";
+        const scopeColumn = shared ? `table_name ${text} NOT NULL,` : "";
         yield* run(
             sql.unsafe(
-                `CREATE TABLE ${q(table)} (value_key ${text} NOT NULL, row_key ${text} NOT NULL, PRIMARY KEY(value_key,row_key))`
+                `CREATE TABLE ${q(table)} (${scopeColumn}value_key ${text} NOT NULL, row_key ${text} NOT NULL, PRIMARY KEY(${scope}value_key,row_key))`
             )
         );
-        yield* run(sql.unsafe(`CREATE INDEX ${q(`${table}_key`)} ON ${q(table)} (row_key)`));
+        yield* run(sql.unsafe(`CREATE INDEX ${q(`${table}_key`)} ON ${q(table)} (${scope}row_key)`));
     });
     const backfill = Effect.fnUntraced(function* (previous: ObjectColumns | undefined, next: ObjectColumns) {
         const from = q(previous?.name ?? rows);
         const table = next.spec.table;
         // Existing scalar columns have already been converted by ALTER TABLE.
         // The old codec still decodes their logical values and sparse payload.
-        const selected = previous ? next.select : "row_key,data";
+        const selected = previous ? (shared ? previous.select : next.select) : "row_key,data";
         const projection = dialect === "pg" ? "projection::text" : "projection";
         const first = dialect === "pg" ? "$1" : "?";
         const second = dialect === "pg" ? "$2" : "?";
@@ -219,24 +254,8 @@ export function columnStore(
         if (!previous && after !== undefined)
             yield* run(sql`DELETE FROM ${sql(rows)} WHERE table_name=${table}`);
     });
-    const prepare = Effect.fnUntraced(function* (spec: ColumnLayout) {
-        const previous = yield* load(spec.table);
-        if (
-            previous &&
-            !previous.legacy &&
-            previous.nativeValues &&
-            previous.nativeLists &&
-            contents(previous.spec) === contents(spec)
-        )
-            return false;
-        const next = compileColumns(prefix, spec, dialect);
-        if (next.columns.size + 5 > (dialect === "pg" ? 1500 : 1900)) {
-            if (!previous) return false;
-            return yield* configurationError(
-                "columns",
-                "This object exceeds the SQL column limit. Move it to a new layout."
-            );
-        }
+    const install = Effect.fnUntraced(function* (previous: ObjectColumns | undefined, next: ObjectColumns) {
+        const spec = next.spec;
         const name = q(next.name);
         for (const [id, domain] of next.domains) {
             const prior = previous?.domains.get(id);
@@ -251,11 +270,12 @@ export function columnStore(
         if (!previous) {
             const fields = [
                 `table_name ${text} NOT NULL`,
-                `row_key ${text} PRIMARY KEY NOT NULL`,
+                `row_key ${text} NOT NULL`,
                 "data TEXT NOT NULL",
                 `projection ${dialect === "pg" ? "JSONB" : "TEXT"} NOT NULL`,
                 "stored_bytes INTEGER NOT NULL",
                 ...Array.from(next.columns, ([column, type]) => `${q(column)} ${type}`),
+                shared ? "PRIMARY KEY(table_name,row_key)" : "PRIMARY KEY(row_key)",
             ];
             yield* run(sql.unsafe(`CREATE TABLE ${name} (${fields.join(",")})`));
         } else {
@@ -324,7 +344,7 @@ export function columnStore(
                 yield* createMember(table);
                 refill = true;
             }
-        if (refill) yield* backfill(previous, next);
+        if (refill && !shared) yield* backfill(previous, next);
         for (const [id, index] of next.indexes) {
             if (previous?.indexes.get(id)?.name === index.name) continue;
             if (previous && dialect === "pg") {
@@ -337,11 +357,36 @@ export function columnStore(
             }
             yield* run(sql.unsafe(`CREATE INDEX ${q(index.name)} ON ${name} (${indexKeys(index)})`));
         }
+    });
+    const prepare = Effect.fnUntraced(function* (spec: ColumnLayout) {
+        const previous = yield* load(spec.table);
+        if (
+            previous &&
+            !previous.legacy &&
+            previous.nativeValues &&
+            previous.nativeLists &&
+            contents(previous.spec) === contents(spec)
+        )
+            return false;
+        const next = compileColumns(prefix, spec, dialect, false, true, true, shared);
+        if (next.columns.size + 5 > (dialect === "pg" ? 1500 : 1900)) {
+            if (!previous) return false;
+            return yield* configurationError(
+                "columns",
+                "This object exceeds the SQL column limit. Move it to a new layout."
+            );
+        }
+        if (shared) {
+            if (previous?.name === next.name) return false;
+            if (yield* claim(next.name, spec.table, true)) yield* install(undefined, next);
+            yield* backfill(previous, next);
+            if (previous) yield* release(previous);
+        } else yield* install(previous, next);
         yield* run(sql`INSERT INTO ${sql(definitions)} (table_name,index_name,data)
-            VALUES (${spec.table},${columnRecord},${contents({ ...spec, scalarFormat: 1, listFormat: 1, ...(dialect === "pg" && { postgresFormat: 2 as const }) })})
+            VALUES (${spec.table},${columnRecord},${contents({ ...spec, ...(shared && { shared: true as const }), scalarFormat: 1, listFormat: 1, ...(dialect === "pg" && { postgresFormat: 2 as const }) })})
             ON CONFLICT (table_name,index_name) DO UPDATE SET data=excluded.data`);
         layouts.set(spec.table, next);
-        return !previous;
+        return shared || !previous ? (previous?.name ?? rows) : false;
     });
     const sizes = Effect.fnUntraced(function* (tables: readonly string[]) {
         const result: Record<string, number> = {};
@@ -356,12 +401,12 @@ export function columnStore(
                 const value = yield* run(
                     sql<{
                         bytes: string | number | null;
-                    }>`SELECT sum(stored_bytes) AS bytes FROM ${sql(layout.name)}`
+                    }>`SELECT sum(stored_bytes) AS bytes FROM ${sql(layout.name)} WHERE table_name=${record.table_name}`
                 );
                 result[record.table_name] = Number(value[0]?.bytes ?? 0);
             }
         }
         return result;
     });
-    return { layouts, describe, physical, select, data, prepare, drop, write, remove, sizes };
+    return { claim, layouts, describe, physical, select, data, prepare, drop, write, remove, sizes };
 }

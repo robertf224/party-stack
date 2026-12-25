@@ -19,7 +19,11 @@ export interface PostgresTenant {
 }
 export interface PostgresPartition extends PostgresTenant {
     readonly namespace: string;
+    /** Unique per instance. Suitable for blob keys and alarm addresses. */
     readonly prefix: string;
+    /** Shared only within one owner and deployment binding. */
+    readonly tablePrefix: string;
+    readonly layout?: string;
 }
 
 const encode = new TextEncoder();
@@ -28,11 +32,17 @@ const id = (...parts: string[]) => digestBytesSync(encode.encode(JSON.stringify(
 export const postgresPartition = (
     scope: string,
     partition: RuntimePartition["Service"]
-): PostgresPartition => ({
-    ...partition,
-    schema: "ps_" + id(scope, partition.owner).slice(0, 48),
-    prefix: "p_" + id(scope, partition.owner, partition.namespace).slice(0, 32),
-});
+): PostgresPartition => {
+    const prefix = "p_" + id(scope, partition.owner, partition.namespace).slice(0, 32);
+    return {
+        ...partition,
+        schema: "ps_" + id(scope, partition.owner).slice(0, 48),
+        prefix,
+        tablePrefix: partition.layout
+            ? "s_" + id(scope, partition.owner, partition.layout).slice(0, 32)
+            : prefix,
+    };
+};
 
 const failure = (cause: unknown) => new RuntimeError({ operation: "postgres.tenant", cause });
 
@@ -89,9 +99,10 @@ export const postgresRuntimes = <E>(options: {
                                 )
                             );
                         const client = Context.get(connection, SqlClient.SqlClient);
-                        const tables = yield* make({ prefix: partition.prefix }).pipe(
-                            Effect.provideService(SqlClient.SqlClient, client)
-                        );
+                        const tables = yield* make({
+                            prefix: partition.tablePrefix,
+                            instance: partition.layout ? partition.namespace : undefined,
+                        }).pipe(Effect.provideService(SqlClient.SqlClient, client));
                         return yield* Runtime.make({ ...(yield* options.resources(partition)), tables });
                     })
                 )

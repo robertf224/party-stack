@@ -2,7 +2,7 @@ import { it } from "@effect/vitest";
 import { materializeQuery } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { makeReplica } from "@party-stack/ontology-replica";
-import { owned, memory } from "@party-stack/ontology-spec";
+import { owned, memory, shared } from "@party-stack/ontology-spec";
 import {
     compose,
     defineModule,
@@ -93,7 +93,7 @@ const document = s.ontology({
 const editing = compose({ ontology: editor, imports: { document, writing, cursors } });
 const session = provide(editing, {
     document: referenceSource(document),
-    writing: defineModule({ ontology: writing }),
+    writing: owned(defineModule({ ontology: writing }), { storage: shared() }),
     cursors: owned(defineModule({ ontology: cursors }), { storage: memory() }),
 });
 const handle = s.ontologyReference(editor);
@@ -324,10 +324,10 @@ it.live(
             // lookup and editor from the saved workspace reference.
             const disk = yield* Effect.scope;
             const platform = yield* Runtimes;
-            const opened = new Set<string>();
+            const opened = new Map<string, RuntimePartition["Service"]>();
             const retainStorage = Runtimes.of({
                 acquire: (partition) => {
-                    opened.add(partition.namespace);
+                    opened.set(partition.namespace, partition);
                     return Scope.provide(platform.acquire(partition), disk);
                 },
             });
@@ -349,6 +349,9 @@ it.live(
                     const view = yield* home.open(ref);
                     // The composition and presence need no additional disk. Only writing does.
                     expect(opened.size - before).toBe(1);
+                    const stores = Array.from(opened.values());
+                    expect(stores.at(-1)?.layout).toBeDefined();
+                    expect(stores.at(-1)?.owner).toBe(stores.at(-2)?.owner);
                     yield* view.backend.applyAction(write);
                     yield* view.backend.applyAction(cursor);
                     expect(
@@ -368,7 +371,7 @@ it.live(
                     // The deployment cannot accidentally turn temporary state into a permanent store.
                     const persisted = provide(editing, {
                         document: referenceSource(document),
-                        writing: defineModule({ ontology: writing }),
+                        writing: owned(defineModule({ ontology: writing }), { storage: shared() }),
                         cursors: defineModule({ ontology: cursors }),
                     });
                     const result = yield* Effect.flip(
@@ -428,7 +431,7 @@ it.live(
             };
             const restricted = provide(editing, {
                 document: referenceSource(document),
-                writing: defineModule({ ontology: writing }),
+                writing: owned(defineModule({ ontology: writing }), { storage: shared() }),
                 cursors: owned(defineModule({ ontology: limited }), { storage: memory() }),
             });
             const host = yield* makeHost();
@@ -551,7 +554,7 @@ it("rejects missing, ambiguous and incompatible composition sources before deplo
     expect(() => build({ ...app, bindings: { editor: ambiguous } })).toThrow(/Ambiguous/);
     const missing = provide(compose({ ontology: editor, imports: { document, writing } }), {
         document: referenceSource(document),
-        writing: defineModule({ ontology: writing }),
+        writing: owned(defineModule({ ontology: writing }), { storage: shared() }),
     });
     expect(() => build({ ...app, bindings: { editor: missing } })).toThrow(/Missing composed member/);
     const changed = structuredClone(editor);

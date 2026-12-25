@@ -341,7 +341,8 @@ function transaction(
     writable: boolean,
     isOpen: () => boolean,
     identity: symbol,
-    activity: ReturnType<typeof indexActivity>
+    activity: ReturnType<typeof indexActivity>,
+    instance?: string
 ): Transaction {
     const gate = Semaphore.makeUnsafe(1);
     const guarded = <A>(effect: Effect.Effect<A, OntologyStorageError>) =>
@@ -1393,6 +1394,22 @@ function transaction(
             return Object.fromEntries(names.map((name) => [name, measured[name] ?? 0]));
         }),
     };
+    // Qualify exactly once, before touching any planner or driver state. The
+    // same discriminator applies to object data, indexes, system rows, names
+    // selected by query bindings and migration operations. Application keys and
+    // encoded rows are unchanged, so foreign keys still work within the view.
+    const nameOf = (name: string) => (instance === undefined ? name : JSON.stringify([instance, name]));
+    const scoped = <T extends ReadTable<unknown>>(table: T): T =>
+        instance === undefined ? table : { ...table, name: nameOf(table.name) };
+    const bind = (options: TableQueryOptions): TableQueryOptions =>
+        instance === undefined || !options.sources
+            ? options
+            : {
+                  ...options,
+                  sources: Object.fromEntries(
+                      Object.entries(options.sources).map(([name, table]) => [name, scoped(table)])
+                  ),
+              };
     function guardedQuery(
         document: QueryDocument,
         options: TableQueryOptions
@@ -1403,48 +1420,65 @@ function transaction(
     ): Effect.Effect<Row<A>[], OntologyStorageError>;
     function guardedQuery<A>(request: QueryDocument | ReadTable<A>, options: TableQueryOptions | Query = {}) {
         return "select" in request
-            ? guarded(query(request, options as TableQueryOptions))
-            : guarded(query(request, options as Query));
+            ? guarded(query(request, bind(options as TableQueryOptions)))
+            : guarded(query(scoped(request), options as Query));
     }
     return {
-        allocateRevision: (stream, minimum) => guarded(api.allocateRevision(stream, minimum)),
-        get: (table, key, options) => guarded(api.get(table, key, options)),
-        getMany: (table, keys) => guarded(api.getMany(table, keys)),
-        keys: (table, options) => guarded(api.keys(table, options)),
-        lastKey: (table) => guarded(api.lastKey(table)),
-        changeToken: (table) => guarded(api.changeToken!(table)),
+        allocateRevision: (stream, minimum) =>
+            guarded(
+                api.allocateRevision(instance !== undefined && stream ? nameOf(stream) : stream, minimum)
+            ),
+        get: (table, key, options) => guarded(api.get(scoped(table), key, options)),
+        getMany: (table, keys) => guarded(api.getMany(scoped(table), keys)),
+        keys: (table, options) => guarded(api.keys(scoped(table), options)),
+        lastKey: (table) => guarded(api.lastKey(scoped(table))),
+        changeToken: (table) => guarded(api.changeToken!(scoped(table))),
         query: guardedQuery,
         ...(raw.projectRows && {
-            projectRows: (table, query, fields) => guarded(projectRows(table, query, fields)),
+            projectRows: (table, query, fields) => guarded(projectRows(scoped(table), query, fields)),
         }),
         ...(raw.semijoin && {
             semijoin: <A>(table: ReadTable<A>, query: Query, targets: readonly JoinTarget[]) =>
-                guarded(semijoin(table, query, targets)),
+                guarded(
+                    semijoin(
+                        scoped(table),
+                        query,
+                        instance === undefined
+                            ? targets
+                            : targets.map((target) => ({ ...target, table: scoped(target.table) }))
+                    )
+                ),
         }),
         ...(raw.aggregate && {
-            aggregate: (table: ReadTable<unknown>, query: AggregateQuery) => guarded(aggregate(table, query)),
+            aggregate: (table: ReadTable<unknown>, query: AggregateQuery) =>
+                guarded(aggregate(scoped(table), query)),
         }),
         ...(raw.queryGrouped
             ? {
                   queryGrouped: <A>(table: ReadTable<A>, partition: Field, query: Query) =>
-                      guarded(scanGrouped(table, partition, query)),
+                      guarded(scanGrouped(scoped(table), partition, query)),
               }
             : {}),
-        put: (table, key, value) => guarded(api.put(table, key, value)),
-        putMany: (table, rows) => guarded(api.putMany(table, rows)),
-        insert: (table, key, value) => guarded(api.insert(table, key, value)),
-        delete: (table, key) => guarded(api.delete(table, key)),
+        put: (table, key, value) => guarded(api.put(scoped(table), key, value)),
+        putMany: (table, rows) => guarded(api.putMany(scoped(table), rows)),
+        insert: (table, key, value) => guarded(api.insert(scoped(table), key, value)),
+        delete: (table, key) => guarded(api.delete(scoped(table), key)),
         ...(raw.deleteMany
-            ? { deleteMany: <A>(table: Table<A>, keys: readonly Key[]) => guarded(deleteMany(table, keys)) }
+            ? {
+                  deleteMany: <A>(table: Table<A>, keys: readonly Key[]) =>
+                      guarded(deleteMany(scoped(table), keys)),
+              }
             : {}),
-        clear: (table) => guarded(api.clear(table)),
+        clear: (table) => guarded(api.clear(scoped(table))),
         ...(raw.prepareColumns && {
             prepareColumns: (layout) =>
                 guarded(
                     Effect.gen(function* () {
                         yield* assertWrite();
-                        yield* raw.prepareColumns!(layout);
-                        knownDefinitions.delete(layout.table);
+                        yield* raw.prepareColumns!(
+                            instance === undefined ? layout : { ...layout, table: nameOf(layout.table) }
+                        );
+                        knownDefinitions.delete(nameOf(layout.table));
                     })
                 ),
         }),
@@ -1453,8 +1487,8 @@ function transaction(
                 guarded(
                     Effect.gen(function* () {
                         yield* assertWrite();
-                        yield* raw.dropColumns!(table);
-                        knownDefinitions.delete(table);
+                        yield* raw.dropColumns!(nameOf(table));
+                        knownDefinitions.delete(nameOf(table));
                     })
                 ),
         }),
@@ -1464,7 +1498,7 @@ function transaction(
                     Effect.andThen(assertWrite(), () =>
                         raw.prepareSchemas!(
                             tables.map((table) => ({
-                                table: table.name,
+                                table: nameOf(table.name),
                                 name: schemaIndex,
                                 field: field(),
                                 version: table.version,
@@ -1473,11 +1507,24 @@ function transaction(
                     )
                 ),
         }),
-        ensureIndex: (table, index, options) => guarded(api.ensureIndex(table, index, options)),
-        maintainIndexes: (table, options) => guarded(api.maintainIndexes(table, options)),
-        dropIndex: (table, name) => guarded(api.dropIndex(table, name)),
-        indexes: (table) => guarded(api.indexes(table)),
-        storedBytes: (tables) => guarded(api.storedBytes(tables)),
+        ensureIndex: (table, index, options) => guarded(api.ensureIndex(scoped(table), index, options)),
+        maintainIndexes: (table, options) => guarded(api.maintainIndexes(scoped(table), options)),
+        dropIndex: (table, name) => guarded(api.dropIndex(scoped(table), name)),
+        indexes: (table) => guarded(api.indexes(scoped(table))),
+        storedBytes: (tables) =>
+            guarded(
+                instance === undefined
+                    ? api.storedBytes(tables)
+                    : api
+                          .storedBytes(tables.map(scoped))
+                          .pipe(
+                              Effect.map((bytes) =>
+                                  Object.fromEntries(
+                                      tables.map((table) => [table.name, bytes[nameOf(table.name)] ?? 0])
+                                  )
+                              )
+                          )
+            ),
     };
 }
 /**
@@ -1538,7 +1585,14 @@ export function makeTables(driver: Driver): TablesService {
             .transaction(mode, (raw) =>
                 Effect.suspend(() => {
                     let open = true;
-                    const tx = transaction(raw, mode === "readwrite", () => open, identity, activity);
+                    const tx = transaction(
+                        raw,
+                        mode === "readwrite",
+                        () => open,
+                        identity,
+                        activity,
+                        driver.instance
+                    );
                     return provideTransaction(identity, tx, mode === "readwrite", (state) =>
                         body(tx).pipe(Effect.map((value) => ({ value, state })))
                     ).pipe(

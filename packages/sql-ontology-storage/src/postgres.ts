@@ -41,8 +41,22 @@ export const allocateRevision = Effect.fnUntraced(function* (
     sql: SqlClient,
     prefix: string,
     stream: string,
-    minimum: number
+    minimum: number,
+    shared = false
 ) {
+    if (shared) {
+        // One row per stream rather than a sequence per document. The row
+        // lock is held through publication, so revisions follow commit order.
+        const clocks = sql(prefix + "_rows");
+        const result = yield* sql<{ revision: string }>`INSERT INTO ${clocks} AS clock
+            (table_name,row_key,data,projection) VALUES ('revisions',${stream},(${minimum}::bigint+1)::text,'{}')
+            ON CONFLICT (table_name,row_key) DO UPDATE SET data=(GREATEST(clock.data::bigint,${minimum}::bigint)+1)::text
+            RETURNING data AS revision`;
+        const revision = Number(result[0]!.revision);
+        if (!Number.isSafeInteger(revision))
+            return yield* transactionError("Backend", "Publication revision exhausted.");
+        return revision;
+    }
     const identity = JSON.stringify([prefix, stream]);
     // This lock is acquired at publication and held through COMMIT. The clock
     // lives in a sequence, avoiding a shared MVCC row that would force retries.

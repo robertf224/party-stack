@@ -100,6 +100,8 @@ interface Path {
     readonly crossed?: true;
     readonly grant?: ReferenceGrant;
     readonly rootOwner?: string;
+    /** Nearest physical isolation boundary, independent of the reference path. */
+    readonly storageOwner?: string;
     readonly inherited?: string;
     readonly lock: Admission;
     readonly parentAccess?: Effect.Effect<void, BackendError>;
@@ -124,13 +126,23 @@ const address = (path: Path) =>
                 : owner;
         const id = identity([deployment.name, path.node, partitionOwner]);
         const key = identity([deployment.name, path.node, owner, replicaOwner(principal)]);
+        const storage =
+            node.implementation.kind === "owned" ? (node.implementation.storage ?? "isolated") : undefined;
+        // A pure composition creates no store. Its imported writing and
+        // presence implementations inherit the nearest enclosing workspace.
+        const storageOwner = shared
+            ? rootOwner
+            : path.crossed && storage === "isolated"
+              ? owner
+              : (path.storageOwner ?? rootOwner);
+        const layout = storage === "shared" ? identity([deployment.name, path.node]) : undefined;
         return {
             shared,
             id,
             owner,
             rootOwner,
             key,
-            partition: { namespace: "host-" + id, owner: rootOwner },
+            partition: { namespace: "host-" + id, owner: storageOwner, ...(layout && { layout }) },
         };
     }, "Invalid ontology identity.");
 
@@ -275,6 +287,7 @@ export const makeHost = Effect.fn("Host.make")(function* (
             grant: shared ? undefined : path.grant,
             rootOwner,
             inherited: owner,
+            storageOwner: partition.owner,
         });
         const child = (target: string) => check.pipe(Effect.andThen(open(childPath(target))));
         const impl = node.implementation;
@@ -415,6 +428,7 @@ export const makeHost = Effect.fn("Host.make")(function* (
                         principal: actor,
                         reference,
                         inherited: owner,
+                        storageOwner: partition.owner,
                         rootOwner,
                     });
                     const replica = yield* makeReplica({
@@ -483,6 +497,7 @@ export const makeHost = Effect.fn("Host.make")(function* (
                     reference: Object.freeze({ ontology: ref.ontology, id: ref.id }),
                     rootOwner,
                     inherited: owner,
+                    storageOwner: partition.owner,
                 });
                 return child.view;
             });

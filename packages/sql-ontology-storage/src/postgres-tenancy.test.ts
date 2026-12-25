@@ -1,7 +1,15 @@
 import * as PgClient from "@effect/sql-pg/PgClient";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { makeHost, type BoundOntology } from "@party-stack/ontology-host";
-import { defineModule, provide, schema as s, type OntologyReference } from "@party-stack/ontology-spec";
+import {
+    defineModule,
+    provide,
+    owned,
+    isolated,
+    shared,
+    schema as s,
+    type OntologyReference,
+} from "@party-stack/ontology-spec";
 import { createOntology } from "@party-stack/ontology-spec/program";
 import { sub, selectField, field } from "@party-stack/ontology-spec/query/ir";
 import { build, generateMigration } from "@party-stack/ontology-storage/module";
@@ -49,14 +57,17 @@ const directory = s.ontology({
     }),
 });
 const home = defineModule({ ontology: directory });
-const v1 = build(provide(home, { pad: defineModule({ ontology: first }) }));
+const v1 = build(provide(home, { pad: owned(defineModule({ ontology: first }), { storage: shared() }) }));
 const v2 = build(
     provide(home, {
-        pad: defineModule({
-            ontology: second,
-            migrations: [generateMigration(first, second)],
-            indexes: ({ ordered }) => ({ byBody: ordered("Entry", (entry) => [entry.body]) }),
-        }),
+        pad: owned(
+            defineModule({
+                ontology: second,
+                migrations: [generateMigration(first, second)],
+                indexes: ({ ordered }) => ({ byBody: ordered("Entry", (entry) => [entry.body]) }),
+            }),
+            { storage: shared() }
+        ),
     })
 );
 const openPad = Effect.fnUntraced(function* (root: BoundOntology, id: string, create = false) {
@@ -147,6 +158,24 @@ test("tenant logins isolate resumed deployments, action receipts and native inde
                     expect(alpha!.schema).not.toBe(beta!.schema);
                     expect(other!.schema).toBe(alpha!.schema);
                     expect(other!.prefix).not.toBe(alpha!.prefix);
+                    expect(other!.tablePrefix).toBe(alpha!.tablePrefix);
+                    expect(beta!.tablePrefix).not.toBe(alpha!.tablePrefix);
+                    const relations = (partition: PostgresPartition) => admin<{
+                        tablename: string;
+                    }>`SELECT tablename FROM pg_tables
+                        WHERE schemaname=${partition.schema} AND starts_with(tablename,${partition.tablePrefix.slice(0, 20) + "_o_"})`;
+                    const [sharedEntries] = yield* relations(alpha!);
+                    expect(yield* relations(alpha!)).toHaveLength(1);
+                    expect(
+                        yield* admin`SELECT table_name FROM ${admin(alpha!.schema)}.${admin(sharedEntries!.tablename)} GROUP BY table_name`
+                    ).toHaveLength(2);
+                    for (const [view, body] of [
+                        [a, "red"],
+                        [b, "blue"],
+                        [another, "yellow"],
+                    ] as const) {
+                        expect((yield* view.backend.query(rows)).rows).toMatchObject([{ value: { body } }]);
+                    }
                     const grants = yield* admin<{
                         allowed: boolean;
                     }>`SELECT has_schema_privilege(${alpha!.schema}::name,${beta!.schema}::text,'USAGE') AS allowed`;
@@ -159,9 +188,22 @@ test("tenant logins isolate resumed deployments, action receipts and native inde
                     ]);
                     expect(yield* Effect.isFailure(a.backend.applyAction(entry("stale")))).toBe(true);
                     const nativeIndexes = (partition: PostgresPartition) =>
-                        admin`SELECT indexname FROM pg_indexes WHERE schemaname=${partition.schema} AND starts_with(indexname,${partition.prefix.slice(0, 20) + "_a_"})`;
+                        admin`SELECT indexname FROM pg_indexes WHERE schemaname=${partition.schema} AND starts_with(indexname,${partition.tablePrefix.slice(0, 20) + "_a_"})`;
                     expect((yield* nativeIndexes(alpha!)).length).toBeGreaterThan(0);
                     expect(yield* nativeIndexes(beta!)).toHaveLength(0);
+                    // The older shape is live until the last sibling upgrades.
+                    expect(yield* relations(alpha!)).toHaveLength(2);
+                    const upgradedOther = yield* openPad(yield* next.get(user("alpha")), "other");
+                    expect((yield* upgradedOther.backend.query(rows)).rows).toMatchObject([
+                        { value: { body: "yellow" } },
+                    ]);
+                    const finalRelations = yield* relations(alpha!);
+                    expect(finalRelations).toHaveLength(1);
+                    expect(finalRelations[0]).not.toEqual(sharedEntries);
+                    expect(yield* nativeIndexes(alpha!)).toHaveLength(1);
+                    expect(
+                        yield* admin`SELECT table_name FROM ${admin(alpha!.schema)}.${admin(finalRelations[0]!.tablename)} GROUP BY table_name`
+                    ).toHaveLength(2);
                 });
                 yield* firstRun.pipe(Effect.scoped, Effect.provide(platform()));
                 // No deploy call on restart. The second tenant skipped the rollout
@@ -256,6 +298,94 @@ test("a stored reference reopens the right pad after closing every host, runtime
                     const count = opens.length;
                     expect(yield* Effect.isFailure(other.open(firstOpen))).toBe(true);
                     expect(opens).toHaveLength(count);
+                }).pipe(Effect.scoped, Effect.provide(platform()));
+            })
+        ).pipe(Effect.provide(PgClient.layer({ url: Redacted.make(url) })))
+    );
+}, 30_000);
+
+test("one catalog deployment isolates workspace schemas and shares each workspace's document tables", async () => {
+    const catalog = s.ontology({
+        id: "catalog",
+        context: { type: s.struct({ tenant: s.string(), user: s.string() }) },
+        objectTypes: {
+            Workspace: s.objectType({
+                primaryKey: "id",
+                properties: { id: s.string(), library: s.ontologyReference(directory) },
+            }),
+        },
+        actionTypes: ({ createObject }) => ({
+            register: s.actionType({
+                parameters: { id: s.string() },
+                program: ({ id }) => [createObject("Workspace", { id, library: createOntology(directory) })],
+            }),
+        }),
+    });
+    const app = provide(defineModule({ ontology: catalog }), {
+        directory: provide(owned(home, { storage: isolated() }), {
+            pad: owned(defineModule({ ontology: first }), { storage: shared() }),
+        }),
+    });
+    await Effect.runPromise(
+        Effect.scoped(
+            Effect.gen(function* () {
+                const { platform, opens, admin } = yield* tenants();
+                const saved = yield* Effect.gen(function* () {
+                    const host = yield* makeHost();
+                    yield* host.deploy("workspaces", build(app));
+                    // Both references come from the exact same authenticated root.
+                    const root = yield* (yield* host.bind("workspaces", catalog)).get(user("catalog"));
+                    for (const id of ["one", "two"])
+                        yield* root.backend.applyAction({ name: "register", id, parameters: { id } });
+                    const result = yield* root.backend.query({
+                        select: [
+                            sub("workspaces", {
+                                from: { source: { objectType: "Workspace" }, binding: "w" },
+                                select: [selectField("library", field("w", "library"))],
+                            }),
+                        ],
+                    });
+                    const refs = (result.workspaces as { library: OntologyReference }[]).map(
+                        (w) => w.library
+                    );
+                    expect(refs).toHaveLength(2);
+                    expect(refs[0]?.source).toMatchObject({ objectType: "Workspace" });
+                    expect(opens).toHaveLength(2);
+                    const a = yield* root.open(refs[0]!);
+                    const b = yield* root.open(refs[1]!);
+                    expect(new Set(opens.map((p) => p.schema)).size).toBe(4);
+                    const a1 = yield* openPad(a, "left", true);
+                    const b1 = yield* openPad(b, "left", true);
+                    const a2 = yield* openPad(a, "right", true);
+                    const [, , left, right, pad, peer, other] = opens;
+                    expect(pad!.schema).toEqual(left!.schema);
+                    expect(peer!.schema).toEqual(right!.schema);
+                    expect(pad!.schema).not.toEqual(peer!.schema);
+                    expect(pad!.tablePrefix).toEqual(other!.tablePrefix);
+                    expect(pad!.namespace).not.toEqual(other!.namespace);
+                    expect(pad!.prefix).not.toEqual(other!.prefix);
+                    expect(
+                        yield* admin`SELECT tablename FROM pg_tables WHERE schemaname=${pad!.schema} AND starts_with(tablename,${pad!.tablePrefix.slice(0, 20) + "_o_"})`
+                    ).toHaveLength(1);
+                    for (const [target, body] of [
+                        [a1, "a1"],
+                        [b1, "b1"],
+                        [a2, "a2"],
+                    ] as const)
+                        yield* target.backend.applyAction(entry(body));
+                    return refs;
+                }).pipe(Effect.scoped, Effect.provide(platform()));
+                yield* Effect.gen(function* () {
+                    const host = yield* makeHost();
+                    const root = yield* (yield* host.bind("workspaces", catalog)).get(user("catalog"));
+                    for (const [ref, id, body] of [
+                        [saved[0]!, "left", "a1"],
+                        [saved[1]!, "left", "b1"],
+                        [saved[0]!, "right", "a2"],
+                    ] as const) {
+                        const doc = yield* openPad(yield* root.open(ref), id);
+                        expect((yield* doc.backend.query(rows)).rows).toMatchObject([{ value: { body } }]);
+                    }
                 }).pipe(Effect.scoped, Effect.provide(platform()));
             })
         ).pipe(Effect.provide(PgClient.layer({ url: Redacted.make(url) })))

@@ -16,7 +16,7 @@ export { RuntimeError };
 export interface RuntimeService {
     readonly scheduler: SchedulerService;
     readonly capacity?: ResourceCapacity;
-    /** Context-derived partition key; identity selection uses Connect's userId separately. */
+    /** Opaque storage boundary selected by the host or device. */
     readonly owner: string;
     readonly namespace: string;
     readonly browserAuthentication?: BrowserAuthentication;

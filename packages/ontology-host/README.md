@@ -188,9 +188,30 @@ document. The other imports own text runs and cursor positions. Each action
 runs on one source. A separate, revision-checked save writes searchable content
 to the library. Coordinate retries explicitly when a workflow crosses sources.
 
-Use `owned(cursors, { storage: memory() })` for presence that expires when
-the local instance exits. It supports querying and watching without a replay
-journal. This controls the host's storage. Configure offline pins separately.
+Choose storage when binding the implementation.
+
+```ts
+const session = provide(editing, {
+    document: referenceSource(document),
+    writing: owned(writingModule, { storage: shared() }),
+    cursors: owned(cursorModule, { storage: memory() }),
+});
+```
+
+- `isolated()` is the default. Opening a reference to an isolated workspace
+  starts a new storage boundary. Fixed imports inherit the workspace owner.
+- `shared()` lets a platform reuse physical tables for siblings at this binding
+  within the nearest enclosing storage boundary. Every editor still has its own
+  rows, receipts, journal, files and migrations. A platform without shared
+  tables can use separate stores. Use `share(name, module)` only when the
+  callers should reach the **same instance** across a deployment.
+- `memory()` keeps presence only while the instance is active. It supports
+  querying and watching without a replay journal. Configure offline pins
+  separately. Presence expiration during a long session is an application
+  concern.
+
+The host rejects an in-place change of storage layout. Moving existing data
+between layouts requires an explicit transfer.
 
 ## Build and roll out
 

@@ -1,5 +1,6 @@
 import {
     makeTables,
+    digestBytesSync,
     queryError,
     INDEX_BACKFILL_BATCH_SIZE,
     configurationError,
@@ -44,6 +45,9 @@ const DEFAULT_MAX_PARAMETERS = 96;
 export const make = Effect.fnUntraced(function* (
     options: {
         readonly prefix?: string;
+        /** Logical address inside a shared physical prefix. All handles on
+         * that prefix must use the shared layout, including the first. */
+        readonly instance?: string;
         /**
          * The most bound parameters one statement may carry. Batched writes and reads are cut to
          * fit: a row takes four in an insert, so the default of 96 writes 24 rows a statement.
@@ -79,6 +83,7 @@ export const make = Effect.fnUntraced(function* (
                 "SQL prefixes must be 1-40 lowercase ASCII letters, digits or underscores, starting with a letter."
             )
         );
+    const shared = options.instance !== undefined;
     const rows = `${prefix}_rows`,
         definitions = `${prefix}_definitions`;
     // Binary collation is part of the portable index/key encoding contract.
@@ -158,17 +163,32 @@ export const make = Effect.fnUntraced(function* (
         }
         return matches;
     });
-    yield* run(
-        sql.unsafe(
-            `CREATE TABLE IF NOT EXISTS ${q(rows)} (table_name ${text} NOT NULL, row_key ${text} NOT NULL, data TEXT NOT NULL, projection ${dialect === "pg" ? "JSONB" : "TEXT"} NOT NULL, PRIMARY KEY (table_name, row_key))`
-        )
-    );
-    yield* run(
-        sql.unsafe(
-            `CREATE TABLE IF NOT EXISTS ${q(definitions)} (table_name ${text} NOT NULL, index_name ${text} NOT NULL, data TEXT NOT NULL, PRIMARY KEY (table_name,index_name))`
-        )
-    );
-    if (dialect === "sqlite") {
+    const initialize = Effect.gen(function* () {
+        // Two workers can discover the first instances together. PostgreSQL's
+        // IF NOT EXISTS does not serialize concurrent catalog entries.
+        if (shared && dialect === "pg")
+            yield* run(sql`SELECT pg_advisory_xact_lock(hashtextextended(${"tables:" + prefix},0))`);
+        yield* run(
+            sql.unsafe(
+                `CREATE TABLE IF NOT EXISTS ${q(rows)} (table_name ${text} NOT NULL, row_key ${text} NOT NULL, data TEXT NOT NULL, projection ${dialect === "pg" ? "JSONB" : "TEXT"} NOT NULL, PRIMARY KEY (table_name, row_key))`
+            )
+        );
+        yield* run(
+            sql.unsafe(
+                `CREATE TABLE IF NOT EXISTS ${q(definitions)} (table_name ${text} NOT NULL, index_name ${text} NOT NULL, data TEXT NOT NULL, PRIMARY KEY (table_name,index_name))`
+            )
+        );
+    });
+    if (shared && dialect === "pg")
+        yield* sql
+            .withTransaction(initialize)
+            .pipe(
+                Effect.mapError((cause) =>
+                    isSqlError(cause) ? storageError("sql", "initialize", cause, cause.isRetryable) : cause
+                )
+            );
+    else yield* initialize;
+    if (!shared && dialect === "sqlite") {
         // Storage written by an older version has an index per logical table. Replace them with
         // the shared ones once; the projections they index are unchanged.
         const legacy = (yield* run(
@@ -202,6 +222,7 @@ export const make = Effect.fnUntraced(function* (
     }
     const compileLayout = columnCodecs(prefix, dialect);
     return makeTables({
+        instance: options.instance,
         transaction: (mode, body) =>
             Postgres.retryTransactions(dialect === "pg", (noteFailure) =>
                 Effect.suspend(() => {
@@ -295,9 +316,58 @@ export const make = Effect.fnUntraced(function* (
                                 ])
                             )
                         );
-                    const columns = columnStore(sql, dialect, prefix, BATCH_PARAMETERS, compileLayout);
+                    const columns = columnStore(
+                        sql,
+                        dialect,
+                        prefix,
+                        BATCH_PARAMETERS,
+                        compileLayout,
+                        shared
+                    );
                     const target = (table: string) => sql(columns.physical(table));
                     const select = (table: string) => sql.literal(columns.select(table));
+                    // An index per document defeats shared layouts. One physical
+                    // access path per projection serves all its logical owners.
+                    const projectIndex = Effect.fnUntraced(function* (
+                        table: string,
+                        target: string,
+                        logical: string,
+                        multi: boolean,
+                        adding: boolean
+                    ) {
+                        if (multi && dialect !== "pg") return;
+                        const key = digestBytesSync(
+                            new TextEncoder().encode(JSON.stringify([target, logical, multi]))
+                        ).slice(0, 32);
+                        const name = nativePrefix + "x" + key;
+                        if (!(yield* columns.claim(name, table, adding))) return;
+                        if (!adding) {
+                            // The last layout drop also drops its indexes.
+                            yield* run(sql.unsafe(`DROP INDEX IF EXISTS ${q(name)}`));
+                            return;
+                        }
+                        const expr = indexExpression(dialect, logical);
+                        const path = multi
+                            ? `USING GIN ((${arrayIndexExpression(dialect, logical)}))`
+                            : `(table_name, ${expr}, row_key) WHERE ${presentExpression(expr)}`;
+                        yield* run(sql.unsafe(`CREATE INDEX ${q(name)} ON ${q(target)} ${path}`));
+                    });
+                    const sharedProjections = Effect.fnUntraced(function* (
+                        target: string,
+                        index: StoredIndex,
+                        adding: boolean
+                    ) {
+                        if (!index.field.path.length) return;
+                        yield* projectIndex(index.table, target, index.name, !!index.multiEntry, adding);
+                        if (!index.multiEntry && !index.size)
+                            yield* projectIndex(
+                                index.table,
+                                target,
+                                caseInsensitiveIndex(index.name),
+                                false,
+                                adding
+                            );
+                    });
                     const raw: DriverTransaction = {
                         prepareColumns: (spec) =>
                             write(
@@ -313,23 +383,44 @@ export const make = Effect.fnUntraced(function* (
                                         )) as readonly StoredIndex[];
                                         for (const index of indexes) {
                                             if (!index.field.path.length) continue;
-                                            for (const old of yield* nativeIndexes(
-                                                spec.table,
-                                                [index.name, caseInsensitiveIndex(index.name)].map(
-                                                    projectionKey
-                                                )
-                                            ))
-                                                yield* run(sql.unsafe(`DROP INDEX ${old}`));
+                                            if (shared) yield* sharedProjections(moved, index, false);
+                                            else
+                                                for (const old of yield* nativeIndexes(
+                                                    spec.table,
+                                                    [index.name, caseInsensitiveIndex(index.name)].map(
+                                                        projectionKey
+                                                    )
+                                                ))
+                                                    yield* run(sql.unsafe(`DROP INDEX ${old}`));
                                             yield* raw.putIndex(index);
                                         }
                                     })
                                 )
                             ),
                         dropColumns: (table) =>
-                            write(coordinate(coordination?.predicate(table), columns.drop(table))),
+                            write(
+                                coordinate(
+                                    coordination?.predicate(table),
+                                    Effect.gen(function* () {
+                                        if (shared) {
+                                            const indexes = (yield* raw.indexes(
+                                                table
+                                            )) as readonly StoredIndex[];
+                                            if (columns.layouts.has(table))
+                                                for (const index of indexes)
+                                                    yield* sharedProjections(
+                                                        columns.physical(table),
+                                                        index,
+                                                        false
+                                                    );
+                                        }
+                                        yield* columns.drop(table);
+                                    })
+                                )
+                            ),
                         coversIndex: (table, index) => columns.layouts.get(table)?.covers(index) ?? false,
                         nativeIndexes: true,
-                        nativeUnique: dialect !== "sqlite",
+                        nativeUnique: dialect !== "sqlite" && !shared,
                         insert: (row) =>
                             write(
                                 coordinate(
@@ -362,7 +453,13 @@ export const make = Effect.fnUntraced(function* (
                                       ),
                                   allocateRevision: (stream: string, minimum: number) =>
                                       write(
-                                          Postgres.allocateRevision(sql, prefix, stream, minimum).pipe(
+                                          Postgres.allocateRevision(
+                                              sql,
+                                              prefix,
+                                              stream,
+                                              minimum,
+                                              shared
+                                          ).pipe(
                                               Effect.mapError((cause) =>
                                                   isSqlError(cause)
                                                       ? storageError(
@@ -869,7 +966,13 @@ export const make = Effect.fnUntraced(function* (
                                     }
                                     yield* write(
                                         Effect.gen(function* () {
-                                            if (index.field.path.length) {
+                                            if (shared)
+                                                yield* sharedProjections(
+                                                    columns.physical(index.table),
+                                                    index,
+                                                    true
+                                                );
+                                            else if (index.field.path.length) {
                                                 if (index.multiEntry && dialect === "pg") {
                                                     const name = `${nativePrefix}${crypto.randomUUID().replaceAll("-", "")}`;
                                                     yield* run(
@@ -913,12 +1016,24 @@ export const make = Effect.fnUntraced(function* (
                                     coordination?.predicate(table),
                                     Effect.gen(function* () {
                                         const keys = [name, caseInsensitiveIndex(name)].map(projectionKey);
-                                        for (const index of yield* nativeIndexes(
-                                            table,
-                                            keys,
-                                            columns.physical(table)
-                                        ))
-                                            yield* run(sql.unsafe(`DROP INDEX ${index}`));
+                                        if (shared) {
+                                            const indexes = (yield* raw.indexes(
+                                                table
+                                            )) as readonly StoredIndex[];
+                                            const index = indexes.find((index) => index.name === name);
+                                            if (index)
+                                                yield* sharedProjections(
+                                                    columns.physical(table),
+                                                    index,
+                                                    false
+                                                );
+                                        } else
+                                            for (const index of yield* nativeIndexes(
+                                                table,
+                                                keys,
+                                                columns.physical(table)
+                                            ))
+                                                yield* run(sql.unsafe(`DROP INDEX ${index}`));
                                         const projection =
                                             dialect === "sqlite"
                                                 ? sql`json_remove(projection, ${`$.${keys[0]}`}, ${`$.${keys[1]}`})`
@@ -930,7 +1045,7 @@ export const make = Effect.fnUntraced(function* (
                                             sql`DELETE FROM ${sql(definitions)} WHERE table_name=${table} AND index_name=${name}`
                                         );
                                         // A shared index goes with the last table that has an index of its name.
-                                        if (dialect === "sqlite") {
+                                        if (!shared && dialect === "sqlite") {
                                             const remaining = yield* run(
                                                 sql<{
                                                     one: number;
@@ -1056,4 +1171,4 @@ export const make = Effect.fnUntraced(function* (
             ),
     });
 });
-export const layer = (options?: { readonly prefix?: string }) => Layer.effect(Tables, make(options));
+export const layer = (options?: Parameters<typeof make>[0]) => Layer.effect(Tables, make(options));
