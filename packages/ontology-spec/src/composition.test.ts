@@ -7,7 +7,7 @@ import {
     projected,
     cachedProxy,
     requirements,
-    restrictedNetwork,
+    egress,
     schema as s,
     share,
     type ContractIR,
@@ -32,10 +32,10 @@ it("retains outstanding imports through nested and partial provision", () => {
         ["score", "editor"],
     ]);
     const editor = defineModule({ ontology: s.ontology({ id: "editor" }) });
-    const directory = restrictedNetwork("public");
-    // @ts-expect-error A stored network grants HTTP, never an ontology.
+    const directory = egress("public");
+    // @ts-expect-error A stored egress grants HTTP, never an ontology.
     expect(() => provide(scoreboard, { directory: editor })).toThrow(/binding kind/);
-    // @ts-expect-error A declared ontology cannot be provided with a network.
+    // @ts-expect-error A declared ontology cannot be provided with an egress.
     expect(() => provide(game, { score: directory })).toThrow(/binding kind/);
     const score = share("leaderboard", provide(scoreboard, { editor, directory }));
     expect(requirements(provide(partial, { score }))).toEqual([["play", "upstream"]]);
@@ -101,4 +101,30 @@ it("types a closed app projection with the original values and key", () => {
     expect(unlinked.linkTypes).toEqual([]);
     // @ts-expect-error This projection cannot widen itself.
     expect(() => projected(tasks, { objectTypes: { Task: ["id", "priority"] } })).toThrow(/Unknown/);
+});
+
+it("only a function's own fixed egress names enter its typed environment", () => {
+    const signature = s.functionSignature({ parameters: {}, returnType: s.string() });
+    const ontology = s.ontology({ id: "example", functions: { clock: signature, offline: signature } });
+    const example = defineModule({
+        ontology,
+        imports: { home },
+        egress: { clock: ["time"] },
+        functions: {
+            clock: async (_, { env, ontology }) => {
+                expectTypeOf<keyof typeof env>().toEqualTypeOf<"time" | "home">();
+                const remote = await ontology.egress.open(env.time);
+                return (await remote.fetch("/now")).text();
+            },
+            offline: (_, { env, ontology }) => {
+                expectTypeOf<keyof typeof env>().toEqualTypeOf<"home">();
+                // @ts-expect-error No outbound capabilities were declared for this implementation.
+                void ontology.egress;
+                return "offline";
+            },
+        },
+    });
+    expect(requirements(example)).toEqual([["home"], ["time"]]);
+    // @ts-expect-error An unknown function cannot request outbound access.
+    defineModule({ ontology, egress: { typo: ["time"] } });
 });

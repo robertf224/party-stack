@@ -1,6 +1,6 @@
-import { makeOntologyBackend } from "@party-stack/ontology-backend";
-import { makeHost, type NetworkProvider } from "@party-stack/ontology-host";
-import { adapter, defineModule, provide, restrictedNetwork } from "@party-stack/ontology-spec";
+import { BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
+import { makeHost, type EgressProvider } from "@party-stack/ontology-host";
+import { adapter, defineModule, provide, egress } from "@party-stack/ontology-spec";
 import { eq, field, literal, selectField, sub } from "@party-stack/ontology-spec/query/ir";
 import { build } from "@party-stack/ontology-storage/module";
 import { MemoryRuntime, Platform } from "@party-stack/runtime";
@@ -8,25 +8,58 @@ import { env } from "cloudflare:workers";
 import { Effect } from "effect";
 import { expect, it } from "vite-plus/test";
 import { durableObjectProvider } from "../src/hosting.js";
-import { api, imports, inventory, release, vault } from "./networkFixture.js";
-import type { HostedNetwork } from "./hosted.js";
+import { api, imports, inventory, release, vault } from "./egressFixture.js";
+import type { HostedEgress } from "./hosted.js";
 
-const namespace = (env as unknown as { HOSTED_NETWORK: DurableObjectNamespace<HostedNetwork> })
-    .HOSTED_NETWORK;
-const saved = restrictedNetwork("saved", { pathPrefix: "/api" });
-const module = provide(adapter(defineModule({ ontology: api, imports }), "reader"), {
-    saved,
-    vault: provide(adapter(vault, "inventory"), { saved }),
-    inventory: provide(adapter(inventory, "inventory"), { saved }),
-    directory: restrictedNetwork("directory", { pathPrefix: "/api", methods: ["POST"] }),
-});
+const namespace = (env as unknown as { HOSTED_EGRESS: DurableObjectNamespace<HostedEgress> }).HOSTED_EGRESS;
+const saved = egress("saved", { pathPrefix: "/api", webSocket: true });
+const module = provide(
+    adapter(defineModule({ ontology: api, imports }), "reader", { egress: ["directory"] }),
+    {
+        saved,
+        vault: provide(adapter(vault, "inventory"), { saved }),
+        inventory: provide(adapter(inventory, "inventory"), { saved }),
+        directory: egress("directory", { pathPrefix: "/api", methods: ["POST"] }),
+    }
+);
 const graph = build(module);
-const account = { id: "external", owner: "alice", egress: { network: "saved" } };
+const account = { id: "external", owner: "alice", egress: { egress: "saved" } };
 
 it("a hosted function uses private and projected grants without trusting the object's URL, account or extra read permissions", async () => {
     const requests: string[] = [];
     const signals: AbortSignal[] = [];
-    const service: NetworkProvider = {
+    const sockets: string[] = [];
+    const service: EgressProvider = {
+        createWebSocket: (url, grant) =>
+            Effect.sync(() => {
+                sockets.push(grant.source!.primaryKey + " " + url);
+                const pair = new WebSocketPair();
+                const client = pair[0];
+                const server = pair[1];
+                client.accept();
+                server.binaryType = "arraybuffer";
+                server.accept();
+                let revoked = false;
+                server.addEventListener("message", (event) => {
+                    if (url.endsWith("/revoked")) revoked = true;
+                    server.send(event.data);
+                    if (typeof event.data !== "string") server.send("private buffered data");
+                });
+                server.addEventListener("close", () => server.close());
+                const check = Effect.suspend(() =>
+                    revoked
+                        ? Effect.fail(
+                              new BackendError({
+                                  kind: "Unauthenticated",
+                                  operation: "test",
+                                  message: "Revoked.",
+                                  retryable: false,
+                              })
+                          )
+                        : Effect.void
+                );
+                return { socket: client, check };
+            }),
         version: "1",
         origin: "https://profiles.example",
         fetch: Effect.fnUntraced(function* (request, grant) {
@@ -51,7 +84,7 @@ it("a hosted function uses private and projected grants without trusting the obj
     await Effect.runPromise(
         Effect.gen(function* () {
             const host = yield* makeHost({
-                networks: {
+                egress: {
                     directory: service,
                     saved: { ...service, source: { objectType: "Account", property: "egress" } },
                 },
@@ -114,6 +147,15 @@ it("a hosted function uses private and projected grants without trusting the obj
             expect(yield* request("pair")).toBe(
                 "alice local GET https://profiles.example/api/profile/a |alice local GET https://profiles.example/api/profile/b "
             );
+            expect(yield* request("socket", "/api/socket")).toBe("Unavailable:0,1,255");
+            expect(yield* Effect.isFailure(request("socket", "/other"))).toBe(true);
+            expect(yield* Effect.isFailure(request("socket", "/api/socket", guest))).toBe(true);
+            expect(yield* Effect.isFailure(request("disabled", "/api/socket"))).toBe(true);
+            expect(yield* Effect.isFailure(request("socket", "/api/revoked"))).toBe(true);
+            expect(sockets).toEqual([
+                "local wss://profiles.example/api/socket",
+                "local wss://profiles.example/api/revoked",
+            ]);
             // The object still grants this row to its owner. Narrow the outer
             // policy without changing the deployed code or the stored record.
             const restricted = {

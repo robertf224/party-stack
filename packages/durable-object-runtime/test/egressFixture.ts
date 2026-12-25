@@ -1,10 +1,10 @@
-import { defineModule, networkAccess, schema as s } from "@party-stack/ontology-spec";
+import { defineModule, schema as s } from "@party-stack/ontology-spec";
 import { createOntology } from "@party-stack/ontology-spec/program";
 import { queryBuilder } from "@party-stack/ontology-spec/query";
 import { context, eq, field, literal, selectField, sub } from "@party-stack/ontology-spec/query/ir";
 import { buildModule } from "@party-stack/ontology-storage/module";
 
-const properties = { id: s.string(), owner: s.string(), egress: s.networkReference("saved") };
+const properties = { id: s.string(), owner: s.string(), egress: s.egressReference("saved") };
 const objectTypes = { Account: s.objectType({ primaryKey: "id", properties }) };
 const caller = { type: s.struct({ user: s.string() }) };
 const all = {
@@ -26,7 +26,15 @@ export const vault = s.ontology({
 });
 const localProperties = { ...properties, vault: s.ontologyReference(vault) };
 const local = { ...all, select: Object.keys(localProperties).map((k) => selectField(k, field("c", k))) };
-export const imports = { directory: networkAccess(), inventory };
+export const imports = { inventory };
+const permissions = {
+    request: [
+        "directory",
+        { reference: "saved" },
+        { via: ["inventory"], reference: "saved" },
+        { via: ["vault"], reference: "saved" },
+    ],
+} as const;
 const signature = s.functionSignature({
     parameters: { path: s.string(), mode: s.string() },
     returnType: s.string(),
@@ -59,14 +67,20 @@ const external = queryBuilder<typeof inventory.Type>().from({ c: "Account" });
 export const handler = defineModule({
     ontology: reader,
     imports,
+    egress: permissions,
     functions: {
         request: async ({ mode, path }, { ontology, env }) => {
+            if (mode === "disabled") {
+                const client = await ontology.egress.open(env.directory);
+                await client.webSocket(path);
+                return "unexpected";
+            }
             if (mode === "fixed") {
-                const client = await ontology.networks.open(env.directory);
+                const client = await ontology.egress.open(env.directory);
                 return (await client.fetch(path, { method: "POST", body: "hello" })).text();
             }
             if (mode === "copy") {
-                const client = await ontology.networks.open({ ...env.directory });
+                const client = await ontology.egress.open({ ...env.directory });
                 return (await client.fetch(path)).text();
             }
             if (mode === "import" || mode === "child") {
@@ -74,12 +88,23 @@ export const handler = defineModule({
                 const view = await ontology.open(ref);
                 const [account] = await view.query(external);
                 if (!account) return "missing";
-                const client = await view.networks.open(account.egress);
+                const client = await view.egress.open(account.egress);
                 return (await client.fetch(path)).text();
             }
             const [account] = await ontology.query(query);
             if (!account) return "missing";
-            const remote = await ontology.networks.open(account.egress);
+            const remote = await ontology.egress.open(account.egress);
+            if (mode === "socket") {
+                const channel = await remote.webSocket(path);
+                await channel.send("Unavailable");
+                const text = await channel.receive();
+                await channel.send(new Uint8Array([0, 1, 255]));
+                const bytes = await channel.receive();
+                await channel.close();
+                if ((await channel.receive()) !== null) throw new Error("Data escaped a closed grant.");
+                if (!(bytes instanceof Uint8Array)) throw new Error("Expected binary data.");
+                return String(text) + ":" + bytes.join(",");
+            }
             if (mode === "pair") {
                 const replies = await Promise.all(
                     ["a", "b"].map((suffix) => remote.fetch(path + "/" + suffix))
@@ -95,6 +120,7 @@ export const release = buildModule(
     defineModule({
         ontology: reader,
         imports,
+        egress: permissions,
         functions: { request: { javascript: "request" } },
     })
 );

@@ -12,7 +12,7 @@ import {
 } from "@party-stack/ontology-storage/module";
 import { Table, type TablesService } from "@party-stack/ontology-storage/tables";
 import { Effect, Redacted } from "effect";
-import type { NetworkTarget } from "./network.js";
+import type { EgressTarget } from "./egress.js";
 
 export function failure(kind: BackendError["kind"], message: string, cause?: unknown) {
     return new BackendError({
@@ -40,7 +40,7 @@ export interface Deployment {
     /** BackendAdapter versions belong to the installation and are pinned across host restarts. */
     readonly adapters?: Readonly<Record<string, string>>;
     /** Public target configuration only. Credentials stay on the host. */
-    readonly networks?: Readonly<Record<string, NetworkTarget>>;
+    readonly egress?: Readonly<Record<string, EgressTarget>>;
 }
 // A partition can sleep through any number of deployments. Every admitted owned
 // revision needs a path to the current one until an explicit retirement proves otherwise.
@@ -108,7 +108,7 @@ export function makeDeployments(tables: TablesService) {
         graph: ReleaseGraph,
         expected?: number | null,
         adapters?: Readonly<Record<string, string>>,
-        networks?: Deployment["networks"]
+        egress?: Deployment["egress"]
     ) {
         if (!name.trim()) return yield* failure("InvalidConfiguration", "Expected a deployment name.");
         const release = graph.id;
@@ -149,7 +149,7 @@ export function makeDeployments(tables: TablesService) {
                         return yield* failure("Conflict", "Deployment generation changed.");
                     if (
                         previous?.release === release &&
-                        identity([previous.adapters, previous.networks]) === identity([adapters, networks])
+                        identity([previous.adapters, previous.egress]) === identity([adapters, egress])
                     )
                         return { previous, result: { ...previous, changed: false } };
                     for (const { id, key, revision, identities } of shapes) {
@@ -194,7 +194,7 @@ export function makeDeployments(tables: TablesService) {
                         release,
                         generation,
                         ...(adapters && { adapters }),
-                        ...(networks && { networks }),
+                        ...(egress && { egress }),
                     };
                     if (apply) {
                         if (previous) yield* tx.put(heads, name, next);
@@ -211,17 +211,17 @@ export function makeDeployments(tables: TablesService) {
         release: string,
         expected?: number | null,
         adapters?: Deployment["adapters"],
-        networks?: Deployment["networks"]
+        egress?: Deployment["egress"]
     ) {
         const graph = yield* resolve(release);
-        return (yield* transition(true, name, graph, expected, adapters, networks)).result;
+        return (yield* transition(true, name, graph, expected, adapters, egress)).result;
     });
     const preview = (
         name: string,
         graph: ReleaseGraph,
         pins?: Deployment["adapters"],
-        networks?: Deployment["networks"]
-    ) => transition(false, name, graph, undefined, pins, networks);
+        egress?: Deployment["egress"]
+    ) => transition(false, name, graph, undefined, pins, egress);
     return { inspect, publish, resolve, current, check, activate, preview };
 }
 export type Deployments = ReturnType<typeof makeDeployments>;

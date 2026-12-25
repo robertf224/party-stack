@@ -23,13 +23,13 @@ export const OntologyReference = <const Id extends string>(ontology: Id) =>
         source: Schema.optional(HandleSource),
     });
 
-export const SourcedNetworkReference = Schema.Struct({
-    network: Schema.NonEmptyString,
+export const SourcedEgressReference = Schema.Struct({
+    egress: Schema.NonEmptyString,
     source: HandleSource,
 });
-export const NetworkReference = <const N extends string>(network: N) =>
+export const EgressReference = <const N extends string>(egress: N) =>
     Schema.Struct({
-        network: Schema.Literal(network),
+        egress: Schema.Literal(egress),
         source: Schema.optional(HandleSource),
     });
 

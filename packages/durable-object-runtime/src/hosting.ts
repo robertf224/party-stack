@@ -5,11 +5,12 @@ import { makeOntologyServer } from "@party-stack/ontology-server";
 import { makeOntologyHttpHandler } from "@party-stack/ontology-server/rpc/http";
 import {
     immutableDefinition,
-    networkContract,
+    declaredEgress,
+    fixedEgress,
     type ModuleRelease,
     type ParentObject,
 } from "@party-stack/ontology-spec";
-import { referenceTargets, networkTargets } from "@party-stack/ontology-spec/utils";
+import { referenceTargets, egressTargets } from "@party-stack/ontology-spec/utils";
 import { exclusiveOwnerLiveness } from "@party-stack/ontology-storage/blobs";
 import { contractId, satisfiesModuleVersion } from "@party-stack/ontology-storage/module";
 import { Table } from "@party-stack/ontology-storage/tables";
@@ -25,12 +26,12 @@ import {
 } from "./hostingBindings.js";
 import { claimDurableObjectOntology } from "./identity.js";
 import { makeDurableObjectRuntime, type DurableObjectRuntimeOptions } from "./runtime.js";
-import type { NetworkBindings, RemoteNetworks } from "./hostingNetworks.js";
+import type { EgressBindings, RemoteEgress } from "./hostingEgress.js";
 import type { BackendAdapter, BoundOntology } from "@party-stack/ontology-host";
 
 /** Only the hosting Worker can call the object. Never reconstruct this envelope
  * from caller headers. The request body remains a streaming ontology RPC. */
-type Invocation<I, F = Follow, N = NetworkBindings> = {
+type Invocation<I, F = Follow, N = EgressBindings> = {
     readonly objectId: string;
     readonly parentObject: ParentObject | null;
     readonly release: string;
@@ -40,9 +41,9 @@ type Invocation<I, F = Follow, N = NetworkBindings> = {
     readonly receiptAccess: string;
     readonly imports?: I;
     readonly follow?: F;
-    readonly network?: N;
+    readonly egress?: N;
 };
-export type ObjectInvocation = Invocation<RemoteImports, Rpc.Stub<Follow>, RemoteNetworks>;
+export type ObjectInvocation = Invocation<RemoteImports, Rpc.Stub<Follow>, RemoteEgress>;
 interface ObjectNamespace {
     readonly getByName: (name: string) => {
         readonly id: { toString(): string };
@@ -79,7 +80,7 @@ export const durableObjectProvider = (namespace: ObjectNamespace, version: strin
             release: version,
             contract: yield* Effect.try({ try: () => contractId(ontology), catch: mismatch }),
             context: codec.encode(context),
-            ...(yield* serveImports(networkTargets(ontology).size > 0)),
+            ...(yield* serveImports(egressTargets(ontology).size > 0)),
         };
         return (yield* openRpc((request) => stub.ontology(request, invocation))).backend;
     }),
@@ -107,11 +108,9 @@ export const makeDurableObjectEndpoint = Effect.fn("DurableObject.endpoint")(fun
     const contract = yield* Effect.try({ try: () => contractId(ir), catch: mismatch });
     const sourced = referenceTargets(ir);
     const declared = new Map(Object.entries(release.manifest.imports ?? {}));
-    const fixed = [...declared].filter(([, entry]) => entry.contract === networkContract).map(([key]) => key);
-    const requiresNetwork = fixed.length > 0 || networkTargets(ir).size > 0;
-    const expected = [
-        ...new Set([...sourced, ...[...declared.keys()].filter((slot) => !fixed.includes(slot))]),
-    ];
+    const fixed = [...fixedEgress(declaredEgress(release.manifest.implementation.functions))];
+    const requiresEgress = fixed.length > 0 || egressTargets(ir).size > 0;
+    const expected = [...new Set([...sourced, ...declared.keys()])];
     const runtime = yield* makeDurableObjectRuntime({
         ...options,
         owner: objectId,
@@ -135,9 +134,9 @@ export const makeDurableObjectEndpoint = Effect.fn("DurableObject.endpoint")(fun
                     !invocation.receiptScope ||
                     !invocation.receiptAccess ||
                     invocation.contract !== contract ||
-                    (requiresNetwork && !invocation.network) ||
-                    (invocation.network?.fixed.length ?? 0) !== fixed.length ||
-                    fixed.some((slot) => !invocation.network?.fixed.includes(slot)) ||
+                    (requiresEgress && !invocation.egress) ||
+                    (invocation.egress?.fixed.length ?? 0) !== fixed.length ||
+                    fixed.some((slot) => !invocation.egress?.fixed.includes(slot)) ||
                     Object.keys(invocation.imports ?? {}).length !== expected.length ||
                     expected.some((slot) => {
                         const requirement = declared.get(slot);
@@ -164,7 +163,7 @@ export const makeDurableObjectEndpoint = Effect.fn("DurableObject.endpoint")(fun
                     invocation.imports ?? {},
                     () => view,
                     invocation.follow,
-                    invocation.network
+                    invocation.egress
                 );
                 view = yield* projectOntologyBackend(
                     {

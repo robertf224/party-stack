@@ -1,10 +1,11 @@
 import {
-    networkContract,
+    declaredEgress,
     exportedOntology,
     functionId,
     immutableDefinition,
 } from "@party-stack/ontology-spec";
 import { OntologyIRSchema, ExpressionSchema } from "@party-stack/ontology-spec/effect";
+import { egressTargets, referenceTargets } from "@party-stack/ontology-spec/utils";
 import { Schema } from "effect";
 import { satisfies, valid, validRange } from "semver";
 import { digestBytesSync } from "../blobs/bytes.js";
@@ -16,7 +17,9 @@ import { moduleIdentity } from "./layout.js";
 import { revisionOf } from "./migration.js";
 import { compileUpgradePlan } from "./plan.js";
 import type {
-    ModuleRequirement,
+    ModuleContract,
+    FunctionEgress,
+    EgressUse,
     FunctionBinding,
     FunctionDef,
     ModuleRelease,
@@ -31,20 +34,34 @@ const contentId = (source: string) => {
         throw new TypeError("Expected non-empty UTF-8 JavaScript source.");
     return digestBytesSync(bytes);
 };
-const versionOf = (ir: OntologyIR, fn: FunctionDef, artifact: string, entry: string) =>
+const versionOf = (
+    ir: OntologyIR,
+    fn: FunctionDef,
+    artifact: string,
+    entry: string,
+    egress?: readonly EgressUse[]
+) =>
     fingerprint({
         function: functionId(fn),
         parameters: Object.fromEntries(fn.parameters.map((p) => [p.name, typeIdentity(ir, p.type)])),
         result: typeIdentity(ir, fn.returnType),
         artifact,
         export: entry,
+        ...(egress && { egress }),
     });
 
 const text = Schema.NonEmptyString;
 const external = Schema.Struct({ external: text, version: text });
+const uses = Schema.Array(
+    Schema.Union([text, Schema.Struct({ reference: text, via: Schema.optional(Schema.Array(text)) })])
+);
+const egress = Schema.optional(uses);
 const functions = Schema.Record(
     Schema.String,
-    Schema.Union([external, Schema.Struct({ artifact: text, export: text, version: text })])
+    Schema.Union([
+        Schema.Struct({ ...external.fields, egress }),
+        Schema.Struct({ artifact: text, export: text, version: text, egress }),
+    ])
 );
 const projections = Schema.optional(
     Schema.Record(Schema.String, Schema.Union([Schema.Literal(false), ExpressionSchema]))
@@ -78,11 +95,7 @@ function frozenData(value: unknown): boolean {
         return property !== undefined && "value" in property && frozenData(property.value);
     });
 }
-export function contractId(contract: ModuleRequirement) {
-    if ("kind" in contract) {
-        if (contract.kind !== "network") throw new TypeError("Unknown module requirement.");
-        return networkContract;
-    }
+export function contractId(contract: ModuleContract) {
     const ir = "ontology" in contract ? contract.ontology : contract;
     const known = contracts.get(ir);
     if (known !== undefined) return known;
@@ -123,12 +136,12 @@ const common = {
     ),
 };
 const moduleSchema = Schema.Struct({
+    egress: Schema.optional(Schema.Record(text, uses)),
     imports: Schema.optional(
         Schema.Record(
             text,
             Schema.Union([
                 OntologyIRSchema,
-                Schema.Struct({ kind: Schema.Literal("network") }),
                 Schema.Struct({ ontology: OntologyIRSchema, version: versionRange }),
             ])
         )
@@ -170,8 +183,7 @@ const decodeBundle = Schema.decodeUnknownSync(releaseSchema, strict);
 
 /** Keep the selector needed to supply a read-only object contract without
  * embedding the imported schema (or its implementation) in a release. */
-export function objectSelection(contract: ModuleRequirement) {
-    if ("kind" in contract) return;
+export function objectSelection(contract: ModuleContract) {
     const ir = "ontology" in contract ? contract.ontology : contract;
     if (
         !ir.id ||
@@ -188,20 +200,48 @@ export function objectSelection(contract: ModuleRequirement) {
     };
 }
 
+// Local handles and the first hop are known before assembly. The graph
+// verifier checks the remaining hops against the installed public contracts.
+function validateEgress(ir: OntologyIR, imports: object | undefined, permissions: FunctionEgress) {
+    const names = new Set(ir.functions.map((fn) => fn.name));
+    const references = egressTargets(ir);
+    const targets = referenceTargets(ir);
+    const has = (slot: string) => targets.has(slot) || Object.hasOwn(imports ?? {}, slot);
+    for (const [name, uses] of Object.entries(permissions)) {
+        if (!names.has(name)) throw new TypeError("Unknown function for egress " + name + ".");
+        const seen = new Set<string>();
+        for (const use of uses) {
+            const key = JSON.stringify(typeof use === "string" ? use : [use.via ?? [], use.reference]);
+            if (seen.has(key)) throw new TypeError("Duplicate egress declaration on " + name + ".");
+            seen.add(key);
+            if (typeof use === "string") {
+                if (!use.trim() || use.trim() !== use || has(use) || references.has(use))
+                    throw new TypeError("Invalid or conflicting egress name " + use + ".");
+            } else if (use.via ? !use.via.length || !has(use.via[0]!) : !references.has(use.reference)) {
+                throw new TypeError("Unknown egress reference or path for " + name + ".");
+            }
+        }
+    }
+}
+
 /** Compile a portable manifest and a deduplicated source bundle. No files, host
  * resolvers, or application code are evaluated during compilation. */
 export function buildModule<IR extends OntologyIR>(input: OntologyModule<IR>): ModuleRelease<IR> {
     const module = decodeModule(input);
     const { ontology, migrations, indexes } = module;
     const sources = module.functions ?? {};
+    validateEgress(ontology, module.imports, module.egress ?? {});
     requireKeys(named(ontology.functions, "functions").names, Object.keys(sources), "function");
     const bindings = new Map<string, FunctionBinding>();
     const artifacts = new Map<string, string>();
     for (const fn of ontology.functions) {
         const source = Object.hasOwn(sources, fn.name) ? sources[fn.name] : undefined;
         if (!source) throw new TypeError("Missing function binding " + fn.name + ".");
+        const uses =
+            module.egress && Object.hasOwn(module.egress, fn.name) ? module.egress[fn.name] : undefined;
+        const grants = uses?.length ? { egress: uses } : {};
         if ("external" in source) {
-            bindings.set(fn.name, source);
+            bindings.set(fn.name, { ...source, ...grants });
         } else {
             const artifact = contentId(source.javascript);
             const entry = source.export ?? fn.name;
@@ -209,7 +249,8 @@ export function buildModule<IR extends OntologyIR>(input: OntologyModule<IR>): M
             bindings.set(fn.name, {
                 artifact,
                 export: entry,
-                version: versionOf(ontology, fn, artifact, entry),
+                version: versionOf(ontology, fn, artifact, entry, grants.egress),
+                ...grants,
             });
         }
     }
@@ -249,6 +290,7 @@ export function verifyRelease(value: unknown, expectedId?: string): ModuleReleas
     const { id, manifest, artifacts } = decoded;
     if (expectedId !== undefined && id !== expectedId) throw new TypeError("Unexpected release ID.");
     const bindings = manifest.implementation.functions;
+    validateEgress(manifest.ontology, manifest.imports, declaredEgress(bindings));
     const referenced = new Set<string>();
     for (const fn of manifest.ontology.functions) {
         if (!Object.hasOwn(bindings, fn.name)) throw new TypeError("Missing binding " + fn.name + ".");
@@ -259,7 +301,10 @@ export function verifyRelease(value: unknown, expectedId?: string): ModuleReleas
         if (!referenced.has(binding.artifact) && contentId(artifacts[binding.artifact]!) !== binding.artifact)
             throw new TypeError("Artifact digest mismatch for " + fn.name + ".");
         referenced.add(binding.artifact);
-        if (versionOf(manifest.ontology, fn, binding.artifact, binding.export) !== binding.version)
+        if (
+            versionOf(manifest.ontology, fn, binding.artifact, binding.export, binding.egress) !==
+            binding.version
+        )
             throw new TypeError("Function version mismatch for " + fn.name + ".");
     }
     if (referenced.size !== Object.keys(artifacts).length) throw new TypeError("Unexpected artifact.");

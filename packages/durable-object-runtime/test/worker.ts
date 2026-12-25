@@ -284,4 +284,4 @@ export class RuntimeAlarmTest extends DurableObject<TestEnvironment> {
         await Effect.runPromise((await this.runtime).scheduler.wake);
     }
 }
-export { HostedPad, HostedNetwork } from "./hosted.js";
+export { HostedPad, HostedEgress } from "./hosted.js";

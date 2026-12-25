@@ -1,4 +1,4 @@
-export type { NetworkProvider, NetworkTarget, NetworkGrant } from "./network.js";
+export type { EgressProvider, EgressTarget, EgressGrant } from "./egress.js";
 export type { DeploymentPlan, PlannedModule } from "./plan.js";
 export { bindingReader } from "./authorization.js";
 export { makeHost, type Host, type HostOptions } from "./host.js";

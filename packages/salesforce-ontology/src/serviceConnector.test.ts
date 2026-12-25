@@ -1,5 +1,5 @@
 import { makeConnectManager, toWebEgress } from "@party-stack/connect";
-import { connectionNetwork } from "@party-stack/connect/server";
+import { connectEgress } from "@party-stack/connect/server";
 import { makeEncryptedValues } from "@party-stack/ontology-storage/encrypted";
 import { MemoryBlobBytesStore, Runtime } from "@party-stack/runtime";
 import { makeTestRuntime } from "@party-stack/runtime/testing";
@@ -146,7 +146,7 @@ test.each(["OAuthConnection", "ApiKeyConnection"] as const)(
     }
 );
 
-test("a saved Salesforce network renews a rejected service token and keeps the caller's request restrictions", async () => {
+test("egress through a saved Salesforce connection renews a rejected service token and keeps the caller's request restrictions", async () => {
     const partition = { owner: "team", namespace: "connections" };
     const requests: Request[] = [];
     let tokens = 0;
@@ -213,7 +213,7 @@ test("a saved Salesforce network renews a rejected service token and keeps the c
                 });
                 const connection = yield* manager.connect.clientCredentials({ applicationId: "client" });
                 const source = { objectType: "OAuthConnection", property: "egress" } as const;
-                const network = connectionNetwork({
+                const egress = connectEgress({
                     version: "1",
                     source,
                     instance: serviceInstance,
@@ -228,7 +228,7 @@ test("a saved Salesforce network renews a rejected service token and keeps the c
                 };
                 const url =
                     serviceInstance.instanceUrl + "/services/data/v60.0/query?q=SELECT+Id+FROM+Contact";
-                const response = yield* network.fetch(
+                const response = yield* egress.fetch(
                     new Request(url, { credentials: "omit", redirect: "manual" }),
                     grant
                 );

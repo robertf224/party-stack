@@ -231,8 +231,8 @@ describe("property presentation", () => {
             })
         ).toBe("List of Attachment (optional)");
         expect(typeDisplayName({ kind: "reference", value: { name: "EventTime" } })).toBe("EventTime");
-        expect(typeDisplayName({ kind: "networkReference", value: { network: "directory" } })).toBe(
-            "Network reference to directory"
+        expect(typeDisplayName({ kind: "egressReference", value: { egress: "directory" } })).toBe(
+            "Egress reference to directory"
         );
     });
 

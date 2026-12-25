@@ -1,5 +1,5 @@
-import { networkContract, immutableDefinition } from "@party-stack/ontology-spec";
-import { SourcedNetworkReference, SourcedOntologyReference } from "@party-stack/ontology-spec/effect";
+import { immutableDefinition } from "@party-stack/ontology-spec";
+import { SourcedEgressReference, SourcedOntologyReference } from "@party-stack/ontology-spec/effect";
 import { compileQuery, isTypedQuery } from "@party-stack/ontology-spec/query";
 import { referenceTargets } from "@party-stack/ontology-spec/utils";
 import { satisfiesModuleVersion } from "@party-stack/ontology-storage/module";
@@ -12,8 +12,12 @@ import type { OwnedReadTransaction } from "./owned.js";
 import type {
     OntologyIR,
     ParentObject,
-    NetworkReference,
-    NetworkRequest,
+    EgressReference,
+    EgressUse,
+    EgressMessage,
+    EgressClient,
+    EffectEgressSocket,
+    EgressRequest,
     OntologyReference,
     QueryDocument,
     ReleaseManifest,
@@ -22,15 +26,16 @@ import type { AnyTypedQuery } from "@party-stack/ontology-spec/query";
 import type { RuntimePartition } from "@party-stack/runtime";
 
 type Values = Record<string, unknown>;
-type Source = NonNullable<NetworkReference["source"]>;
-export interface NetworkTarget {
+type Source = NonNullable<EgressReference["source"]>;
+export interface EgressTarget {
     /** Bump when transport or credential selection changes. Never put secrets here. */
     readonly version: string;
     readonly origin: string;
+    readonly webSocket?: true;
     /** A row-bound driver must never be available through an ambient import. */
     readonly source?: Pick<Source, "objectType" | "property">;
 }
-export interface NetworkGrant {
+export interface EgressGrant {
     readonly deployment: string;
     readonly node: string;
     readonly reference?: Pick<OntologyReference, "ontology" | "id">;
@@ -40,24 +45,40 @@ export interface NetworkGrant {
 }
 /** Only trusted deployment code supplies transport and credentials. Preserve
  * the destination, redirect policy and cancellation signal when authenticating. */
-export interface NetworkProvider extends NetworkTarget {
+export interface EgressProvider extends Omit<EgressTarget, "webSocket"> {
+    /** The driver chooses authentication and subprotocols for the pinned WSS
+     * endpoint. The host never hands the underlying socket to a handler. */
+    readonly createWebSocket?: (
+        url: string,
+        grant: EgressGrant
+    ) => Effect.Effect<
+        {
+            readonly socket: WebSocket;
+            readonly check?: Effect.Effect<void, BackendError>;
+        },
+        BackendError,
+        Scope.Scope
+    >;
     readonly fetch: (
         request: Request,
-        grant: NetworkGrant
+        grant: EgressGrant
     ) => Effect.Effect<Response, BackendError, Scope.Scope>;
 }
 
-export interface OpenedNetwork {
-    readonly fetch: (path: string, options?: NetworkRequest) => Effect.Effect<Response, BackendError>;
+export interface OpenedEgress {
+    readonly webSocket: (
+        path: string
+    ) => Effect.Effect<EffectEgressSocket<BackendError>, BackendError, Scope.Scope>;
+    readonly fetch: (path: string, options?: EgressRequest) => Effect.Effect<Response, BackendError>;
 }
-export type OpenNetwork = (
-    ref: NetworkReference,
+export type OpenEgress = (
+    ref: EgressReference,
     read?: ReferenceSnapshot
-) => Effect.Effect<OpenedNetwork, BackendError, Scope.Scope>;
+) => Effect.Effect<OpenedEgress, BackendError, Scope.Scope>;
 /** The visible schema can be narrower than the bound contract for a particular caller. */
 export interface OntologyView {
     /** Trusted calls only. A serving endpoint never forwards this capability. */
-    readonly networks?: { readonly open: (ref: NetworkReference) => ReturnType<OpenNetwork> };
+    readonly egress?: { readonly open: (ref: EgressReference) => ReturnType<OpenEgress> };
     /** Follow a reference read through this view, retaining the authenticated caller. */
     readonly open: (reference: OntologyReference) => Effect.Effect<OntologyView, BackendError, Scope.Scope>;
     readonly backend: OntologyBackendService;
@@ -83,8 +104,8 @@ interface HandlerInvocation {
     readonly context: Values;
     readonly imports: Readonly<Record<string, InvocationImport>>;
     /** Only the fixed imports get an ambient handle. */
-    readonly networks?: Readonly<Record<string, ReturnType<OpenNetwork>>>;
-    readonly openNetwork?: OpenNetwork;
+    readonly egress?: Readonly<Record<string, ReturnType<OpenEgress>>>;
+    readonly openEgress?: OpenEgress;
     /** Trusted transports can lend the provider's current read snapshot while the handler
      * waits. Only the host determines which source and policy queries to run. */
     readonly open?: (ref: OntologyReference, read?: ReferenceSnapshot) => ReturnType<OntologyView["open"]>;
@@ -98,29 +119,133 @@ const failure = (kind: "SessionExpired" | "InvalidConfiguration" | "NotFound", m
     new BackendError({ operation: "executeFunction", kind, message, retryable: false });
 const expired = () => failure("SessionExpired", "This function has returned.");
 
+interface EgressScope {
+    readonly references: Set<string>;
+    readonly children: Map<string, EgressScope>;
+}
+const empty = (): EgressScope => ({ references: new Set(), children: new Map() });
+const denied = () => failure("NotFound", "Resource not found.");
+
+// Snapshot a locator before matching it. A mutable input cannot select one
+// capability during authorization and a different one at dispatch.
+function permitted(scope: EgressScope | undefined, open: OpenEgress | undefined): OpenEgress | undefined {
+    if (!open || !scope?.references.size) return;
+    return (ref, read) =>
+        Schema.decodeUnknownEffect(SourcedEgressReference)(ref).pipe(
+            Effect.mapError(denied),
+            Effect.map(immutableDefinition),
+            Effect.flatMap((value) =>
+                scope.references.has(value.egress) ? open(value, read) : Effect.fail(denied())
+            )
+        );
+}
+
+function limited(view: OntologyView, scope: EgressScope | undefined): OntologyView {
+    const open = permitted(scope, view.egress?.open);
+    return Object.freeze({
+        ir: view.ir,
+        context: view.context,
+        backend: view.backend,
+        ...(open && { egress: Object.freeze({ open }) }),
+        open: follow(scope, view.open),
+    });
+}
+
+function follow(
+    scope: EgressScope | undefined,
+    open: NonNullable<HandlerInvocation["open"]>
+): NonNullable<HandlerInvocation["open"]> {
+    return (ref, read) =>
+        Schema.decodeUnknownEffect(SourcedOntologyReference)(ref).pipe(
+            Effect.mapError(denied),
+            Effect.map(immutableDefinition),
+            Effect.flatMap((value) =>
+                Effect.map(open(value, read), (child) => limited(child, scope?.children.get(value.ontology)))
+            )
+        );
+}
+
+/** Compile a function's declarations once. Apply them before either a JS or
+ * external implementation runs, including to views reached through imports.
+ * The issuing view still validates each actual reference and every dispatch. */
+export function functionEgress(uses: readonly EgressUse[] = []) {
+    const root = empty();
+    const fixed: string[] = [];
+    for (const use of uses) {
+        if (typeof use === "string") {
+            fixed.push(use);
+            continue;
+        }
+        let current = root;
+        for (const via of use.via ?? []) {
+            const child = current.children.get(via) ?? empty();
+            current.children.set(via, child);
+            current = child;
+        }
+        current.references.add(use.reference);
+    }
+    return <A>(run: Effect.Effect<A, BackendError>) =>
+        Effect.flatMap(CurrentInvocation, (source) => {
+            if (!source)
+                return uses.length
+                    ? Effect.fail(failure("InvalidConfiguration", "Function egress needs a host."))
+                    : run;
+            const selected: Record<string, ReturnType<OpenEgress>> = Object.create(null);
+            for (const key of fixed) {
+                if (!source.egress || !Object.hasOwn(source.egress, key))
+                    return Effect.fail(
+                        failure("InvalidConfiguration", "Missing egress binding " + key + ".")
+                    );
+                selected[key] = source.egress[key]!;
+            }
+            const imports = Object.fromEntries(
+                Object.entries(source.imports).map(([name, binding]) => [
+                    name,
+                    binding.fixed
+                        ? Object.freeze({
+                              ...binding,
+                              fixed: Object.freeze({
+                                  reference: binding.fixed.reference,
+                                  resolve: Effect.map(binding.fixed.resolve, (view) =>
+                                      limited(view, root.children.get(name))
+                                  ),
+                              }),
+                          })
+                        : binding,
+                ])
+            );
+            return Effect.provideService(
+                run,
+                CurrentInvocation,
+                Object.freeze({
+                    ...source,
+                    imports: Object.freeze(imports),
+                    egress: Object.freeze(selected),
+                    openEgress: permitted(root, source.openEgress),
+                    open: source.open && follow(root, source.open),
+                })
+            );
+        });
+}
+
 /** Check the release's expected slots before running any user code. Fixed
  * imports are private capabilities. Serializing one discards its authority. */
 export const bindInvocation = Effect.fnUntraced(function* (
     invocation: HandlerInvocation | undefined,
     requirements: ReleaseManifest["imports"],
     ontology?: OntologyIR,
-    read?: (ref: OntologyReference | NetworkReference) => ReferenceSnapshot | undefined
+    read?: (ref: OntologyReference | EgressReference) => ReferenceSnapshot | undefined
 ) {
     const local = new Map<OntologyReference, ResolveImport>();
-    const env: Record<string, OntologyReference | NetworkReference> = Object.create(null);
-    const fixedNetworks = new Map<NetworkReference, ReturnType<OpenNetwork>>();
+    const env: Record<string, OntologyReference | EgressReference> = Object.create(null);
+    const fixedEgress = new Map<EgressReference, ReturnType<OpenEgress>>();
     const sourced = ontology && requirements ? referenceTargets(ontology) : undefined;
+    for (const [slot, binding] of Object.entries(invocation?.egress ?? {})) {
+        const ref = Object.freeze({ egress: slot });
+        env[slot] = ref;
+        fixedEgress.set(ref, binding);
+    }
     for (const [slot, expected] of Object.entries(requirements ?? {})) {
-        if (expected.contract === networkContract) {
-            const network =
-                invocation?.networks && Object.hasOwn(invocation.networks, slot) && invocation.networks[slot];
-            if (!network || expected.version !== undefined)
-                return yield* failure("InvalidConfiguration", "No matching network import " + slot + ".");
-            const ref = Object.freeze({ network: slot });
-            env[slot] = ref;
-            fixedNetworks.set(ref, network);
-            continue;
-        }
         const binding = invocation && Object.hasOwn(invocation.imports, slot) && invocation.imports[slot];
         if (
             !binding ||
@@ -149,20 +274,20 @@ export const bindInvocation = Effect.fnUntraced(function* (
                 Effect.flatMap((value) => follow(value, read?.(value)))
             );
         });
-    const openNetwork = (ref: NetworkReference) =>
+    const openEgress = (ref: EgressReference) =>
         Effect.flatMap(CurrentInvocation, (active) => {
             if (active !== invocation) return Effect.fail(expired());
-            const fixed = fixedNetworks.get(ref);
+            const fixed = fixedEgress.get(ref);
             if (fixed) return fixed;
-            const follow = invocation?.openNetwork;
+            const follow = invocation?.openEgress;
             if (!follow) return Effect.fail(missing());
-            return Schema.decodeUnknownEffect(SourcedNetworkReference)(ref).pipe(
+            return Schema.decodeUnknownEffect(SourcedEgressReference)(ref).pipe(
                 Effect.mapError(missing),
                 Effect.map(immutableDefinition),
                 Effect.flatMap((value) => follow(value, read?.(value)))
             );
         });
-    return { env: Object.freeze(env), open, networks: Object.freeze({ open: openNetwork }) };
+    return { env: Object.freeze(env), open, egress: Object.freeze({ open: openEgress }) };
 });
 
 type Selection = QueryDocument | AnyTypedQuery | Readonly<Record<string, AnyTypedQuery>>;
@@ -188,7 +313,7 @@ export const executeModuleFunction = (
             const context = invocation?.context ?? (yield* CurrentExecutionContext) ?? {};
             const ir = manifest.ontology;
             const lock = yield* Semaphore.make(1);
-            const { env, open, networks } = yield* bindInvocation(invocation, manifest.imports, ir, (ref) => {
+            const { env, open, egress } = yield* bindInvocation(invocation, manifest.imports, ir, (ref) => {
                 const source = ref.source;
                 return source
                     ? (policy) =>
@@ -215,7 +340,7 @@ export const executeModuleFunction = (
                 caller: Values,
                 read: Read,
                 follow: OntologyView["open"],
-                access: OntologyView["networks"]
+                access: OntologyView["egress"]
             ): FunctionClient => {
                 const query = (q: Selection, settings?: Settings) =>
                     borrow(
@@ -236,37 +361,59 @@ export const executeModuleFunction = (
                                 view.context,
                                 (doc, options) => view.backend.query(doc, options),
                                 view.open,
-                                view.networks
+                                view.egress
                             )
                         )
                     );
-                const network = (ref: NetworkReference) =>
+                const connect = (ref: EgressReference) =>
                     borrow(
                         Effect.map(
                             access?.open(ref) ?? Effect.fail(failure("NotFound", "Resource not found.")),
                             (remote) =>
                                 Object.freeze({
-                                    fetch: (path: string, options?: NetworkRequest) =>
+                                    fetch: (path: string, options?: EgressRequest) =>
                                         borrow(remote.fetch(path, options)),
+                                    webSocket: (path: string) =>
+                                        borrow(
+                                            Effect.map(remote.webSocket(path), (socket) =>
+                                                Object.freeze({
+                                                    send: (message: EgressMessage) =>
+                                                        borrow(socket.send(message)),
+                                                    receive: () => borrow(socket.receive()),
+                                                    close: () => borrow(socket.close()),
+                                                })
+                                            )
+                                        ),
                                 })
                         )
                     );
                 return Object.freeze({
                     context: caller,
-                    networks: Object.freeze({
-                        open: (ref: NetworkReference) =>
+                    egress: Object.freeze({
+                        open: (ref: EgressReference) =>
                             run(
-                                Effect.map(network(ref), (remote) =>
+                                Effect.map(connect(ref), (remote) =>
                                     Object.freeze({
-                                        fetch: (path: string, options?: NetworkRequest) =>
+                                        fetch: (path: string, options?: EgressRequest) =>
                                             run(remote.fetch(path, options)),
+                                        webSocket: (path: string) =>
+                                            run(
+                                                Effect.map(remote.webSocket(path), (socket) =>
+                                                    Object.freeze({
+                                                        send: (message: EgressMessage) =>
+                                                            run(socket.send(message)),
+                                                        receive: () => run(socket.receive()),
+                                                        close: () => run(socket.close()),
+                                                    })
+                                                )
+                                            ),
                                     })
                                 )
                             ),
                     }),
                     effect: Object.freeze({
                         query,
-                        networks: Object.freeze({ open: network }),
+                        egress: Object.freeze({ open: connect }),
                         open: (ref: OntologyReference) => Effect.map(child(ref), (next) => next.effect),
                     }),
                     query: (q: Selection, o?: Settings) => run(query(q, o)),
@@ -285,7 +432,7 @@ export const executeModuleFunction = (
                         }).pipe(Effect.map((r) => r.value))
                     ),
                 open,
-                networks
+                egress
             );
             const value = yield* Effect.try({
                 try: () =>
@@ -309,13 +456,11 @@ export const executeModuleFunction = (
 
 interface FunctionClient {
     readonly context: Values;
-    readonly networks: {
-        readonly open: (
-            ref: NetworkReference
-        ) => Promise<{ fetch: (path: string, options?: NetworkRequest) => Promise<Response> }>;
+    readonly egress: {
+        readonly open: (ref: EgressReference) => Promise<EgressClient>;
     };
     readonly effect: {
-        readonly networks: NonNullable<OntologyView["networks"]>;
+        readonly egress: NonNullable<OntologyView["egress"]>;
         readonly query: (q: Selection, options?: Settings) => Effect.Effect<unknown, BackendError>;
         readonly open: (
             ref: OntologyReference

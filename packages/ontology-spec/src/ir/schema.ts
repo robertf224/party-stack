@@ -381,7 +381,7 @@ export default {
                         name: "ontologyReference",
                         type: IRType.reference({ name: "OntologyReferenceTypeDef" }),
                     },
-                    { name: "networkReference", type: IRType.reference({ name: "NetworkReferenceTypeDef" }) },
+                    { name: "egressReference", type: IRType.reference({ name: "EgressReferenceTypeDef" }) },
                     { name: "unknown", type: IRType.reference({ name: "UnknownTypeDef" }) },
                 ],
             }),
@@ -587,11 +587,11 @@ export default {
             }),
         },
         {
-            name: "NetworkReferenceTypeDef",
+            name: "EgressReferenceTypeDef",
             description:
-                "A handle to the network binding for the owning record. Credentials and destinations stay on the host.",
+                "A handle to the egress binding for the owning record. Credentials and destinations stay on the host.",
             type: IRType.struct({
-                fields: [{ name: "network", displayName: "Network", type: IRType.string({}) }],
+                fields: [{ name: "egress", displayName: "Egress", type: IRType.string({}) }],
             }),
         },
         {

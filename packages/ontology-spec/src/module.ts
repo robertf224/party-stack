@@ -3,6 +3,7 @@ import { inputReferences, exprIr, type Expr, type Ref } from "./query/typed.js";
 import type { TypedOntology } from "./author.js";
 import type { FunctionContext } from "./client.js";
 import type { ModuleComposition, ModuleImports, PackagedModule } from "./composition.js";
+import type { EgressUse, FunctionEgress } from "./egress.js";
 import type { OntologyIR, Expression } from "./ir/index.js";
 import type { OntologyDefinition } from "./model.js";
 import type { RecordExpression } from "./records.js";
@@ -96,9 +97,11 @@ export interface OntologyModule<IR extends OntologyIR = OntologyIR> {
     readonly revision?: string;
     readonly migrations?: readonly OntologyMigration[];
     readonly indexes?: readonly ModuleIndex[];
+    /** Outbound capabilities per implementation. A missing entry grants none. */
+    readonly egress?: FunctionEgress;
     readonly functions?: Readonly<Record<string, FunctionSource>>;
 }
-export type FunctionBinding =
+export type FunctionBinding = { readonly egress?: readonly EgressUse[] } & (
     | {
           readonly artifact: string;
           readonly export: string;
@@ -110,7 +113,8 @@ export type FunctionBinding =
           readonly version: string;
           readonly artifact?: never;
           readonly export?: never;
-      };
+      }
+);
 
 /** Deployment pins code independently from the schema. A release can change either.
  * External requirements are resolved by the host. The definition stays portable. */
@@ -157,24 +161,36 @@ export interface ModuleRelease<IR extends OntologyIR = OntologyIR> {
 
 /** The host calls implementations with validated parameter values, including attachment handles. */
 type FunctionResult<T> = T | Promise<T> | Effect.Effect<T, unknown, Scope.Scope>;
-export type FunctionHandlers<IR extends TypedOntology, I extends ModuleImports = {}> = {
+export type FunctionHandlers<
+    IR extends TypedOntology,
+    I extends ModuleImports = {},
+    E extends FunctionEgress = {},
+> = {
     readonly [K in keyof IR["Type"]["functions"]]: (
         parameters: IR["Type"]["functions"][K]["parameters"],
-        invocation: FunctionContext<IR, I>
+        invocation: FunctionContext<IR, I, K extends keyof E ? E[K] : []>
     ) => FunctionResult<IR["Type"]["functions"][K]["returnType"]>;
 };
 
-type Sources<IR extends OntologyIR, I extends ModuleImports> =
+type Sources<IR extends OntologyIR, I extends ModuleImports, E extends FunctionEgress> =
     IR extends TypedOntology<infer O extends OntologyDefinition>
-        ? { readonly [K in keyof O["functions"]]: FunctionSource | FunctionHandlers<TypedOntology<O>, I>[K] }
+        ? {
+              readonly [K in keyof O["functions"]]:
+                  | FunctionSource
+                  | FunctionHandlers<TypedOntology<O>, I, E>[K];
+          }
         : Readonly<Record<string, FunctionSource>>;
 
 /** Functions may be authored inline in a source module. Only compiled sources can enter a release. */
-type SourceModule<IR extends OntologyIR, I extends ModuleImports = ModuleImports> = ModuleComposition<IR> &
+type SourceModule<
+    IR extends OntologyIR,
+    I extends ModuleImports = ModuleImports,
+    E extends FunctionEgress = FunctionEgress,
+> = ModuleComposition<IR> &
     Omit<OntologyModule<IR>, "functions" | "indexes"> & {
         readonly release?: never;
         readonly indexes?: readonly ModuleIndex[] | IndexFactory<IR>;
-        readonly functions?: Sources<IR, I>;
+        readonly functions?: Sources<IR, I, E>;
     };
 
 export type ModuleInput<IR extends OntologyIR> = SourceModule<IR> | PackagedModule<IR>;
@@ -188,9 +204,21 @@ export function defineModule<const IR extends OntologyIR, const M extends Packag
 export function defineModule<
     const IR extends OntologyIR,
     const I extends ModuleImports = {},
-    const M extends SourceModule<NoInfer<IR>, NoInfer<I>> = SourceModule<NoInfer<IR>, NoInfer<I>>,
+    const E extends FunctionEgress = {},
+    const M extends SourceModule<NoInfer<IR>, NoInfer<I>, NoInfer<E>> = SourceModule<
+        NoInfer<IR>,
+        NoInfer<I>,
+        NoInfer<E>
+    >,
 >(
-    module: { readonly ontology: IR; readonly imports?: I } & M &
+    module: {
+        readonly ontology: IR;
+        readonly imports?: I;
+        readonly egress?: E &
+            (IR extends TypedOntology
+                ? Record<Exclude<keyof E, keyof IR["Type"]["functions"]>, never>
+                : unknown);
+    } & M &
         Record<Exclude<keyof M, keyof SourceModule<IR>>, never>
 ): DefinedModule<M> & { readonly ontology: IR };
 export function defineModule<IR extends OntologyIR>(module: ModuleInput<IR>) {

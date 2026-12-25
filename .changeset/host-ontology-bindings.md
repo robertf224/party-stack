@@ -1,5 +1,9 @@
 ---
 "@party-stack/ontology-host": minor
+"@party-stack/ontology-seed": minor
+"@party-stack/ontology-devtools": minor
+"@party-stack/foundry-ontology": minor
+"@party-stack/salesforce-ontology": minor
 "@party-stack/connect": minor
 "@party-stack/runtime": minor
 "@party-stack/web-runtime": minor
@@ -26,8 +30,8 @@ The remote target for a managed replica is now `UpstreamAddress` in the host pac
 
 Use `@party-stack/sql-ontology-storage/postgres-tenancy` for per-owner PostgreSQL schemas and pools. Use `@party-stack/durable-object-runtime/hosting` to dispatch a versioned leaf to one Durable Object per partition. Configure the caller and object with Workers RPC abort signal support.
 
-Module functions receive `(parameters, { context, env, ontology })`. Use `ontology.query` and `ontology.open`, or their Effect equivalents, inside the function scope. The CLI bundles inline functions on nested static imports. Low-level adapters that used `moduleInvocation` can use `providerEnvironment` from `@party-stack/ontology-host/projection`.
+Module functions receive `(parameters, { context, env, ontology, parentObject })`. Bind `parentObject(self)` for the single referring object or `self` for the authorized parent ontology. The handler's `parentObject` metadata grants no access itself. Use `ontology.query` and `ontology.open`, or their Effect equivalents, inside the function scope. The CLI bundles inline functions on nested static imports. Low-level adapters that used `moduleInvocation` can use `providerEnvironment` from `@party-stack/ontology-host/projection`.
 
 Bind storage with `owned(module, { storage: isolated() })`, `shared()` or `memory()`. PostgreSQL gives referenced isolated workspaces their own schemas. Provision any new owner and migrate existing preview data before switching. Shared siblings can reuse native PostgreSQL and SQLite tables and indexes while retaining independent row keys and migration state. Use the unique partition prefix for external bytes and alarms.
 
-Declare HTTP imports with `networkAccess()` and row-selected access with `networkReference(name)`. Bind a named driver with `restrictedNetwork` and install it in `makeHost({ networks })`. Trusted functions call `ontology.networks.open(handle)`. Use `connectionNetwork` from `@party-stack/connect/server` for an authorized saved connection. Reopen a Connect client after changing the account or service it selects. Deploy the hosting Worker and Durable Object together to use network references across the private binding.
+Declare egress per function, such as `egress: { lookup: ["directory"] }`. Keep `imports` for ontology contracts. Bind `directory` to `egress("name", { pathPrefix: "/api" })` and configure the driver in `makeHost({ egress })`. Adapters can declare egress at binding time. Use `egressReference(name)` for a connection property and `connectEgress` from `@party-stack/connect/server` for saved credentials. Open a handle with `ontology.egress.open` in a trusted function. Enable `webSocket: true` explicitly for scoped text and binary messages. Deploy the hosting Worker and Durable Object together.

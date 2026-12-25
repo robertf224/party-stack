@@ -104,11 +104,11 @@ export {
     type OntologyView,
     type ReferenceSnapshot,
     type InvocationImport,
-    type NetworkTarget,
-    type NetworkGrant,
-    type NetworkProvider,
-    type OpenedNetwork,
-    type OpenNetwork,
+    type EgressTarget,
+    type EgressGrant,
+    type EgressProvider,
+    type OpenedEgress,
+    type OpenEgress,
 } from "./invocation.js";
 export interface OwnedReadTransaction {
     /** A function may be allowed extra rows for an aggregate. Opening a child

@@ -104,10 +104,10 @@ function validateTypeDef(
                 path: [...path, ...(error.path ?? [])],
             }));
 
-        case "networkReference":
-            return type.value.network && type.value.network.trim() === type.value.network
+        case "egressReference":
+            return type.value.egress && type.value.egress.trim() === type.value.egress
                 ? []
-                : [{ message: "Expected a network binding name.", path: [...path, "network"] }];
+                : [{ message: "Expected an egress binding name.", path: [...path, "egress"] }];
         case "ontologyReference":
             return type.value.ontology && type.value.ontology.trim() === type.value.ontology
                 ? []
@@ -397,8 +397,8 @@ function areValueTypesCompatible(
     )
         return true;
     if (targetType.kind !== sourceType.kind) return false;
-    if (targetType.kind === "networkReference" && sourceType.kind === "networkReference")
-        return targetType.value.network === sourceType.value.network;
+    if (targetType.kind === "egressReference" && sourceType.kind === "egressReference")
+        return targetType.value.egress === sourceType.value.egress;
     if (targetType.kind === "ontologyReference" && sourceType.kind === "ontologyReference")
         return targetType.value.ontology === sourceType.value.ontology;
     if (targetType.kind === "objectReference" && sourceType.kind === "objectReference") {
@@ -523,8 +523,8 @@ function describeType(type: TypeDef): string {
                 return `list of ${noun(type.value.elementType)} values`;
             case "reference":
                 return type.value.name;
-            case "networkReference":
-                return `${type.value.network} network reference`;
+            case "egressReference":
+                return `${type.value.egress} egress reference`;
             case "ontologyReference":
                 return `${type.value.ontology} ontology reference`;
             case "objectReference":

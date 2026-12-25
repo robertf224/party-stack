@@ -12,7 +12,6 @@ import {
     buildModule,
     defineModule,
     exportedOntology,
-    networkAccess,
     resolveRelease,
 } from "./module.js";
 
@@ -20,14 +19,21 @@ test("standalone installation rejects unresolved imports and row targets", async
     const library = s.ontology({ id: "library" });
     const pending = [
         buildModule({ ontology: s.ontology({ id: "app" }), imports: { library } }),
-        buildModule({ ontology: s.ontology({ id: "app" }), imports: { api: networkAccess() } }),
+        buildModule({
+            ontology: s.ontology({
+                id: "app",
+                functions: { get: s.functionSignature({ parameters: {}, returnType: s.string() }) },
+            }),
+            functions: { get: { javascript: "export const get = () => 'ok'" } },
+            egress: { get: ["api"] },
+        }),
         buildModule({
             ontology: s.ontology({
                 id: "app",
                 objectTypes: {
                     Account: s.objectType({
                         primaryKey: "id",
-                        properties: { id: s.string(), directory: s.networkReference() },
+                        properties: { id: s.string(), directory: s.egressReference() },
                     }),
                 },
             }),
@@ -174,7 +180,7 @@ test("a packaged app resolves each nested module's inline functions from their o
     const directory = await mkdtemp(resolve(import.meta.dirname, "../.test-package-"));
     try {
         const header = [
-            'import {defineModule,provide,networkAccess,restrictedNetwork} from "@party-stack/ontology/module";',
+            'import {defineModule,provide,egress} from "@party-stack/ontology/module";',
             'import * as s from "@party-stack/ontology/schema";',
             'import { queryBuilder } from "@party-stack/ontology/query";',
         ];
@@ -198,8 +204,8 @@ test("a packaged app resolves each nested module's inline functions from their o
                 'const prefix="public-";',
                 'const books=queryBuilder<typeof catalog.ontology.Type>().from({b:"Book"});',
                 'const ontology=s.ontology({id:"reader",context:{type:s.struct({user:s.string()})},functions:{label:s.functionSignature({parameters:{},returnType:s.string()})}});',
-                'const app=defineModule({ontology,imports:{library:catalog.ontology,api:networkAccess()},functions:{label:async (_,{env,context,ontology})=>{const lib=await ontology.open(env.library);const api=await ontology.networks.open(env.api);return prefix+context.user+(await lib.query(books)).length+await (await api.fetch("/status")).text()}}});',
-                'export default provide(app,()=>{const local=catalog;return {library:local,api:restrictedNetwork("health",{pathPrefix:"/status"})}});',
+                'const app=defineModule({ontology,imports:{library:catalog.ontology},egress:{label:["api"]},functions:{label:async (_,{env,context,ontology})=>{const lib=await ontology.open(env.library);const api=await ontology.egress.open(env.api);return prefix+context.user+(await lib.query(books)).length+await (await api.fetch("/status")).text()}}});',
+                'export default provide(app,()=>{const local=catalog;return {library:local,api:egress("health",{pathPrefix:"/status"})}});',
             ].join("\n")
         );
         const graph = await Effect.runPromise(bundleDeployment(entry));
@@ -215,7 +221,7 @@ test("a packaged app resolves each nested module's inline functions from their o
                 Effect.gen(function* () {
                     const host = yield* makeHost({
                         functions: { loadJavaScript: loadTrustedJavaScript },
-                        networks: {
+                        egress: {
                             health: {
                                 version: "1",
                                 origin: "https://health.example",

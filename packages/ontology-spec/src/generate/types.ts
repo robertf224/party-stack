@@ -85,8 +85,8 @@ export function generateForTypeDef(type: TypeDef, ctx: GenerateTypeContext = {})
         case "geopoint":
             return "v.geopoint";
 
-        case "networkReference":
-            return `v.NetworkReference<${JSON.stringify(type.value.network)}>`;
+        case "egressReference":
+            return `v.EgressReference<${JSON.stringify(type.value.egress)}>`;
         case "ontologyReference":
             return `v.OntologyReference<${JSON.stringify(type.value.ontology)}>`;
 

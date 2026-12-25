@@ -4,6 +4,7 @@ import * as q from "@party-stack/ontology-spec/query/ir";
 import { Clock, Context, Effect, Fiber, Queue, RcMap, Schema, Stream, Schedule, Semaphore } from "effect";
 import { accessTokenNeedsRefresh } from "./core/accessToken.js";
 import { connectBackendError } from "./core/backend.js";
+import { credentialIdentity, matchCredential, ObserveSocketCredential } from "./core/credential.js";
 import { connectError } from "./core/errors.js";
 import { createDefaultConnectionEgressHandlers } from "./createDefaultConnectionEgressHandlers.js";
 import { connectOntology } from "./spec/index.js";
@@ -186,6 +187,7 @@ export const makeServiceConnections = Effect.fn("Connect.connections")(function*
                 renewEarly = true
             ): Effect.fn.Return<string, BackendError> {
                 const current = yield* requireAuthentication();
+                (yield* ObserveSocketCredential)?.(matchCredential(current));
                 if (ref.objectType === "OAuthConnection") {
                     if (
                         renewEarly &&
@@ -265,22 +267,6 @@ export const makeServiceConnections = Effect.fn("Connect.connections")(function*
                 state = value;
                 for (const listener of listeners) listener(value);
             };
-            // The credential itself, not bookkeeping such as an in-progress refresh marker:
-            // only a new credential (or a status change) is a new activation.
-            const credentialIdentity = (value: typeof row | undefined) =>
-                JSON.stringify(
-                    !value
-                        ? null
-                        : [
-                              value.status,
-                              value.userId,
-                              "application" in value
-                                  ? value.accessToken?.ciphertext
-                                  : "sessionId" in value
-                                    ? [value.sessionId, value.expiresAt]
-                                    : [value.apiKey?.ciphertext, value.expiresAt],
-                          ]
-                );
             let credentialGeneration = 0;
             let credential = credentialIdentity(row);
             const install = (value: typeof row | undefined) => {

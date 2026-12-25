@@ -20,7 +20,7 @@ export interface ReferenceGrant {
     readonly watch: () => ReturnType<NonNullable<OntologyBackendService["watch"]>>;
     readonly refresh: () => ReturnType<NonNullable<OntologyBackendService["refresh"]>>;
     readonly handles: Pick<OntologyBackendService, "attachments" | "encrypted">;
-    readonly networks?: BoundOntology["networks"];
+    readonly egress?: BoundOntology["egress"];
 }
 
 /** Turn a grant into an ordinary, read-only query source. Type projection is

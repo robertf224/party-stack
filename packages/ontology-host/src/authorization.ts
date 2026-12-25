@@ -42,7 +42,7 @@ import {
     field,
     inArray,
     containsOntologyReference,
-    containsNetworkReference,
+    containsEgressReference,
 } from "@party-stack/ontology-storage";
 import { attachmentByteSource, collectAttachments } from "@party-stack/ontology-storage/blobs";
 import { Table } from "@party-stack/ontology-storage/tables";
@@ -66,7 +66,7 @@ import type { QueryReader } from "@party-stack/ontology-backend/query";
 import type {
     OntologyIR,
     OntologyReference,
-    NetworkReference,
+    EgressReference,
     QueryDocument,
 } from "@party-stack/ontology-spec";
 
@@ -854,13 +854,13 @@ const project = Effect.fnUntraced(function* (
     return {
         view: { backend: serving, ir, context: definition.context },
         verify,
-        verifyNetwork: Effect.fnUntraced(
-            function* (ref: NetworkReference, snapshot?: ReferenceSnapshot) {
+        verifyEgress: Effect.fnUntraced(
+            function* (ref: EgressReference, snapshot?: ReferenceSnapshot) {
                 const row = yield* sourceRow(ref.source, snapshot);
-                if (!containsNetworkReference(ir, row.property.type, row.value, ref))
-                    return yield* unavailable("networks.open");
+                if (!containsEgressReference(ir, row.property.type, row.value, ref))
+                    return yield* unavailable("egress.open");
             },
-            Effect.mapError((error) => projectFailure("networks.open", error))
+            Effect.mapError((error) => projectFailure("egress.open", error))
         ),
         // The descendant already owns admission and rechecks the full grant.
         // Only forward invalidations for the parent's readable source.
@@ -892,7 +892,7 @@ export function exposeBinding(
                 const input = { ...base, surface };
                 const slice = yield* project(input, execution, yield* compileView(input));
                 const parent = view.replicaIdentity;
-                const access = view.networks;
+                const access = view.egress;
                 return exposeBinding(
                     {
                         ...slice.view,
@@ -904,9 +904,9 @@ export function exposeBinding(
                         }),
                         open: (ref) => slice.verify(ref).pipe(Effect.andThen(() => view.open(ref))),
                         ...(access && {
-                            networks: {
-                                open: (ref: NetworkReference) =>
-                                    slice.verifyNetwork(ref).pipe(Effect.andThen(() => access.open(ref))),
+                            egress: {
+                                open: (ref: EgressReference) =>
+                                    slice.verifyEgress(ref).pipe(Effect.andThen(() => access.open(ref))),
                             },
                         }),
                     },

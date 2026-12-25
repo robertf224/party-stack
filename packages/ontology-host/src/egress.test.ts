@@ -1,15 +1,18 @@
 import { it } from "@effect/vitest";
+import { makeOntologyBackend } from "@party-stack/ontology-backend";
 import {
     defineModule,
-    networkAccess,
+    adapter,
+    cachedProxy,
+    compose,
     provide,
     requirements,
     parentObject,
     type OntologyReference,
-    restrictedNetwork,
+    egress as destination,
     schema as s,
-    type NetworkClient,
-    type NetworkReference,
+    type EgressClient,
+    type EgressReference,
 } from "@party-stack/ontology-spec";
 import { createOntology, deleteObject } from "@party-stack/ontology-spec/program";
 import { queryBuilder } from "@party-stack/ontology-spec/query";
@@ -18,9 +21,10 @@ import { build, buildModule, decodeGraph, encodeGraph, lockfile } from "@party-s
 import { MemoryRuntime, Platform } from "@party-stack/runtime";
 import { Effect, Scope } from "effect";
 import { expect } from "vite-plus/test";
-import { makeHost, makeDeployments, type Host, type NetworkProvider, type NetworkGrant } from "./index.js";
+import { providerEnvironment } from "./projection.js";
+import { makeHost, makeDeployments, type Host, type EgressProvider, type EgressGrant } from "./index.js";
 
-const properties = { id: s.string(), egress: s.networkReference("saved") };
+const properties = { id: s.string(), egress: s.egressReference("saved") };
 const all = {
     from: { source: { objectType: "Connection" }, binding: "c" },
     select: ["id", "egress"].map((k) => selectField(k, field("c", k))),
@@ -48,84 +52,108 @@ const app = s.ontology({
     },
 });
 const read = queryBuilder<typeof app.Type>().from({ c: "Connection" });
-const imports = { api: networkAccess() };
+const grants = { direct: ["api"], viaRecord: [{ reference: "saved" }] } as const;
 const source = { objectType: "Connection", property: "egress" };
 const module = defineModule({
     ontology: app,
-    imports,
+    egress: grants,
     functions: {
         direct: { javascript: "direct" },
         viaRecord: { javascript: "viaRecord" },
     },
 });
 const bounds = { pathPrefix: "/api", methods: ["GET", "POST"] } as const;
-const provideNetwork = { api: restrictedNetwork("clock"), saved: restrictedNetwork("crm", bounds) };
-const graph = build(provide(module, provideNetwork));
+const provideEgress = { api: destination("clock"), saved: destination("crm", bounds) };
+const graph = build(provide(module, provideEgress));
 const deployment = decodeGraph(encodeGraph(graph));
-const create = { name: "add", id: "new", parameters: { id: "one", egress: { network: "saved" } } };
+const create = { name: "add", id: "new", parameters: { id: "one", egress: { egress: "saved" } } };
 const environment = Platform.layer(MemoryRuntime.layer);
 
-it("stores requirements in releases, restricts each binding and locks the public network choices", () => {
+it("stores requirements in releases, restricts each binding and locks the public egress choices", () => {
     expect(requirements(module)).toEqual([["api"], ["saved"]]);
     const standalone = buildModule(module);
     expect(requirements(standalone)).toEqual([["api"], ["saved"]]);
-    expect(build(provide(defineModule({ release: standalone }), provideNetwork)).id).toBe(graph.id);
-    expect(requirements(provide(module, provideNetwork))).toEqual([]);
-    expect(() => build(provide(module, { api: provideNetwork.api }))).toThrow(/saved/);
-    // @ts-expect-error A fixed network slot requires a network binding.
+    expect(build(provide(defineModule({ release: standalone }), provideEgress)).id).toBe(graph.id);
+    expect(requirements(provide(module, provideEgress))).toEqual([]);
+    expect(() => build(provide(module, { api: provideEgress.api }))).toThrow(/saved/);
+    // @ts-expect-error A fixed egress slot requires an egress binding.
     expect(() => provide(module, { api: module })).toThrow(/binding kind/);
     expect(() =>
-        provide(defineModule({ ontology: app, imports: { saved: networkAccess() } }), {
-            saved: provideNetwork.saved,
+        provide(defineModule({ ontology: app, egress: { direct: ["saved"] } }), {
+            saved: provideEgress.saved,
         })
     ).toThrow(/already declares/);
     for (const pathPrefix of ["//host", "/api/../private", "/api%2fprivate", "relative", "/api?key=example"])
-        expect(() => restrictedNetwork("clock", { pathPrefix })).toThrow();
-    expect(() => restrictedNetwork("clock", { methods: [] })).toThrow();
+        expect(() => destination("clock", { pathPrefix })).toThrow();
+    expect(() => destination("clock", { methods: [] })).toThrow();
+    expect(() => buildModule({ ...module, egress: { unknown: ["clock"] } })).toThrow(/unknown function/i);
+    expect(() => buildModule({ ...module, egress: { direct: ["api", "api"] } })).toThrow(/duplicate/i);
+    expect(() => buildModule({ ...module, egress: { direct: [{ reference: "missing" }] } })).toThrow(
+        /unknown egress/i
+    );
+    expect(() =>
+        buildModule({ ...module, egress: { direct: [{ reference: "saved", via: ["missing"] }] } })
+    ).toThrow(/unknown egress/i);
+    const missing = s.ontology({ id: "empty" });
+    expect(() =>
+        build(
+            provide(
+                defineModule({
+                    ontology: app,
+                    imports: { directory: missing },
+                    functions: module.functions,
+                    egress: { viaRecord: [{ reference: "saved", via: ["directory"] }] },
+                }),
+                { directory: defineModule({ ontology: missing }), saved: provideEgress.saved }
+            )
+        )
+    ).toThrow(/missing exported egress/i);
     const pinned = lockfile(graph);
-    expect(pinned.packages[graph.root]?.networks?.saved).toEqual({
-        ...provideNetwork.saved,
+    expect(pinned.packages[graph.root]?.egress?.saved).toEqual({
+        ...provideEgress.saved,
         reference: true,
     });
     expect(() =>
-        build(provide(module, { ...provideNetwork, saved: restrictedNetwork("crm") }), { lock: pinned })
+        build(provide(module, { ...provideEgress, saved: destination("crm") }), { lock: pinned })
     ).toThrow();
 });
 
 const fixture = () => {
-    const calls: { request: Request; grant: NetworkGrant }[] = [];
-    let leaked: NetworkClient | undefined;
+    const calls: { request: Request; grant: EgressGrant }[] = [];
+    let leaked: EgressClient | undefined;
     let copied = false;
     const handlers = defineModule({
         ontology: app,
-        imports,
+        egress: grants,
         functions: {
             direct: async (_, { env, ontology }) => {
                 if (false) {
                     // @ts-expect-error A row grant never appears in env.
                     void env.saved;
-                    // @ts-expect-error A network grant cannot be opened as an ontology.
+                    // @ts-expect-error An egress grant cannot be opened as an ontology.
                     await ontology.open(env.api);
                 }
                 try {
-                    await ontology.networks.open({ ...env.api });
+                    await ontology.egress.open({ ...env.api });
                 } catch {
                     copied = true;
                 }
-                leaked = await ontology.networks.open(env.api);
+                leaked = await ontology.egress.open(env.api);
                 return (await leaked.fetch("/now")).text();
             },
-            viaRecord: (_, { ontology }) =>
+            viaRecord: (_, { ontology, env }) =>
                 Effect.gen(function* () {
+                    // @ts-expect-error The other function owns the fixed grant.
+                    if (env.api !== undefined) throw new Error("Unexpected fixed capability.");
                     const [row] = yield* ontology.effect.query(read);
                     if (!row) return "no row";
-                    const remote = yield* ontology.effect.networks.open(row.egress);
+                    const remote = yield* ontology.effect.egress.open(row.egress);
                     const res = yield* remote.fetch("/api/info?name=Ann%20A");
                     return yield* Effect.promise(() => res.text());
                 }),
         },
     });
-    const fetch: NetworkProvider["fetch"] = (request, grant) =>
+    const fetch: EgressProvider["fetch"] = (request, grant) =>
         Effect.sync(() => {
             calls.push({ request, grant });
             if (request.url.endsWith("/redirect")) return Response.redirect("https://different.example/");
@@ -137,7 +165,7 @@ const fixture = () => {
     const clock = { version: "1", origin: "https://time.example", fetch };
     const crm = { version: "2", origin: "https://api.example", source, fetch };
     const options = {
-        networks: { clock, crm },
+        egress: { clock, crm },
         functions: {
             loadJavaScript: () => Effect.succeed(handlers.functions),
         },
@@ -151,13 +179,14 @@ it.live("fixed and row handles use one scoped function API. Extra read permissio
         const host = yield* makeHost(f.options);
         const plan = yield* host.plan("docs", deployment);
         expect(f.calls).toHaveLength(0);
-        expect(plan.networks).toEqual({
+        expect(plan.nodes[0]?.functionEgress).toEqual(grants);
+        expect(plan.egress).toEqual({
             clock: { version: "1", origin: "https://time.example" },
             crm: { version: "2", origin: "https://api.example", source },
         });
-        expect(plan.nodes[0]?.networks).toMatchObject({
-            api: { network: "clock" },
-            saved: { network: "crm", reference: true },
+        expect(plan.nodes[0]?.egress).toMatchObject({
+            api: { destination: "clock" },
+            saved: { destination: "crm", reference: true },
         });
         yield* host.deploy(plan);
         const bound = yield* host.bind("docs", app);
@@ -182,7 +211,74 @@ it.live("fixed and row handles use one scoped function API. Extra read permissio
     }).pipe(Effect.scoped, Effect.provide(environment))
 );
 
-const handle: NetworkReference = { network: "saved", source: { ...source, primaryKey: "one" } };
+it.live("the installed release limits even a loaded implementation that requests a sibling grant", () =>
+    Effect.gen(function* () {
+        const f = fixture();
+        const host = yield* makeHost(f.options);
+        const release = buildModule({ ...module, egress: { direct: ["api"] } });
+        const current = buildModule(module);
+        expect(release.manifest.implementation.functions.viaRecord!.version).not.toBe(
+            current.manifest.implementation.functions.viaRecord!.version
+        );
+        expect(release.manifest.implementation.functions.direct!.version).toBe(
+            current.manifest.implementation.functions.direct!.version
+        );
+        expect(release.manifest.imports).toBeUndefined();
+        yield* host.deploy("isolated", build(provide(defineModule({ release }), provideEgress)));
+        const home = yield* (yield* host.bind("isolated", app)).get({ user: "alice" });
+        yield* home.backend.applyAction(create);
+        expect(yield* Effect.isFailure(home.backend.executeFunction("viaRecord", {}))).toBe(true);
+        expect(f.calls).toEqual([]);
+        expect(yield* home.backend.executeFunction("direct", {})).toBe("fixed");
+    }).pipe(Effect.scoped, Effect.provide(environment))
+);
+
+it.live(
+    "the adapter selects a named destination when assembled, with the same restrictions as a function",
+    () =>
+        Effect.gen(function* () {
+            const f = fixture();
+            const directory = s.ontology({ id: "directory", functions: { time: fn } });
+            const driver = adapter(directory, "directory", { egress: ["service"] });
+            const host = yield* makeHost({
+                egress: f.options.egress,
+                adapters: {
+                    directory: {
+                        version: "1",
+                        open: ({ ontology, partition }) =>
+                            Effect.succeed(
+                                makeOntologyBackend({
+                                    ir: ontology,
+                                    name: "directory",
+                                    sourceId: partition.namespace,
+                                    scan: () => Effect.succeed({ rows: [], complete: true }),
+                                    action: () => undefined,
+                                    executeFunction: () =>
+                                        Effect.scoped(
+                                            Effect.gen(function* () {
+                                                const { env, egress } = yield* providerEnvironment(driver);
+                                                const api = yield* egress.open(env.service);
+                                                expect(yield* Effect.isFailure(api.fetch("/outside"))).toBe(
+                                                    true
+                                                );
+                                                const response = yield* api.fetch("/clock/now");
+                                                return yield* Effect.promise(() => response.text());
+                                            })
+                                        ),
+                                })
+                            ),
+                    },
+                },
+            });
+            const application = provide(driver, { service: destination("clock", { pathPrefix: "/clock" }) });
+            yield* host.deploy("app", decodeGraph(encodeGraph(build(application))));
+            const view = yield* (yield* host.bind("app", directory)).get({});
+            expect(yield* view.backend.executeFunction("time", {})).toBe("fixed");
+            expect(f.calls.map(({ request }) => request.url)).toEqual(["https://time.example/clock/now"]);
+        }).pipe(Effect.scoped, Effect.provide(environment))
+);
+
+const handle: EgressReference = { egress: "saved", source: { ...source, primaryKey: "one" } };
 it.live("a row pointer is rechecked on use. Only allowed paths, methods and headers reach the driver", () =>
     Effect.gen(function* () {
         const f = fixture();
@@ -192,19 +288,19 @@ it.live("a row pointer is rechecked on use. Only allowed paths, methods and head
         const alice = yield* bound.get({ user: "alice" });
         const guest = yield* bound.get({ user: "guest" });
         yield* alice.backend.applyAction(create);
-        expect(yield* Effect.isFailure(guest.networks!.open(handle))).toBe(true);
+        expect(yield* Effect.isFailure(guest.egress!.open(handle))).toBe(true);
         // A JS caller cannot smuggle a private read callback across the view boundary.
-        const forged = () => Effect.succeed({ id: "one", egress: { network: "saved" } });
+        const forged = () => Effect.succeed({ id: "one", egress: { egress: "saved" } });
         // @ts-expect-error Only the trusted transaction bridge can supply snapshots.
-        expect(yield* Effect.isFailure(guest.networks!.open(handle, forged))).toBe(true);
+        expect(yield* Effect.isFailure(guest.egress!.open(handle, forged))).toBe(true);
         for (const ref of [
-            { network: "saved" },
-            { ...handle, network: "api" },
+            { egress: "saved" },
+            { ...handle, egress: "api" },
             { ...handle, source: { ...handle.source!, primaryKey: "absent" } },
             { ...handle, source: { ...handle.source!, property: "id" } },
         ])
-            expect(yield* Effect.isFailure(alice.networks!.open(ref))).toBe(true);
-        const remote = yield* alice.networks!.open(handle);
+            expect(yield* Effect.isFailure(alice.egress!.open(ref))).toBe(true);
+        const remote = yield* alice.egress!.open(handle);
         for (const path of [
             "https://elsewhere.example/api",
             "//different.example",
@@ -250,9 +346,9 @@ it.live(
         Effect.gen(function* () {
             const f = fixture();
             const platform = yield* Platform;
-            const store = yield* platform.acquire({ owner: "test", namespace: "network-deployment" });
+            const store = yield* platform.acquire({ owner: "test", namespace: "egress-deployment" });
             const deployments = makeDeployments(store.tables);
-            const { networks, functions } = f.options;
+            const { egress, functions } = f.options;
             for (const origin of [
                 "http://time.example",
                 "https://a:b@time.example",
@@ -260,11 +356,11 @@ it.live(
                 "https://time.example?token=secret",
             ]) {
                 expect(
-                    yield* Effect.isFailure(makeHost({ networks: { clock: { ...networks.clock, origin } } }))
+                    yield* Effect.isFailure(makeHost({ egress: { clock: { ...egress.clock, origin } } }))
                 ).toBe(true);
             }
-            for (const crm of [networks.clock, { ...networks.crm, source: { ...source, property: "id" } }]) {
-                const invalid = yield* makeHost({ deployments, functions, networks: { ...networks, crm } });
+            for (const crm of [egress.clock, { ...egress.crm, source: { ...source, property: "id" } }]) {
+                const invalid = yield* makeHost({ deployments, functions, egress: { ...egress, crm } });
                 expect(yield* Effect.isFailure(invalid.plan("docs", deployment))).toBe(true);
             }
             // A restart retires the previous scheduler and preserves only storage.
@@ -277,12 +373,10 @@ it.live(
                     const host = yield* makeHost({
                         deployments,
                         functions,
-                        networks: { ...networks, crm: { ...networks.crm, ...change } },
+                        egress: { ...egress, crm: { ...egress.crm, ...change } },
                     });
                     const view = yield* session(host);
-                    expect((yield* Effect.flip(view.networks!.open(handle))).kind).toBe(
-                        "InvalidConfiguration"
-                    );
+                    expect((yield* Effect.flip(view.egress!.open(handle))).kind).toBe("InvalidConfiguration");
                     const plan = yield* host.plan("docs", deployment);
                     expect(plan.nodes[0]?.change).toBe("update");
                     expect(plan.generation).toBe(2);
@@ -290,18 +384,18 @@ it.live(
                     if ("origin" in change) return;
                     yield* host.deploy(plan);
                     const after = yield* session(host);
-                    const fresh = yield* after.networks!.open(handle);
+                    const fresh = yield* after.egress!.open(handle);
                     expect((yield* fresh.fetch("/api/new")).status).toBe(200);
                     const changePolicy = build(
                         provide(module, {
-                            ...provideNetwork,
-                            saved: restrictedNetwork("crm", { pathPrefix: "/other" }),
+                            ...provideEgress,
+                            saved: destination("crm", { pathPrefix: "/other" }),
                         })
                     );
                     yield* host.deploy("docs", changePolicy);
                     expect((yield* Effect.flip(fresh.fetch("/api/old"))).kind).toBe("ViewReplaced");
                     const updated = yield* session(host);
-                    const next = yield* updated.networks!.open(handle);
+                    const next = yield* updated.egress!.open(handle);
                     expect((yield* Effect.flip(next.fetch("/api/old"))).kind).toBe("InvalidRequest");
                     expect((yield* next.fetch("/other")).status).toBe(200);
                     expect(f.calls.map((c) => c.request.url)).toEqual([
@@ -323,38 +417,91 @@ it.live(
         }).pipe(Effect.scoped, Effect.provide(environment))
 );
 
-it.live("a projected parent row grants only its own network property to the child", () =>
+const preview = s.ontology({
+    id: "preview",
+    objectTypes: { Connection: s.objectType({ primaryKey: "id", properties }) },
+});
+const library = s.ontology({
+    id: "library",
+    objectTypes: {
+        Connection: s.objectType({
+            primaryKey: "id",
+            properties: { ...properties, preview: s.ontologyReference(preview) },
+        }),
+    },
+    actionTypes: ({ createObject }) => ({
+        add: s.actionType({
+            parameters: properties,
+            program: (p) => [createObject("Connection", { ...p, preview: createOntology(preview) })],
+        }),
+    }),
+});
+
+const libraryModule = provide(defineModule({ ontology: library, imports: { preview } }), ({ self }) => ({
+    preview: parentObject(self),
+    saved: provideEgress.saved,
+}));
+
+it.live("a function follows the public reference path through a composition and a cache", () =>
     Effect.gen(function* () {
         const f = fixture();
-        const preview = s.ontology({
-            id: "preview",
-            objectTypes: { Connection: s.objectType({ primaryKey: "id", properties }) },
+        const lookup = s.ontology({ id: "lookup", functions: { lookup: fn } });
+        const portal = { ...library, functions: lookup.functions };
+        const inventory = provide(compose({ ontology: library, imports: { cache: library } }), {
+            cache: provide(cachedProxy(library), { upstream: libraryModule }),
         });
-        const library = s.ontology({
-            id: "library",
-            objectTypes: {
-                Connection: s.objectType({
-                    primaryKey: "id",
-                    properties: { ...properties, preview: s.ontologyReference(preview) },
-                }),
+        const api = compose({ ontology: portal, imports: { inventory: library, lookup } });
+        const settings = (via: readonly string[]) => ({
+            ontology: lookup,
+            imports: { library },
+            egress: { lookup: [{ via, reference: "saved" }] },
+        });
+        const path = ["library", "preview"];
+        const handlers = defineModule({
+            ...settings(path),
+            functions: {
+                lookup: async (_, { ontology, env }) => {
+                    const documents = await ontology.open(env.library);
+                    const [doc] = await documents.query(
+                        queryBuilder<typeof library.Type>().from({ c: "Connection" })
+                    );
+                    const child = await documents.open(doc!.preview);
+                    const [row] = await child.query(
+                        queryBuilder<typeof preview.Type>().from({ c: "Connection" })
+                    );
+                    const external = await child.egress.open(row!.egress);
+                    return (await external.fetch("/api/lookup")).text();
+                },
             },
-            actionTypes: ({ createObject }) => ({
-                add: s.actionType({
-                    parameters: properties,
-                    program: (p) => [createObject("Connection", { ...p, preview: createOntology(preview) })],
-                }),
-            }),
         });
-        const host = yield* makeHost(f.options);
-        yield* host.deploy(
-            "library",
+        const assemble = (via: readonly string[]) =>
             build(
-                provide(defineModule({ ontology: library, imports: { preview } }), ({ self }) => ({
-                    preview: parentObject(self),
-                    saved: provideNetwork.saved,
+                provide(api, () => ({
+                    inventory,
+                    lookup: provide(
+                        defineModule({ ...settings(via), functions: { lookup: { javascript: "lookup" } } }),
+                        { library: inventory }
+                    ),
                 }))
-            )
-        );
+            );
+        expect(() => assemble(["library", "cache", "upstream", "preview"])).toThrow(/unknown egress path/i);
+        const host = yield* makeHost({
+            ...f.options,
+            functions: { loadJavaScript: () => Effect.succeed(handlers.functions) },
+        });
+        yield* host.deploy("portal", decodeGraph(encodeGraph(assemble(path))));
+        const home = yield* (yield* host.bind("portal", portal)).get({});
+        yield* home.backend.applyAction(create);
+        expect(yield* home.backend.executeFunction("lookup", {})).toBe("saved");
+        expect(f.calls.map((c) => c.grant.source?.primaryKey)).toEqual(["one"]);
+    }).pipe(Effect.scoped, Effect.provide(environment))
+);
+
+it.live("a projected parent row grants only its own egress property to the child", () =>
+    Effect.gen(function* () {
+        const f = fixture();
+        const host = yield* makeHost(f.options);
+        yield* host.deploy("library", build(libraryModule));
         const parent = yield* (yield* host.bind("library", library)).get({});
         for (const id of ["one", "two"])
             yield* parent.backend.applyAction({ ...create, id, parameters: { ...create.parameters, id } });
@@ -369,11 +516,11 @@ it.live("a projected parent row grants only its own network property to the chil
         });
         const [{ preview: ref }] = data.rows as [{ preview: OntologyReference }];
         const child = yield* parent.open(ref);
-        const api = yield* child.networks!.open(handle);
+        const api = yield* child.egress!.open(handle);
         expect((yield* api.fetch("/api/info")).status).toBe(200);
         expect(
             yield* Effect.isFailure(
-                child.networks!.open({ ...handle, source: { ...handle.source!, primaryKey: "two" } })
+                child.egress!.open({ ...handle, source: { ...handle.source!, primaryKey: "two" } })
             )
         ).toBe(true);
         expect(f.calls.map((c) => c.grant.source?.primaryKey)).toEqual(["one"]);
@@ -416,7 +563,7 @@ it.live("a provider evaluates an outer host policy in its current read transacti
             ...module,
             functions: { ...module.functions, viaRecord: { external: "probe", version: "1" } },
         });
-        yield* host.deploy("docs", build(provide(nested, provideNetwork)));
+        yield* host.deploy("docs", build(provide(nested, provideEgress)));
         const binding = yield* host.bind("docs", app);
         const alice = yield* binding.get({ user: "alice" });
         const guest = yield* binding.get({ user: "guest" });

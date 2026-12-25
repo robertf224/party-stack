@@ -262,7 +262,7 @@ const packageNode = Effect.fnUntraced(function* (
     if (input.bindings) {
         const bindings: Record<string, ModuleBinding> = Object.create(null);
         for (const [slot, provider] of Object.entries(input.bindings)) {
-            if ("network" in provider || "lexical" in provider) {
+            if ("destination" in provider || "lexical" in provider) {
                 bindings[slot] = provider;
                 continue;
             }
@@ -324,7 +324,8 @@ const packageNode = Effect.fnUntraced(function* (
 /** Build a single distributable module with its dependency requirements. */
 export const bundleModule = Effect.fn("Module.bundle")(function* (entry: string) {
     const input = yield* loadEntry(entry);
-    if (!("ontology" in input)) return yield* Effect.fail(new Error("Expected a source module."));
+    if (!("ontology" in input) || "adapter" in input || "upstream" in input || "compose" in input)
+        return yield* Effect.fail(new Error("Expected a source module."));
     return yield* Effect.try({ try: () => buildModule(input), catch: buildError });
 });
 

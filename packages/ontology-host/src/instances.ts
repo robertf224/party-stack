@@ -12,7 +12,7 @@ interface Instance {
     /** A cached read can skip the provider, but can never skip its access check. */
     readonly check?: Effect.Effect<void, BackendError>;
     readonly follow?: FollowReference;
-    readonly networks?: BoundOntology["networks"];
+    readonly egress?: BoundOntology["egress"];
 }
 type Start = (runtime: RuntimeService) => Effect.Effect<Instance, BackendError, Scope.Scope>;
 

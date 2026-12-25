@@ -14,7 +14,7 @@ function containsHandle(node: unknown): boolean {
             (node.kind === "attachment" ||
                 node.kind === "encrypted" ||
                 node.kind === "ontologyReference" ||
-                node.kind === "networkReference")) ||
+                node.kind === "egressReference")) ||
             Object.values(node).some(containsHandle))
     );
 }

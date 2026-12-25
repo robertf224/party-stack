@@ -178,44 +178,51 @@ on its upstream before opening the replica. Delivery includes that user's select
 actions. It grants no access to replica administration. See the
 [RPC test](../ontology-server/src/hostedReplica.test.ts).
 
-## HTTP in a trusted function
+## Egress in a trusted function
 
-Declare a fixed network as a private import. The module knows the operation
-it wants to perform. Assembly names the driver and limits the request. The
-deployment pins the driver's version, HTTPS origin and any source property.
+Keep ontology dependencies in `imports`. Declare outbound access under
+`egress`, keyed by the function that uses it. Only that function receives
+the named handles. Assembly chooses the driver, allowed paths and methods.
+The deployment pins its version, HTTPS origin and any source property.
+Inspect `plan.nodes[i].functionEgress` before deploying.
 
 ```ts
-import { networkAccess, restrictedNetwork } from "@party-stack/ontology/module";
+import { egress } from "@party-stack/ontology/module";
 
 const reader = defineModule({
     ontology: s.ontology({
         id: "reader",
         functions: { status: s.functionSignature({ parameters: {}, returnType: s.string() }) },
     }),
-    imports: { service: networkAccess() },
+    egress: { status: ["service"] },
     functions: {
         status: async (_, { ontology, env }) => {
-            const service = await ontology.networks.open(env.service);
+            const service = await ontology.egress.open(env.service);
             return (await service.fetch("/api/status")).text();
         },
     },
 });
 
 export default provide(reader, {
-    service: restrictedNetwork("directory", { pathPrefix: "/api" }),
+    service: egress("directory", { pathPrefix: "/api" }),
 });
 ```
 
+An adapter can ask for the same destination with
+`adapter(directory, "provider", { egress: ["service"] })`. Bind `service` with
+`provide` as above. The provider uses `yield* providerEnvironment(driver)`
+to obtain its `env` and `egress` from the current invocation.
+
 Bundle this source module as usual. In trusted deployment code, configure a
-driver with `makeHost({ networks: { directory }, functions })`. This example
+driver with `makeHost({ egress: { directory }, functions })`. This example
 has no credentials. A driver that adds authentication must preserve the
 request destination, cancellation signal and redirect policy.
 
 ```ts
 import { BackendError } from "@party-stack/ontology-backend";
-import type { NetworkProvider } from "@party-stack/ontology-host";
+import type { EgressProvider } from "@party-stack/ontology-host";
 
-const directory: NetworkProvider = {
+const directory: EgressProvider = {
     version: "1",
     origin: "https://directory.example",
     fetch: (request) =>
@@ -232,27 +239,58 @@ const directory: NetworkProvider = {
 };
 ```
 
-A property such as `egress: s.networkReference("saved")` declares a row-selected
+A property such as `egress: s.egressReference("saved")` declares a row-selected
 slot. Bind it on the module that owns the property, for example
-`provide(inventory, { saved: restrictedNetwork("accounts", { pathPrefix: "/api" }) })`.
+`provide(inventory, { saved: egress("accounts", { pathPrefix: "/api" }) })`.
 The driver for `accounts` must declare the exact `source: { objectType, property }`.
 The issuing ontology attaches the row key when projecting the property. A
-handler in a different module can use the same API after opening that inventory.
+handler in the same module declares `egress: { lookup: [{ reference: "saved" }] }`.
+A handler reaching it via an imported inventory declares
+`egress: { lookup: [{ via: ["inventory"], reference: "saved" }] }`.
+The path starts at a named import or reference target. Further steps follow
+public references. For example, use `via: ["library", "preview"]` when a
+document in the imported library points to a preview with its own account.
+Wrapping the library in a cache or a composition leaves that path unchanged.
+A sibling inventory with the same slot name remains separate.
 
 ```ts
 const inventory = await ontology.open(env.inventory);
 const [row] = await inventory.query(myAccounts);
 if (!row) return "No account";
-const account = await inventory.networks.open(row.egress);
+const account = await inventory.egress.open(row.egress);
 return (await account.fetch("/api/me")).text();
 ```
 
-Use `ontology.effect.networks.open` in Effect handlers. The
-[Connect example](../ontology/src/connectionNetwork.test.ts) scopes credentials
+Use `ontology.effect.egress.open` in Effect handlers. The
+[Connect example](../ontology/src/connectEgress.test.ts) scopes credentials
 to the same tenant as the inventory. The host verifies the readable source
 property on open and dispatch, including through compositions and caches.
 A function's own reads use its authorized transaction snapshot. Connect checks
 the current account before sending.
+
+For sockets, opt in on the binding and supply a driver with `createWebSocket`.
+A socket-only binding is `egress("events", { methods: [], webSocket: true })`.
+The driver opens the corresponding WSS path and selects its authentication
+and subprotocols. It returns `{ socket }` and can add a `check` effect for
+account revocation. A handler sees only messages. One handler could read a single message.
+
+```ts
+const events = await ontology.egress.open(env.events);
+const socket = await events.webSocket("/activity");
+try {
+    await socket.send("subscribe");
+    return await socket.receive(); // string, Uint8Array or null on a clean close
+} finally {
+    await socket.close();
+}
+```
+
+The socket closes with the invocation. Keep reads finite inside a function's
+transaction. Access is checked on send and before and after each receive.
+When a function borrows a transaction, its row checks use that snapshot.
+A clean peer disconnect delivers preceding messages and then returns `null`.
+Closing locally, releasing the scope or losing permission discards buffered
+messages. An overflow closes the socket and returns an error.
 
 - The default is GET. Paths are absolute within one origin and must fit the
   permitted path segments. The host filters headers, rejects redirects and
@@ -261,7 +299,7 @@ the current account before sending.
   reference can be serialized, but using it requires a new access check.
   Public ontology RPC and browser replicas expose no HTTP tunnel.
 - This API controls calls through the host. Only run trusted JavaScript in a
-  loader with ambient network access. Use platform controls to restrict other
+  loader with ambient egress access. Use platform controls to restrict other
   outbound calls. A function can run repeatedly, and sending a request cannot
   participate in its database transaction. Prefer read-only operations here.
 
@@ -293,7 +331,14 @@ No parent import is implicit. To give a child ordinary workspace access,
 declare a workspace import and supply `workspace: self`. For a narrower API
 use `projected(self, fields)`. The handler's `parentObject` metadata contains
 the referring object type and primary key, or `null` at the root. The metadata
-grants no access on its own.
+grants no access on its own. A handler that needs only the current title
+can query the whole import without constructing a primary key filter.
+
+```ts
+const documents = await ontology.open(env.document);
+const [current] = await documents.query(queryBuilder<typeof document.Type>().from({ d: "Document" }));
+return current?.title;
+```
 
 The callback can reuse a fixed dependency in a child by passing the same
 variable to both. The compiler records a path to the enclosing binding in

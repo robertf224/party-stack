@@ -9,7 +9,7 @@ import { makeOntologyServer } from "@party-stack/ontology-server";
 import { makeOntologyHttpClient, makeOntologyHttpHandler } from "@party-stack/ontology-server/rpc/http";
 import { Context, Effect } from "effect";
 import { FetchHttpClient, HttpClient } from "effect/http";
-import { serveNetworks, receiveNetworks, type RemoteNetworks, type ImportedPath } from "./hostingNetworks.js";
+import { serveEgress, receiveEgress, type RemoteEgress, type ImportedPath } from "./hostingEgress.js";
 import { remoteSnapshot, retain, snapshotReader, type Read } from "./hostingSnapshot.js";
 import type { OntologyView, OpenOntology } from "@party-stack/ontology-host";
 import type { OntologyEndpoint } from "@party-stack/ontology-server/rpc";
@@ -53,15 +53,15 @@ const missing = () =>
 
 /** Forward onto the existing, policy-checked host view. Nothing is opened
  * until a handler reads an import or follows a sourced reference. */
-export const serveImports = Effect.fnUntraced(function* (hasNetworkProperties: boolean) {
+export const serveImports = Effect.fnUntraced(function* (hasEgressProperties: boolean) {
     const invocation = yield* CurrentInvocation;
     if (!invocation) return {};
     const hasImports = Object.keys(invocation.imports).length > 0;
-    const network =
-        hasImports || hasNetworkProperties || Object.keys(invocation.networks ?? {}).length
-            ? yield* serveNetworks(invocation)
+    const egress =
+        hasImports || hasEgressProperties || Object.keys(invocation.egress ?? {}).length
+            ? yield* serveEgress(invocation)
             : undefined;
-    if (!hasImports) return { network };
+    if (!hasImports) return { egress };
     const server = yield* makeOntologyServer({
         bind: () => Effect.flatMap(selected, (open) => open ?? Effect.fail(missing())),
     });
@@ -95,10 +95,10 @@ export const serveImports = Effect.fnUntraced(function* (hasNetworkProperties: b
                       request
                   )
             : undefined;
-    return { imports, follow, network };
+    return { imports, follow, egress };
 });
 
-type Access = Effect.Success<ReturnType<typeof receiveNetworks>>["forView"];
+type Access = Effect.Success<ReturnType<typeof receiveEgress>>["forView"];
 function importedView(
     endpoint: OntologyEndpoint,
     via: ImportedPath,
@@ -109,7 +109,7 @@ function importedView(
         ir: endpoint.ir,
         backend: endpoint.backend,
         context: endpoint.context ?? {},
-        networks: access(via),
+        egress: access(via),
         open: (reference) =>
             Effect.flatMap(endpoint.open(reference), (child) =>
                 importedView(child, { first: via.first, rest: [...via.rest, reference] }, access)
@@ -121,9 +121,9 @@ export const receiveImports = Effect.fnUntraced(function* (
     imports: RemoteImports,
     view: () => OntologyView,
     follow?: Rpc.Stub<Follow>,
-    network?: RemoteNetworks
+    egress?: RemoteEgress
 ) {
-    const { forView, ...access } = yield* receiveNetworks(view, network);
+    const { forView, ...access } = yield* receiveEgress(view, egress);
     const entries = yield* Effect.forEach(Object.entries(imports), ([slot, binding]) =>
         Effect.gen(function* () {
             const { fixed, ...contract } = binding;
@@ -145,7 +145,7 @@ export const receiveImports = Effect.fnUntraced(function* (
         remote &&
         ((ref: OntologyReference, borrowed?: ReferenceSnapshot) =>
             Effect.gen(function* () {
-                // This first locator is also the root of any nested network grants.
+                // This first locator is also the root of any nested egress grants.
                 if (!ref.source) return yield* missing();
                 const reference = { ontology: ref.ontology, id: ref.id, source: { ...ref.source } };
                 const read = yield* snapshotReader(view, reference.source, borrowed);

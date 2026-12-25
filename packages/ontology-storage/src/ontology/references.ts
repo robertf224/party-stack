@@ -1,10 +1,10 @@
 import { resolveType } from "@party-stack/ontology-spec/utils";
 import { Predicate, Result } from "effect";
-import type { OntologyIR, OntologyReference, NetworkReference, TypeDef } from "@party-stack/ontology-spec";
+import type { OntologyIR, OntologyReference, EgressReference, TypeDef } from "@party-stack/ontology-spec";
 
 type Leaf = Extract<
     TypeDef,
-    { kind: "objectReference" | "ontologyReference" | "networkReference" | "attachment" | "encrypted" }
+    { kind: "objectReference" | "ontologyReference" | "egressReference" | "attachment" | "encrypted" }
 >;
 type Path = readonly (string | number)[];
 
@@ -24,7 +24,7 @@ function walk(
         walk(ir, field, item, visit, path && [...path, key]);
     switch (type.kind) {
         case "objectReference":
-        case "networkReference":
+        case "egressReference":
         case "ontologyReference":
         case "attachment":
         case "encrypted":
@@ -114,8 +114,8 @@ export function mapSources(
             typeof item.id === "string"
         )
             return { ontology: item.ontology, id: item.id, ...(source && { source }) };
-        if (type.kind === "networkReference" && item.network === type.value.network)
-            return { network: item.network, ...(source && { source }) };
+        if (type.kind === "egressReference" && item.egress === type.value.egress)
+            return { egress: item.egress, ...(source && { source }) };
         if (source && type.kind === "attachment" && typeof item.id === "string") return { ...item, source };
         if (source && type.kind === "encrypted" && typeof item.ciphertext === "string")
             return { ciphertext: item.ciphertext, source };
@@ -143,20 +143,15 @@ export function containsOntologyReference(
     );
 }
 
-/** Network handles designate their owning row, never a connection key
+/** Egress handles designate their owning row, never a connection key
  * supplied by the application. Only the exact declared slot can grant it. */
-export function containsNetworkReference(
-    ir: OntologyIR,
-    type: TypeDef,
-    value: unknown,
-    ref: NetworkReference
-) {
+export function containsEgressReference(ir: OntologyIR, type: TypeDef, value: unknown, ref: EgressReference) {
     return (
         collectReferences(ir, type, value, (leaf, item) =>
-            leaf.kind === "networkReference" &&
-            leaf.value.network === ref.network &&
+            leaf.kind === "egressReference" &&
+            leaf.value.egress === ref.egress &&
             Predicate.isObject(item) &&
-            item.network === ref.network
+            item.egress === ref.egress
                 ? true
                 : undefined
         ).length > 0

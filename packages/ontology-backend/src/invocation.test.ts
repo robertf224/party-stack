@@ -13,8 +13,9 @@ it.effect("the grant and its transaction reader keep one locator even when a han
             receiptScope: "caller",
             context: {},
             imports: {},
-            openNetwork: (ref, read) =>
+            openEgress: (ref, read) =>
                 Effect.succeed({
+                    webSocket: () => Effect.die("unexpected socket"),
                     fetch: () =>
                         Effect.gen(function* () {
                             seen.push(ref.source?.objectType, (yield* read!(policy))?.key);
@@ -22,20 +23,20 @@ it.effect("the grant and its transaction reader keep one locator even when a han
                         }),
                 }),
         };
-        const { networks } = yield* bindInvocation(
+        const { egress } = yield* bindInvocation(
             invocation,
             {},
             policy,
             (ref) => () => Effect.sync(() => ({ key: ref.source?.primaryKey }))
         );
         const source = { objectType: "Account", primaryKey: "1", property: "egress" };
-        const network = yield* networks
-            .open({ network: "saved", source })
+        const remote = yield* egress
+            .open({ egress: "saved", source })
             .pipe(Effect.provideService(CurrentInvocation, invocation));
-        yield* network.fetch("/first");
+        yield* remote.fetch("/first");
         source.primaryKey = "2";
         source.objectType = "Other";
-        yield* network.fetch("/second");
+        yield* remote.fetch("/second");
         expect(seen).toEqual(["Account", "1", "Account", "1"]);
     })
 );

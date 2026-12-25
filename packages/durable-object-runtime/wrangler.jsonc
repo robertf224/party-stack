@@ -12,7 +12,7 @@
             },
             { "name": "ALCHEMY_ONTOLOGY", "class_name": "AlchemyOntologyTest" },
             { "name": "HOSTED_PAD", "class_name": "HostedPad" },
-            { "name": "HOSTED_NETWORK", "class_name": "HostedNetwork" },
+            { "name": "HOSTED_EGRESS", "class_name": "HostedEgress" },
             { "name": "RUNTIME_ALARM", "class_name": "RuntimeAlarmTest" },
         ],
     },
@@ -37,7 +37,7 @@
         },
         {
             "tag": "v4",
-            "new_sqlite_classes": ["HostedNetwork"],
+            "new_sqlite_classes": ["HostedEgress"],
         },
     ],
 }

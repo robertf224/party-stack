@@ -1,4 +1,4 @@
-import { immutableDefinition } from "@party-stack/ontology-spec";
+import { immutableDefinition, declaredEgress, type FunctionEgress } from "@party-stack/ontology-spec";
 import { nodeOntology, type ReleaseGraph, type ReleaseNode } from "@party-stack/ontology-storage/module";
 import { identity, type Deployment } from "./deployments.js";
 import type { StorageLayout } from "@party-stack/ontology-spec";
@@ -18,7 +18,8 @@ export interface PlannedModule {
         | "parentObject";
     readonly adapter?: { readonly name: string; readonly version: string };
     readonly storage?: StorageLayout;
-    readonly networks?: ReleaseNode["networks"];
+    readonly egress?: ReleaseNode["egress"];
+    readonly functionEgress?: FunctionEgress;
     readonly revision?: string;
     readonly imports: Readonly<
         Record<string, { readonly node: string; readonly via: "reference" | "import" | "lexical" }>
@@ -44,7 +45,7 @@ export function describePlan(
         if (impl.kind === "adapter") return { name: impl.name, version: deployment.adapters![impl.name]! };
     };
     const targets = (node: ReleaseNode, deployment: Deployment) =>
-        Object.values(node.networks ?? {}).map((edge) => deployment.networks?.[edge.network]);
+        Object.values(node.egress ?? {}).map((edge) => deployment.egress?.[edge.destination]);
     const nodes: PlannedModule[] = [];
     const ids = new Set([...Object.keys(graph.nodes), ...Object.keys(old?.nodes ?? {})]);
     for (const id of [...ids].sort()) {
@@ -62,14 +63,19 @@ export function describePlan(
                   identity([node, adapter, targets(node, target)])
                 ? "keep"
                 : "update";
+        const permissions =
+            impl.kind === "owned"
+                ? declaredEgress(source.releases[impl.release]!.manifest.implementation.functions)
+                : {};
         nodes.push({
+            ...(Object.keys(permissions).length > 0 && { functionEgress: permissions }),
             id,
             ontology: nodeOntology(source, node).id!,
             change,
             implementation: impl.kind === "upstream" ? impl.mode : impl.kind,
             ...(node.version && { version: node.version }),
             ...(adapter && { adapter }),
-            ...(node.networks && { networks: node.networks }),
+            ...(node.egress && { egress: node.egress }),
             ...(impl.kind === "owned" && {
                 storage: impl.storage ?? "isolated",
                 revision: source.releases[impl.release]!.manifest.revision,

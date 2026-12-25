@@ -35,14 +35,8 @@ import {
     type Deployment,
     type Deployments,
 } from "./deployments.js";
+import { bindEgress, egressPins, egressCatalog, type EgressCheck, type EgressProvider } from "./egress.js";
 import { makeInstances } from "./instances.js";
-import {
-    bindNetworks,
-    networkPins,
-    networkCatalog,
-    type NetworkCheck,
-    type NetworkProvider,
-} from "./network.js";
 import { makeParentObject, type ReferenceGrant } from "./parentObject.js";
 import { describePlan, type DeploymentPlan } from "./plan.js";
 import { validateContext } from "./policyDefinition.js";
@@ -56,14 +50,14 @@ import type {
     ReferenceSnapshot,
 } from "./binding.js";
 import type { BackendError, OntologyBackendService } from "@party-stack/ontology-backend";
-import type { ModuleContract, NetworkReference, OntologyIR } from "@party-stack/ontology-spec";
+import type { ModuleContract, EgressReference, OntologyIR } from "@party-stack/ontology-spec";
 
 type Values = Record<string, unknown>;
 export interface HostOptions {
     readonly deployments?: Deployments;
     /** Target-local drivers keyed by adapter binding name. The same ontology can use several. */
     readonly adapters?: Readonly<Record<string, BackendAdapter>>;
-    readonly networks?: Readonly<Record<string, NetworkProvider>>;
+    readonly egress?: Readonly<Record<string, EgressProvider>>;
     readonly functions?: FunctionResolvers;
     readonly idleRetentionMs?: number;
 }
@@ -180,7 +174,7 @@ export const makeHost = Effect.fn("Host.make")(function* (
 ): Effect.fn.Return<Host, BackendError, Scope.Scope | Platform> {
     // Reject stale JavaScript callers rather than silently ignoring an admission policy.
     for (const key of Object.keys(options))
-        if (!["deployments", "adapters", "networks", "functions", "idleRetentionMs"].includes(key))
+        if (!["deployments", "adapters", "egress", "functions", "idleRetentionMs"].includes(key))
             return yield* failure("InvalidConfiguration", "Unknown host option " + key + ".");
     const ttl = options.idleRetentionMs ?? 60_000;
     if (!Number.isSafeInteger(ttl) || ttl < 0)
@@ -206,7 +200,7 @@ export const makeHost = Effect.fn("Host.make")(function* (
             ([name, driver]) => [name, { open: driver.open.bind(driver), version: driver.version }] as const
         )
     );
-    const registry = yield* attempt(() => networkCatalog(options.networks), "Invalid network provider.");
+    const registry = yield* attempt(() => egressCatalog(options.egress), "Invalid egress provider.");
     const planned = new WeakMap<DeploymentPlan, ReleaseGraph>();
     const prepare = Effect.fnUntraced(function* (input: ReleaseGraph | string) {
         const graph = yield* typeof input === "string" ? catalog.resolve(input) : catalog.inspect(input);
@@ -220,17 +214,17 @@ export const makeHost = Effect.fn("Host.make")(function* (
             versions.set(id, version);
         }
         const pins = versions.size ? Object.freeze(Object.fromEntries(versions)) : undefined;
-        const networks = yield* attempt(
-            () => networkPins(graph, registry),
-            "A network requirement is unsatisfied."
+        const egress = yield* attempt(
+            () => egressPins(graph, registry),
+            "An egress requirement is unsatisfied."
         );
-        return { graph, pins, networks };
+        return { graph, pins, egress };
     });
     const plan: Host["plan"] = Effect.fn("Host.plan")(function* (name, input) {
-        const { graph, pins, networks } = yield* prepare(input);
+        const { graph, pins, egress } = yield* prepare(input);
         for (const release of Object.values(graph.releases))
             yield* preflightRelease(release, options.functions);
-        const { previous, result } = yield* catalog.preview(name, graph, pins, networks);
+        const { previous, result } = yield* catalog.preview(name, graph, pins, egress);
         const old = previous ? yield* catalog.resolve(previous.release) : undefined;
         const output = describePlan(result, graph, previous, old);
         planned.set(output, graph);
@@ -244,12 +238,12 @@ export const makeHost = Effect.fn("Host.make")(function* (
             return yield* failure("InvalidConfiguration", "Expected a deployment plan from this host.");
         const name = typeof first === "string" ? first : first.name;
         const expected = reviewed ? reviewed.expected : settings?.expected;
-        const { graph, pins, networks } = yield* prepare(input);
+        const { graph, pins, egress } = yield* prepare(input);
         for (const bundle of Object.values(graph.releases)) yield* resolveRelease(bundle, options.functions);
         const release = yield* catalog.publish(graph);
         return yield* Effect.scoped(
             Effect.flatMap(RcMap.get(locks, name), (lock) =>
-                lock.write(catalog.activate(name, release, expected, pins, networks))
+                lock.write(catalog.activate(name, release, expected, pins, egress))
             )
         );
     });
@@ -362,15 +356,15 @@ export const makeHost = Effect.fn("Host.make")(function* (
         const request: AdapterRequest = Object.freeze({ ...invocation, partition });
         // A callback can outlive the initial lookup. Run the complete
         // grant again for every dispatch, including through parent references.
-        let upstreamNetworks: BoundOntology["networks"];
-        let networkGrant: NetworkCheck = () => Effect.fail(failure("NotFound", "Resource not found."));
-        const networks = bindNetworks(
+        let upstreamEgress: BoundOntology["egress"];
+        let egressGrant: EgressCheck = () => Effect.fail(failure("NotFound", "Resource not found."));
+        const egress = bindEgress(
             node,
             request,
             registry,
             (effect) => lock.read(check.pipe(Effect.andThen(effect)), true),
-            (ref, snapshot) => networkGrant(ref, snapshot),
-            (ref) => upstreamNetworks?.open(ref) ?? Effect.fail(failure("NotFound", "Resource not found."))
+            (ref, snapshot) => egressGrant(ref, snapshot),
+            (ref) => upstreamEgress?.open(ref) ?? Effect.fail(failure("NotFound", "Resource not found."))
         );
         const handler = Object.freeze({
             parentObject,
@@ -378,8 +372,8 @@ export const makeHost = Effect.fn("Host.make")(function* (
             receiptAccess,
             context,
             imports: Object.freeze(imports),
-            networks: networks.fixed,
-            openNetwork: networks.sourced,
+            egress: egress.fixed,
+            openEgress: egress.sourced,
             open: (ref: Parameters<FollowReference>[0], read?: ReferenceSnapshot) =>
                 openReference?.(ref, undefined, read) ??
                 Effect.fail(failure("NotFound", "Resource not found.")),
@@ -402,7 +396,7 @@ export const makeHost = Effect.fn("Host.make")(function* (
             if (!path.grant || path.grant.source.objectType !== ir.objectTypes[0]!.name)
                 return yield* failure("NotFound", "Resource not found.");
             ({ backend, source } = makeParentObject(request, path.grant));
-            upstreamNetworks = path.grant.networks;
+            upstreamEgress = path.grant.egress;
         } else if (impl.kind === "composed") {
             const sources = new Map(
                 yield* Effect.forEach(Object.entries(node.imports), ([slot, edge]) =>
@@ -413,7 +407,7 @@ export const makeHost = Effect.fn("Host.make")(function* (
             surface = composed.visible(surface ?? ir);
             backend = composed.backend;
             upstreamFollow = composed.follow;
-            upstreamNetworks = composed.networks;
+            upstreamEgress = composed.egress;
         } else if (impl.kind === "adapter") {
             const provider = adapters.get(impl.name);
             if (!provider || deployment.adapters?.[impl.name] !== provider.version)
@@ -458,7 +452,7 @@ export const makeHost = Effect.fn("Host.make")(function* (
             // This direct child already checks the enclosing grant. Pointing the
             // parent back at its child's check would recurse on the first read.
             upstreamFollow = upstream.follow;
-            upstreamNetworks = upstream.view.networks;
+            upstreamEgress = upstream.view.egress;
         } else {
             if (
                 impl.mode === "replica" &&
@@ -505,7 +499,7 @@ export const makeHost = Effect.fn("Host.make")(function* (
                         ir: view.ir,
                         check: checkUpstream,
                         follow,
-                        networks: view.networks,
+                        egress: view.egress,
                     };
                 }).pipe(Effect.provideService(Runtime, runtime))
             );
@@ -513,7 +507,7 @@ export const makeHost = Effect.fn("Host.make")(function* (
             source = cached.ir;
             dependency = cached.check;
             upstreamFollow = cached.follow;
-            upstreamNetworks = cached.networks;
+            upstreamEgress = cached.egress;
             yield* check;
         }
         if (!source.policy) surface ??= source;
@@ -526,8 +520,8 @@ export const makeHost = Effect.fn("Host.make")(function* (
                   ? "private-replica"
                   : "upstream"
         );
-        networkGrant = (ref, snapshot) =>
-            projected.verifyNetwork(ref, snapshot).pipe(Effect.provideService(CurrentInvocation, handler));
+        egressGrant = (ref, snapshot) =>
+            projected.verifyEgress(ref, snapshot).pipe(Effect.provideService(CurrentInvocation, handler));
         yield* check;
         const follow: FollowReference = (ref, outer, snapshot) => {
             // Each hop keeps its own invocation and grant. Never consult an
@@ -565,11 +559,11 @@ export const makeHost = Effect.fn("Host.make")(function* (
                         handles: { attachments: backend.attachments, encrypted: backend.encrypted },
                         // Lend exactly the authorizing row, including in a nested
                         // function that still owns the parent's read transaction.
-                        networks: {
+                        egress: {
                             open: (value) =>
                                 value.source?.objectType === source.objectType &&
                                 value.source.primaryKey === source.primaryKey
-                                    ? networks.sourced(value, () => read)
+                                    ? egress.sourced(value, () => read)
                                     : Effect.fail(failure("NotFound", "Resource not found.")),
                         },
                     },
@@ -590,11 +584,10 @@ export const makeHost = Effect.fn("Host.make")(function* (
         const view = exposeBinding(
             {
                 ...projected.view,
-                ...((upstreamNetworks ||
-                    Object.values(node.networks ?? {}).some((edge) => edge.reference)) && {
+                ...((upstreamEgress || Object.values(node.egress ?? {}).some((edge) => edge.reference)) && {
                     // Only the transaction bridge may supply its own snapshot.
-                    networks: Object.freeze({
-                        open: (ref: NetworkReference) => networks.sourced(ref),
+                    egress: Object.freeze({
+                        open: (ref: EgressReference) => egress.sourced(ref),
                     }),
                 }),
                 replicaIdentity: Object.freeze({ key, access: identity([key, actor]) }),

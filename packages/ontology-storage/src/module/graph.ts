@@ -1,14 +1,15 @@
 import {
-    networkContract,
-    networkMethods,
-    restrictedNetwork,
+    fixedEgress,
+    declaredEgress,
+    egressMethods,
+    egress,
     exportedOntology,
     immutableDefinition,
     moduleSlots,
     validate,
 } from "@party-stack/ontology-spec";
 import { OntologyIRSchema } from "@party-stack/ontology-spec/effect";
-import { referenceTargets, networkTargets } from "@party-stack/ontology-spec/utils";
+import { referenceTargets, egressTargets } from "@party-stack/ontology-spec/utils";
 import { Schema } from "effect";
 import { decodeValue, encodeValue } from "../storage/values.js";
 import {
@@ -63,13 +64,14 @@ const instance = Schema.Struct({
     ]),
     exports: Schema.optional(surface),
     version: Schema.optional(packageVersion),
-    networks: Schema.optional(
+    egress: Schema.optional(
         Schema.Record(
             text,
             Schema.Struct({
-                network: text,
+                destination: text,
                 pathPrefix: text,
-                methods: Schema.Array(Schema.Literals(networkMethods)),
+                methods: Schema.Array(Schema.Literals(egressMethods)),
+                webSocket: Schema.optional(Schema.Literal(true)),
                 reference: Schema.optional(Schema.Literal(true)),
             })
         )
@@ -119,6 +121,67 @@ type Contract = {
     readonly ontology: OntologyIR;
     readonly id: string;
 };
+// Only the first hop can name a private import. Later hops are public
+// object properties. Follow the same object owner as the runtime, without
+// exposing the names of implementation details like a proxy's upstream.
+function verifyEgressPaths(graph: ReleaseGraph, contracts: ReadonlyMap<string, Contract>) {
+    const routes = new Map<string, Map<string, Set<string>>>();
+    function publicReferences(id: string) {
+        const cached = routes.get(id);
+        if (cached) return cached;
+        const ir = contracts.get(id)!.ontology;
+        const targets = new Map<string, Set<string>>();
+        for (const object of ir.objectTypes) {
+            const slots = referenceTargets({ ...ir, objectTypes: [object] });
+            if (!slots.size) continue;
+            let owner = graph.nodes[id]!;
+            // Activation has already rejected cycles in these fixed bindings.
+            while (owner.implementation.kind === "upstream" || owner.implementation.kind === "composed") {
+                const input =
+                    owner.implementation.kind === "upstream"
+                        ? "upstream"
+                        : compositionPlan(owner).objects[object.name]!;
+                owner = graph.nodes[owner.imports[input]!.target]!;
+            }
+            for (const slot of slots) {
+                const edge = Object.hasOwn(owner.imports, slot) && owner.imports[slot];
+                if (!edge || !edge.reference) throw new TypeError("Unknown egress path through " + slot);
+                const destinations = targets.get(slot) ?? new Set<string>();
+                destinations.add(edge.target);
+                targets.set(slot, destinations);
+            }
+        }
+        routes.set(id, targets);
+        return targets;
+    }
+    for (const id of contracts.keys()) {
+        const node = graph.nodes[id]!;
+        const impl = node.implementation;
+        if (impl.kind !== "owned") continue;
+        const functions = graph.releases[impl.release]!.manifest.implementation.functions;
+        for (const fn of Object.values(functions))
+            for (const use of fn.egress ?? []) {
+                if (typeof use === "string" || !use.via) continue;
+                const [first, ...rest] = use.via;
+                const edge = first && Object.hasOwn(node.imports, first) && node.imports[first];
+                if (!edge) throw new TypeError("Unknown egress path through " + first);
+                let current = new Set([edge.target]);
+                for (const slot of rest) {
+                    const next = new Set<string>();
+                    for (const parent of current) {
+                        const targets = publicReferences(parent).get(slot);
+                        if (!targets) throw new TypeError("Unknown egress path through " + slot);
+                        for (const target of targets) next.add(target);
+                    }
+                    current = next;
+                }
+                for (const target of current)
+                    if (!egressTargets(contracts.get(target)!.ontology).has(use.reference))
+                        throw new TypeError("Missing exported egress reference " + use.reference);
+            }
+    }
+}
+
 // Only verified deep snapshots can share compiled signatures across requests.
 // A caller may mutate an untrusted graph between verification attempts.
 const verified = new WeakMap<ReleaseGraph, ReadonlyMap<string, Contract>>();
@@ -206,27 +269,24 @@ export function verifyGraph(input: unknown, expectedId?: string): ReleaseGraph {
         const manifest = impl.kind === "owned" ? releases[impl.release]!.manifest : undefined;
         if (manifest && node.version !== manifest.version) throw new TypeError("Mismatched module version.");
         const requirements = new Map(Object.entries(manifest?.imports ?? {}));
-        const networkProperties =
-            impl.kind === "owned" || impl.kind === "adapter" ? networkTargets(ir) : new Set<string>();
-        for (const [slot, binding] of Object.entries(node.networks ?? {})) {
-            const byRow = networkProperties.delete(slot);
-            const requirement = requirements.get(slot);
-            const checked = restrictedNetwork(binding.network, binding);
+        const egressProperties =
+            impl.kind === "owned" || impl.kind === "adapter" ? egressTargets(ir) : new Set<string>();
+        const destinations = fixedEgress(manifest && declaredEgress(manifest.implementation.functions));
+        for (const [slot, binding] of Object.entries(node.egress ?? {})) {
+            const byRow = egressProperties.delete(slot);
+            const checked = egress(binding.destination, binding);
             if (
                 (impl.kind !== "owned" && impl.kind !== "adapter") ||
                 Object.hasOwn(node.imports, slot) ||
                 expected.has(slot) ||
                 byRow !== !!binding.reference ||
-                (byRow
-                    ? !!requirement
-                    : !!manifest &&
-                      (requirement?.contract !== networkContract || requirement.version !== undefined)) ||
+                (!byRow && !!manifest && !destinations.delete(slot)) ||
                 checked.methods.some((method, i) => method !== binding.methods[i])
             )
-                throw new TypeError("Invalid network binding " + slot + ".");
-            requirements.delete(slot);
+                throw new TypeError("Invalid egress binding " + slot + ".");
         }
-        if (networkProperties.size) throw new TypeError("Missing network property binding at " + id);
+        if (egressProperties.size || destinations.size)
+            throw new TypeError("Missing egress binding at " + id);
         for (const [slot, edge] of Object.entries(node.imports)) {
             const ref = expected.delete(slot);
             if (ref !== !!edge.reference) throw new TypeError("Incorrect access to import " + slot);
@@ -319,6 +379,7 @@ export function verifyGraph(input: unknown, expectedId?: string): ReleaseGraph {
         ready.add(id);
     }
     for (const id of done.keys()) activation(id);
+    verifyEgressPaths(graph, done);
     if (done.size !== Object.keys(graph.nodes).length || used.size !== Object.keys(releases).length)
         throw new TypeError("Unreachable node or release.");
     if (idOf(graph) !== graph.id) throw new TypeError("Release graph digest mismatch.");
@@ -369,7 +430,7 @@ export function build(
             if (typeof scope !== "symbol" || lexical.has(scope)) throw new TypeError("Invalid module scope.");
             lexical.set(scope, current);
         }
-        const { targets, slots, networks, properties } = moduleSlots(definition);
+        const { targets, slots, egress, properties } = moduleSlots(definition);
         for (const slot of Object.keys(bindings ?? {}))
             if (!slots.has(slot)) throw new TypeError("Unexpected binding " + slot);
         let implementation: ReleaseNode["implementation"];
@@ -393,7 +454,12 @@ export function build(
             implementation = { kind: "composed", ontology: source.ontology };
         } else if ("adapter" in source || "upstream" in source) {
             const kind = "adapter" in source ? "adapter" : "upstream";
-            if (storage !== undefined || Object.keys(source).some((k) => k !== "ontology" && k !== kind))
+            if (
+                storage !== undefined ||
+                Object.keys(source).some(
+                    (k) => k !== "ontology" && k !== kind && !(kind === "adapter" && k === "egress")
+                )
+            )
                 throw new TypeError("Unexpected implementation options for " + kind);
             implementation =
                 "adapter" in source
@@ -420,18 +486,18 @@ export function build(
             });
             implementation = owned(bundle, storage);
         }
-        const networkBindings = [...networks].sort().map((slot) => {
+        const egressBindings = [...egress].sort().map((slot) => {
             const binding = Object.hasOwn(bindings ?? {}, slot) && bindings?.[slot];
-            if (!binding || !("network" in binding))
-                throw new TypeError("Missing network binding " + slot + ".");
+            if (!binding || !("destination" in binding))
+                throw new TypeError("Missing egress binding " + slot + ".");
             return [slot, { ...binding, ...(properties.has(slot) && { reference: true as const }) }] as const;
         });
         const edges = [...slots]
-            .filter((slot) => !networks.has(slot))
+            .filter((slot) => !egress.has(slot))
             .sort()
             .map((slot) => {
                 const child = Object.hasOwn(bindings ?? {}, slot) && bindings?.[slot];
-                if (!child || "network" in child)
+                if (!child || "destination" in child)
                     throw new TypeError("Missing module import " + [...current, slot].join("."));
                 const ref = targets.has(slot);
                 if (ref && "shared" in child)
@@ -488,7 +554,7 @@ export function build(
             implementation,
             ...(semver !== undefined && { version: semver }),
             imports: Object.fromEntries(edges),
-            ...(networkBindings.length && { networks: Object.fromEntries(networkBindings) }),
+            ...(egressBindings.length && { egress: Object.fromEntries(egressBindings) }),
             ...(selection && {
                 exports: Schema.decodeUnknownSync(surface, { onExcessProperty: "error" })(selection),
             }),
@@ -529,7 +595,7 @@ export interface ModuleLock {
                 readonly ontology?: string;
                 readonly version?: string;
                 readonly resolution?: string;
-                readonly networks?: ReleaseNode["networks"];
+                readonly egress?: ReleaseNode["egress"];
                 readonly imports: Readonly<Record<string, string>>;
             }
         >
@@ -553,7 +619,7 @@ export function lockfile(input: ReleaseGraph): ModuleLock {
                                 ...(node.version && { version: node.version }),
                                 resolution: fingerprint(node),
                             }),
-                            ...(node.networks && { networks: node.networks }),
+                            ...(node.egress && { egress: node.egress }),
                             imports: Object.fromEntries(
                                 Object.entries(node.imports)
                                     .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))

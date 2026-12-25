@@ -99,6 +99,6 @@ export {
 export {
     collectReferences,
     containsOntologyReference,
-    containsNetworkReference,
+    containsEgressReference,
 } from "./ontology/references.js";
 export { withObjectSources } from "./ontology/sources.js";

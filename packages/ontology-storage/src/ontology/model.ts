@@ -207,7 +207,7 @@ export const makeStorageModel = Effect.fnUntraced(function* <
                     const encode = Schema.encodeUnknownSync(schema);
                     const references = definition.properties.filter(({ type }) =>
                         Array.from(handleTypes(type, types)).some(
-                            (h) => h.kind === "ontologyReference" || h.kind === "networkReference"
+                            (h) => h.kind === "ontologyReference" || h.kind === "egressReference"
                         )
                     );
                     const object = Object.freeze({

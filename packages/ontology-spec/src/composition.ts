@@ -1,10 +1,10 @@
+import { declaredEgress, fixedEgress, type EgressBinding, type EgressUse } from "./egress.js";
 import { linkTypeId, validate, type OntologyIR, type TypeDef } from "./ir/index.js";
 import { immutableDefinition, type OntologyModule, type ModuleRelease } from "./module.js";
-import { networkContract, type NetworkAccess, type RestrictedNetwork } from "./network.js";
-import { referenceTargets, networkTargets } from "./utils/handleTypes.js";
+import { referenceTargets, egressTargets } from "./utils/handleTypes.js";
 import type { TypedOntology, LinkModel } from "./author.js";
 import type { OntologyDefinition } from "./model.js";
-import type { OntologyReference, NetworkReference } from "./utils/values.js";
+import type { OntologyReference, EgressReference } from "./utils/values.js";
 
 type Model<IR> = IR extends TypedOntology<infer O extends OntologyDefinition> ? O : OntologyDefinition;
 type Objects<IR> = Model<IR>["objectTypes"];
@@ -28,8 +28,7 @@ export type ModuleContract<IR extends OntologyIR = OntologyIR> =
 export type ContractIR<C extends ModuleContract> = C extends { readonly ontology: infer I extends OntologyIR }
     ? I
     : C;
-export type ModuleRequirement = ModuleContract | NetworkAccess;
-export type ModuleImports = Readonly<Record<string, ModuleRequirement>>;
+export type ModuleImports = Readonly<Record<string, ModuleContract>>;
 
 /** Ordinary imports and reference targets are supplied together. A stored
  * reference declares a lazy requirement named by its target ontology ID. */
@@ -44,6 +43,7 @@ export interface ModuleComposition<IR extends OntologyIR = OntologyIR> {
 export interface AdapterModule<IR extends OntologyIR = OntologyIR> extends ModuleComposition<IR> {
     readonly ontology: IR;
     readonly adapter: string;
+    readonly egress?: readonly string[];
 }
 type Adaptable = ModuleComposition & {
     readonly ontology: OntologyIR;
@@ -52,21 +52,32 @@ type Adaptable = ModuleComposition & {
     readonly migrations?: never;
     readonly storage?: never;
     readonly adapter?: never;
+    readonly egress?: never;
     readonly upstream?: never;
     readonly compose?: never;
 };
-export function adapter<const IR extends OntologyIR>(
+type AdapterOptions<E extends readonly string[]> = { readonly egress: E };
+export function adapter<const IR extends OntologyIR, const E extends readonly string[] = []>(
     ontology: IR,
-    name: string
-): { readonly ontology: IR; readonly adapter: string };
-export function adapter<const M extends Adaptable>(
+    name: string,
+    options?: AdapterOptions<E>
+): { readonly ontology: IR; readonly adapter: string; readonly egress: E };
+export function adapter<const M extends Adaptable, const E extends readonly string[] = []>(
     contract: M,
-    name: string
-): Omit<M, "adapter"> & { readonly adapter: string };
-export function adapter(contract: OntologyIR | Adaptable, name: string) {
+    name: string,
+    options?: AdapterOptions<E>
+): Omit<M, "adapter" | "egress"> & { readonly adapter: string; readonly egress: E };
+export function adapter(
+    contract: OntologyIR | Adaptable,
+    name: string,
+    options?: AdapterOptions<readonly string[]>
+) {
     if (!name.trim()) throw new TypeError("An adapter must have a binding name.");
     const module = "ontology" in contract ? contract : { ontology: contract };
-    return immutableDefinition({ ...module, adapter: name });
+    const egress = options?.egress ?? [];
+    if (egress.some((k) => !k.trim()) || new Set(egress).size !== egress.length)
+        throw new TypeError("Expected distinct adapter egress names.");
+    return immutableDefinition({ ...module, adapter: name, egress });
 }
 export type StorageLayout = "isolated" | "shared" | "memory";
 /** Separate physical storage per instance. */
@@ -79,6 +90,7 @@ export const memory = () => "memory" as const;
 export function owned<
     const M extends ModuleNode & {
         readonly adapter?: never;
+        readonly egress?: never;
         readonly upstream?: never;
         readonly compose?: never;
         readonly storage?: never;
@@ -151,7 +163,7 @@ export type ModuleNode = (
         readonly bindings?: Readonly<Record<string, ModuleBinding>>;
         readonly scopes?: readonly symbol[];
     };
-export type ModuleBinding = ModuleProvider | RestrictedNetwork;
+export type ModuleBinding = ModuleProvider | EgressBinding;
 export type ModuleProvider = ModuleNode | ModuleRelease | SharedModule | ModuleSelf;
 export interface SharedModule<M extends ModuleNode | ModuleRelease = ModuleNode | ModuleRelease> {
     readonly shared: string;
@@ -164,14 +176,14 @@ export function share<const M extends ModuleNode | ModuleRelease>(name: string, 
     return immutableDefinition({ shared: name, module });
 }
 
-type ReferenceIds<T, Kind extends "ontology" | "network", Depth extends 1[] = []> =
+type ReferenceIds<T, Kind extends "ontology" | "egress", Depth extends 1[] = []> =
     T extends OntologyReference<infer Id>
         ? Kind extends "ontology"
             ? Id
             : never
-        : T extends NetworkReference<infer Network>
-          ? Kind extends "network"
-              ? Network
+        : T extends EgressReference<infer Egress>
+          ? Kind extends "egress"
+              ? Egress
               : never
           : Depth["length"] extends 6
             ? never
@@ -181,22 +193,30 @@ type ReferenceIds<T, Kind extends "ontology" | "network", Depth extends 1[] = []
                 ? { [P in keyof T]: ReferenceIds<T[P], Kind, [1, ...Depth]> }[keyof T]
                 : never;
 /** Ontology IDs declared by reference-valued properties, including nested records. */
-type Targets<I, Kind extends "ontology" | "network"> =
+type Targets<I, Kind extends "ontology" | "egress"> =
     I extends TypedOntology<infer O extends OntologyDefinition>
         ? {
               [K in keyof O["objectTypes"]]: ReferenceIds<O["objectTypes"][K]["properties"], Kind>;
           }[keyof O["objectTypes"]]
         : string;
 export type OntologyReferenceTargets<I> = Targets<I, "ontology">;
-export type NetworkReferenceTargets<I> = Targets<I, "network">;
+export type EgressReferenceTargets<I> = Targets<I, "egress">;
+type FixedSlots<M> = M extends { readonly egress: infer E }
+    ? E extends readonly string[]
+        ? E[number]
+        : E extends Readonly<Record<string, readonly EgressUse[]>>
+          ? Extract<E[keyof E][number], string>
+          : never
+    : never;
 type Slots<M> =
+    | FixedSlots<M>
     | (M extends { readonly imports: infer I } ? Keys<I> : never)
     | (M extends UpstreamModule | ComposedModule
           ? never
           : M extends { readonly release: ModuleRelease }
             ? string
             : M extends { readonly ontology: infer O }
-              ? OntologyReferenceTargets<O> | NetworkReferenceTargets<O>
+              ? OntologyReferenceTargets<O> | EgressReferenceTargets<O>
               : never);
 type Unbound<M> = Exclude<Slots<M>, M extends { readonly bindings: infer P } ? Keys<P> : never>;
 
@@ -207,45 +227,51 @@ export function moduleSlots(node: ModuleNode) {
     // Exports narrow what callers can see, never the implementation's dependencies.
     const targets = "upstream" in node || "compose" in node ? new Set<string>() : referenceTargets(ir);
     const imports = "release" in node ? node.release.manifest.imports : node.imports;
-    const properties = "upstream" in node || "compose" in node ? new Set<string>() : networkTargets(ir);
-    const networks = new Set(properties);
-    for (const [slot, requirement] of Object.entries(imports ?? {})) {
-        const network =
-            "kind" in requirement
-                ? requirement.kind === "network"
-                : "contract" in requirement && requirement.contract === networkContract;
+    const properties = "upstream" in node || "compose" in node ? new Set<string>() : egressTargets(ir);
+    const fixed =
+        "adapter" in node
+            ? (node.egress ?? [])
+            : fixedEgress(
+                  "release" in node
+                      ? declaredEgress(node.release.manifest.implementation.functions)
+                      : "egress" in node
+                        ? node.egress
+                        : undefined
+              );
+    const egress = new Set(properties);
+    for (const slot of fixed) {
         if (properties.has(slot))
-            throw new TypeError("A network property already declares import " + slot + ".");
-        if (network) networks.add(slot);
+            throw new TypeError("An egress property already declares binding " + slot + ".");
+        egress.add(slot);
     }
-    for (const slot of networks)
-        if (targets.has(slot)) throw new TypeError("Ambiguous network and ontology binding " + slot + ".");
+    for (const slot of egress)
+        if (targets.has(slot) || Object.hasOwn(imports ?? {}, slot))
+            throw new TypeError("Ambiguous egress and ontology binding " + slot + ".");
     return {
         targets,
-        networks,
+        egress,
         properties,
-        slots: new Set([...Object.keys(imports ?? {}), ...targets, ...networks]),
+        slots: new Set([...Object.keys(imports ?? {}), ...targets, ...egress]),
     };
 }
 
 // A pulled IR can have dynamic slots. Check concrete authoring sites here
 // and recheck decoded releases in moduleSlots and the graph verifier.
 type PropertyBinding<M, K> = M extends { readonly ontology: infer O }
-    ? string extends NetworkReferenceTargets<O>
+    ? string extends EgressReferenceTargets<O>
         ? ModuleBinding
-        : K extends NetworkReferenceTargets<O>
-          ? RestrictedNetwork
+        : K extends EgressReferenceTargets<O>
+          ? EgressBinding
           : ModuleProvider
     : ModuleBinding;
-type BindingFor<M, K> = M extends { readonly imports: infer I }
-    ? K extends keyof I
-        ? I[K] extends NetworkAccess
-            ? RestrictedNetwork
-            : I[K] extends ModuleContract
+type BindingFor<M, K> =
+    K extends FixedSlots<M>
+        ? EgressBinding
+        : M extends { readonly imports: infer I }
+          ? K extends keyof I
               ? ModuleProvider
-              : ModuleBinding
-        : PropertyBinding<M, K>
-    : PropertyBinding<M, K>;
+              : PropertyBinding<M, K>
+          : PropertyBinding<M, K>;
 
 type Provided<M, B> = Omit<M, "bindings"> & {
     readonly bindings: (M extends { readonly bindings: infer P } ? P : {}) & B;
@@ -264,7 +290,7 @@ type CheckedBindings<M, B> = B & { [K in keyof B]: K extends Unbound<M> ? Bindin
 function capture(module: ModuleNode, self: ModuleSelf, supplied: Readonly<Record<string, ModuleBinding>>) {
     const names = new Map<ModuleBinding, string>();
     const fixed = (value: ModuleBinding): value is ModuleNode | ModuleRelease =>
-        !("network" in value || "shared" in value || "lexical" in value);
+        !("destination" in value || "shared" in value || "lexical" in value);
     const { targets } = moduleSlots(module);
     for (const name of Object.keys(supplied).sort()) {
         const value = supplied[name]!;
@@ -322,10 +348,10 @@ export function provide(
         ontology: module.exports ? exportedOntology(ir, module.exports) : ir,
     });
     const bindings = typeof input === "function" ? capture(module, self, input({ self })) : input;
-    const { slots, networks } = moduleSlots(module);
+    const { slots, egress } = moduleSlots(module);
     for (const slot of Object.keys(bindings)) {
         if (!slots.has(slot)) throw new TypeError("Unknown import " + slot);
-        if (networks.has(slot) !== "network" in bindings[slot]!)
+        if (egress.has(slot) !== "destination" in bindings[slot]!)
             throw new TypeError("Wrong binding kind for " + slot + ".");
         if (Object.hasOwn(module.bindings ?? {}, slot)) throw new TypeError("Already provided " + slot);
     }
@@ -434,7 +460,7 @@ export function requirements(module: ModuleProvider): readonly (readonly string[
         if ("lexical" in provider) return;
         const node = "shared" in provider ? provider.module : provider;
         if ("manifest" in node) {
-            for (const id of moduleSlots({ release: node }).slots) paths.push([...path, id]);
+            for (const id of [...moduleSlots({ release: node }).slots].sort()) paths.push([...path, id]);
             return;
         }
         if (active.has(node)) throw new TypeError("Cyclic module dependency at " + path.join("."));
@@ -442,7 +468,7 @@ export function requirements(module: ModuleProvider): readonly (readonly string[
         for (const slot of [...moduleSlots(node).slots].sort()) {
             const supplied = Object.hasOwn(node.bindings ?? {}, slot) && node.bindings?.[slot];
             if (!supplied) paths.push([...path, slot]);
-            else if (!("network" in supplied)) visit(supplied, [...path, slot]);
+            else if (!("destination" in supplied)) visit(supplied, [...path, slot]);
         }
         active.delete(node);
     }

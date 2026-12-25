@@ -67,9 +67,9 @@ export interface OntologyReference<
     };
 }
 
-/** A network property identifies the binding, never a URL, credential or
+/** An egress property identifies the binding, never a URL, credential or
  * user-selected connection ID. The owning record determines the connection. */
-export interface NetworkReference<Network extends string = string> {
-    readonly network: Network;
+export interface EgressReference<Egress extends string = string> {
+    readonly egress: Egress;
     readonly source?: OntologyReference["source"];
 }

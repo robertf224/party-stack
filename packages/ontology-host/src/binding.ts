@@ -20,7 +20,6 @@ import type {
     ContractIR,
     ModuleContract,
     ModuleExports,
-    ModuleRequirement,
     ModuleImports,
     OntologyDefinition,
     OntologyIR,
@@ -99,16 +98,20 @@ export interface BackendAdapter {
 export function providerEnvironment<
     const IR extends OntologyIR = OntologyIR,
     const I extends ModuleImports = {},
+    const E extends readonly string[] = [],
 >(
     module:
-        | { readonly ontology: IR; readonly imports?: I }
-        | { readonly ontology?: never; readonly imports: I }
+        | { readonly ontology: IR; readonly imports?: I; readonly egress?: E }
+        | { readonly ontology?: never; readonly imports: I; readonly egress?: E }
 ) {
     return Effect.gen(function* () {
         const invocation = yield* CurrentInvocation;
         if (!invocation) return yield* failure("InvalidConfiguration", "No module invocation.");
+        for (const slot of module.egress ?? [])
+            if (!Object.hasOwn(invocation.egress ?? {}, slot))
+                return yield* failure("InvalidConfiguration", "Missing egress binding " + slot + ".");
         const imports = Object.fromEntries(
-            Object.entries<ModuleRequirement>(module.imports ?? {}).map(([slot, contract]) => [
+            Object.entries<ModuleContract>(module.imports ?? {}).map(([slot, contract]) => [
                 slot,
                 {
                     contract: contractId(contract),
@@ -116,12 +119,12 @@ export function providerEnvironment<
                 },
             ])
         );
-        const { env, open, networks } = yield* bindInvocation(invocation, imports, module.ontology);
+        const { env, open, egress } = yield* bindInvocation(invocation, imports, module.ontology);
         return {
             parentObject: invocation.parentObject ?? null,
             context: invocation.context as Readonly<Principal<IR>>,
-            env: env as ModuleEnvironment<I, IR>,
-            networks,
+            env: env as ModuleEnvironment<I, IR, E>,
+            egress,
             open,
         };
     });

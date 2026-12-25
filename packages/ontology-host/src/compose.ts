@@ -144,12 +144,12 @@ export function composeBackend(
         }
         return projected;
     }
-    const networks: BoundOntology["networks"] = Array.from(inputs.values()).some((s) => s.view.networks)
+    const egress: BoundOntology["egress"] = Array.from(inputs.values()).some((s) => s.view.egress)
         ? {
               open: (ref) =>
-                  (ref.source && object(ref.source.objectType)?.view.networks?.open(ref)) ??
+                  (ref.source && object(ref.source.objectType)?.view.egress?.open(ref)) ??
                   Effect.fail(unavailable()),
           }
         : undefined;
-    return { backend, follow, visible, networks };
+    return { backend, follow, visible, egress };
 }
