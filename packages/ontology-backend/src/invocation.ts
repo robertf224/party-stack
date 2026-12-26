@@ -1,7 +1,7 @@
 import { immutableDefinition } from "@party-stack/ontology-spec";
 import { SourcedEgressReference, SourcedOntologyReference } from "@party-stack/ontology-spec/effect";
 import { compileQuery, isTypedQuery } from "@party-stack/ontology-spec/query";
-import { referenceTargets } from "@party-stack/ontology-spec/utils";
+import { egressTargets, referenceTargets } from "@party-stack/ontology-spec/utils";
 import { satisfiesModuleVersion } from "@party-stack/ontology-storage/module";
 import { Context, Effect, FiberSet, Semaphore, Schema, type Scope } from "effect";
 import { BackendError, classifyBackendFailure } from "./errors.js";
@@ -14,6 +14,7 @@ import type {
     ParentObject,
     EgressReference,
     EgressUse,
+    EgressProperty,
     EgressMessage,
     EgressClient,
     EffectEgressSocket,
@@ -119,71 +120,78 @@ const failure = (kind: "SessionExpired" | "InvalidConfiguration" | "NotFound", m
     new BackendError({ operation: "executeFunction", kind, message, retryable: false });
 const expired = () => failure("SessionExpired", "This function has returned.");
 
-interface EgressScope {
-    readonly references: Set<string>;
-    readonly children: Map<string, EgressScope>;
-}
-const empty = (): EgressScope => ({ references: new Set(), children: new Map() });
 const denied = () => failure("NotFound", "Resource not found.");
 
-// Snapshot a locator before matching it. A mutable input cannot select one
-// capability during authorization and a different one at dispatch.
-function permitted(scope: EgressScope | undefined, open: OpenEgress | undefined): OpenEgress | undefined {
-    if (!open || !scope?.references.size) return;
+// A visible handle is usable only at its declared property. Pin the binding
+// from the receiving view, then let the issuer verify the actual row again.
+function permitted(
+    ir: OntologyIR,
+    grants: readonly EgressProperty[],
+    open?: OpenEgress
+): OpenEgress | undefined {
+    if (!open || !grants.length) return;
+    const allowed = grants.flatMap((grant) => {
+        const slots = egressTargets(ir, grant);
+        return slots.size === 1 ? [{ ...grant, slot: [...slots][0] }] : [];
+    });
+    if (!allowed.length) return;
     return (ref, read) =>
         Schema.decodeUnknownEffect(SourcedEgressReference)(ref).pipe(
             Effect.mapError(denied),
             Effect.map(immutableDefinition),
             Effect.flatMap((value) =>
-                scope.references.has(value.egress) ? open(value, read) : Effect.fail(denied())
+                allowed.some(
+                    ({ objectType, property, slot }) =>
+                        value.source.objectType === objectType &&
+                        value.source.property === property &&
+                        value.egress === slot
+                )
+                    ? open(value, read)
+                    : Effect.fail(denied())
             )
         );
 }
 
-function limited(view: OntologyView, scope: EgressScope | undefined): OntologyView {
-    const open = permitted(scope, view.egress?.open);
+function limited(view: OntologyView, grants: readonly EgressProperty[], issuer?: string): OntologyView {
+    const open = permitted(
+        view.ir,
+        grants.filter((g) => g.ontology === issuer),
+        view.egress?.open
+    );
+    // Direct grants end here. Named issuers can be reached only through
+    // public references below this import, never through a sibling import.
+    const nested = grants.filter((g) => g.ontology && g.ontology !== issuer);
     return Object.freeze({
         ir: view.ir,
         context: view.context,
         backend: view.backend,
         ...(open && { egress: Object.freeze({ open }) }),
-        open: follow(scope, view.open),
+        open: follow(view.open, (child, id) => limited(child, nested, id)),
     });
 }
 
 function follow(
-    scope: EgressScope | undefined,
-    open: NonNullable<HandlerInvocation["open"]>
+    open: NonNullable<HandlerInvocation["open"]>,
+    select: (child: OntologyView, id: string) => OntologyView
 ): NonNullable<HandlerInvocation["open"]> {
     return (ref, read) =>
         Schema.decodeUnknownEffect(SourcedOntologyReference)(ref).pipe(
             Effect.mapError(denied),
             Effect.map(immutableDefinition),
-            Effect.flatMap((value) =>
-                Effect.map(open(value, read), (child) => limited(child, scope?.children.get(value.ontology)))
-            )
+            Effect.flatMap((value) => Effect.map(open(value, read), (child) => select(child, value.ontology)))
         );
 }
 
-/** Compile a function's declarations once. Apply them before either a JS or
- * external implementation runs, including to views reached through imports.
- * The issuing view still validates each actual reference and every dispatch. */
-export function functionEgress(uses: readonly EgressUse[] = []) {
-    const root = empty();
-    const fixed: string[] = [];
-    for (const use of uses) {
-        if (typeof use === "string") {
-            fixed.push(use);
-            continue;
-        }
-        let current = root;
-        for (const via of use.via ?? []) {
-            const child = current.children.get(via) ?? empty();
-            current.children.set(via, child);
-            current = child;
-        }
-        current.references.add(use.reference);
-    }
+/** Fixed imports and row-selected children both start a new public view. */
+export function functionEgress(ir: OntologyIR, uses: readonly EgressUse[] = []) {
+    const fixed = uses.filter((use) => typeof use === "string");
+    const grants = uses.filter((use) => typeof use !== "string");
+    const local = grants.filter((g) => !g.from);
+    const imported = (view: OntologyView, name: string) =>
+        limited(
+            view,
+            grants.filter((g) => g.from === name)
+        );
     return <A>(run: Effect.Effect<A, BackendError>) =>
         Effect.flatMap(CurrentInvocation, (source) => {
             if (!source)
@@ -206,9 +214,7 @@ export function functionEgress(uses: readonly EgressUse[] = []) {
                               ...binding,
                               fixed: Object.freeze({
                                   reference: binding.fixed.reference,
-                                  resolve: Effect.map(binding.fixed.resolve, (view) =>
-                                      limited(view, root.children.get(name))
-                                  ),
+                                  resolve: Effect.map(binding.fixed.resolve, (view) => imported(view, name)),
                               }),
                           })
                         : binding,
@@ -221,8 +227,8 @@ export function functionEgress(uses: readonly EgressUse[] = []) {
                     ...source,
                     imports: Object.freeze(imports),
                     egress: Object.freeze(selected),
-                    openEgress: permitted(root, source.openEgress),
-                    open: source.open && follow(root, source.open),
+                    openEgress: permitted(ir, local, source.openEgress),
+                    open: source.open && follow(source.open, imported),
                 })
             );
         });

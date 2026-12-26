@@ -53,7 +53,15 @@ const versionOf = (
 const text = Schema.NonEmptyString;
 const external = Schema.Struct({ external: text, version: text });
 const uses = Schema.Array(
-    Schema.Union([text, Schema.Struct({ reference: text, via: Schema.optional(Schema.Array(text)) })])
+    Schema.Union([
+        text,
+        Schema.Struct({
+            from: Schema.optional(text),
+            ontology: Schema.optional(text),
+            objectType: text,
+            property: text,
+        }),
+    ])
 );
 const egress = Schema.optional(uses);
 const functions = Schema.Record(
@@ -200,8 +208,8 @@ export function objectSelection(contract: ModuleContract) {
     };
 }
 
-// Local handles and the first hop are known before assembly. The graph
-// verifier checks the remaining hops against the installed public contracts.
+// Local properties are known before assembly. Imports are checked against
+// the actual public surface when the graph is linked.
 function validateEgress(ir: OntologyIR, imports: object | undefined, permissions: FunctionEgress) {
     const names = new Set(ir.functions.map((fn) => fn.name));
     const references = egressTargets(ir);
@@ -211,14 +219,16 @@ function validateEgress(ir: OntologyIR, imports: object | undefined, permissions
         if (!names.has(name)) throw new TypeError("Unknown function for egress " + name + ".");
         const seen = new Set<string>();
         for (const use of uses) {
-            const key = JSON.stringify(typeof use === "string" ? use : [use.via ?? [], use.reference]);
+            const key = JSON.stringify(
+                typeof use === "string" ? use : [use.from, use.ontology, use.objectType, use.property]
+            );
             if (seen.has(key)) throw new TypeError("Duplicate egress declaration on " + name + ".");
             seen.add(key);
             if (typeof use === "string") {
                 if (!use.trim() || use.trim() !== use || has(use) || references.has(use))
                     throw new TypeError("Invalid or conflicting egress name " + use + ".");
-            } else if (use.via ? !use.via.length || !has(use.via[0]!) : !references.has(use.reference)) {
-                throw new TypeError("Unknown egress reference or path for " + name + ".");
+            } else if (use.from ? !has(use.from) : use.ontology || egressTargets(ir, use).size !== 1) {
+                throw new TypeError("Unknown egress property or import for " + name + ".");
             }
         }
     }

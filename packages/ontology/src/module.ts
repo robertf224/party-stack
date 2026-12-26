@@ -2,6 +2,7 @@ export {
     defineModule,
     egress,
     type EgressUse,
+    type EgressProperty,
     type FunctionEgress,
     type EgressBinding,
     type EgressRequest,

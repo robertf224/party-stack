@@ -121,10 +121,10 @@ type Contract = {
     readonly ontology: OntologyIR;
     readonly id: string;
 };
-// Only the first hop can name a private import. Later hops are public
-// object properties. Follow the same object owner as the runtime, without
-// exposing the names of implementation details like a proxy's upstream.
-function verifyEgressPaths(graph: ReleaseGraph, contracts: ReadonlyMap<string, Contract>) {
+// A function can name its own import and a public issuer below it.
+// Resolve public references through projections, compositions and caches.
+// A private implementation dependency is never an exported issuer.
+function verifyEgressProperties(graph: ReleaseGraph, contracts: ReadonlyMap<string, Contract>) {
     const routes = new Map<string, Map<string, Set<string>>>();
     function publicReferences(id: string) {
         const cached = routes.get(id);
@@ -154,6 +154,20 @@ function verifyEgressPaths(graph: ReleaseGraph, contracts: ReadonlyMap<string, C
         routes.set(id, targets);
         return targets;
     }
+    function issuer(root: string, ontology: string) {
+        const seen = new Set([root]);
+        const matches = new Set<string>();
+        for (const id of seen) {
+            for (const [name, targets] of publicReferences(id)) {
+                for (const target of targets) {
+                    if (name === ontology) matches.add(target);
+                    else seen.add(target);
+                }
+            }
+        }
+        if (matches.size !== 1) throw new TypeError("Missing or ambiguous egress issuer " + ontology);
+        return [...matches][0]!;
+    }
     for (const id of contracts.keys()) {
         const node = graph.nodes[id]!;
         const impl = node.implementation;
@@ -161,23 +175,14 @@ function verifyEgressPaths(graph: ReleaseGraph, contracts: ReadonlyMap<string, C
         const functions = graph.releases[impl.release]!.manifest.implementation.functions;
         for (const fn of Object.values(functions))
             for (const use of fn.egress ?? []) {
-                if (typeof use === "string" || !use.via) continue;
-                const [first, ...rest] = use.via;
-                const edge = first && Object.hasOwn(node.imports, first) && node.imports[first];
-                if (!edge) throw new TypeError("Unknown egress path through " + first);
-                let current = new Set([edge.target]);
-                for (const slot of rest) {
-                    const next = new Set<string>();
-                    for (const parent of current) {
-                        const targets = publicReferences(parent).get(slot);
-                        if (!targets) throw new TypeError("Unknown egress path through " + slot);
-                        for (const target of targets) next.add(target);
-                    }
-                    current = next;
-                }
-                for (const target of current)
-                    if (!egressTargets(contracts.get(target)!.ontology).has(use.reference))
-                        throw new TypeError("Missing exported egress reference " + use.reference);
+                if (typeof use === "string" || !use.from) continue;
+                const edge = Object.hasOwn(node.imports, use.from) && node.imports[use.from];
+                if (!edge) throw new TypeError("Unknown egress import " + use.from);
+                const target = use.ontology ? issuer(edge.target, use.ontology) : edge.target;
+                if (egressTargets(contracts.get(target)!.ontology, use).size !== 1)
+                    throw new TypeError(
+                        "Missing exported egress property " + use.objectType + "." + use.property
+                    );
             }
     }
 }
@@ -378,7 +383,7 @@ export function verifyGraph(input: unknown, expectedId?: string): ReleaseGraph {
         ready.add(id);
     }
     for (const id of done.keys()) activation(id);
-    verifyEgressPaths(graph, done);
+    verifyEgressProperties(graph, done);
     if (done.size !== Object.keys(graph.nodes).length || used.size !== Object.keys(releases).length)
         throw new TypeError("Unreachable node or release.");
     if (idOf(graph) !== graph.id) throw new TypeError("Release graph digest mismatch.");

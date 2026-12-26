@@ -79,7 +79,7 @@ export const resolveRelease = Effect.fn("Module.resolve")(function* (
         );
     }
     for (const [name, handler] of functions) {
-        const restrict = functionEgress(manifest.implementation.functions[name]!.egress);
+        const restrict = functionEgress(manifest.ontology, manifest.implementation.functions[name]!.egress);
         functions.set(name, (tx, params) => restrict(Effect.suspend(() => handler(tx, params))));
     }
     return { module: manifest, functions: Object.fromEntries(functions) };

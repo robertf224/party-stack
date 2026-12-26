@@ -54,8 +54,8 @@ const app = s.ontology({
     },
 });
 const read = queryBuilder<typeof app.Type>().from({ c: "Connection" });
-const grants = { direct: ["api"], viaRecord: [{ reference: "saved" }] } as const;
 const source = { objectType: "Connection", property: "egress" };
+const grants = { direct: ["api"], viaRecord: [source] } as const;
 const module = defineModule({
     ontology: app,
     egress: grants,
@@ -95,12 +95,12 @@ it("stores requirements in releases, restricts each binding and locks the public
     expect(() => destination("clock", { methods: [] })).toThrow();
     expect(() => buildModule({ ...module, egress: { unknown: ["clock"] } })).toThrow(/unknown function/i);
     expect(() => buildModule({ ...module, egress: { direct: ["api", "api"] } })).toThrow(/duplicate/i);
-    expect(() => buildModule({ ...module, egress: { direct: [{ reference: "missing" }] } })).toThrow(
+    expect(() =>
+        buildModule({ ...module, egress: { direct: [{ ...source, property: "missing" }] } })
+    ).toThrow(/unknown egress/i);
+    expect(() => buildModule({ ...module, egress: { direct: [{ from: "missing", ...source }] } })).toThrow(
         /unknown egress/i
     );
-    expect(() =>
-        buildModule({ ...module, egress: { direct: [{ reference: "saved", via: ["missing"] }] } })
-    ).toThrow(/unknown egress/i);
     const missing = s.ontology({ id: "empty" });
     expect(() =>
         build(
@@ -109,7 +109,7 @@ it("stores requirements in releases, restricts each binding and locks the public
                     ontology: app,
                     imports: { directory: missing },
                     functions: module.functions,
-                    egress: { viaRecord: [{ reference: "saved", via: ["directory"] }] },
+                    egress: { viaRecord: [{ from: "directory", ...source }] },
                 }),
                 { directory: defineModule({ ontology: missing }), saved: provideEgress.saved }
             )
@@ -449,6 +449,47 @@ const libraryModule = provide(defineModule({ ontology: library, imports: { previ
     saved: provideEgress.saved,
 }));
 
+it("a nested issuer must be unique among the import's public reference targets", () => {
+    const branch = (id: string) =>
+        s.ontology({
+            id,
+            objectTypes: {
+                Item: s.objectType({
+                    primaryKey: "id",
+                    properties: { id: s.string(), preview: s.ontologyReference(preview) },
+                }),
+            },
+        });
+    const left = branch("left");
+    const right = branch("right");
+    const catalog = s.ontology({
+        id: "catalog",
+        objectTypes: {
+            Directory: s.objectType({
+                primaryKey: "id",
+                properties: {
+                    id: s.string(),
+                    left: s.ontologyReference(left),
+                    right: s.ontologyReference(right),
+                },
+            }),
+        },
+    });
+    const connect = provide(defineModule({ ontology: preview }), { saved: provideEgress.saved });
+    const a = provide(defineModule({ ontology: left }), { preview: connect });
+    const b = provide(defineModule({ ontology: right }), { preview: connect });
+    const both = provide(defineModule({ ontology: catalog }), { left: a, right: b });
+    const lookup = (ir: typeof catalog | typeof left) =>
+        defineModule({
+            ontology: s.ontology({ id: "lookup", functions: { lookup: fn } }),
+            imports: { documents: ir },
+            functions: { lookup: { javascript: "lookup" } },
+            egress: { lookup: [{ from: "documents", ontology: "preview", ...source }] },
+        });
+    expect(() => build(provide(lookup(catalog), { documents: both }))).toThrow(/ambiguous egress issuer/i);
+    expect(() => build(provide(lookup(left), { documents: a }))).not.toThrow();
+});
+
 it.live("a function follows the public reference path through a composition and a cache", () =>
     Effect.gen(function* () {
         const f = fixture();
@@ -458,14 +499,13 @@ it.live("a function follows the public reference path through a composition and 
             cache: provide(cachedProxy(library), { upstream: libraryModule }),
         });
         const api = compose({ ontology: portal, imports: { inventory: library, lookup } });
-        const settings = (via: readonly string[]) => ({
+        const settings = (ontology: string) => ({
             ontology: lookup,
             imports: { library },
-            egress: { lookup: [{ via, reference: "saved" }] },
+            egress: { lookup: [{ from: "library", ontology, ...source }] },
         });
-        const path = ["library", "preview"];
         const handlers = defineModule({
-            ...settings(path),
+            ...settings("preview"),
             functions: {
                 lookup: async (_, { ontology, env }) => {
                     const documents = await ontology.open(env.library);
@@ -481,22 +521,25 @@ it.live("a function follows the public reference path through a composition and 
                 },
             },
         });
-        const assemble = (via: readonly string[]) =>
+        const assemble = (ontology: string) =>
             build(
                 provide(api, () => ({
                     inventory,
                     lookup: provide(
-                        defineModule({ ...settings(via), functions: { lookup: { javascript: "lookup" } } }),
+                        defineModule({
+                            ...settings(ontology),
+                            functions: { lookup: { javascript: "lookup" } },
+                        }),
                         { library: inventory }
                     ),
                 }))
             );
-        expect(() => assemble(["library", "cache", "upstream", "preview"])).toThrow(/unknown egress path/i);
+        expect(() => assemble("cache")).toThrow(/egress issuer/i);
         const host = yield* makeHost({
             ...f.options,
             functions: { loadJavaScript: () => Effect.succeed(handlers.functions) },
         });
-        yield* host.deploy("portal", decodeGraph(encodeGraph(assemble(path))));
+        yield* host.deploy("portal", decodeGraph(encodeGraph(assemble("preview"))));
         const home = yield* (yield* host.bind("portal", portal)).get({});
         yield* home.backend.applyAction(create);
         expect(yield* home.backend.executeFunction("lookup", {})).toBe("saved");

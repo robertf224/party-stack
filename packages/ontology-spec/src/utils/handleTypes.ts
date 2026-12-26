@@ -51,12 +51,19 @@ export function referenceTargets(ir: OntologyIR): Set<string> {
 
 /** Egress references, like ontology references, infer their binding from
  * reachable properties. A parameter alone never grants access. */
-export function egressTargets(ir: OntologyIR): Set<string> {
+export function egressTargets(
+    ir: OntologyIR,
+    source?: { readonly objectType: string; readonly property: string }
+): Set<string> {
     const types = new Map(ir.types.map((t) => [t.name, t.type]));
     const targets = new Set<string>();
-    for (const object of ir.objectTypes)
-        for (const property of object.properties)
+    for (const object of ir.objectTypes) {
+        if (source && object.name !== source.objectType) continue;
+        for (const property of object.properties) {
+            if (source && property.name !== source.property) continue;
             for (const handle of handleTypes(property.type, types))
                 if (handle.kind === "egressReference") targets.add(handle.value.egress);
+        }
+    }
     return targets;
 }

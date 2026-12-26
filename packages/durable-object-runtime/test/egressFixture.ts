@@ -27,12 +27,13 @@ export const vault = s.ontology({
 const localProperties = { ...properties, vault: s.ontologyReference(vault) };
 const local = { ...all, select: Object.keys(localProperties).map((k) => selectField(k, field("c", k))) };
 export const imports = { inventory };
+const accountEgress = { objectType: "Account", property: "egress" } as const;
 const permissions = {
     request: [
         "directory",
-        { reference: "saved" },
-        { via: ["inventory"], reference: "saved" },
-        { via: ["vault"], reference: "saved" },
+        accountEgress,
+        { from: "inventory", ...accountEgress },
+        { from: "vault", ...accountEgress },
     ],
 } as const;
 const signature = s.functionSignature({

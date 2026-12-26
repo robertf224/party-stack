@@ -58,7 +58,7 @@ const imports = { connect: inventory };
 const handlers = defineModule({
     ontology: app,
     imports,
-    egress: { lookup: [{ via: ["connect"], reference: "saved" }] },
+    egress: { lookup: [{ from: "connect", ...source }] },
     functions: {
         lookup: async (_, { ontology, env }) => {
             const connect = await ontology.open(env.connect);
@@ -72,7 +72,7 @@ const handlers = defineModule({
 const application = defineModule({
     ontology: app,
     imports,
-    egress: { lookup: [{ via: ["connect"], reference: "saved" }] },
+    egress: { lookup: [{ from: "connect", ...source }] },
     functions: { lookup: { javascript: "lookup" } },
 });
 const direct = provide(adapter(inventory, "inventory"), {
@@ -198,7 +198,7 @@ for (const [name, connect] of [
                 ontology: app,
                 imports: { connect: inventory, mirror: inventory },
                 functions: application.functions,
-                egress: { lookup: [{ via: ["mirror"], reference: "saved" }] },
+                egress: { lookup: [{ from: "mirror", ...source }] },
             });
             yield* host.deploy("a", build(provide(other, { connect, mirror: connect })));
             expect(yield* Effect.isFailure(read("a", "alice"))).toBe(true);

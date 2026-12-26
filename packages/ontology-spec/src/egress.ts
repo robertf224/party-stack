@@ -1,12 +1,13 @@
-/** Fixed destinations are injected into this function's environment. Record
- * grants still require a readable handle, optionally through named imports
- * or reference targets. A path is relative to the executing module. */
-export type EgressUse =
-    | string
-    | {
-          readonly reference: string;
-          readonly via?: readonly string[];
-      };
+/** A fixed import, or permission to open one public handle property.
+ * Without "from", the property belongs to the handler's own ontology.
+ * A nested issuer is named by its public ontology ID, never by a route. */
+export type EgressUse = string | EgressProperty;
+export interface EgressProperty {
+    readonly from?: string;
+    readonly ontology?: string;
+    readonly objectType: string;
+    readonly property: string;
+}
 export type FunctionEgress = Readonly<Record<string, readonly EgressUse[]>>;
 
 export function declaredEgress(

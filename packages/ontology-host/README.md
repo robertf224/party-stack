@@ -257,15 +257,27 @@ A property such as `egress: s.egressReference("saved")` declares a row-selected
 slot. Bind it on the module that owns the property, for example
 `provide(inventory, { saved: egress("accounts", { pathPrefix: "/api" }) })`.
 The driver for `accounts` must declare the exact `source: { objectType, property }`.
-The issuing ontology attaches the row key when projecting the property. A
-handler in the same module declares `egress: { lookup: [{ reference: "saved" }] }`.
-A handler reaching it via an imported inventory declares
-`egress: { lookup: [{ via: ["inventory"], reference: "saved" }] }`.
-The path starts at a named import or reference target. Further steps follow
-public references. For example, use `via: ["library", "preview"]` when a
-document in the imported library points to a preview with its own account.
-Wrapping the library in a cache or a composition leaves that path unchanged.
-A sibling inventory with the same slot name remains separate.
+The issuing ontology attaches the row key when projecting the property.
+Grant code access to the specific public field the function needs.
+
+```ts
+const api = { objectType: "Account", property: "egress" } as const;
+
+const module = defineModule({
+    ontology,
+    imports: { inventory },
+    egress: { lookup: [{ from: "inventory", ...api }] },
+    functions: { lookup },
+});
+```
+
+Omit `from` for a property on the function's own ontology. A sibling import or
+another property using the same provider requires its own grant. For an issuer
+inside a referenced ontology, add its public ID, for example
+`{ from: "library", ontology: "preview", ...api }`. The linker follows public
+references through compositions and caches and rejects missing or ambiguous
+issuers. The function still has to obtain a readable handle on the right view.
+The host checks the caller's access again on every dispatch.
 
 ```ts
 const inventory = await ontology.open(env.inventory);

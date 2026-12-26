@@ -258,7 +258,7 @@ as a local function. For a fixed destination, declare
 Supply `directory` with `egress` at assembly time.
 For access through a stored account, declare `egressReference("saved")` on the
 property and bind that slot to a provider that checks the account. Add
-`{ via: ["inventory"], reference: "saved" }` to the request function's
+`{ from: "inventory", objectType: "Account", property: "egress" }` to the request function's
 egress list when it opens the inventory import. The calling
 Worker owns the destination, credentials and request limits.
 
