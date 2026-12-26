@@ -10,7 +10,6 @@ import {
     provide,
     cachedProxy,
     schema as s,
-    share,
     type OntologyReference,
 } from "@party-stack/ontology-spec";
 import { createOntology, deleteObject } from "@party-stack/ontology-spec/program";
@@ -367,12 +366,11 @@ it("one workspace endpoint can edit and preview a private Durable Object import"
         }),
         "workspace"
     );
-    const pad = share("pads", localPad);
     const graph = build(
-        provide(application, {
-            writer: pad,
-            reader: provide(cachedProxy(contract), { upstream: pad }),
-        })
+        provide(application, () => ({
+            writer: localPad,
+            reader: provide(cachedProxy(contract), { upstream: localPad }),
+        }))
     );
     const app: BackendAdapter = {
         version: "1",
@@ -446,7 +444,10 @@ it("one workspace endpoint can edit and preview a private Durable Object import"
                 };
                 yield* backend.applyAction(write);
                 yield* backend.applyAction(write);
-                expect(yield* preview()).toEqual(["alice wrote a message"]);
+                // Each invocation closes its own scope. Reuse the retained
+                // reader after the request which activated it has finished.
+                expect(yield* Effect.scoped(preview())).toEqual(["alice wrote a message"]);
+                expect(yield* Effect.scoped(preview())).toEqual(["alice wrote a message"]);
                 yield* host.deploy(install + "-blue", graph);
                 const other = yield* (yield* host.bind(install + "-blue", workspace)).get({
                     tenant: "blue",

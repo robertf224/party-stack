@@ -5,7 +5,6 @@ import {
     provide,
     cachedProxy,
     schema as s,
-    share,
 } from "@party-stack/ontology-spec";
 import { expect, test } from "vite-plus/test";
 import {
@@ -42,7 +41,7 @@ const directory = defineModule({
 const api = exportedOntology(data, fields);
 const app = defineModule({ ontology: home, imports: { primary: api, secondary: api } });
 const both = provide(app, { primary: directory, secondary: directory });
-const sharedOffice = share("staff", directory);
+const together = provide(app, () => ({ primary: directory, secondary: directory }));
 
 test("a shallow freeze or a getter cannot pin a stale import contract", () => {
     const objects = [...data.objectTypes];
@@ -80,20 +79,46 @@ test("isolates instances from artifact deduplication, binds the entire graph, an
     const contract = nodeContract(graph, primary!.target);
     expect(contract.ontology).toEqual(api);
     expect(JSON.stringify(contract)).not.toMatch(/internal|audit|javascript/);
-    const common = build(provide(app, { primary: sharedOffice, secondary: sharedOffice }));
+    const common = build(together);
     expect(common.id).not.toEqual(graph.id);
     expect(Object.keys(common.nodes)).toHaveLength(2);
     const edges = common.nodes[common.root]!.imports;
-    expect(edges.primary).toEqual(edges.secondary);
+    expect(edges.secondary).toEqual({ ...edges.primary, scope: common.root });
     expect(() => decodeGraph(encodeGraph(common), graph.id)).toThrow(/identity/);
+    expect(build(provide(app, () => ({ primary: directory, secondary: { ...directory } })))).toEqual(graph);
+});
+
+test("a cache can reopen a fixed sibling but cannot retain a caller's lexical scope", () => {
+    const bind = (writer: typeof directory) =>
+        provide(app, () => ({
+            primary: writer,
+            secondary: provide(cachedProxy(api), { upstream: writer }),
+        }));
+    const graph = build(bind(directory));
+    const { primary, secondary } = graph.nodes[graph.root]!.imports;
+    expect(graph.nodes[secondary!.target]!.imports.upstream).toMatchObject({
+        target: primary!.target,
+        scope: graph.root,
+    });
+    expect(decodeGraph(encodeGraph(graph))).toEqual(graph);
+
+    const reader = defineModule({ ontology: home, imports: { cache: home } });
     expect(() =>
         build(
-            provide(app, {
-                primary: sharedOffice,
-                secondary: share("staff", { ...directory, revision: "changed" }),
+            provide(reader, ({ self }) => ({
+                cache: provide(cachedProxy(home), { upstream: self }),
+            }))
+        )
+    ).toThrow(/lexical scope/);
+    const dependent = defineModule({ ...directory, imports: { parent: home } });
+    expect(() =>
+        build(
+            provide(app, ({ self }) => {
+                const writer = provide(dependent, { parent: self });
+                return { primary: writer, secondary: provide(cachedProxy(api), { upstream: writer }) };
             })
         )
-    ).toThrow(/Conflicting/);
+    ).toThrow(/lexical scope/);
 });
 
 test("a packaged implementation keeps its digest when selections, exports and edges are supplied", () => {
@@ -199,7 +224,7 @@ test("verifies pinned remote and replica implementations independently from loca
 });
 
 test("verifies source bytes, reachability, acyclic bindings and paths even before the graph digest check", () => {
-    const graph = build(provide(app, { primary: sharedOffice, secondary: sharedOffice }));
+    const graph = build(together);
     const parent = graph.nodes[graph.root]!;
     const replace = (id: string, fields: object) => ({
         ...graph,

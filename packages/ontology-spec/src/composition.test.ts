@@ -9,7 +9,6 @@ import {
     requirements,
     egress,
     schema as s,
-    share,
     type ContractIR,
 } from "./index.js";
 
@@ -26,7 +25,7 @@ it("retains outstanding imports through nested and partial provision", () => {
     expect(requirements(partial)).toEqual([["play", "upstream"], ["score"]]);
     const scoreboard = defineModule({ ontology: board });
     // Both property-selected slots are implicit, even behind a private export.
-    expect(requirements(provide(partial, { score: share("leaderboard", scoreboard) }))).toEqual([
+    expect(requirements(provide(partial, { score: scoreboard }))).toEqual([
         ["play", "upstream"],
         ["score", "directory"],
         ["score", "editor"],
@@ -37,7 +36,7 @@ it("retains outstanding imports through nested and partial provision", () => {
     expect(() => provide(scoreboard, { directory: editor })).toThrow(/binding kind/);
     // @ts-expect-error A declared ontology cannot be provided with an egress.
     expect(() => provide(game, { score: directory })).toThrow(/binding kind/);
-    const score = share("leaderboard", provide(scoreboard, { editor, directory }));
+    const score = provide(scoreboard, { editor, directory });
     expect(requirements(provide(partial, { score }))).toEqual([["play", "upstream"]]);
     expect(requirements(game)).toEqual([["play"], ["score"]]);
     expectTypeOf<ContractIR<typeof game.imports.play>>().toEqualTypeOf<typeof board>();

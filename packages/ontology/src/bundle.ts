@@ -112,8 +112,7 @@ function entries(path: string, route: readonly string[]) {
                     continue;
                 }
             }
-            if (callee === "share") node = args[1];
-            else if (["defineModule", "owned", "provide"].includes(callee)) node = args[0];
+            if (["defineModule", "owned", "provide"].includes(callee)) node = args[0];
             else break;
         } else if (
             Node.isParenthesizedExpression(node) ||
@@ -262,17 +261,11 @@ const packageNode = Effect.fnUntraced(function* (
     if (input.bindings) {
         const bindings: Record<string, ModuleBinding> = Object.create(null);
         for (const [slot, provider] of Object.entries(input.bindings)) {
-            if ("destination" in provider || "lexical" in provider) {
+            if ("destination" in provider || "lexical" in provider || "manifest" in provider) {
                 bindings[slot] = provider;
                 continue;
             }
-            const target = "shared" in provider ? provider.module : provider;
-            if ("manifest" in target) {
-                bindings[slot] = provider;
-                continue;
-            }
-            const module = yield* packageNode(entry, target, [...route, slot]);
-            bindings[slot] = "shared" in provider ? { ...provider, module } : module;
+            bindings[slot] = yield* packageNode(entry, provider, [...route, slot]);
         }
         input = { ...input, bindings };
     }

@@ -2,6 +2,8 @@ import { it } from "@effect/vitest";
 import { makeOntologyBackend } from "@party-stack/ontology-backend";
 import {
     defineModule,
+    owned,
+    pooled,
     adapter,
     cachedProxy,
     compose,
@@ -70,6 +72,11 @@ const create = { name: "add", id: "new", parameters: { id: "one", egress: { egre
 const environment = Platform.layer(MemoryRuntime.layer);
 
 it("stores requirements in releases, restricts each binding and locks the public egress choices", () => {
+    const pooledGraph = build(provide(owned(module, { storage: pooled() }), provideEgress));
+    expect(pooledGraph.nodes[pooledGraph.root]!.implementation).toMatchObject({
+        kind: "owned",
+        storage: "pooled",
+    });
     expect(requirements(module)).toEqual([["api"], ["saved"]]);
     const standalone = buildModule(module);
     expect(requirements(standalone)).toEqual([["api"], ["saved"]]);

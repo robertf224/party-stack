@@ -159,8 +159,22 @@ ontology ID. Adding an import with that ID can specify a contract and version
 range, but access still requires a readable property.
 
 [Game sessions](src/composition.test.ts) show a handler opening both kinds.
-Use `share("leaderboard", scores)` to share an instance across games in one
-root partition. Using the same code twice otherwise creates independent state.
+Use the callback form of `provide` to share a fixed binding in its enclosing
+instance. For example, the reader here caches the same store the writer updates.
+
+```ts
+const store = owned(directory);
+const workspace = provide(app, () => ({
+    writer: store,
+    reader: provide(cachedProxy(api), { upstream: store }),
+}));
+```
+
+A plain binding map creates independent instances. In a callback the first
+fixed slot in sorted order owns the instance. Reusing its value selects that
+slot, even from a nested binding. Separately constructed modules stay independent.
+A cache can outlive a request, so its store must work without the caller's
+private parent references. A reference-valued slot always selects its own instance.
 `bindingReader(view)` lets the planner query several authorized views.
 
 Select how a module uses its upstream at assembly time. Supply its `upstream`
@@ -320,7 +334,7 @@ Choose storage when binding the implementation.
 const app = provide(workspaceModule, ({ self }) => ({
     editor: provide(editing, {
         document: parentObject(self),
-        writing: owned(writingModule, { storage: shared() }),
+        writing: owned(writingModule, { storage: pooled() }),
         cursors: owned(cursorModule, { storage: memory() }),
     }),
 }));
@@ -352,11 +366,10 @@ handles it can open. Each app can replicate just that view.
 
 - `isolated()` is the default. Opening a reference to an isolated workspace
   starts a new storage boundary. Fixed imports inherit the workspace owner.
-- `shared()` lets a platform reuse physical tables for siblings at this binding
+- `pooled()` lets a platform reuse physical tables for siblings at this binding
   within the nearest enclosing storage boundary. Every editor still has its own
   rows, receipts, journal, files and migrations. A platform without shared
-  tables can use separate stores. Use `share(name, module)` only when the
-  callers should reach the **same instance** across a deployment.
+  tables can use separate stores. Each instance still has its own identity.
 - `memory()` keeps presence only while the instance is active. It supports
   querying and watching without a replay journal. Configure offline pins
   separately. Presence expiration during a long session is an application

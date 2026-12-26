@@ -95,7 +95,7 @@ stable and unique per environment. Each deployment root and each referenced
 The deployment catalog also needs an owner. Changing a scope or key changes
 where the host looks for existing data.
 
-`owned(module, { storage: shared() })` reuses physical tables inside the
+`owned(module, { storage: pooled() })` reuses physical tables inside the
 enclosing owner. The host passes a stable `layout` for that binding. The driver
 uses `tablePrefix` for those tables and qualifies every logical name with the
 instance namespace. Two documents can use the same row and action IDs. The

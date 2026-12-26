@@ -6,7 +6,7 @@ import {
     provide,
     owned,
     isolated,
-    shared,
+    pooled,
     schema as s,
     type OntologyReference,
 } from "@party-stack/ontology-spec";
@@ -57,7 +57,7 @@ const directory = s.ontology({
     }),
 });
 const home = defineModule({ ontology: directory });
-const v1 = build(provide(home, { pad: owned(defineModule({ ontology: first }), { storage: shared() }) }));
+const v1 = build(provide(home, { pad: owned(defineModule({ ontology: first }), { storage: pooled() }) }));
 const v2 = build(
     provide(home, {
         pad: owned(
@@ -66,7 +66,7 @@ const v2 = build(
                 migrations: [generateMigration(first, second)],
                 indexes: ({ ordered }) => ({ byBody: ordered("Entry", (entry) => [entry.body]) }),
             }),
-            { storage: shared() }
+            { storage: pooled() }
         ),
     })
 );
@@ -323,7 +323,7 @@ test("one catalog deployment isolates workspace schemas and shares each workspac
     });
     const app = provide(defineModule({ ontology: catalog }), {
         directory: provide(owned(home, { storage: isolated() }), {
-            pad: owned(defineModule({ ontology: first }), { storage: shared() }),
+            pad: owned(defineModule({ ontology: first }), { storage: pooled() }),
         }),
     });
     await Effect.runPromise(

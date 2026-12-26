@@ -108,24 +108,19 @@ interface Path {
     /** Only crossing a reference introduces a new address. Imports inherit it. */
     readonly crossed?: true;
     readonly grant?: ReferenceGrant;
-    readonly rootOwner?: string;
     /** Nearest physical isolation boundary, independent of the reference path. */
     readonly storageOwner?: string;
     readonly inherited?: string;
     readonly lock: Admission;
     readonly parentAccess?: Effect.Effect<void, BackendError>;
 }
-// A private reference and the backend it opens must use the same identity,
-// including the partition reset for explicitly shared imports.
+// A private reference and the backend it opens must use the same identity.
 const address = (path: Path) =>
     attempt(() => {
         const { deployment, graph, principal } = path;
         const node = graph.nodes[path.node]!;
-        const parts = JSON.parse(path.node) as (string | null)[];
-        const shared = parts.length === 2 && parts[0] === "shared";
         // Preserve the physical keys of existing installations without context selectors.
-        const rootOwner = path.rootOwner ?? identity([deployment.name, undefined]);
-        const parent = shared ? rootOwner : (path.inherited ?? rootOwner);
+        const parent = path.inherited ?? identity([deployment.name, undefined]);
         const owner = path.crossed ? identity([parent, path.reference!.id, undefined]) : parent;
         // An active intermediate cache belongs to one exact authorization. A
         // device keeps its outbox across changes in claims, but drops old rows.
@@ -139,17 +134,11 @@ const address = (path: Path) =>
             node.implementation.kind === "owned" ? (node.implementation.storage ?? "isolated") : undefined;
         // A pure composition creates no store. Its imported writing and
         // presence implementations inherit the nearest enclosing workspace.
-        const storageOwner = shared
-            ? rootOwner
-            : path.crossed && storage === "isolated"
-              ? owner
-              : (path.storageOwner ?? rootOwner);
-        const layout = storage === "shared" ? identity([deployment.name, path.node]) : undefined;
+        const storageOwner = path.crossed && storage === "isolated" ? owner : (path.storageOwner ?? parent);
+        const layout = storage === "pooled" ? identity([deployment.name, path.node]) : undefined;
         return {
-            shared,
             id,
             owner,
-            rootOwner,
             key,
             partition: { namespace: "host-" + id, owner: storageOwner, ...(layout && { layout }) },
         };
@@ -263,9 +252,9 @@ export const makeHost = Effect.fn("Host.make")(function* (
                 ? yield* rootContext(ir, principal)
                 : { context: yield* validateContext(ir, delegateContext(ir, principal)), actor: principal }
         );
-        const { owner, rootOwner, key, partition, shared } = yield* address({ ...path, principal: actor });
-        const reference = shared ? undefined : path.reference;
-        const sourceObject = shared ? undefined : path.grant?.source;
+        const { owner, key, partition } = yield* address({ ...path, principal: actor });
+        const reference = path.reference;
+        const sourceObject = path.grant?.source;
         const parentObject = sourceObject
             ? Object.freeze({
                   objectType: sourceObject.objectType,
@@ -307,8 +296,7 @@ export const makeHost = Effect.fn("Host.make")(function* (
             principal: actor,
             reference,
             enclosing: frame,
-            grant: shared ? undefined : path.grant,
-            rootOwner,
+            grant: path.grant,
             inherited: owner,
             storageOwner: partition.owner,
         });
@@ -463,7 +451,14 @@ export const makeHost = Effect.fn("Host.make")(function* (
                     "An intermediate replica needs an authenticated user."
                 );
             // Acquire the upstream in the activation's scope, not the first request's scope.
-            const upstream = node.imports.upstream!;
+            // Resolve the lexical owner before detaching. Only copy identity
+            // fields into the activation, never the request's grant or scope.
+            const {
+                node: target,
+                reference: upstreamReference,
+                inherited,
+                storageOwner,
+            } = resolvePath(node.imports.upstream!);
             const cached = yield* activate(deployment, partition, (runtime) =>
                 Effect.gen(function* () {
                     // The first request can end long before this cache is evicted.
@@ -477,12 +472,11 @@ export const makeHost = Effect.fn("Host.make")(function* (
                         graph,
                         lock: upstreamLock,
                         deployment,
-                        node: upstream.target,
+                        node: target,
                         principal: actor,
-                        reference,
-                        inherited: owner,
-                        storageOwner: partition.owner,
-                        rootOwner,
+                        reference: upstreamReference,
+                        inherited,
+                        storageOwner,
                     });
                     const replica = yield* makeReplica({
                         definition: { kind: "static", ir: view.ir },
@@ -568,7 +562,6 @@ export const makeHost = Effect.fn("Host.make")(function* (
                         },
                     },
                     reference: Object.freeze({ ontology: ref.ontology, id: ref.id }),
-                    rootOwner,
                     inherited: owner,
                     storageOwner: partition.owner,
                 });

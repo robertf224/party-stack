@@ -79,18 +79,17 @@ export function adapter(
         throw new TypeError("Expected distinct adapter egress names.");
     return immutableDefinition({ ...module, adapter: name, egress });
 }
-export type StorageLayout = "isolated" | "shared" | "memory";
+export type StorageLayout = "isolated" | "pooled" | "memory";
 /** Separate physical storage per instance. */
 export const isolated = () => "isolated" as const;
 /** Co-locate sibling instances under an enclosing authority. Row identities remain isolated. */
-export const shared = () => "shared" as const;
+export const pooled = () => "pooled" as const;
 /** Ephemeral state lasts only for the active instance. */
 export const memory = () => "memory" as const;
 /** A local implementation of a module. Placement belongs to the binding. */
 export function owned<
     const M extends ModuleNode & {
         readonly adapter?: never;
-        readonly egress?: never;
         readonly upstream?: never;
         readonly compose?: never;
         readonly storage?: never;
@@ -164,18 +163,7 @@ export type ModuleNode = (
         readonly scopes?: readonly symbol[];
     };
 export type ModuleBinding = ModuleProvider | EgressBinding;
-export type ModuleProvider = ModuleNode | ModuleRelease | SharedModule | ModuleSelf;
-export interface SharedModule<M extends ModuleNode | ModuleRelease = ModuleNode | ModuleRelease> {
-    readonly shared: string;
-    readonly module: M;
-}
-
-/** A label identifies state inside one installation and inherited partition. Matching digests alone never share. */
-export function share<const M extends ModuleNode | ModuleRelease>(name: string, module: M): SharedModule<M> {
-    if (!name.trim()) throw new TypeError("Expected a non-empty shared instance name.");
-    return immutableDefinition({ shared: name, module });
-}
-
+export type ModuleProvider = ModuleNode | ModuleRelease | ModuleSelf;
 type ReferenceIds<T, Kind extends "ontology" | "egress", Depth extends 1[] = []> =
     T extends OntologyReference<infer Id>
         ? Kind extends "ontology"
@@ -286,11 +274,11 @@ type CheckedBindings<M, B> = B & { [K in keyof B]: K extends Unbound<M> ? Bindin
 
 /** Capture an ordinary variable reused inside a nested assembly. The canonical
  * binding must be a fixed slot of this scope. Never hoist reference instances
- * or give a deployment-wide shared dependency access to a caller's scope. */
+ * or merge independently constructed modules with identical releases. */
 function capture(module: ModuleNode, self: ModuleSelf, supplied: Readonly<Record<string, ModuleBinding>>) {
     const names = new Map<ModuleBinding, string>();
     const fixed = (value: ModuleBinding): value is ModuleNode | ModuleRelease =>
-        !("destination" in value || "shared" in value || "lexical" in value);
+        !("destination" in value || "lexical" in value);
     const { targets } = moduleSlots(module);
     for (const name of Object.keys(supplied).sort()) {
         const value = supplied[name]!;
@@ -456,9 +444,8 @@ export function projected(
 export function requirements(module: ModuleProvider): readonly (readonly string[])[] {
     const paths: string[][] = [];
     const active = new Set<ModuleNode>();
-    function visit(provider: ModuleProvider, path: string[]) {
-        if ("lexical" in provider) return;
-        const node = "shared" in provider ? provider.module : provider;
+    function visit(node: ModuleProvider, path: string[]) {
+        if ("lexical" in node) return;
         if ("manifest" in node) {
             for (const id of [...moduleSlots({ release: node }).slots].sort()) paths.push([...path, id]);
             return;

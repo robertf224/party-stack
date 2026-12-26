@@ -2,7 +2,7 @@ import { it } from "@effect/vitest";
 import { materializeQuery } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { makeReplica } from "@party-stack/ontology-replica";
-import { owned, memory, shared } from "@party-stack/ontology-spec";
+import { owned, memory, pooled } from "@party-stack/ontology-spec";
 import {
     compose,
     defineModule,
@@ -183,7 +183,7 @@ const workspace = s.ontology({
 const app = provide(defineModule({ ontology: workspace }), ({ self }) => ({
     editor: provide(editing, {
         document: parentObject(self),
-        writing: owned(defineModule({ ontology: writing }), { storage: shared() }),
+        writing: owned(defineModule({ ontology: writing }), { storage: pooled() }),
         cursors: owned(defineModule({ ontology: cursors }), { storage: memory() }),
     }),
 }));
@@ -448,7 +448,7 @@ it.live(
                     // The deployment cannot accidentally turn temporary state into a permanent store.
                     const persisted = provide(editing, {
                         document: session.bindings.document,
-                        writing: owned(defineModule({ ontology: writing }), { storage: shared() }),
+                        writing: owned(defineModule({ ontology: writing }), { storage: pooled() }),
                         cursors: defineModule({ ontology: cursors }),
                     });
                     const result = yield* Effect.flip(
@@ -509,7 +509,7 @@ it.live(
             const restricted = provide(defineModule({ ontology: docs }), ({ self }) => ({
                 editor: provide(editing, {
                     document: parentObject(self),
-                    writing: owned(defineModule({ ontology: writing }), { storage: shared() }),
+                    writing: owned(defineModule({ ontology: writing }), { storage: pooled() }),
                     cursors: owned(defineModule({ ontology: limited }), { storage: memory() }),
                 }),
             }));
@@ -638,7 +638,7 @@ it("rejects missing, ambiguous and incompatible composition sources before deplo
     expect(() => build({ ...app, bindings: { editor: ambiguous } })).toThrow(/Ambiguous/);
     const missing = provide(compose({ ontology: editor, imports: { document, writing } }), {
         document: session.bindings.document,
-        writing: owned(defineModule({ ontology: writing }), { storage: shared() }),
+        writing: owned(defineModule({ ontology: writing }), { storage: pooled() }),
     });
     expect(() => build({ ...app, bindings: { editor: missing } })).toThrow(/Missing composed member/);
     const changed = structuredClone(editor);

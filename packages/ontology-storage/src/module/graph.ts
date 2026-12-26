@@ -45,7 +45,7 @@ const instance = Schema.Struct({
         Schema.Struct({
             kind: Schema.Literal("owned"),
             release: text,
-            storage: Schema.optional(Schema.Literals(["shared", "memory"])),
+            storage: Schema.optional(Schema.Literals(["pooled", "memory"])),
         }),
         Schema.Struct({
             kind: Schema.Literal("composed"),
@@ -226,6 +226,19 @@ export function verifyGraph(input: unknown, expectedId?: string): ReleaseGraph {
     const used = new Set<string>();
     const done = new Map<string, Contract>();
     const active = new Set<string>();
+    // Retained caches reopen their upstream after the original caller has
+    // gone. Verify each upstream without any outer grants, even when its
+    // canonical binding is visited before the cache that borrows it.
+    const detachedRoots = new Set<string>();
+    for (const node of Object.values(graph.nodes)) {
+        const impl = node.implementation;
+        if (impl.kind === "upstream" && (impl.mode === "replica" || impl.mode === "cachedProxy")) {
+            const edge = node.imports.upstream;
+            if (!edge) throw new TypeError("Expected one matching upstream.");
+            if (edge.scope === edge.target) throw new TypeError("A cache cannot retain its lexical scope.");
+            detachedRoots.add(edge.target);
+        }
+    }
     function verify(id: string, origin?: ReferenceOrigin, scopes: readonly string[] = []): string {
         if (active.has(id)) throw new TypeError("Cyclic module import " + id);
         const checked = done.get(id);
@@ -299,15 +312,6 @@ export function verifyGraph(input: unknown, expectedId?: string): ReleaseGraph {
             )
                 throw new TypeError("Import does not match its release at " + slot);
             requirements.delete(slot);
-            const target = JSON.parse(edge.target) as unknown;
-            const shared =
-                !ref &&
-                Array.isArray(target) &&
-                target.length === 2 &&
-                target[0] === "shared" &&
-                typeof target[1] === "string" &&
-                target[1].trim() &&
-                JSON.stringify(target) === edge.target;
             if (edge.scope !== undefined) {
                 // A lexical edge names the enclosing node or a *fixed* direct
                 // dependency of that node. Never follow a reference by ID alone.
@@ -320,10 +324,8 @@ export function verifyGraph(input: unknown, expectedId?: string): ReleaseGraph {
                     );
                 if (
                     ref ||
-                    shared ||
                     (!local && !scopes.includes(edge.scope)) ||
-                    (edge.scope === edge.target ? local : !sibling) ||
-                    (impl.kind === "upstream" && (impl.mode === "replica" || impl.mode === "cachedProxy"))
+                    (edge.scope === edge.target ? local : !sibling)
                 )
                     throw new TypeError("Invalid lexical scope for " + slot + " at " + id);
                 // Its owner verifies the canonical edge. Self can point back
@@ -331,12 +333,9 @@ export function verifyGraph(input: unknown, expectedId?: string): ReleaseGraph {
                 if (nodeContract(graph, edge.target).id !== edge.contract)
                     throw new TypeError("Incompatible lexical contract for " + slot + " at " + id);
             } else {
-                if (
-                    !shared &&
-                    edge.target !== JSON.stringify(ref ? referencePath(path, slot) : [...path, slot])
-                )
+                if (edge.target !== JSON.stringify(ref ? referencePath(path, slot) : [...path, slot]))
                     throw new TypeError("Invalid module instance path for " + slot);
-                const detached = shared || (impl.kind === "upstream" && impl.mode !== "proxy");
+                const detached = detachedRoots.has(edge.target);
                 const enclosing = ref
                     ? { node: id, ontology: contract.ontology, target: slot }
                     : detached
@@ -399,7 +398,7 @@ export function build(
     const active = new Set<ModuleNode>();
     function owned(
         input: ModuleRelease,
-        storage?: "isolated" | "shared" | "memory"
+        storage?: "isolated" | "pooled" | "memory"
     ): ReleaseNode["implementation"] {
         const release = verifyRelease(input);
         releases.set(release.id, release);
@@ -410,10 +409,8 @@ export function build(
         };
     }
     const lexical = new Map<symbol, NodePath>();
-    function visit(provider: Exclude<ModuleProvider, { lexical: symbol }>, path: NodePath): string {
-        const current = "shared" in provider ? ["shared", provider.shared] : path;
+    function visit(value: Exclude<ModuleProvider, { lexical: symbol }>, current: NodePath): string {
         const id = JSON.stringify(current);
-        const value = "shared" in provider ? provider.module : provider;
         const definition: ModuleNode = "manifest" in value ? { release: value } : value;
         if (active.has(definition)) throw new TypeError("Cyclic module import " + id);
         active.add(definition);
@@ -425,7 +422,7 @@ export function build(
             exports: selection,
             storage,
             ...source
-        } = definition as ModuleNode & { storage?: "isolated" | "shared" | "memory" };
+        } = definition as ModuleNode & { storage?: "isolated" | "pooled" | "memory" };
         for (const scope of scopes ?? []) {
             if (typeof scope !== "symbol" || lexical.has(scope)) throw new TypeError("Invalid module scope.");
             lexical.set(scope, current);
@@ -500,8 +497,6 @@ export function build(
                 if (!child || "destination" in child)
                     throw new TypeError("Missing module import " + [...current, slot].join("."));
                 const ref = targets.has(slot);
-                if (ref && "shared" in child)
-                    throw new TypeError("A reference already selects its own instance.");
                 const declared = imports && Object.hasOwn(imports, slot) ? imports[slot] : undefined;
                 const required =
                     bundle?.manifest.imports && Object.hasOwn(bundle.manifest.imports, slot)
@@ -561,9 +556,6 @@ export function build(
         };
         active.delete(definition);
         for (const scope of scopes ?? []) lexical.delete(scope);
-        const previous = nodes.get(id);
-        if (previous && fingerprint(previous) !== fingerprint(node))
-            throw new TypeError("Conflicting shared module " + id);
         surfaces.set(
             id,
             exportedOntology(

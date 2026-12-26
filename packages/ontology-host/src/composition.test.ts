@@ -241,6 +241,55 @@ it.live(
 );
 
 it.live(
+    "each match can cache its enclosing board without creating a board per match",
+    () =>
+        Effect.gen(function* () {
+            const board = owned(storage);
+            const graph = build(
+                provide(home, () => ({
+                    board,
+                    match: provide(game, {
+                        events,
+                        board: provide(cachedProxy(scores), { upstream: board }),
+                    }),
+                }))
+            );
+            const totals = () =>
+                Effect.scoped(
+                    Effect.gen(function* () {
+                        const { env, open } = yield* providerEnvironment(home);
+                        return yield* points((yield* open(env.board)).backend);
+                    })
+                );
+            const host = yield* makeHost({
+                adapters: { match: games },
+                functions: { externalFunctions: { totals: { version: "1", run: totals } } },
+            });
+            yield* host.deploy("league", graph);
+            const binding = yield* host.bind("league", lobby);
+            for (const id of ["a", "b"]) {
+                yield* Effect.scoped(
+                    Effect.gen(function* () {
+                        const view = yield* binding.get(caller);
+                        yield* view.backend.applyAction({ name: "start", id, parameters: { id } });
+                        const match = yield* openMatch(view, id);
+                        yield* match.backend.applyAction({
+                            name: "record",
+                            id: "turn",
+                            parameters: { id: "player", points: id === "a" ? 4 : 8 },
+                        });
+                    })
+                );
+            }
+            const view = yield* binding.get(caller);
+            expect(yield* view.backend.executeFunction("totals", {})).toEqual([4, 8]);
+            const match = yield* openMatch(view, "b");
+            expect(yield* match.backend.executeFunction("standings", {})).toEqual({ here: [8], all: [4, 8] });
+        }).pipe(Effect.scoped, Effect.provide(memory), Effect.timeout("10 seconds")),
+    15000
+);
+
+it.live(
     "a native module function can correlate independent authorized imports through the shared planner",
     () =>
         Effect.gen(function* () {
