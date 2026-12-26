@@ -1,5 +1,5 @@
 import { makeMetadataBackend } from "@party-stack/ontology-backend/meta";
-import { o } from "@party-stack/ontology-spec";
+import { Type } from "@party-stack/ontology-spec";
 import { context, eq, field, selectField, sub } from "@party-stack/ontology-spec/query/ir";
 import { expect, test } from "vite-plus/test";
 import { pull } from "./pull.js";
@@ -10,23 +10,23 @@ test("metadata pull preserves the descriptor contract and transitive context/val
         displayName: "Example",
         description: "Contract metadata",
         types: [
-            { name: "Alias", type: o.ref({ name: "Identity" }) },
-            { name: "Identity", type: o.string({}) },
+            { name: "Alias", type: Type.reference({ name: "Identity" }) },
+            { name: "Identity", type: Type.string({}) },
             {
                 name: "Context",
-                type: o.struct({
-                    fields: [{ name: "user", displayName: "User", type: o.ref({ name: "Alias" }) }],
+                type: Type.struct({
+                    fields: [{ name: "user", displayName: "User", type: Type.reference({ name: "Alias" }) }],
                 }),
             },
         ],
-        context: { type: o.ref({ name: "Context" }), partition: [["user"]] },
+        context: { type: Type.reference({ name: "Context" }) },
         objectTypes: [
             {
                 name: "Item",
                 displayName: "Item",
                 pluralDisplayName: "Items",
                 primaryKey: "id",
-                properties: [{ name: "id", displayName: "ID", type: o.ref({ name: "Alias" }) }],
+                properties: [{ name: "id", displayName: "ID", type: Type.reference({ name: "Alias" }) }],
             },
         ],
         linkTypes: [],

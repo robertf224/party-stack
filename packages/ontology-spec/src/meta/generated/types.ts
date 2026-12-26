@@ -23,6 +23,12 @@ export type LengthExpression = {
     expression: Expression;
 };
 
+/** Convert a scalar in canonical form, rejecting invalid or out-of-range values. */
+export type CastExpression = {
+    expression: Expression;
+    target: "string" | "integer" | "double" | "float" | "boolean" | "date" | "timestamp";
+};
+
 /** A condition and its scalar result; branches are tested in order. */
 export type CaseBranch = {
     condition: Expression;
@@ -38,6 +44,8 @@ export type CaseExpression = {
 /** Whether a correlated query produces at least one result. */
 export type ExistsExpression = {
     query: Query;
+    /** A plan hint that never changes the result: true reads the related rows first, false reads the outer rows first. Omit it to let the planner choose. */
+    flip?: boolean;
 };
 
 /** Counts a group's input rows or, with an expression, its non-null (optionally distinct) values. */
@@ -119,6 +127,7 @@ export type Subset = {
 export type QueryFieldSelection = {
     name: string;
     expression: Expression;
+    ensureContent?: boolean;
 };
 
 /** Selects a nested correlated query with explicit result cardinality. */
@@ -164,10 +173,9 @@ export type QueryDocument = {
     select: Array<QuerySelection>;
 };
 
-/** Typed trusted execution context and optional stable data-partition paths. */
+/** Trusted execution context. The optional user field identifies the authenticated account. */
 export type ContextDef = {
     type?: TypeDef;
-    partition?: Array<Array<string>>;
 };
 
 /** A server-bound action parameter, hidden from the public parameter contract. */
@@ -446,7 +454,7 @@ export type EncryptedTypeDef = {
 };
 
 /** A reference to a named type. */
-export type TypeRef = {
+export type ReferenceTypeDef = {
     /** The name of the referenced type. */
     name: string;
 };
@@ -468,9 +476,11 @@ export type TypeDef = v.Union<{
     optional: OptionalTypeDef;
     result: ResultTypeDef;
     encrypted: EncryptedTypeDef;
-    ref: TypeRef;
+    reference: ReferenceTypeDef;
     attachment: AttachmentTypeDef;
     objectReference: ObjectReferenceTypeDef;
+    ontologyReference: OntologyReferenceTypeDef;
+    egressReference: EgressReferenceTypeDef;
     unknown: UnknownTypeDef;
 }>;
 
@@ -524,6 +534,17 @@ export type AttachmentTypeDef = {
     meta?: Record<string, unknown>;
 };
 
+/** A handle to the egress binding for the owning record. Credentials and destinations stay on the host. */
+export type EgressReferenceTypeDef = {
+    egress: string;
+};
+
+/** An opaque reference to an instance of the named ontology within this deployment. */
+export type OntologyReferenceTypeDef = {
+    /** The logical ontology ID, independent of the implementation. */
+    ontology: string;
+};
+
 /** A reference to an ontology object type. */
 export type ObjectReferenceTypeDef = {
     /** The referenced object type name. */
@@ -556,6 +577,8 @@ export type LinkCardinality = "one" | "many";
 
 /** A parameter of an Action type. */
 export type ActionParameterDef = {
+    /** A stable identifier within the action type. Defaults to the parameter name. */
+    id: string;
     /** The parameter's name. */
     name: string;
     /** Human-readable name. */
@@ -641,6 +664,7 @@ export type Expression = v.Union<{
     related: RelatedExpression;
     struct: StructExpression;
     map: MapExpression;
+    createOntology: OntologyReferenceTypeDef;
     uuid: UuidExpression;
     now: NowExpression;
     literal: LiteralExpression;
@@ -664,6 +688,7 @@ export type Expression = v.Union<{
     coalesce: VariadicExpression;
     not: NotExpression;
     length: LengthExpression;
+    cast: CastExpression;
     case: CaseExpression;
     exists: ExistsExpression;
     count: CountExpression;
@@ -717,31 +742,10 @@ export type FunctionParameterDef = {
     deprecated?: Deprecation;
 };
 
-/** Moves a property from one path to another. */
-export type MoveLensOp = {
-    from: Array<string>;
-    to: Array<string>;
-};
-
-/** Retains only the selected top-level properties. */
-export type SelectLensOp = {
-    properties: Array<string>;
-};
-
-/** One schema and value transformation operation. */
-export type LensOp = v.Union<{
-    move: MoveLensOp;
-    select: SelectLensOp;
-}>;
-
-/** An ordered sequence of source-to-target transformation operations. */
-export type Lens = {
-    operations: Array<LensOp>;
-};
-
 /** Singleton descriptive and execution-contract metadata for one ontology view. */
 export type Ontology = {
     id: string;
+    ontologyId?: string;
     displayName?: string;
     description?: string;
     context?: ContextDef;
@@ -754,6 +758,8 @@ export type ValueType = {
     id: string;
     /** The type's name for use in code. */
     name: string;
+    /** Distinguish checked SDK values by ontology ID and public type name. */
+    nominal?: boolean;
     /** Optional documentation for the type. */
     description?: string;
     deprecated?: Deprecation;
@@ -843,14 +849,32 @@ export type MetaOntologyContext = Record<string, unknown>;
 export type MetaOntology = {
     context: MetaOntologyContext;
     objectTypes: {
-        Ontology: Ontology;
-        ValueType: ValueType;
-        ObjectType: ObjectType;
-        LinkType: LinkType;
-        ActionType: ActionType;
-        Function: Function;
+        Ontology: {
+            primaryKey: "id";
+            properties: Ontology;
+        };
+        ValueType: {
+            primaryKey: "name";
+            properties: ValueType;
+        };
+        ObjectType: {
+            primaryKey: "name";
+            properties: ObjectType;
+        };
+        LinkType: {
+            primaryKey: "id";
+            properties: LinkType;
+        };
+        ActionType: {
+            primaryKey: "name";
+            properties: ActionType;
+        };
+        Function: {
+            primaryKey: "name";
+            properties: Function;
+        };
     };
-    links: {
+    linkTypes: {
         LinkType: {
             source: { objectType: "ObjectType"; cardinality: "one" };
             target: { objectType: "ObjectType"; cardinality: "one" };

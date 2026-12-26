@@ -50,7 +50,7 @@ export function makeFoundryMetadataBackend(options: {
         applyAction: () => unsupported("applyAction"),
         executeFunction: () => unsupported("executeFunction"),
         refresh: () => ({ pollIntervalMs: options.refetchInterval ?? false }),
-        loadSubset: Effect.fn("FoundryMetadata.loadSubset")(function* (request: ObjectSubset) {
+        scan: Effect.fn("FoundryMetadata.loadSubset")(function* (request: ObjectSubset) {
             const subset = yield* compileObjectSubset(metaOntology, request, undefined);
             const type = metaOntology.objectTypes.find((type) => type.name === subset.objectType);
             if (!type)
@@ -94,12 +94,17 @@ export function makeFoundryMetadataBackend(options: {
                             );
                         }
                         const where = subset.query?.where;
-                        const ids =
-                            !request.page &&
+                        // ActionType is keyed by name, so the shared planner may add an
+                        // overflow probe even though these RIDs bound the entire result.
+                        const byRid =
+                            !request.page?.offset &&
+                            !request.page?.after &&
                             !request.orderBy?.length &&
                             (where?.kind === "eq" || where?.kind === "in")
                                 ? planMetaLookup(where, { id: "id" })?.values
                                 : undefined;
+                        const ids =
+                            byRid && byRid.length <= (request.page?.limit ?? Infinity) ? byRid : undefined;
                         const actions =
                             windowed?.actions ??
                             (ids ? await loadActionTypesByRid(client, ids, signal) : undefined) ??

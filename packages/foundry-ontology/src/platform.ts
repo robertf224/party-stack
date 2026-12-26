@@ -3,39 +3,32 @@ import { toWebEgress } from "@party-stack/connect";
 import { createClient } from "@party-stack/foundry-client";
 import { BackendError, classifyBackendFailure, makeOntologyBackend } from "@party-stack/ontology-backend";
 import { compileObjectSubset, objectSubset } from "@party-stack/ontology-backend/subset";
-import { defineOntology, o } from "@party-stack/ontology-spec";
+import { schema as s } from "@party-stack/ontology-spec";
 import { Effect, Redacted, Schema } from "effect";
-import { foundryContext } from "./context.js";
 import type { ConnectionEgress } from "@party-stack/connect";
-import type { Infer } from "@party-stack/ontology-spec";
 import type { ObjectSubset } from "@party-stack/ontology-spec/query/ir";
 
 /** Account-visible inventory, separate from one selected ontology's type metadata. */
-export const foundryPlatformOntology = defineOntology({
-    types: [],
-    context: foundryContext,
-    objectTypes: [
-        {
-            name: "Ontology",
-            displayName: "Ontology",
-            pluralDisplayName: "Ontologies",
+export const foundryPlatformOntology = s.ontology({
+    context: {
+        type: s.struct({ user: { type: s.string(), displayName: "User ID" } }),
+    },
+    objectTypes: {
+        Ontology: s.objectType({
+            properties: {
+                id: { type: s.string(), displayName: "ID" },
+                rid: { type: s.string(), displayName: "RID" },
+                apiName: { type: s.string(), displayName: "API name" },
+                displayName: { type: s.string(), displayName: "Name" },
+                description: { type: s.string(), displayName: "Description" },
+            },
             primaryKey: "id",
             title: "displayName",
-            properties: [
-                { name: "id", displayName: "ID", type: o.string({}) },
-                { name: "rid", displayName: "RID", type: o.string({}) },
-                { name: "apiName", displayName: "API name", type: o.string({}) },
-                { name: "displayName", displayName: "Name", type: o.string({}) },
-                { name: "description", displayName: "Description", type: o.string({}) },
-            ],
-        },
-    ],
-    linkTypes: [],
-    actionTypes: [],
-    functions: [],
+            pluralDisplayName: "Ontologies",
+        }),
+    },
 });
-
-export type FoundryPlatformOntology = Infer<typeof foundryPlatformOntology>;
+export type FoundryPlatformOntology = typeof foundryPlatformOntology.Type;
 
 const inventory = Schema.Struct({
     data: Schema.Array(
@@ -72,7 +65,7 @@ export const makeFoundryPlatformBackend = Effect.fnUntraced(function* (options: 
         refresh: () => ({ pollIntervalMs: false }),
         applyAction: () => unsupported("foundry.platform.applyAction"),
         executeFunction: () => unsupported("foundry.platform.executeFunction"),
-        loadSubset: Effect.fn("FoundryPlatform.loadSubset")(function* (request: ObjectSubset) {
+        scan: Effect.fn("FoundryPlatform.loadSubset")(function* (request: ObjectSubset) {
             yield* compileObjectSubset(foundryPlatformOntology, request);
             const response = yield* Effect.tryPromise({
                 try: (signal) =>

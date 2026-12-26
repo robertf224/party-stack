@@ -3,16 +3,17 @@ import * as BrowserWorkerRunner from "@effect/platform-browser/BrowserWorkerRunn
 import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
 import { makeOntologyServer } from "@party-stack/ontology-server";
 import { serveOntologyWorker } from "@party-stack/ontology-server/rpc/worker";
-import { o, type OntologyIR } from "@party-stack/ontology-spec";
+import { Type, type OntologyIR } from "@party-stack/ontology-spec";
+import { queryBuilder } from "@party-stack/ontology-spec/query";
 import { makeBlobStorage, type BlobStorageService } from "@party-stack/ontology-storage/blobs";
-import { MemoryRuntime, Runtime, RuntimePartition, Runtimes } from "@party-stack/runtime";
+import { MemoryRuntime, Runtime, RuntimePartition, Platform } from "@party-stack/runtime";
 import { makeStorage, type SQLiteDatabase } from "@party-stack/sql-ontology-storage/sqlite";
-import { queryOnce } from "@tanstack/db";
 import { Effect, Exit, Layer, Scope } from "effect";
 import { expect, test } from "vite-plus/test";
-import { createOntologyClient } from "./client.js";
-import { createLiveOntology } from "./live/LiveOntology.js";
+import { createOntologyServerClient } from "./client.js";
+import { createOntologyReplica } from "./live/OntologyReplica.js";
 import { workerClient } from "./worker.js";
+import type { OntologyDefinition } from "@party-stack/ontology-spec";
 
 const record = (name: string) => ({
     name,
@@ -20,8 +21,8 @@ const record = (name: string) => ({
     pluralDisplayName: name,
     primaryKey: "id",
     properties: [
-        { name: "id", displayName: "ID", type: o.string({}) },
-        { name: "label", displayName: "Label", type: o.string({}) },
+        { name: "id", displayName: "ID", type: Type.string({}) },
+        { name: "label", displayName: "Label", type: Type.string({}) },
     ],
 });
 const ir: OntologyIR = {
@@ -30,8 +31,7 @@ const ir: OntologyIR = {
     functions: [],
     actionTypes: [],
     context: {
-        type: o.struct({ fields: [{ name: "userId", displayName: "User ID", type: o.string({}) }] }),
-        partition: [["userId"]],
+        type: Type.struct({ fields: [{ name: "user", displayName: "User ID", type: Type.string({}) }] }),
     },
     objectTypes: [record("Preference"), record("Workspace")],
 };
@@ -78,7 +78,7 @@ const openServer = (storage: Effect.Effect<Storage, unknown, Scope.Scope>, seed:
                             kind: "owned" as const,
                             ir,
                             backend,
-                            context: { userId: "user-1" },
+                            context: { user: "user-1" },
                         }),
                 },
             },
@@ -128,15 +128,19 @@ const readThroughWorker = async (
             serverScope
         )
     );
-    const client = await createOntologyClient(workerClient(() => channel.port2));
+    const client = await createOntologyServerClient(workerClient(() => channel.port2));
     try {
-        const view = await createLiveOntology({ client, ontology: "accounts/one/local" });
+        const view = await createOntologyReplica({ client, ontology: "accounts/one/local" });
         try {
             // The first delivery carries an empty view; the app's queries arrive after it.
             await new Promise((resolve) => setTimeout(resolve, 300));
             const read = Promise.all([
-                queryOnce((q) => q.from({ row: view.objects.Preference! })),
-                queryOnce((q) => q.from({ row: view.objects.Workspace! })),
+                view.query(queryBuilder<OntologyDefinition>().from({ row: "Preference" }), {
+                    readFrom: "replica",
+                }),
+                view.query(queryBuilder<OntologyDefinition>().from({ row: "Workspace" }), {
+                    readFrom: "replica",
+                }),
             ]);
             const timeout = new Promise<never>((_, reject) =>
                 setTimeout(() => reject(new Error("reads hung")), 4_000)
@@ -159,9 +163,9 @@ test("a UI child over a worker port reads an owned route with a context partitio
         const runtime = await Effect.runPromise(
             Scope.provide(
                 Effect.gen(function* () {
-                    const platform = yield* Layer.build(Runtimes.layer(MemoryRuntime.layer));
-                    return yield* Effect.flatMap(Runtimes, (runtimes) =>
-                        runtimes.acquire({ owner: "user-1", namespace: "local" })
+                    const platform = yield* Layer.build(Platform.layer(MemoryRuntime.layer));
+                    return yield* Effect.flatMap(Platform, (platform) =>
+                        platform.acquire({ owner: "user-1", namespace: "local" })
                     ).pipe(Effect.provideContext(platform));
                 }),
                 platformScope

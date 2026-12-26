@@ -1,4 +1,4 @@
-import { o } from "../ir/generated/builders.js";
+import { TypeDef as Type } from "../ir/generated/builders.js";
 import OntologyIRSchema from "../ir/schema.js";
 import type { FieldDef, NamedTypeDef, OntologyIR } from "../ir/generated/types.js";
 
@@ -10,6 +10,7 @@ const identified = new Set([
     "PropertyDef",
     "LinkTypeDef",
     "ActionTypeDef",
+    "ActionParameterDef",
     "FunctionDef",
     "NamedTypeDef",
 ]);
@@ -18,9 +19,9 @@ const requireId = (type: NamedTypeDef): NamedTypeDef => {
     if (type.type.kind !== "struct") throw new Error(`${type.name} must be a struct.`);
     return {
         ...type,
-        type: o.struct({
+        type: Type.struct({
             fields: type.type.value.fields.map((field) =>
-                field.name === "id" ? { ...field, type: o.string({}) } : field
+                field.name === "id" ? { ...field, type: Type.string({}) } : field
             ),
         }),
     };

@@ -1,25 +1,27 @@
+import { queryHandler } from "@party-stack/ontology-backend";
 import { BackendError } from "@party-stack/ontology-backend";
 import { makeMetadataBackend } from "@party-stack/ontology-backend/meta";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
-import { o } from "@party-stack/ontology-spec";
-import { contextPartition } from "@party-stack/ontology-spec/utils";
+import { makeReplicaHost } from "@party-stack/ontology-host";
+import { Type } from "@party-stack/ontology-spec";
+import { replicaOwner } from "@party-stack/ontology-spec/utils";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
-import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
+import { MemoryRuntime, Platform } from "@party-stack/runtime";
 import { Effect } from "effect";
 import { expect, test } from "vite-plus/test";
-import { makeOntologyServer } from "./routing.js";
+import { replicaResolver, makeOntologyServer } from "./routing.js";
 import { makeOntologyLocalClient } from "./rpcLocal.js";
 import type { OntologyServerClient } from "./rpc.js";
 import type { OntologyBackendService } from "@party-stack/ontology-backend";
 
-const property = (name: string) => ({ name, displayName: name, type: o.string({}) });
+const property = (name: string) => ({ name, displayName: name, type: Type.string({}) });
 const ir = {
     types: [],
     linkTypes: [],
     actionTypes: [],
     functions: [],
-    context: { type: o.struct({ fields: [property("userId")] }), partition: [["userId"]] },
+    context: { type: Type.struct({ fields: [property("user")] }) },
     objectTypes: [
         {
             name: "Note",
@@ -30,16 +32,16 @@ const ir = {
         },
     ],
 };
-const context = { userId: "alice" };
+const context = { user: "alice" };
 
 test("managed routes reopen retained data without a Describe preflight", async () => {
     await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
-                const runtimes = yield* Runtimes;
+                const platform = yield* Platform;
                 // Keep the memory driver alive between owners to model durable storage.
-                yield* runtimes.acquire({ owner: "replica-registry", namespace: "default" });
-                yield* runtimes.acquire({ owner: contextPartition(ir, context), namespace: "notes" });
+                yield* platform.acquire({ owner: "replica-registry", namespace: "default" });
+                yield* platform.acquire({ owner: replicaOwner(context), namespace: "notes" });
                 const backend = yield* ownedFixture({
                     ir,
                     tables: yield* Memory.make(),
@@ -77,19 +79,22 @@ test("managed routes reopen retained data without a Describe preflight", async (
                             return transport.ontology(name, options);
                         }),
                 };
-                const open = makeOntologyServer({
-                    enableRealtime: true,
-                    replicas: {},
-                    routes: {
+                const open = makeReplicaHost({
+                    resolve: {
                         notes: {
-                            kind: "replica",
                             upstream: { client: upstream },
                             context,
                             live: false,
-                            dangerouslyAllowInternalAccess: true,
                         },
                     },
-                });
+                }).pipe(
+                    Effect.flatMap((host) =>
+                        makeOntologyServer({
+                            enableRealtime: true,
+                            resolve: replicaResolver(host, { dangerouslyAllowInternalAccess: true }),
+                        })
+                    )
+                );
                 yield* Effect.scoped(
                     Effect.gen(function* () {
                         const server = yield* open;
@@ -112,25 +117,28 @@ test("managed routes reopen retained data without a Describe preflight", async (
                     })
                 );
                 expect(descriptions).toBe(1);
-                const other = yield* makeOntologyServer({
-                    enableRealtime: true,
-                    replicas: {},
-                    routes: {
+                const other = yield* makeReplicaHost({
+                    resolve: {
                         notes: {
-                            kind: "replica",
                             upstream: { client: upstream },
-                            context: { userId: "bob" },
+                            context: { user: "bob" },
                             live: false,
-                            dangerouslyAllowInternalAccess: true,
                         },
                     },
-                });
+                }).pipe(
+                    Effect.flatMap((host) =>
+                        makeOntologyServer({
+                            enableRealtime: true,
+                            resolve: replicaResolver(host, { dangerouslyAllowInternalAccess: true }),
+                        })
+                    )
+                );
                 expect(yield* Effect.result(other.bind("notes"))).toMatchObject({
                     _tag: "Failure",
                     failure: { kind: "Unavailable" },
                 });
                 expect(descriptions).toBe(2);
-            }).pipe(Effect.provide(Runtimes.layer(MemoryRuntime.layer)))
+            }).pipe(Effect.provide(Platform.layer(MemoryRuntime.layer)))
         )
     );
 });
@@ -140,17 +148,16 @@ test("a context written in any key order reopens its retained bootstrap offline"
     const accountIr = {
         ...ir,
         context: {
-            type: o.struct({ fields: [property("userId"), property("tenant")] }),
-            partition: [["userId"]],
+            type: Type.struct({ fields: [property("user"), property("tenant")] }),
         },
     };
-    const account = { userId: "alice", tenant: "acme" };
+    const account = { user: "alice", tenant: "acme" };
     await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
-                const runtimes = yield* Runtimes;
-                yield* runtimes.acquire({ owner: "replica-registry", namespace: "default" });
-                yield* runtimes.acquire({ owner: contextPartition(accountIr, account), namespace: "notes" });
+                const platform = yield* Platform;
+                yield* platform.acquire({ owner: "replica-registry", namespace: "default" });
+                yield* platform.acquire({ owner: replicaOwner(account), namespace: "notes" });
                 const backend = yield* ownedFixture({
                     ir: accountIr,
                     tables: yield* Memory.make(),
@@ -182,19 +189,22 @@ test("a context written in any key order reopens its retained bootstrap offline"
                               )
                             : transport.ontology(name, options),
                 };
-                const open = makeOntologyServer({
-                    enableRealtime: true,
-                    replicas: {},
-                    routes: {
+                const open = makeReplicaHost({
+                    resolve: {
                         notes: {
-                            kind: "replica",
                             upstream: { client: upstream },
                             context: account,
                             live: false,
-                            dangerouslyAllowInternalAccess: true,
                         },
                     },
-                });
+                }).pipe(
+                    Effect.flatMap((host) =>
+                        makeOntologyServer({
+                            enableRealtime: true,
+                            resolve: replicaResolver(host, { dangerouslyAllowInternalAccess: true }),
+                        })
+                    )
+                );
                 yield* Effect.scoped(
                     Effect.gen(function* () {
                         const bound = yield* (yield* open).bind("notes");
@@ -210,7 +220,7 @@ test("a context written in any key order reopens its retained bootstrap offline"
                         ]);
                     })
                 );
-            }).pipe(Effect.provide(Runtimes.layer(MemoryRuntime.layer)))
+            }).pipe(Effect.provide(Platform.layer(MemoryRuntime.layer)))
         )
     );
 });
@@ -219,10 +229,10 @@ test("a dynamic route reopens its account's partition from cached metadata", asy
     await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
-                const runtimes = yield* Runtimes;
+                const platform = yield* Platform;
                 // Keep the memory driver alive between owners to model durable storage.
-                yield* runtimes.acquire({ owner: "replica-registry", namespace: "default" });
-                yield* runtimes.acquire({ owner: contextPartition(ir, context), namespace: "notes" });
+                yield* platform.acquire({ owner: "replica-registry", namespace: "default" });
+                yield* platform.acquire({ owner: replicaOwner(context), namespace: "notes" });
                 const backend = yield* ownedFixture({
                     ir,
                     tables: yield* Memory.make(),
@@ -233,28 +243,31 @@ test("a dynamic route reopens its account's partition from cached metadata", asy
                 let reads = 0;
                 const meta: OntologyBackendService = {
                     ...metadata,
-                    loadSubset: (subset) => Effect.suspend(() => (reads++, metadata.loadSubset(subset))),
-                    query: (document, settings) =>
-                        Effect.suspend(() => (reads++, metadata.query(document, settings))),
+                    query: queryHandler(
+                        (document, settings) =>
+                            Effect.suspend(() => (reads++, metadata.query(document, settings))),
+                        (subset) => Effect.suspend(() => (reads++, metadata.query(subset)))
+                    ),
                 };
                 let selected = context;
-                const open = makeOntologyServer({
-                    enableRealtime: true,
-                    replicas: {},
-                    routes: {
-                        notes: {
-                            dangerouslyAllowInternalAccess: true,
-                            open: () =>
-                                Effect.succeed({
-                                    kind: "replica" as const,
-                                    definition: { kind: "dynamic" as const, meta },
-                                    backend,
-                                    context: selected,
-                                    live: false,
-                                }),
-                        },
+                const open = makeReplicaHost({
+                    resolve: {
+                        notes: () =>
+                            Effect.succeed({
+                                definition: { kind: "dynamic" as const, meta },
+                                backend,
+                                context: selected,
+                                live: false,
+                            }),
                     },
-                });
+                }).pipe(
+                    Effect.flatMap((host) =>
+                        makeOntologyServer({
+                            enableRealtime: true,
+                            resolve: replicaResolver(host, { dangerouslyAllowInternalAccess: true }),
+                        })
+                    )
+                );
                 const acquire = Effect.scoped(
                     Effect.gen(function* () {
                         const server = yield* open;
@@ -268,10 +281,10 @@ test("a dynamic route reopens its account's partition from cached metadata", asy
                 yield* acquire;
                 expect(reads).toBe(first);
                 // Another account reads its definition into its own partition.
-                selected = { userId: "bob" };
+                selected = { user: "bob" };
                 yield* acquire;
                 expect(reads).toBeGreaterThan(first);
-            }).pipe(Effect.provide(Runtimes.layer(MemoryRuntime.layer)))
+            }).pipe(Effect.provide(Platform.layer(MemoryRuntime.layer)))
         )
     );
 });

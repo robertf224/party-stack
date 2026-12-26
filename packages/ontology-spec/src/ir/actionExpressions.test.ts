@@ -1,12 +1,12 @@
 import { expect, test } from "vitest";
 import * as q from "../query/ir.js";
-import { o } from "./generated/builders.js";
+import { TypeDef as Type, Expression as IRExpression } from "./generated/builders.js";
 import { validate } from "./validate.js";
 import type { Expression, OntologyIR, TypeDef } from "./generated/types.js";
 
 const parameter = (name: string, type: TypeDef) => ({ name, displayName: name, type });
-const inputs = [parameter("amount", o.integer({})), parameter("label", o.string({}))];
-const definition = (expression: Expression, type: TypeDef = o.unknown({})): OntologyIR => ({
+const inputs = [parameter("amount", Type.integer({})), parameter("label", Type.string({}))];
+const definition = (expression: Expression, type: TypeDef = Type.unknown({})): OntologyIR => ({
     types: [],
     objectTypes: [],
     linkTypes: [],
@@ -34,8 +34,8 @@ test("action defaults share scalar typing, including numeric result constraints 
         ],
         else: q.literal(0),
     });
-    expect(validate(definition(expression, o.integer({})))).toEqual({ kind: "ok", value: undefined });
-    expect(validate(definition(q.eq(q.input("amount"), q.literal(0)), o.string({})))).toMatchObject({
+    expect(validate(definition(expression, Type.integer({})))).toEqual({ kind: "ok", value: undefined });
+    expect(validate(definition(q.eq(q.input("amount"), q.literal(0)), Type.string({})))).toMatchObject({
         kind: "err",
         value: expect.arrayContaining([expect.objectContaining({ code: "IncompatibleDefault" })]),
     });
@@ -69,7 +69,7 @@ test.each([
 test("queries and action defaults accept ordered booleans without accepting mixed scalar families", () => {
     for (const op of [q.lt, q.lte, q.gt, q.gte]) {
         const expression = op(q.literal(false), q.literal(true));
-        const ir = definition(expression, o.boolean({}));
+        const ir = definition(expression, Type.boolean({}));
         expect(validate(ir)).toEqual({ kind: "ok", value: undefined });
         expect(q.validateQueryDocument(ir, { select: [q.selectField("result", expression)] })).toEqual([]);
         expect(
@@ -82,8 +82,8 @@ test("queries and action defaults accept ordered booleans without accepting mixe
 
 test("action clocks and UUIDs remain unavailable to query plans", () => {
     for (const [expression, type] of [
-        [o.Expression.uuid({}), o.string({})],
-        [o.Expression.now({}), o.timestamp({})],
+        [IRExpression.uuid({}), Type.string({})],
+        [IRExpression.now({}), Type.timestamp({})],
     ] as const) {
         const ir = definition(expression, type);
         expect(validate(ir).kind).toBe("ok");

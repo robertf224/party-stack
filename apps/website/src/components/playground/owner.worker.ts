@@ -1,7 +1,7 @@
 import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
 import { serveOntologyWorker } from "@party-stack/ontology/worker";
 import { Runtime } from "@party-stack/runtime";
-import { webRuntime } from "@party-stack/web-runtime";
+import { webPlatform } from "@party-stack/web-runtime";
 import { Effect } from "effect";
 import { ir } from "./ontology";
 
@@ -9,7 +9,7 @@ serveOntologyWorker({
     enableRealtime: true,
     id: "website-playground",
     ir,
-    runtime: webRuntime({ storage: "memory" }),
+    platform: webPlatform({ storage: "memory" }),
     backend: Effect.gen(function* () {
         const { scheduler } = yield* Runtime;
         const backend = yield* makeOwnedBackend({

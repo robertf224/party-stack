@@ -3,5 +3,5 @@ export {
     relayWebBrowserAuthenticationCallback,
 } from "./createWebBrowserAuthentication.js";
 export { createWebGeolocation } from "./createWebGeolocation.js";
-export { make, layer, webRuntime } from "./WebRuntime.js";
+export { make, layer, webPlatform } from "./WebRuntime.js";
 export type { WebRuntimeOptions } from "./WebRuntime.js";

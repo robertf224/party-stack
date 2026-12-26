@@ -12,8 +12,8 @@ describe("generateBuilders", () => {
                         kind: "union",
                         value: {
                             variants: [
-                                { name: "circle", type: { kind: "ref", value: { name: "CircleDef" } } },
-                                { name: "square", type: { kind: "ref", value: { name: "SquareDef" } } },
+                                { name: "circle", type: { kind: "reference", value: { name: "CircleDef" } } },
+                                { name: "square", type: { kind: "reference", value: { name: "SquareDef" } } },
                             ],
                         },
                     },
@@ -21,35 +21,34 @@ describe("generateBuilders", () => {
             ],
         };
 
-        expect(generateBuilders(schema, { exportName: "o" })).toMatchInlineSnapshot(`
-          "import * as t from "./types.js";
-
-          export const Shape = { circle: <const Value extends Extract<t.Shape, { kind: "circle" }>["value"]>(value: Value) => ({ kind: "circle" as const, value }), square: <const Value extends Extract<t.Shape, { kind: "square" }>["value"]>(value: Value) => ({ kind: "square" as const, value }) };
-
-          export const o = { Shape };"
-        `);
+        const result = generateBuilders(schema);
+        expect(result).toContain("export type Shape = t.Shape");
+        expect(result).toContain("export const Shape = { circle:");
+        expect(result).toContain('kind: "square" as const');
+        expect(result).not.toContain("export const o =");
     });
 
-    it("can promote union variant builders", () => {
+    it("uses model aliases, quotes provider variants", () => {
         const schema: Pick<OntologyIR, "types"> = {
             types: [
                 {
-                    name: "Shape",
+                    name: "Record",
                     type: {
                         kind: "union",
                         value: {
-                            variants: [
-                                { name: "circle", type: { kind: "ref", value: { name: "CircleDef" } } },
-                                { name: "square", type: { kind: "ref", value: { name: "SquareDef" } } },
-                            ],
+                            variants: ["in-progress", "__proto__", "default"].map((name) => ({
+                                name,
+                                type: { kind: "string", value: {} },
+                            })),
                         },
                     },
                 },
             ],
         };
-
-        expect(generateBuilders(schema, { exportName: "o", promoted: "Shape" })).toContain(
-            "export const o = { circle, square };"
-        );
+        const builders = generateBuilders(schema);
+        expect(builders).toContain("Extract<t.Record2,");
+        expect(builders).toContain('"in-progress":');
+        expect(builders).toContain('["__proto__"]:');
+        expect(builders).toContain("export const Record2 =");
     });
 });

@@ -1,6 +1,6 @@
 # @party-stack/ontology
 
-Live Party Stack ontology runtime: object collections, actions, attachments,
+Live Party Stack ontology runtime: typed queries, actions, attachments,
 optimistic writes/outbox handling, backend integration, and installations.
 
 The shared ontology definitions now live in `@party-stack/ontology-spec`.
@@ -9,18 +9,151 @@ from `@party-stack/ontology`, `/utils`, `/values`, and `/json` remain supported.
 Storage backends and tools that only need ontology descriptions can depend on
 `ontology-spec` directly without importing the live runtime.
 
-The `ontology` CLI still supports generation and pulling metadata from live
-installations. Build-time generators live under `@party-stack/ontology-spec/generate`;
-IR bootstrap and meta-model generation delegate to that package. Its standalone
-`ontology-spec generate --no-live` command emits model definitions without a live
-factory. See [ontology-spec](../ontology-spec/README.md) for the package boundary
-and generation commands.
+## Typed replicas
 
-Backend bindings acquire a scoped native service through `open(context)`;
-LiveOntology composes it with Replica and storage. TanStack collections express
-demand and materialize views. Action replay and persisted object inspection use
-local transactional data. The old collection-based backend/outbox executor has
-been removed.
+Start with a [typed schema](../ontology-spec/README.md#author-a-typed-definition) or
+a pulled definition. Pass `ir` and a backend to `makeOntologyReplica` in an Effect
+scope. Provide the application’s `Platform` layer around the scoped program.
+For example, `program.pipe(Effect.scoped, Effect.provide(nodePlatform()))` keeps
+SQLite open until all replica finalizers have finished. Import `nodePlatform`
+from `@party-stack/node-runtime` for this example.
+
+```ts
+import { makeOntologyReplica } from "@party-stack/ontology";
+import { queryBuilder } from "@party-stack/ontology/query";
+import { Effect, Stream } from "effect";
+import ir from "./ontology.js";
+
+const tasks = queryBuilder<typeof ir.Type>().from({ t: "Task" });
+const program = Effect.gen(function* () {
+    const replica = yield* makeOntologyReplica({ ir, backend });
+    const initial = yield* replica.query(tasks, { readFrom: "replica" });
+    const id = yield* replica.actions.edit.enqueue(
+        { task: "a", priority: "7" },
+        { visibility: "optimistic" }
+    );
+    const pending = yield* replica.outbox.entries;
+    const snapshot = yield* Stream.runHead(replica.liveQuery(tasks, { readFrom: "local" }));
+    return { initial, id, pending, snapshot };
+});
+```
+
+`actions.edit(parameters)` waits for confirmation. `actions.edit.enqueue(parameters)`
+returns the local outbox ID once the intent is saved, including offline. Cancelling a
+caller stops waiting and leaves saved intent in the outbox. A supplied idempotency
+key should identify exactly one logical invocation. Read functions with
+`yield* replica.functions.label({ priority: 7 })` when the definition declares one.
+
+Use `replica.view` for the Promise and React API backed by that same replica.
+`createOntologyReplica({ ir, backend, runtime })` opens the Promise view directly.
+Its `.effect` property exposes Effect operations. Close it with `await view.cleanup()`.
+`makeOntologyView` acquires a Promise view inside an Effect scope. For remote access,
+`createOntologyServerClient` owns a shared transport. Select an `OntologyEndpoint` with
+`createOntologyReplica({ client, ontology: "documents/42" })` and close its replicas
+before closing the shared client.
+
+`query` reads one result. The default finite read goes upstream. Use `readFrom: "replica"`
+for local visibility with pull-through or `"local"` to read only available data. The
+Effect `liveQuery` stream shares the Promise view's producer and delivers the latest
+materialized snapshot. Slow consumers can skip intermediate snapshots. Use
+`replica.replica.liveQuery` at the service level for ordered change batches.
+
+## Pull, build and deploy
+
+`ontology pull` writes `src/ontology/ontology.ts` as IR and
+`src/ontology/generated/types.ts` as companion declarations. Use `--include-ids`
+when retaining provider IDs is appropriate for your repository and needed for
+future renames. Pull omits them by default. A pull-only configuration remains a
+valid default target. A named target in `src/ontology/config.ts` can provide
+`pull`, `deploy` or both. Project configuration and module authoring files are
+trusted local code.
+
+```ts
+import { localTarget } from "@party-stack/ontology/module/node";
+import type { OntologyConfig } from "@party-stack/ontology";
+
+export default {
+    targets: {
+        local: localTarget({ owner: "demo", namespace: "tasks", dataDirectory: "./data" }),
+    },
+} satisfies OntologyConfig;
+```
+
+Default-export a module from `src/ontology/module.ts`, for example
+`export default { ontology }` with the definition imported from `./ontology.js`.
+For a module with bundled JavaScript, the local target must opt in to a loader.
+Only use `loadTrustedJavaScript` for code you trust with all Node process privileges.
+
+```sh
+ontology build --out v1.json
+ontology deploy --release v1.json --target local
+# Edit the ontology, then generate an editable draft in a new directory.
+ontology migrate generate --from v1.json --outDir src/ontology/migrations/v2
+# Review index.ts and add its default export to the module's migrations array.
+ontology build --out v2.json
+ontology deploy --release v2.json --target local
+```
+
+Generated migrations retain both definitions. Replace every `review(...)` with
+an explicit decision before building. Existing directories and different releases
+are never overwritten. The default build path is `.ontology/<release-id>.json`.
+Pass `--expect <release-id>` to verify a bundle against a trusted ID before loading
+the target configuration. Local deployment updates a SQLite-backed namespace.
+The command exits after installation. Start serving separately.
+
+For a [hosted application](../ontology-host/README.md), default-export the
+application assembled with `provide` and configure a target such as
+`localTarget({ deployment: "books", dataDirectory: "./data" })`. The first
+build writes `ontology.lock` in the working directory. Commit this file.
+A normal rebuild verifies the supplied dependencies against it. The CLI
+checks semantic ranges and pins the actual choices, including transitive
+imports. It does not fetch modules from a registry.
+
+```sh
+ontology build --frozen-lockfile --out books.json
+ontology deploy --release books.json --target books
+```
+
+Use `--update-lockfile` after intentionally changing a dependency or to start
+a locked deployment with a single module. Removing the last dependency also
+requires an update. A module with unresolved imports can be packaged separately,
+but needs `provide` before installing it locally. Deployment
+reads the verified artifact alone. The host installs each partition lazily.
+Keep the artifact private because it contains implementations and internal definitions.
+
+See the [module guide](../ontology-backend/MODULES.md) for projections, previews,
+host imports, guards and online upgrades. Pass the installed manifest as
+`onDefinitionChange: { migrate: release.manifest }` to upgrade an offline replica.
+The [Tasks test](src/module.test.ts) closes a SQLite replica while offline, migrates
+a pending edit, reconnects and checks the data again after reopening the file.
+
+Build-time generators live under `@party-stack/ontology-spec/generate`. The
+standalone `ontology-spec generate --no-live` command emits models without a live
+factory. After building the SDK, run `node bench/authoring.ts 500 25` from this
+package to check typed authoring and a generated definition with 500 object types.
+
+### Transaction reads
+
+Inside an SDK action or function use `tx.get("Task", id)` for a whole object
+by primary key, or pass the same generated query to `tx.query`.
+
+```ts
+const open = await tx.query(
+    query
+        .from({ task: "Task" })
+        .where(({ task }) => eq(task.status, "Open"))
+        .select(({ task }) => ({ id: task.id }))
+);
+```
+
+Import `eq` from `@party-stack/ontology/query`. Reads run in the current
+transaction and see its earlier writes. They use the transaction's available
+rows, with no remote demand or background subscriptions. Each SDK call finishes
+before the next starts in that transaction. Await writes before returning.
+Use the enclosing ontology for pull-through queries outside the handler.
+
+See [read limits](./read-limits.md) for how many rows a live query may load when its source
+cannot sort, filter or limit it.
 
 See [native actions and backend construction](../../specs/2026-10-19-effect-tables-replica/native-actions.md)
 for action acceptance/confirmation, retries, ambiguous-outcome recovery and
@@ -29,3 +162,45 @@ for the remaining integration work.
 
 See [encrypted values](./encrypted-values.md) for explicit decryption, encrypted
 local caching, authority key ownership, and Foundry response-identity limitations.
+
+### Benchmarking a field survey
+
+After building the SDK, run `node bench/fieldSurvey.ts 3000 110 42 20` here.
+Arguments are rows per survey type, properties per row, seed, and simulated
+round-trip latency in milliseconds. Use `BENCH_PROFILE=1` to show SQLite statement
+counts and timings per phase. The script opens a file-backed SQLite replica
+and a memory child. It checks page order against an independent sort, grows a
+101-row list, filters by prefix, and opens a 100-row map window on three types.
+Attachment references share a pool of generated PNGs. Lists must fetch no image
+bytes, and opening a cached image again must make no upstream request.
+
+The source is a separate indexed SQLite database on disk. It stores full synthetic
+rows in batches. The independent oracle keeps only sort keys and row numbers.
+The 100,000-row setting stores over 2.7 GB of generated data across three types
+at 110 properties. Allow additional disk space for indexes and the write-ahead log.
+Use `BENCH_EXPLAIN=1` to print plans for slow ordered queries. The JSON report
+counts source statements, decoded rows, returned rows, attachment transfers and
+device statements separately. The harness prepares statements individually, as
+a mobile bridge would. Timings include both replicas and simulated round trips.
+Setup, screen rendering and image decoding are excluded.
+
+### Generating and replaying data
+
+Use [`@party-stack/ontology-seed`](../ontology-seed/README.md) for
+schema-checked demo data and synthetic definitions. The
+[task manager](../../apps/salesforce-task-manager/README.md#replay-board-interactions-offline)
+reuses one recipe for a database benchmark and a browser replay.
+
+A local live query may maintain equality-based `exists` and `not(exists(...))`
+conditions by counting matching rows per join key. A title edit can leave
+the count unchanged. Closing a project's last open task changes membership
+and may bring another project into the page. The local plan reads resident
+candidates before applying the window. Explicit join-direction hints and
+pull-through reads keep using the general planner to preserve bounded demand.
+
+After building the SDK, run
+`node ../ontology-replica/scripts/correlations.mjs 100000 5 exists` here.
+The script changes one task per revision, asserts the exact page against
+fresh execution, and measures query computation separately from initial
+loading, persistence, transport and rendering. Use `nested` instead of
+`exists` to exercise a projected list of related tasks.

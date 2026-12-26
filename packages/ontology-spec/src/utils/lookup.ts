@@ -22,7 +22,7 @@ function resolveReferencePath(
             optional = true;
             return resolve(value.value.type, seen);
         }
-        if (value?.kind !== "ref") return value;
+        if (value?.kind !== "reference") return value;
         if (seen.has(value.value.name)) return undefined;
         return resolve(
             ir.types.find((t) => t.name === value.value.name)?.type,

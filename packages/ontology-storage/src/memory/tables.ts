@@ -139,8 +139,13 @@ export const make = () =>
                             if (byRow !== previous.byRow)
                                 putIndex(table, name, sorted ? { sorted, byRow } : undefined);
                         };
+                        const writeDefinition = (definition: StoredIndex) =>
+                            run(true, () => {
+                                definitionsForWrite(definition.table).set(definition.name, definition);
+                            });
                         const raw: DriverTransaction = {
-                            query: (table, indexes, query) => queryRows(raw, table, indexes, query),
+                            query: (table, indexes, query, useIndex) =>
+                                queryRows(raw, table, indexes, query, useIndex),
                             get: (table, key) =>
                                 run(false, () => {
                                     const rows = get(working.rows, table);
@@ -150,6 +155,11 @@ export const make = () =>
                                 run(false, () => {
                                     const rows = get(working.rows, table);
                                     return keys.map((key) => rows && get(rows.byKey, key));
+                                }),
+                            lastKey: (table) =>
+                                run(false, () => {
+                                    const keys = get(working.rows, table)?.keys;
+                                    return BTree.slice(keys, 0, BTree.size(keys), true, 1)[0];
                                 }),
                             keys: (table, options) =>
                                 run(false, () => {
@@ -163,6 +173,22 @@ export const make = () =>
                                                   true
                                               );
                                     return BTree.slice(keys, start, BTree.size(keys), false, options.limit);
+                                }),
+                            rowPage: (table, { after, limit, offset = 0 }) =>
+                                run(false, () => {
+                                    const rows = get(working.rows, table);
+                                    if (!rows) return [];
+                                    const start =
+                                        after === undefined
+                                            ? 0
+                                            : BTree.rank(rows.keys, (k) => Order.String(k, after), true);
+                                    return BTree.slice(
+                                        rows.keys,
+                                        start + offset,
+                                        BTree.size(rows.keys),
+                                        false,
+                                        limit
+                                    ).map((key) => get(rows.byKey, key)!);
                                 }),
                             rows: (table) =>
                                 run(false, () => {
@@ -222,10 +248,8 @@ export const make = () =>
                                 }),
                             indexes: (table) =>
                                 run(false, () => [...(working.definitions.get(table)?.values() ?? [])]),
-                            putIndex: (definition) =>
-                                run(true, () => {
-                                    definitionsForWrite(definition.table).set(definition.name, definition);
-                                }),
+                            replaceDefinition: writeDefinition,
+                            putIndex: writeDefinition,
                             deleteIndex: (table, name) =>
                                 run(true, () => {
                                     if (working.definitions.get(table)?.has(name))

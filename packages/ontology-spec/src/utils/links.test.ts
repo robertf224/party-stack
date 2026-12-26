@@ -1,6 +1,6 @@
 import { describe, expect, expectTypeOf, it } from "vitest";
-import { defineOntology } from "../infer.js";
-import { o, type OntologyIR } from "../ir/index.js";
+import { defineOntology } from "../definition.js";
+import { Type, type OntologyIR } from "../ir/index.js";
 import { isRelatedFromForeignKeySource, resolveRelatedLink } from "./links.js";
 import type { RelatedName, RelatedTargetObjectType } from "./links.js";
 
@@ -13,7 +13,7 @@ function objectType(name: string, properties: string[]): OntologyIR["objectTypes
         properties: properties.map((property) => ({
             name: property,
             displayName: property,
-            type: o.string({}),
+            type: Type.string({}),
         })),
     };
 }

@@ -37,10 +37,10 @@ overrides:
 patchedDependencies:
   '@tanstack/db@1.0.0-rc.1.8':
     hash: 84d2d054749e962a82415a1427f03fc0385b542fe87c720ce9367e35a44643b0
-    path: packages/dependency-patches/patches/@tanstack__db@1.0.0-rc.1.8.patch
+    path: packages/ontology-tanstack-db/patches/@tanstack__db@1.0.0-rc.1.8.patch
   '@tanstack/react-db@1.0.0-rc.1.8':
     hash: 361762ba2451f0945ca56f2c430eba4de3cd9dd57defa8f453b7a7b1151faac8
-    path: packages/dependency-patches/patches/@tanstack__react-db@1.0.0-rc.1.8.patch
+    path: packages/ontology-tanstack-db/patches/@tanstack__react-db@1.0.0-rc.1.8.patch
 
 importers:
 
@@ -228,6 +228,9 @@ importers:
       '@party-stack/ontology-devtools':
         specifier: workspace:*
         version: link:../../packages/ontology-devtools
+      '@party-stack/ontology-host':
+        specifier: workspace:*
+        version: link:../../packages/ontology-host
       '@party-stack/ontology-react':
         specifier: workspace:*
         version: link:../../packages/ontology-react
@@ -252,12 +255,6 @@ importers:
       '@party-stack/web-runtime':
         specifier: workspace:*
         version: link:../../packages/web-runtime
-      '@tanstack/db':
-        specifier: 1.0.0-rc.1.8
-        version: 1.0.0-rc.1.8(patch_hash=84d2d054749e962a82415a1427f03fc0385b542fe87c720ce9367e35a44643b0)(typescript@7.0.2)
-      '@tanstack/react-db':
-        specifier: 1.0.0-rc.1.8
-        version: 1.0.0-rc.1.8(patch_hash=361762ba2451f0945ca56f2c430eba4de3cd9dd57defa8f453b7a7b1151faac8)(react@19.3.0)(typescript@7.0.2)
       '@tanstack/react-devtools':
         specifier: ^0.10.9
         version: 0.10.9(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(csstype@3.2.3)(react-dom@19.3.0(react@19.3.0))(react@19.3.0)(solid-js@1.9.14)
@@ -346,6 +343,9 @@ importers:
       '@party-stack/ontology-devtools':
         specifier: workspace:*
         version: link:../../packages/ontology-devtools
+      '@party-stack/ontology-host':
+        specifier: workspace:*
+        version: link:../../packages/ontology-host
       '@party-stack/ontology-react':
         specifier: workspace:*
         version: link:../../packages/ontology-react
@@ -367,12 +367,6 @@ importers:
       '@party-stack/web-runtime':
         specifier: workspace:*
         version: link:../../packages/web-runtime
-      '@tanstack/db':
-        specifier: 1.0.0-rc.1.8
-        version: 1.0.0-rc.1.8(patch_hash=84d2d054749e962a82415a1427f03fc0385b542fe87c720ce9367e35a44643b0)(typescript@7.0.2)
-      '@tanstack/react-db':
-        specifier: 1.0.0-rc.1.8
-        version: 1.0.0-rc.1.8(patch_hash=361762ba2451f0945ca56f2c430eba4de3cd9dd57defa8f453b7a7b1151faac8)(react@19.3.0)(typescript@7.0.2)
       '@tanstack/react-devtools':
         specifier: ^0.10.9
         version: 0.10.9(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(csstype@3.2.3)(react-dom@19.3.0(react@19.3.0))(react@19.3.0)(solid-js@1.9.14)
@@ -500,6 +494,12 @@ importers:
       '@party-stack/ontology-devtools':
         specifier: workspace:*
         version: link:../../packages/ontology-devtools
+      '@party-stack/ontology-host':
+        specifier: workspace:*
+        version: link:../../packages/ontology-host
+      '@party-stack/ontology-react':
+        specifier: workspace:*
+        version: link:../../packages/ontology-react
       '@party-stack/ontology-replica':
         specifier: workspace:*
         version: link:../../packages/ontology-replica
@@ -518,12 +518,6 @@ importers:
       '@party-stack/web-runtime':
         specifier: workspace:*
         version: link:../../packages/web-runtime
-      '@tanstack/db':
-        specifier: 1.0.0-rc.1.8
-        version: 1.0.0-rc.1.8(patch_hash=84d2d054749e962a82415a1427f03fc0385b542fe87c720ce9367e35a44643b0)(typescript@7.0.2)
-      '@tanstack/react-db':
-        specifier: 1.0.0-rc.1.8
-        version: 1.0.0-rc.1.8(patch_hash=361762ba2451f0945ca56f2c430eba4de3cd9dd57defa8f453b7a7b1151faac8)(react@19.3.0)(typescript@7.0.2)
       '@tanstack/react-devtools':
         specifier: ^0.10.9
         version: 0.10.9(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(csstype@3.2.3)(react-dom@19.3.0(react@19.3.0))(react@19.3.0)(solid-js@1.9.14)
@@ -546,6 +540,9 @@ importers:
         specifier: ^0.3.0
         version: 0.3.0
     devDependencies:
+      '@party-stack/ontology-seed':
+        specifier: workspace:*
+        version: link:../../packages/ontology-seed
       '@party-stack/tanstack-start-build-config':
         specifier: workspace:*
         version: link:../../packages/tanstack-start-build-config
@@ -558,6 +555,9 @@ importers:
       '@types/react-dom':
         specifier: ^19.3.0
         version: 19.3.0(@types/react@19.3.0)
+      playwright:
+        specifier: ^1.61.1
+        version: 1.61.1
       typescript:
         specifier: ~7.0.2
         version: 7.0.2
@@ -600,12 +600,6 @@ importers:
       '@party-stack/web-runtime':
         specifier: workspace:*
         version: link:../../packages/web-runtime
-      '@tanstack/db':
-        specifier: 1.0.0-rc.1.8
-        version: 1.0.0-rc.1.8(patch_hash=84d2d054749e962a82415a1427f03fc0385b542fe87c720ce9367e35a44643b0)(typescript@7.0.2)
-      '@tanstack/react-db':
-        specifier: 1.0.0-rc.1.8
-        version: 1.0.0-rc.1.8(patch_hash=361762ba2451f0945ca56f2c430eba4de3cd9dd57defa8f453b7a7b1151faac8)(react@19.3.0)(typescript@7.0.2)
       '@tanstack/react-router':
         specifier: ^1.168.7
         version: 1.168.7(react-dom@19.3.0(react@19.3.0))(react@19.3.0)
@@ -1035,9 +1029,6 @@ importers:
       '@party-stack/sql-ontology-storage':
         specifier: workspace:*
         version: link:../sql-ontology-storage
-      '@tanstack/db':
-        specifier: 1.0.0-rc.1.8
-        version: 1.0.0-rc.1.8(patch_hash=84d2d054749e962a82415a1427f03fc0385b542fe87c720ce9367e35a44643b0)(typescript@7.0.2)
       better-auth:
         specifier: ^1.7.1
         version: 1.7.1(@cloudflare/workers-types@5.20261203.1)(@tanstack/react-start@1.167.12(@voidzero-dev/vite-plus-core@8.4.0)(crossws@0.4.17(srvx@1.0.8))(react-dom@19.3.0(react@19.3.0))(react@19.3.0))(better-sqlite3@12.9.0)(react-dom@19.3.0(react@19.3.0))(react@19.3.0)(solid-js@1.9.14)(vitest@5.1.2)
@@ -1118,45 +1109,45 @@ importers:
 
   packages/db-fragments:
     devDependencies:
+      '@babel/core':
+        specifier: ^7.29.7
+        version: 7.29.7
       '@party-stack/build-config':
         specifier: workspace:*
         version: link:../build-config
+      '@rolldown/plugin-babel':
+        specifier: ^0.2.4
+        version: 0.2.4(@babel/core@7.29.7)(@babel/plugin-transform-runtime@7.29.7(@babel/core@7.29.7))(@babel/runtime@7.29.7)(@voidzero-dev/vite-plus-core@8.4.0)(rolldown@1.2.16)
       '@tanstack/db':
         specifier: 1.0.0-rc.1.8
         version: 1.0.0-rc.1.8(patch_hash=84d2d054749e962a82415a1427f03fc0385b542fe87c720ce9367e35a44643b0)(typescript@7.0.2)
       '@tanstack/react-db':
         specifier: 1.0.0-rc.1.8
         version: 1.0.0-rc.1.8(patch_hash=361762ba2451f0945ca56f2c430eba4de3cd9dd57defa8f453b7a7b1151faac8)(react@19.3.0)(typescript@7.0.2)
-      react:
-        specifier: ^19.3.0
-        version: 19.3.0
-      typescript:
-        specifier: ~7.0.2
-        version: 7.0.2
-      vite:
-        specifier: npm:@voidzero-dev/vite-plus-core@8.4.0
-        version: '@voidzero-dev/vite-plus-core@8.4.0(@types/node@24.10.1)(@vitejs/devtools@0.7.6)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.2)(tsrs@7.1.0-beta.tsrs7)(tsx@4.20.6)(typescript@7.0.2)(yaml@2.9.1)'
-      vite-plus:
-        specifier: 'catalog:'
-        version: 1.9.0(@types/node@24.10.1)(@vitejs/devtools@0.7.6)(@vitest/browser-playwright@5.1.2(@voidzero-dev/vite-plus-core@8.4.0)(playwright@1.61.1)(vitest@5.1.2))(@vitest/ui@5.1.2(vitest@5.1.2))(esbuild@0.28.2)(jiti@2.7.0)(jsdom@27.2.0)(playwright@1.61.1)(terser@5.51.2)(tsx@4.20.6)(typescript@7.0.2)(yaml@2.9.1)
-
-  packages/dependency-patches:
-    devDependencies:
-      '@effect/platform-node':
-        specifier: 4.1.7
-        version: 4.1.7(effect@4.1.7)(redis@6.3.1)
-      '@effect/vitest':
-        specifier: 4.1.7
-        version: 4.1.7(effect@4.1.7)(vitest@5.1.2)
-      '@party-stack/build-config':
-        specifier: workspace:*
-        version: link:../build-config
       '@types/node':
         specifier: ^24.10.1
         version: 24.10.1
-      effect:
-        specifier: 4.1.7
-        version: 4.1.7
+      '@types/react':
+        specifier: ^19.3.0
+        version: 19.3.0
+      '@types/react-dom':
+        specifier: ^19.3.0
+        version: 19.3.0(@types/react@19.3.0)
+      '@vitejs/plugin-react':
+        specifier: ^6.1.2
+        version: 6.1.2(@rolldown/plugin-babel@0.2.4(@babel/core@7.29.7)(@babel/plugin-transform-runtime@7.29.7(@babel/core@7.29.7))(@babel/runtime@7.29.7)(@voidzero-dev/vite-plus-core@8.4.0)(rolldown@1.2.16))(@voidzero-dev/vite-plus-core@8.4.0)(babel-plugin-react-compiler@1.0.0)
+      babel-plugin-react-compiler:
+        specifier: ^1.0.0
+        version: 1.0.0
+      playwright:
+        specifier: ^1.61.1
+        version: 1.61.1
+      react:
+        specifier: ^19.3.0
+        version: 19.3.0
+      react-dom:
+        specifier: ^19.3.0
+        version: 19.3.0(react@19.3.0)
       typescript:
         specifier: ~7.0.2
         version: 7.0.2
@@ -1236,6 +1227,9 @@ importers:
       '@party-stack/ontology-backend':
         specifier: workspace:*
         version: link:../ontology-backend
+      '@party-stack/ontology-host':
+        specifier: workspace:*
+        version: link:../ontology-host
       '@party-stack/ontology-server':
         specifier: workspace:*
         version: link:../ontology-server
@@ -1273,9 +1267,6 @@ importers:
       '@party-stack/ontology-replica':
         specifier: workspace:*
         version: link:../ontology-replica
-      '@tanstack/db':
-        specifier: 1.0.0-rc.1.8
-        version: 1.0.0-rc.1.8(patch_hash=84d2d054749e962a82415a1427f03fc0385b542fe87c720ce9367e35a44643b0)(typescript@7.0.2)
       alchemy:
         specifier: 2.0.0-beta.87
         version: 2.0.0-beta.87(@effect/platform-node@4.1.7(effect@4.1.7)(redis@6.3.1))(@types/react@19.3.0)(@voidzero-dev/vite-plus-core@8.4.0)(effect@4.1.7)(react-devtools-core@6.1.5)(ws@8.23.1)
@@ -1432,6 +1423,9 @@ importers:
       '@party-stack/expo-worker':
         specifier: workspace:*
         version: link:../expo-worker
+      '@party-stack/ontology-host':
+        specifier: workspace:*
+        version: link:../ontology-host
       '@react-native-community/netinfo':
         specifier: ^12.0.1
         version: 12.0.1(react-native@0.86.3(@babel/core@7.29.7)(@types/react@19.3.0)(react@19.3.0))(react@19.3.0)
@@ -1573,9 +1567,6 @@ importers:
       '@party-stack/ontology-server':
         specifier: workspace:*
         version: link:../ontology-server
-      '@tanstack/db':
-        specifier: 1.0.0-rc.1.8
-        version: 1.0.0-rc.1.8(patch_hash=84d2d054749e962a82415a1427f03fc0385b542fe87c720ce9367e35a44643b0)(typescript@7.0.2)
       '@types/node':
         specifier: ^24.10.1
         version: 24.10.1
@@ -1889,6 +1880,9 @@ importers:
       '@party-stack/ontology-backend':
         specifier: workspace:*
         version: link:../ontology-backend
+      '@party-stack/ontology-host':
+        specifier: workspace:*
+        version: link:../ontology-host
       '@party-stack/ontology-replica':
         specifier: workspace:*
         version: link:../ontology-replica
@@ -1913,12 +1907,18 @@ importers:
       effect:
         specifier: 4.1.7
         version: 4.1.7
+      esbuild:
+        specifier: ^0.28.1
+        version: 0.28.2
       jiti:
         specifier: ^2.6.1
         version: 2.6.1
       temporal-polyfill:
         specifier: ^0.3.0
         version: 0.3.0
+      ts-morph:
+        specifier: ^27.0.2
+        version: 27.0.2
       zod:
         specifier: ^4.4.3
         version: 4.4.3
@@ -1929,9 +1929,9 @@ importers:
       '@party-stack/build-config':
         specifier: workspace:*
         version: link:../build-config
-      '@tanstack/db':
-        specifier: 1.0.0-rc.1.8
-        version: 1.0.0-rc.1.8(patch_hash=84d2d054749e962a82415a1427f03fc0385b542fe87c720ce9367e35a44643b0)(typescript@7.0.2)
+      '@party-stack/ontology-seed':
+        specifier: workspace:*
+        version: link:../ontology-seed
       '@types/node':
         specifier: ^24.10.1
         version: 24.10.1
@@ -1969,6 +1969,9 @@ importers:
       '@party-stack/build-config':
         specifier: workspace:*
         version: link:../build-config
+      '@party-stack/ontology-seed':
+        specifier: workspace:*
+        version: link:../ontology-seed
       effect:
         specifier: 4.1.7
         version: 4.1.7
@@ -2011,6 +2014,9 @@ importers:
       '@party-stack/ontology':
         specifier: workspace:*
         version: link:../ontology
+      '@party-stack/ontology-react':
+        specifier: workspace:*
+        version: link:../ontology-react
       '@party-stack/runtime':
         specifier: workspace:*
         version: link:../runtime
@@ -2039,12 +2045,6 @@ importers:
       '@tailwindcss/postcss':
         specifier: ^4.1.17
         version: 4.1.17
-      '@tanstack/db':
-        specifier: 1.0.0-rc.1.8
-        version: 1.0.0-rc.1.8(patch_hash=84d2d054749e962a82415a1427f03fc0385b542fe87c720ce9367e35a44643b0)(typescript@7.0.2)
-      '@tanstack/react-db':
-        specifier: 1.0.0-rc.1.8
-        version: 1.0.0-rc.1.8(patch_hash=361762ba2451f0945ca56f2c430eba4de3cd9dd57defa8f453b7a7b1151faac8)(react@19.3.0)(typescript@7.0.2)
       '@tanstack/react-devtools':
         specifier: ^0.10.9
         version: 0.10.9(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(csstype@3.2.3)(react-dom@19.3.0(react@19.3.0))(react@19.3.0)(solid-js@1.9.14)
@@ -2082,11 +2082,51 @@ importers:
         specifier: 'catalog:'
         version: 1.9.0(@types/node@24.10.1)(@vitejs/devtools@0.7.6)(@vitest/browser-playwright@5.1.2(@voidzero-dev/vite-plus-core@8.4.0)(playwright@1.61.1)(vitest@5.1.2))(@vitest/ui@5.1.2(vitest@5.1.2))(esbuild@0.28.2)(jiti@2.7.0)(jsdom@27.2.0)(playwright@1.61.1)(terser@5.51.2)(tsx@4.20.6)(typescript@7.0.2)(yaml@2.9.1)
 
+  packages/ontology-host:
+    dependencies:
+      '@party-stack/ontology-backend':
+        specifier: workspace:*
+        version: link:../ontology-backend
+      '@party-stack/ontology-replica':
+        specifier: workspace:*
+        version: link:../ontology-replica
+      '@party-stack/ontology-spec':
+        specifier: workspace:*
+        version: link:../ontology-spec
+      '@party-stack/ontology-storage':
+        specifier: workspace:*
+        version: link:../ontology-storage
+      '@party-stack/runtime':
+        specifier: workspace:*
+        version: link:../runtime
+      effect:
+        specifier: 4.1.7
+        version: 4.1.7
+    devDependencies:
+      '@effect/vitest':
+        specifier: 4.1.7
+        version: 4.1.7(effect@4.1.7)(vitest@5.1.2)
+      '@party-stack/build-config':
+        specifier: workspace:*
+        version: link:../build-config
+      '@party-stack/ontology-seed':
+        specifier: workspace:*
+        version: link:../ontology-seed
+      '@types/node':
+        specifier: ^24.10.1
+        version: 24.10.1
+      typescript:
+        specifier: ~7.0.2
+        version: 7.0.2
+      vite:
+        specifier: npm:@voidzero-dev/vite-plus-core@8.4.0
+        version: '@voidzero-dev/vite-plus-core@8.4.0(@types/node@24.10.1)(@vitejs/devtools@0.7.6)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.2)(tsrs@7.1.0-beta.tsrs7)(tsx@4.20.6)(typescript@7.0.2)(yaml@2.9.1)'
+      vite-plus:
+        specifier: 'catalog:'
+        version: 1.9.0(@types/node@24.10.1)(@vitejs/devtools@0.7.6)(@vitest/browser-playwright@5.1.2(@voidzero-dev/vite-plus-core@8.4.0)(playwright@1.61.1)(vitest@5.1.2))(@vitest/ui@5.1.2(vitest@5.1.2))(esbuild@0.28.2)(jiti@2.7.0)(jsdom@27.2.0)(playwright@1.61.1)(terser@5.51.2)(tsx@4.20.6)(typescript@7.0.2)(yaml@2.9.1)
+
   packages/ontology-react:
     dependencies:
-      '@party-stack/db-fragments':
-        specifier: workspace:*
-        version: link:../db-fragments
       '@party-stack/ontology':
         specifier: workspace:*
         version: link:../ontology
@@ -2106,12 +2146,6 @@ importers:
       '@rolldown/plugin-babel':
         specifier: ^0.2.4
         version: 0.2.4(@babel/core@7.29.7)(@babel/plugin-transform-runtime@7.29.7(@babel/core@7.29.7))(@babel/runtime@7.29.7)(@voidzero-dev/vite-plus-core@8.4.0)(rolldown@1.2.16)
-      '@tanstack/db':
-        specifier: 1.0.0-rc.1.8
-        version: 1.0.0-rc.1.8(patch_hash=84d2d054749e962a82415a1427f03fc0385b542fe87c720ce9367e35a44643b0)(typescript@7.0.2)
-      '@tanstack/react-db':
-        specifier: 1.0.0-rc.1.8
-        version: 1.0.0-rc.1.8(patch_hash=361762ba2451f0945ca56f2c430eba4de3cd9dd57defa8f453b7a7b1151faac8)(react@19.3.0)(typescript@7.0.2)
       '@types/node':
         specifier: ^24.10.1
         version: 24.10.1
@@ -2192,11 +2226,45 @@ importers:
         specifier: 'catalog:'
         version: 5.1.2(@types/node@24.10.1)(@vitest/browser-playwright@5.1.2(@voidzero-dev/vite-plus-core@8.4.0)(playwright@1.61.1)(vitest@5.1.2))(@vitest/browser-preview@5.1.2)(@vitest/ui@5.1.2(vitest@5.1.2))(@voidzero-dev/vite-plus-core@8.4.0)(jsdom@27.2.0)
 
+  packages/ontology-seed:
+    dependencies:
+      '@party-stack/ontology-spec':
+        specifier: workspace:*
+        version: link:../ontology-spec
+      temporal-polyfill:
+        specifier: ^0.3.0
+        version: 0.3.0
+    devDependencies:
+      '@effect/vitest':
+        specifier: 4.1.7
+        version: 4.1.7(effect@4.1.7)(vitest@5.1.2)
+      '@party-stack/build-config':
+        specifier: workspace:*
+        version: link:../build-config
+      effect:
+        specifier: 4.1.7
+        version: 4.1.7
+      typescript:
+        specifier: ~7.0.2
+        version: 7.0.2
+      vite:
+        specifier: npm:@voidzero-dev/vite-plus-core@8.4.0
+        version: '@voidzero-dev/vite-plus-core@8.4.0(@types/node@24.10.1)(@vitejs/devtools@0.7.6)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.2)(tsrs@7.1.0-beta.tsrs7)(tsx@4.20.6)(typescript@7.0.2)(yaml@2.9.1)'
+      vite-plus:
+        specifier: 'catalog:'
+        version: 1.9.0(@types/node@24.10.1)(@vitejs/devtools@0.7.6)(@vitest/browser-playwright@5.1.2(@voidzero-dev/vite-plus-core@8.4.0)(playwright@1.61.1)(vitest@5.1.2))(@vitest/ui@5.1.2(vitest@5.1.2))(esbuild@0.28.2)(jiti@2.7.0)(jsdom@27.2.0)(playwright@1.61.1)(terser@5.51.2)(tsx@4.20.6)(typescript@7.0.2)(yaml@2.9.1)
+      vitest:
+        specifier: 'catalog:'
+        version: 5.1.2(@types/node@24.10.1)(@vitest/browser-playwright@5.1.2(@voidzero-dev/vite-plus-core@8.4.0)(playwright@1.61.1)(vitest@5.1.2))(@vitest/browser-preview@5.1.2)(@vitest/ui@5.1.2(vitest@5.1.2))(@voidzero-dev/vite-plus-core@8.4.0)(jsdom@27.2.0)
+
   packages/ontology-server:
     dependencies:
       '@party-stack/ontology-backend':
         specifier: workspace:*
         version: link:../ontology-backend
+      '@party-stack/ontology-host':
+        specifier: workspace:*
+        version: link:../ontology-host
       '@party-stack/ontology-replica':
         specifier: workspace:*
         version: link:../ontology-replica
@@ -2317,6 +2385,9 @@ importers:
       '@party-stack/ontology-spec':
         specifier: workspace:*
         version: link:../ontology-spec
+      semver:
+        specifier: ^7.8.6
+        version: 7.8.6
       temporal-polyfill:
         specifier: ^0.3.0
         version: 0.3.0
@@ -2327,6 +2398,9 @@ importers:
       '@party-stack/build-config':
         specifier: workspace:*
         version: link:../build-config
+      '@types/semver':
+        specifier: ^7.7.1
+        version: 7.7.1
       effect:
         specifier: 4.1.7
         version: 4.1.7
@@ -2342,6 +2416,70 @@ importers:
       vitest:
         specifier: 'catalog:'
         version: 5.1.2(@types/node@24.10.1)(@vitest/browser-playwright@5.1.2(@voidzero-dev/vite-plus-core@8.4.0)(playwright@1.61.1)(vitest@5.1.2))(@vitest/browser-preview@5.1.2)(@vitest/ui@5.1.2(vitest@5.1.2))(@voidzero-dev/vite-plus-core@8.4.0)(jsdom@27.2.0)
+
+  packages/ontology-tanstack-db:
+    dependencies:
+      '@effect/platform-node':
+        specifier: 4.1.7
+        version: 4.1.7(effect@4.1.7)(redis@6.3.1)
+      '@party-stack/ontology-backend':
+        specifier: workspace:*
+        version: link:../ontology-backend
+      '@party-stack/ontology-replica':
+        specifier: workspace:*
+        version: link:../ontology-replica
+      '@party-stack/ontology-spec':
+        specifier: workspace:*
+        version: link:../ontology-spec
+      '@party-stack/ontology-storage':
+        specifier: workspace:*
+        version: link:../ontology-storage
+      '@party-stack/runtime':
+        specifier: workspace:*
+        version: link:../runtime
+      effect:
+        specifier: 4.1.7
+        version: 4.1.7
+    devDependencies:
+      '@effect/vitest':
+        specifier: 4.1.7
+        version: 4.1.7(effect@4.1.7)(vitest@5.1.2)
+      '@party-stack/build-config':
+        specifier: workspace:*
+        version: link:../build-config
+      '@party-stack/node-runtime':
+        specifier: workspace:*
+        version: link:../node-runtime
+      '@party-stack/ontology':
+        specifier: workspace:*
+        version: link:../ontology
+      '@party-stack/ontology-host':
+        specifier: workspace:*
+        version: link:../ontology-host
+      '@party-stack/ontology-server':
+        specifier: workspace:*
+        version: link:../ontology-server
+      '@tanstack/db':
+        specifier: 1.0.0-rc.1.8
+        version: 1.0.0-rc.1.8(patch_hash=84d2d054749e962a82415a1427f03fc0385b542fe87c720ce9367e35a44643b0)(typescript@7.0.2)
+      '@types/node':
+        specifier: ^24.10.1
+        version: 24.10.1
+      better-sqlite3:
+        specifier: ^12.9.0
+        version: 12.9.0
+      temporal-polyfill:
+        specifier: ^0.3.0
+        version: 0.3.0
+      typescript:
+        specifier: ~7.0.2
+        version: 7.0.2
+      vite:
+        specifier: npm:@voidzero-dev/vite-plus-core@8.4.0
+        version: '@voidzero-dev/vite-plus-core@8.4.0(@types/node@24.10.1)(@vitejs/devtools@0.7.6)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.2)(tsrs@7.1.0-beta.tsrs7)(tsx@4.20.6)(typescript@7.0.2)(yaml@2.9.1)'
+      vite-plus:
+        specifier: 'catalog:'
+        version: 1.9.0(@types/node@24.10.1)(@vitejs/devtools@0.7.6)(@vitest/browser-playwright@5.1.2(@voidzero-dev/vite-plus-core@8.4.0)(playwright@1.61.1)(vitest@5.1.2))(@vitest/ui@5.1.2(vitest@5.1.2))(esbuild@0.28.2)(jiti@2.7.0)(jsdom@27.2.0)(playwright@1.61.1)(terser@5.51.2)(tsx@4.20.6)(typescript@7.0.2)(yaml@2.9.1)
 
   packages/pr-preview-comment:
     dependencies:
@@ -2490,9 +2628,6 @@ importers:
       '@party-stack/build-config':
         specifier: workspace:*
         version: link:../build-config
-      '@tanstack/db':
-        specifier: 1.0.0-rc.1.8
-        version: 1.0.0-rc.1.8(patch_hash=84d2d054749e962a82415a1427f03fc0385b542fe87c720ce9367e35a44643b0)(typescript@7.0.2)
       typescript:
         specifier: ~7.0.2
         version: 7.0.2
@@ -2508,6 +2643,12 @@ importers:
       '@party-stack/ontology-storage':
         specifier: workspace:*
         version: link:../ontology-storage
+      '@party-stack/runtime':
+        specifier: workspace:*
+        version: link:../runtime
+      postgres-array:
+        specifier: ^3.0.4
+        version: 3.0.4
     devDependencies:
       '@effect/sql-pg':
         specifier: 4.1.7
@@ -2527,6 +2668,9 @@ importers:
       '@party-stack/ontology-backend':
         specifier: workspace:*
         version: link:../ontology-backend
+      '@party-stack/ontology-host':
+        specifier: workspace:*
+        version: link:../ontology-host
       '@party-stack/ontology-spec':
         specifier: workspace:*
         version: link:../ontology-spec
@@ -2782,6 +2926,9 @@ importers:
       '@party-stack/ontology-backend':
         specifier: workspace:*
         version: link:../ontology-backend
+      '@party-stack/ontology-host':
+        specifier: workspace:*
+        version: link:../ontology-host
       '@party-stack/ontology-replica':
         specifier: workspace:*
         version: link:../ontology-replica
@@ -2791,9 +2938,6 @@ importers:
       '@party-stack/ontology-spec':
         specifier: workspace:*
         version: link:../ontology-spec
-      '@tanstack/db':
-        specifier: 1.0.0-rc.1.8
-        version: 1.0.0-rc.1.8(patch_hash=84d2d054749e962a82415a1427f03fc0385b542fe87c720ce9367e35a44643b0)(typescript@7.0.2)
       playwright:
         specifier: ^1.61.1
         version: 1.61.1
@@ -12498,6 +12642,10 @@ packages:
   postcss@8.5.34:
     resolution: {integrity: sha512-P1Qzj0XXZjMda74C7qiVnBG90UKNbyNUAOeQRBW8X63RsIMV57gevRqjnkELdwtZ/S2/uQFksJhmwuN8xShLPw==}
     engines: {node: ^10 || ^12 || >=14}
+
+  postgres-array@3.0.4:
+    resolution: {integrity: sha512-nAUSGfSDGOaOAEGwqsRY27GPOea7CNipJPOA7lPbdEpx5Kg3qzdP0AaWC5MlhTWV9s4hFX39nomVZ+C4tnGOJQ==}
+    engines: {node: '>=12'}
 
   powershell-utils@0.1.0:
     resolution: {integrity: sha512-dM0jVuXJPsDN6DvRpea484tCUaMiXWjuCn++HGTqUWzGDjv5tZkEZldAJ/UMlqRYGFrD/etByo4/xOuC/snX2A==}
@@ -24932,6 +25080,8 @@ snapshots:
       nanoid: 3.3.20
       picocolors: 1.1.1
       source-map-js: 1.3.0
+
+  postgres-array@3.0.4: {}
 
   powershell-utils@0.1.0: {}
 

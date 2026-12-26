@@ -18,6 +18,17 @@ test("copies a definition's structure but keeps its literal values", () => {
     );
 });
 
+test("copies inherited names as data properties without changing the prototype", () => {
+    const input = { ["__proto__"]: { id: "not a prototype" }, constructor: "field", toString: 4 };
+    const copy = cloneDefinition(input);
+    expect(Object.getPrototypeOf(copy)).toBe(Object.prototype);
+    expect(Object.keys(copy)).toEqual(Object.keys(input));
+    expect(copy["__proto__"]).toEqual(input["__proto__"]);
+    expect(copy["__proto__"]).not.toBe(input["__proto__"]);
+    expect(copy.constructor).toBe("field");
+    expect(copy.toString).toBe(4);
+});
+
 test("copies maps, sets and dates, and keeps null prototypes", () => {
     const source = Object.assign(Object.create(null) as Record<string, unknown>, {
         tags: new Set(["a"]),

@@ -1,3 +1,4 @@
+export { connectEgress, type ConnectEgressOptions } from "./egress.js";
 import { Clock, Effect, Schema } from "effect";
 import { connectError, type ConnectError } from "../core/errors.js";
 import type { OAuthAuthorityService } from "../core/oauthAuthority.js";

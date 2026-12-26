@@ -1,5 +1,5 @@
 import { BackendError } from "@party-stack/ontology-backend";
-import { o } from "@party-stack/ontology-spec";
+import { Type } from "@party-stack/ontology-spec";
 import { Cause, Effect, Exit } from "effect";
 import { expect, test } from "vite-plus/test";
 import { makeReplicaDecryption } from "./decrypt.js";
@@ -17,8 +17,8 @@ const ir: OntologyIR = {
             pluralDisplayName: "People",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "ID", type: o.string({}) },
-                { name: "secret", displayName: "Secret", type: o.encrypted({ type: o.string({}) }) },
+                { name: "id", displayName: "ID", type: Type.string({}) },
+                { name: "secret", displayName: "Secret", type: Type.encrypted({ type: Type.string({}) }) },
             ],
         },
     ],

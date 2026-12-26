@@ -1,4 +1,11 @@
+import type { OntologyDefinition } from "../model.js";
 import type { Temporal } from "temporal-polyfill";
+
+declare const nominal: unique symbol;
+/** Compile-time identity only. Decode untrusted input before accepting it. */
+export type Nominal<T, Origin extends string, Name extends string> = T & {
+    readonly [nominal]: { readonly [O in Origin]: { readonly [N in Name]: true } };
+};
 
 export type integer = number;
 
@@ -40,3 +47,29 @@ export type attachment<Type extends string = string> = {
         property: string;
     };
 };
+
+declare const referenceModel: unique symbol;
+
+/** A reference identifies one instance in the enclosing deployment. Its source
+ * is a locator for a fresh policy check, never a bearer credential. */
+export interface OntologyReference<
+    Ontology extends string = string,
+    Model extends OntologyDefinition = OntologyDefinition,
+> {
+    /** Type-only witness. The wire value carries only identity and the source locator. */
+    readonly [referenceModel]?: Model;
+    readonly ontology: Ontology;
+    readonly id: string;
+    readonly source?: {
+        readonly objectType: string;
+        readonly primaryKey: string | number;
+        readonly property: string;
+    };
+}
+
+/** An egress property identifies the binding, never a URL, credential or
+ * user-selected connection ID. The owning record determines the connection. */
+export interface EgressReference<Egress extends string = string> {
+    readonly egress: Egress;
+    readonly source?: OntologyReference["source"];
+}

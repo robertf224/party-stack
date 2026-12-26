@@ -1,18 +1,19 @@
 import { BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
 import { compileObjectSubset, objectSubset } from "@party-stack/ontology-backend/subset";
-import { o } from "@party-stack/ontology-spec";
+import { makeReplicaHost } from "@party-stack/ontology-host";
+import { Type } from "@party-stack/ontology-spec";
 import {
     evaluateQuery,
     ontologyDefinitionContractHash,
     ontologyDefinitionContractSignature,
 } from "@party-stack/ontology-storage";
 import { Table } from "@party-stack/ontology-storage/tables";
-import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
+import { MemoryRuntime, Platform } from "@party-stack/runtime";
 import { Effect, Fiber } from "effect";
 import { expect, test } from "vite-plus/test";
-import { makeOntologyServer } from "./routing.js";
+import { replicaResolver, makeOntologyServer } from "./routing.js";
 import { makeOntologyLocalClient } from "./rpcLocal.js";
-import type { OntologyClient, OntologyServerClient } from "./rpc.js";
+import type { OntologyEndpoint, OntologyServerClient } from "./rpc.js";
 import type { PendingAction } from "@party-stack/ontology-backend/protocol";
 import type { OntologyIR } from "@party-stack/ontology-spec";
 
@@ -28,8 +29,8 @@ const definition = (text: boolean): OntologyIR => ({
             pluralDisplayName: "Items",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "Id", type: o.string({}) },
-                { name: "count", displayName: "Count", type: text ? o.string({}) : o.integer({}) },
+                { name: "id", displayName: "Id", type: Type.string({}) },
+                { name: "count", displayName: "Count", type: text ? Type.string({}) : Type.integer({}) },
             ],
         },
     ],
@@ -50,16 +51,16 @@ const until = <A, E, R>(read: Effect.Effect<A, E, R>, ready: (value: A) => boole
         }
     });
 const setup = Effect.fnUntraced(function* (bundled = false) {
-    const runtimes = yield* Runtimes;
-    yield* runtimes.acquire({ owner: "replica-registry", namespace: "default" });
-    const runtime = yield* runtimes.acquire({ owner: "anonymous", namespace: "notes" });
+    const platform = yield* Platform;
+    yield* platform.acquire({ owner: "replica-registry", namespace: "default" });
+    const runtime = yield* platform.acquire({ owner: "anonymous", namespace: "notes" });
     const backend = (ir: OntologyIR) =>
         makeOntologyBackend({
             ir,
             name: "upstream",
             sourceId: "stable-upstream",
             supportsIdempotency: true,
-            loadSubset: (request) =>
+            scan: (request) =>
                 compileObjectSubset(ir, request).pipe(
                     Effect.map((subset) => ({
                         rows: evaluateQuery(
@@ -98,7 +99,7 @@ const setup = Effect.fnUntraced(function* (bundled = false) {
         },
     });
     const transport = yield* makeOntologyLocalClient(remote);
-    let acquired: OntologyClient | undefined;
+    let acquired: OntologyEndpoint | undefined;
     let describes = 0;
     const upstream: OntologyServerClient = {
         ontology: (_name, options) =>
@@ -113,25 +114,23 @@ const setup = Effect.fnUntraced(function* (bundled = false) {
             ),
     };
     let opens = 0;
+    const localReplicas = yield* makeReplicaHost({
+        resolve: {
+            notes: Effect.sync(() => {
+                opens++;
+                return {
+                    upstream: { client: upstream },
+                    context: {},
+                    live: false,
+                    onDefinitionChange: "reset" as const,
+                    ...(bundled ? { ir: original } : {}),
+                };
+            }),
+        },
+    });
     const server = yield* makeOntologyServer({
         enableRealtime: true,
-        replicas: {},
-        routes: {
-            notes: {
-                dangerouslyAllowInternalAccess: true,
-                open: Effect.sync(() => {
-                    opens++;
-                    return {
-                        kind: "replica" as const,
-                        upstream: { client: upstream },
-                        context: {},
-                        live: false,
-                        onDefinitionChange: "reset" as const,
-                        ...(bundled ? { ir: original } : {}),
-                    };
-                }),
-            },
-        },
+        resolve: replicaResolver(localReplicas, { dangerouslyAllowInternalAccess: true }),
     });
     const first = yield* server.bind("notes");
     const replica = first.options.replica;
@@ -140,6 +139,7 @@ const setup = Effect.fnUntraced(function* (bundled = false) {
     const client = acquired;
     return {
         server,
+        localReplicas,
         runtime,
         first,
         replica,
@@ -148,7 +148,7 @@ const setup = Effect.fnUntraced(function* (bundled = false) {
         change: Effect.sync(() => {
             selected = replacement;
             source = backend(replacement);
-        }).pipe(Effect.andThen(remote.invalidate("remote"))),
+        }),
         refresh: client.definition.refresh,
     };
 });
@@ -198,11 +198,11 @@ test("an upstream definition change reopens the route's replica in place, withou
                 // The catalog keeps the refreshed binding, not the definition.
                 const contract = yield* ontologyDefinitionContractHash(replacement);
                 const [saved] = yield* until(
-                    f.server.partitions,
+                    f.localReplicas.partitions,
                     (entries) => entries[0]?.bootstrap?.contractHash === contract
                 );
                 expect(saved?.definition).toBeUndefined();
-            }).pipe(Effect.provide(Runtimes.layer(MemoryRuntime.layer)))
+            }).pipe(Effect.provide(Platform.layer(MemoryRuntime.layer)))
         )
     );
 });
@@ -237,7 +237,7 @@ test("queued actions are kept and replayed when the replica follows a new upstre
                     (row) => row?.prediction !== undefined
                 );
                 expect(kept?.invocation).toEqual(pending.invocation);
-            }).pipe(Effect.provide(Runtimes.layer(MemoryRuntime.layer)))
+            }).pipe(Effect.provide(Platform.layer(MemoryRuntime.layer)))
         )
     );
 });
@@ -256,10 +256,10 @@ test("a bundled application contract is never replaced by a different upstream c
                 expect(bound.options.replica).toBe(f.replica);
                 expect(same(bound.options.ir, original)).toBe(true);
                 expect(yield* f.replica.confirmed.get("Item", "row")).toEqual({ id: "row", count: 1 });
-                expect((yield* f.server.partitions)[0]?.bootstrap?.contractHash).toBe(
+                expect((yield* f.localReplicas.partitions)[0]?.bootstrap?.contractHash).toBe(
                     yield* ontologyDefinitionContractHash(original)
                 );
-            }).pipe(Effect.provide(Runtimes.layer(MemoryRuntime.layer)))
+            }).pipe(Effect.provide(Platform.layer(MemoryRuntime.layer)))
         )
     );
 });

@@ -9,11 +9,8 @@ example. The same browser setup works in a plain Vite React app.
 ## Install
 
 ```sh
-pnpm add @party-stack/ontology @party-stack/ontology-react @party-stack/web-runtime @tanstack/db@1.0.0-rc.1.4 @tanstack/react-db@1.0.0-rc.1.4
+pnpm add @party-stack/ontology @party-stack/ontology-react @party-stack/web-runtime
 ```
-
-Keep both TanStack packages on these exact versions. [installation instructions](/docs/installation#tanstack-db-fixes)
-describes the optional application-level fixes used by the examples in this repository.
 
 ## Configure the tab
 
@@ -25,16 +22,15 @@ pnpm exec ontology generate --ontology ./src/server/ontology.ts --outDir ./src/o
 ```
 
 For an external provider, [pull its definition first](/docs/foundry#pull-the-definition).
-Generation writes `objects` and `cachedObjects` descriptors to
-`src/ontology/generated/collections.ts`.
+Generation writes the typed `query` builder to `src/ontology/generated/query.ts`.
 
 ```ts title="src/app/ontology-options.ts"
 import { httpClient } from "@party-stack/ontology/http";
-import { webRuntime } from "@party-stack/web-runtime";
+import { webPlatform } from "@party-stack/web-runtime";
 
 export const ontologyOptions = {
     client: httpClient("/api/ontology/rpc"),
-    runtime: webRuntime({ storage: "memory" }),
+    platform: webPlatform({ storage: "memory" }),
     writes: { defaultVisibility: "optimistic" },
 } as const;
 ```
@@ -48,11 +44,10 @@ and configure that server's CORS policy.
 
 ```tsx title="src/routes/index.tsx"
 import { createFileRoute } from "@tanstack/react-router";
-import { useLiveSuspenseQuery } from "@tanstack/react-db";
 import { Suspense } from "react";
-import { OntologyProvider } from "@party-stack/ontology-react";
+import { OntologyProvider, useLiveSuspenseQuery } from "@party-stack/ontology-react";
 import { ontologyOptions } from "../app/ontology-options";
-import { objects } from "../ontology/generated/collections";
+import { query } from "../ontology/generated/query";
 
 export const Route = createFileRoute("/")({
     ssr: false,
@@ -70,9 +65,7 @@ function Application() {
 }
 
 function Issues() {
-    const { data } = useLiveSuspenseQuery({
-        query: (q) => q.from({ issue: objects.Issue }),
-    });
+    const { data } = useLiveSuspenseQuery(query.from({ issue: "Issue" }));
     return (
         <ul>
             {data.map((issue) => (
@@ -90,10 +83,9 @@ when background sync fails; those failures are reported in replica status.
 Keep options stable: declare them outside the component, as above, or memoize them
 when they depend on props. Changing options closes the old view and opens a new one.
 
-The generated descriptors carry your object types and resolve through the current
-provider's TanStack DB client. The same imports work with different accounts and
-views; components do not need to pass a client to every query. `cachedObjects`
-reads the existing local cache without acquiring remote demand.
+The hook uses the current provider's view. Switch accounts by changing the
+provider. To read just the rows on this device, pass `{ readFrom: "local" }`
+as the hook's second argument.
 
 For actions, attachments, or pins, use `useOntology()` inside the provider. See
 [queries](/docs/queries) and [actions](/docs/actions) for typed examples and error handling.
@@ -105,9 +97,8 @@ with [fragments](/docs/queries) beside their components. The query hooks own the
 subscriptions; the provider owns the live ontology and its cleanup.
 
 Keep `ssr: false` on this browser-replica route. Start can still serve your API
-routes and render other pages on the server. A `LiveOntology`, its `dbClient`, and
-live fragment collections are browser resources; returning them from a server
-loader does not hydrate them into a browser replica.
+routes and render other pages on the server. Keep live views and subscriptions in the
+browser. A server loader can return plain data.
 
 Keep data queries in components for now; replica-aware SSR and route preloading
 are not yet supported. Use a nested Suspense boundary around the changing panel,
@@ -126,12 +117,12 @@ memory replica and byte cache.
 ```ts title="src/app/ontology.worker.ts"
 import { httpClient } from "@party-stack/ontology/http";
 import { serveOntologyWorker } from "@party-stack/ontology/worker";
-import { webRuntime } from "@party-stack/web-runtime";
+import { webPlatform } from "@party-stack/web-runtime";
 
 serveOntologyWorker({
     enableRealtime: true,
     client: httpClient("/api/ontology/rpc"),
-    runtime: webRuntime(),
+    platform: webPlatform(),
 });
 ```
 
@@ -139,7 +130,7 @@ Replace the tab configuration with:
 
 ```ts title="src/app/ontology-options.ts"
 import { workerClient } from "@party-stack/ontology/worker";
-import { webRuntime } from "@party-stack/web-runtime";
+import { webPlatform } from "@party-stack/web-runtime";
 
 export const ontologyOptions = {
     client: workerClient(
@@ -149,7 +140,7 @@ export const ontologyOptions = {
                 name: "issues",
             })
     ),
-    runtime: webRuntime({ storage: "memory" }),
+    platform: webPlatform({ storage: "memory" }),
     writes: { defaultVisibility: "optimistic" },
 } as const;
 ```
@@ -174,10 +165,10 @@ opens a local view, and supplies its TanStack DB client to descendants.
 ```tsx
 import { OntologyProvider, OntologyEnvironmentProvider } from "@party-stack/ontology-react";
 import { httpClient } from "@party-stack/ontology/http";
-import { webRuntime } from "@party-stack/web-runtime";
+import { webPlatform } from "@party-stack/web-runtime";
 
 const client = httpClient("/api/ontology/rpc");
-const options = { runtime: webRuntime({ storage: "memory" }) };
+const options = { platform: webPlatform({ storage: "memory" }) };
 
 <OntologyEnvironmentProvider client={client} {...options}>
     <Suspense fallback={<p>Loading…</p>}>
@@ -193,11 +184,11 @@ closing a selected view leaves the other views connected.
 Set view-specific props directly, such as
 `<OntologyProvider ontology="issues" label="Issues" demand={issueDemand}>`.
 They override the environment defaults. The merge is shallow: a view's `writes`
-or `cache` replaces that whole group. Keep object-valued inputs such as `runtime`,
+or `cache` replaces that whole group. Keep object-valued inputs such as `platform`,
 `backend`, `writes`, and `cache` stable between renders.
 
 Changing the selected name releases the previous tab view. Query components keep
-using the generated collection descriptors and need no client argument.
+using the generated builder and need no client argument.
 For an account switcher, keep one provider selected on `connect` to query the
 saved accounts, and a sibling provider selected on that account's data target.
 The [Foundry guide](/docs/foundry#build-the-account-switcher) shows the complete
@@ -210,15 +201,15 @@ Supply the definition and a native backend acquisition as props instead of a ser
 ```tsx
 import { OntologyProvider } from "@party-stack/ontology-react";
 import { makeFoundryOntologyBackend } from "@party-stack/foundry-ontology";
-import { webRuntime } from "@party-stack/web-runtime";
+import { webPlatform } from "@party-stack/web-runtime";
 import { ir } from "./ontology";
 import { authenticatedFoundryClient } from "./foundry-client";
 
-const runtime = webRuntime({ storage: "memory" });
+const platform = webPlatform({ storage: "memory" });
 const context = { userId: "alice" }; // Use the verified identity from your authentication setup.
 const backend = makeFoundryOntologyBackend({ ir, client: authenticatedFoundryClient, context });
 
-<OntologyProvider ir={ir} backend={backend} context={context} runtime={runtime}>
+<OntologyProvider ir={ir} backend={backend} context={context} platform={platform}>
     <Issues />
 </OntologyProvider>;
 ```
@@ -243,8 +234,8 @@ from `Describe`, so omit the prop unless you want to assert an expected value.
 | Memory tab        | Memory        | Memory           | No               |
 | Persistent worker | IndexedDB     | OPFS             | Yes              |
 
-All replicas cache loaded objects. `webRuntime()` selects persistent browser
-storage; `webRuntime({ storage: "memory" })` selects an isolated memory replica.
+All replicas cache loaded objects. `webPlatform()` selects persistent browser
+storage; `webPlatform({ storage: "memory" })` selects an isolated memory replica.
 Use one designated owner for persistent browser storage.
 
 The same setup options accept `cache`, `demand`, `writes`, and `authentication`,

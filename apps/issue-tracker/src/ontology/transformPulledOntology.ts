@@ -1,5 +1,5 @@
 import { createFoundryUserObjectType } from "@party-stack/foundry-ontology/users";
-import { o, type OntologyIR, type TypeDef } from "@party-stack/ontology-spec";
+import { AttachmentContentConstraint, Type, type OntologyIR, type TypeDef } from "@party-stack/ontology-spec";
 import { foundryUserToUser } from "./user";
 
 function imageAttachments(type: TypeDef): TypeDef {
@@ -10,7 +10,7 @@ function imageAttachments(type: TypeDef): TypeDef {
                 value: {
                     ...type.value,
                     constraint: {
-                        content: o.AttachmentContentConstraint.image({
+                        content: AttachmentContentConstraint.image({
                             mediaTypes: ["image/png", "image/jpeg"],
                         }),
                     },
@@ -47,12 +47,11 @@ export function transformPulledOntology(pulled: OntologyIR): OntologyIR {
         createFoundryUserObjectType("User", foundryUserToUser),
     ];
     ontology.context ??= {
-        type: o.struct({
+        type: Type.struct({
             fields: [
-                { name: "userId", displayName: "User", type: o.objectReference({ objectType: "User" }) },
+                { name: "user", displayName: "User", type: Type.objectReference({ objectType: "User" }) },
             ],
         }),
-        partition: [["userId"]],
     };
     return ontology;
 }

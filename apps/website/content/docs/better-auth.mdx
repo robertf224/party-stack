@@ -117,14 +117,14 @@ success flag alone cannot identify an account. Connect still verifies the sessio
 with Better Auth before saving an
 `ExternalSessionConnection`. It stores the session ID, verified user ID, display
 name and expiry. The cookie token stays with Better Auth. The public Connect
-policy excludes the session ID from replicated account collections.
+policy excludes the session ID from replicated account rows.
 
 When its last-verified expiry passes, authenticated access revalidates the saved
 session on demand and persists any renewed expiry. A temporary server/network
 failure leaves account status unchanged; confirmed rejection sets `needs-auth`.
 Cached application data can open without waiting for this verification.
 
-Query `authenticationObjects.ExternalSessionConnection` for the account picker, using
+Query `authenticationQuery.from({ account: "ExternalSessionConnection" })` for the account picker, using
 the same pattern as the [profile switcher](/docs/authentication#build-a-profile-switcher).
 Calling `authentication.signOut({ kind: "external-session", id })`
 revokes that Better Auth session and marks its saved connection inactive.
@@ -245,16 +245,18 @@ export const authOntology: OntologyIR = {
 };
 
 export const authModels: Record<string, AuthModelView> = {
-    user: { objectType: "AuthUser", lens: { operations: [] } },
-    session: { objectType: "AuthSession", lens: { operations: [] } },
-    account: { objectType: "AuthAccount", lens: { operations: [] } },
-    verification: { objectType: "AuthVerification", lens: { operations: [] } },
+    user: { objectType: "AuthUser" },
+    session: { objectType: "AuthSession" },
+    account: { objectType: "AuthAccount" },
+    verification: { objectType: "AuthVerification" },
 };
 ```
 
 `authModels` maps Better Auth's logical models to your object types. If an existing
 app calls its user type `Person` or uses different property names, map them with
-lens operations such as `o.LensOp.move({ from: ["displayName"], to: ["name"] })`.
+`projectFields` from `@party-stack/ontology-spec`. For example,
+`projectFields("id", { name: "displayName" }, "email", "emailVerified", "image", "createdAt", "updatedAt")`
+selects the user fields and exposes `displayName` as `name`.
 The adapter preserves source properties outside that view.
 
 ### Open the database and auth service

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { readFile, rm, writeFile } from "node:fs/promises";
-import { createLiveOntology } from "@party-stack/ontology";
+import { createOntologyReplica } from "@party-stack/ontology";
 import { httpClient } from "@party-stack/ontology/http";
 import { chromium } from "playwright";
 import { setFolderDownload } from "./downloads.mjs";
@@ -8,7 +8,7 @@ import { installStorageCounters, readTabTraces } from "./storage-counters.mjs";
 
 const base = process.argv[2];
 if (!base) throw new Error("Pass the Notes preview URL.");
-const sdk = await createLiveOntology({ client: httpClient("http://127.0.0.1:5173/api/ontology/rpc") });
+const sdk = await createOntologyReplica({ client: httpClient("http://localhost:5173/api/ontology/rpc") });
 const browser = await chromium.launch();
 const context = await browser.newContext({ viewport: { width: 1440, height: 960 }, colorScheme: "dark" });
 const page = await context.newPage();
@@ -98,8 +98,7 @@ try {
     await page.getByRole("listbox", { name: "Notes", exact: true }).waitFor();
     await setFolderDownload(page, true);
     await page.evaluate(async (folders) => {
-        const { noteSources } = await import("/e2e/inspect-tab.ts");
-        const sources = noteSources();
+        const { visibleNoteIds, recordListCommits } = await import("/e2e/inspect-tab.ts");
         const records = [];
         const check = () => {
             const current = records.at(-1);
@@ -115,30 +114,7 @@ try {
             )
                 current.ready = performance.now() - current.start;
         };
-        for (const source of sources) {
-            const load = source._sync.loadSubset.bind(source._sync);
-            source._sync.loadSubset = (subset) => {
-                const current = records.at(-1);
-                const start = performance.now();
-                const result = load(subset);
-                if (current) {
-                    const request = {
-                        at: start - current.start,
-                        where: subset.where,
-                        orderBy: subset.orderBy,
-                        cursor: subset.cursor,
-                        limit: subset.limit,
-                        sync: result === true,
-                    };
-                    current.loads.push(request);
-                    if (result !== true)
-                        void result.then(() => {
-                            request.ready = performance.now() - current.start;
-                        });
-                }
-                return result;
-            };
-        }
+        recordListCommits(() => records.at(-1));
         document.addEventListener(
             "click",
             (event) => {
@@ -151,8 +127,9 @@ try {
                     name: folder.name,
                     start: performance.now(),
                     epoch: performance.timeOrigin + performance.now(),
-                    loadedInTab: [...sources].some((source) => folder.notes.every((id) => source.has(id))),
-                    loads: [],
+                    alreadyVisible:
+                        folder.notes.length > 0 && folder.notes.every((id) => visibleNoteIds().has(id)),
+                    commits: [],
                 });
                 queueMicrotask(check);
             },

@@ -1,10 +1,12 @@
 import { it } from "@effect/vitest";
+import { queryHandler } from "@party-stack/ontology-backend";
 import { makeOntologyBackend } from "@party-stack/ontology-backend";
 import { executeQuery } from "@party-stack/ontology-backend/query";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
-import { o, type OntologyIR } from "@party-stack/ontology-spec";
+import { Type, type OntologyIR } from "@party-stack/ontology-spec";
+import { compileQuery, ensureContent, slice, queryBuilder } from "@party-stack/ontology-spec/query";
 import * as q from "@party-stack/ontology-spec/query/ir";
 import { evaluateQuery } from "@party-stack/ontology-storage";
 import { makeBlobStorage, byteSource } from "@party-stack/ontology-storage/blobs";
@@ -15,13 +17,14 @@ import { Effect, Exit, Scope, Stream, Deferred, Schema, PubSub } from "effect";
 import { TestClock } from "effect/testing";
 import { expect, test } from "vitest";
 import { makeReplicaKernel } from "./engine.js";
-import { replicaStateSource } from "./infrastructure.js";
 import { makeQueryPin } from "./pins.js";
 import { makeReplica } from "./service.js";
 import { pinRecordKey } from "./systemOntology.js";
+import { sessionFixture as sessions, testSessions } from "./testing.js";
 import type { OntologyBackendService } from "@party-stack/ontology-backend";
 import type { CompiledSubset } from "@party-stack/ontology-backend/subset";
 import type { QueryDocument } from "@party-stack/ontology-spec";
+import type { attachment } from "@party-stack/ontology-spec/values";
 
 const ir: OntologyIR = {
     types: [],
@@ -42,7 +45,7 @@ const ir: OntologyIR = {
             displayName: "Project",
             pluralDisplayName: "Projects",
             primaryKey: "id",
-            properties: [{ name: "id", displayName: "Id", type: o.string({}) }],
+            properties: [{ name: "id", displayName: "Id", type: Type.string({}) }],
         },
         {
             name: "Issue",
@@ -50,9 +53,9 @@ const ir: OntologyIR = {
             pluralDisplayName: "Issues",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "Id", type: o.string({}) },
-                { name: "project", displayName: "Project", type: o.string({}) },
-                { name: "file", displayName: "File", type: o.optional({ type: o.attachment({}) }) },
+                { name: "id", displayName: "Id", type: Type.string({}) },
+                { name: "project", displayName: "Project", type: Type.string({}) },
+                { name: "file", displayName: "File", type: Type.optional({ type: Type.attachment({}) }) },
             ],
         },
     ],
@@ -92,7 +95,7 @@ const fixture = Effect.fnUntraced(function* () {
         supportsIdempotency: false,
         applyAction: () => Effect.die("Unexpected action"),
         executeFunction: () => Effect.void,
-        loadSubset: (request) =>
+        scan: (request) =>
             Effect.flatMap(compileObjectSubset(ir, request), (subset) =>
                 Effect.sync(() => {
                     loads.push(subset);
@@ -220,7 +223,8 @@ test("overlapping named downloads retain shared bytes until the last owner is re
                     tables: f.tables,
                     bytes: new MemoryBlobBytesStore(),
                 });
-                let downloads = 0;
+                const ranges: unknown[] = [];
+                const content = new Blob(["shared bytes"]);
                 const replica = yield* makeReplica({
                     ...f,
                     namespace: "plural-bytes",
@@ -228,17 +232,31 @@ test("overlapping named downloads retain shared bytes until the last owner is re
                     live: false,
                     blobs,
                     attachments: {
-                        read: () =>
+                        read: (_, range) =>
                             Effect.sync(() => {
-                                downloads++;
-                                return byteSource(new Blob(["shared bytes"]));
+                                ranges.push(range);
+                                const { offset = 0, length = content.size } = range ?? {};
+                                return {
+                                    ...byteSource(content.slice(offset, offset + length)),
+                                    totalSize: content.size,
+                                };
                             }),
                     },
+                });
+                yield* replica.attachments.blob({
+                    attachment: { id: "file-a" },
+                    range: { offset: 2, length: 5 },
                 });
                 const a = { name: "folders", query: document("a"), attachments: "all" as const };
                 const b = { ...a, name: "favorites" };
                 yield* replica.demand.pins.update({ set: [a, b] });
-                expect(downloads).toBe(1);
+                expect(ranges).toEqual([
+                    { offset: 2, length: 5 },
+                    { offset: 0, length: 2 },
+                    { offset: 7, length: 5 },
+                ]);
+                const complete = yield* blobs.read("file-a");
+                expect(yield* Effect.promise(() => complete!.text())).toBe("shared bytes");
                 yield* replica.demand.pins.remove(pinRecordKey(a));
                 yield* replica.collectGarbage({ minUnusedAgeMs: 0 });
                 expect(yield* blobs.collectGarbage({ olderThanMs: 0, orphanGraceMs: 0 })).toBe(0);
@@ -541,15 +559,16 @@ test("removing a pending named download cancels its acquisition and cannot insta
                     cache: { objects: false },
                     backend: {
                         ...f.backend,
-                        loadSubset: (request) =>
+                        query: queryHandler(f.backend.query, (request) =>
                             Effect.flatMap(compileObjectSubset(ir, request), (subset) =>
                                 JSON.stringify(subset.query).includes('"b"')
                                     ? Deferred.succeed(entered, undefined).pipe(
                                           Effect.andThen(Effect.never),
                                           Effect.onInterrupt(() => Deferred.succeed(interrupted, undefined))
                                       )
-                                    : f.backend.loadSubset(request)
-                            ),
+                                    : f.backend.query(request)
+                            )
+                        ),
                     },
                 });
                 const b = { name: "folders", query: document("b") };
@@ -648,7 +667,7 @@ it.live.prop(
                             ir,
                             loadSubset: (type, scan) =>
                                 Effect.map(
-                                    f.backend.loadSubset(objectSubset(type, scan)),
+                                    f.backend.query(objectSubset(type, scan)),
                                     (snapshot) => snapshot.rows
                                 ),
                         },
@@ -694,7 +713,7 @@ test("coverage age and one-shot mode do not create a hidden polling or outbox li
                     demand: { refresh: { maxCoverageAgeMs: 60_000 } },
                     backend: {
                         ...f.backend,
-                        watchSubset: () => {
+                        watch: () => {
                             watches++;
                             return Effect.succeed(Stream.never);
                         },
@@ -755,14 +774,21 @@ test.each(["committed", "speculative", "snapshot"] as const)(
                         ir,
                         tables,
                         cache: { objects: false },
-                        ...(parent
+                        backend: parent
                             ? {
-                                  source: {
-                                      ...replicaStateSource(parent),
-                                      ...(kind === "snapshot" ? { subscribe: undefined } : {}),
-                                  },
+                                  ...authority,
+                                  ...testSessions({
+                                      ...sessions(parent),
+                                      openDelivery: (session, view, policy, resume) =>
+                                          sessions(parent).openDelivery!(
+                                              session,
+                                              view,
+                                              { ...policy, snapshotOnly: kind === "snapshot" },
+                                              resume
+                                          ),
+                                  }),
                               }
-                            : { backend: authority }),
+                            : authority,
                     });
                     const members = Table.make<{ objectType: string; key: string }>({
                         name: JSON.stringify(["replica", "membership", "pins"]),
@@ -831,7 +857,7 @@ test("caller refresh settings override adapter recommendations while healthy wat
                     ir,
                     cache: { objects: false },
                     demand: { refresh: { maxCoverageAgeMs: 0 } },
-                    backend: { ...f.backend, watchSubset: () => Effect.succeed(Stream.never) },
+                    backend: { ...f.backend, watch: () => Effect.succeed(Stream.never) },
                 });
                 const owner = yield* Scope.make();
                 yield* Scope.provide(watched.demand.acquire(subset, { resultType: "complete" }), owner);
@@ -928,8 +954,8 @@ test("offset demand loads a prefix once and pins retain it for local evaluation 
                 };
                 yield* Effect.scoped(replica.demand.acquire(subset));
                 expect((yield* replica.readSubset(subset)).map((row) => row.key)).toEqual(["b"]);
-                // The page's offset and limit, plus the replica's headroom (4 rows at least).
-                expect(f.loads[0]?.query).toMatchObject({ offset: 0, limit: 6 });
+                // A prefix of two leaves room for two spare rows under the default factor.
+                expect(f.loads[0]?.query).toMatchObject({ offset: 0, limit: 4 });
                 yield* replica.demand.pins.set({
                     name: "page",
                     query: {
@@ -1078,7 +1104,7 @@ test("a definition reset clears only the changed type, and downloads drop and re
                                       {
                                           name: "title",
                                           displayName: "Title",
-                                          type: o.optional({ type: o.string({}) }),
+                                          type: Type.optional({ type: Type.string({}) }),
                                       },
                                   ],
                               }
@@ -1128,7 +1154,7 @@ test("a named value type that no object type reaches changes no cached rows", as
                 yield* Scope.close(scope, Exit.void);
                 const changed: OntologyIR = {
                     ...ir,
-                    types: [{ name: "Unused", type: o.string({}) }],
+                    types: [{ name: "Unused", type: Type.string({}) }],
                 };
                 yield* f.network.set(false);
                 const reset = yield* makeReplica({ ...options, ir: changed, onDefinitionChange: "reset" });
@@ -1213,7 +1239,7 @@ test("downloads that share rows of a reset type regain shared ownership, across 
                                       {
                                           name: "note",
                                           displayName: "Note",
-                                          type: o.optional({ type: o.string({}) }),
+                                          type: Type.optional({ type: Type.string({}) }),
                                       },
                                   ],
                               }
@@ -1241,3 +1267,297 @@ test("downloads that share rows of a reset type regain shared ownership, across 
         )
     );
 });
+
+it.effect("a relationship pin retains its witnesses, rechecks new keys and reopens offline", () =>
+    Effect.gen(function* () {
+        const f = yield* fixture();
+        f.data.Project = Array.from({ length: 512 }, (_, n) => ({ id: "p" + n }));
+        // The first page of issues references no project, so the plan reads projects first.
+        f.data.Issue = [
+            ...Array.from({ length: 20 }, (_, n) => ({
+                id: `a${String(n).padStart(2, "0")}`,
+                project: "absent",
+            })),
+            { id: "one", project: "p49" },
+            { id: "other", project: "absent" },
+        ];
+        let groups = 0;
+        const backend: OntologyBackendService = {
+            ...f.backend,
+            query: queryHandler(
+                () =>
+                    Effect.sync(() => {
+                        groups++;
+                        return { groups: [{ key: "p49" }, { key: "absent" }] };
+                    }),
+                f.backend.query
+            ),
+        };
+        const query: QueryDocument = {
+            select: [
+                q.sub("issues", {
+                    from: { source: { objectType: "Issue" }, binding: "i" },
+                    where: q.exists({
+                        from: { source: q.related(q.local("i"), "project"), binding: "p" },
+                        select: [],
+                    }),
+                    select: [],
+                }),
+            ],
+        };
+        const options = { ...f, backend, namespace: "relationship-pin", ir, live: false };
+        const scope = yield* Scope.make();
+        const replica = yield* Scope.provide(makeReplica(options), scope);
+        yield* replica.demand.pins.set({ name: "linked", query });
+        const [first] = yield* replica.demand.pins.list;
+        expect(first).toMatchObject({ ready: true, query });
+        expect(groups).toBe(1);
+        expect(
+            f.loads.filter((s) => s.objectType === "Project").every((s) => (s.query?.limit ?? Infinity) < 64)
+        ).toBe(true);
+        yield* replica.collectGarbage({ minUnusedAgeMs: 0 });
+        expect(yield* replica.get("Project", "p49")).toBeDefined();
+        expect(yield* replica.get("Project", "p500")).toBeUndefined();
+        expect(yield* replica.get("Issue", "one")).toBeDefined();
+        expect(yield* replica.get("Issue", "other")).toBeUndefined();
+        // So is the probe of issues that chose the plan, so that it can be chosen again offline.
+        expect(yield* replica.get("Issue", "a00")).toBeDefined();
+
+        f.data.Issue.push({ id: "two", project: "p500" });
+        yield* replica.revalidate;
+        yield* replica.collectGarbage({ minUnusedAgeMs: 0 });
+        expect(yield* replica.get("Issue", "two")).toBeDefined();
+        expect(yield* replica.get("Project", "p500")).toBeDefined();
+        expect(yield* replica.demand.pins.list).toMatchObject([
+            { ready: true, generation: first!.generation },
+        ]);
+        yield* Scope.close(scope, Exit.void);
+        yield* f.network.set(false);
+        const before = groups;
+        const reopened = yield* makeReplica(options);
+        expect(yield* reopened.demand.pins.list).toMatchObject([
+            { ready: true, generation: first!.generation },
+        ]);
+        expect(yield* reopened.get("Issue", "two")).toBeDefined();
+        expect(yield* reopened.get("Project", "p500")).toBeDefined();
+        expect(groups).toBe(before);
+    })
+);
+
+const contentFixture = Effect.fnUntraced(function* (idleRetentionMs = 0) {
+    const f = yield* fixture();
+    f.data.Issue![1]!.file = { id: "file-b" };
+    const blobs = yield* makeBlobStorage({
+        namespace: "pieces",
+        tables: f.tables,
+        bytes: new MemoryBlobBytesStore(),
+    });
+    const calls: unknown[] = [];
+    const replica = yield* makeReplica({
+        ...f,
+        ir,
+        namespace: "content",
+        demand: { idleRetentionMs },
+        blobs,
+        live: false,
+        attachments: {
+            read: (file, range) =>
+                Effect.sync(() => {
+                    calls.push([file.id, range]);
+                    const { offset = 0, length = 8 } = range ?? {};
+                    return {
+                        ...byteSource(new Blob(["abcdefgh"]).slice(offset, offset + length)),
+                        totalSize: 8,
+                    };
+                }),
+        },
+    });
+    return { blobs, replica, calls, data: f.data };
+});
+const issues = queryBuilder<{
+    objectTypes: { Issue: { primaryKey: "id"; properties: { id: string; file?: attachment } } };
+    actionTypes: {};
+    functions: {};
+}>();
+const headerQuery = compileQuery(
+    issues
+        .from({ i: "Issue" })
+        .orderBy(({ i }) => i.id)
+        .limit(1)
+        .select(({ i }) => ({ header: ensureContent(slice(i.file, { offset: 1, length: 3 })) }))
+).document;
+
+it.effect("content pins and local live reads share only the selected bytes after paging", () =>
+    Effect.gen(function* () {
+        const { blobs, replica, calls } = yield* contentFixture();
+        yield* replica.demand.pins.set({ name: "headers", query: headerQuery });
+        expect(calls).toEqual([["file-a", { offset: 1, length: 3 }]]);
+        expect(yield* blobs.usage).toBe(3);
+        expect(yield* blobs.read("file-a")).toBeUndefined();
+        expect(yield* blobs.collectGarbage({ olderThanMs: 0, maxBytes: 0 })).toBe(0);
+        const result = yield* replica.query(headerQuery, { readFrom: "local" });
+        expect(result).toMatchObject({
+            result: [{ header: { attachment: { id: "file-a" }, range: { offset: 1, length: 3 } } }],
+        });
+        const full = compileQuery(
+            issues.from({ i: "Issue" }).select(({ i }) => ({ file: ensureContent(i.file) }))
+        ).document;
+        const miss = yield* Effect.result(replica.query(full, { readFrom: "local" }));
+        expect(miss).toMatchObject({ _tag: "Failure", failure: { kind: "Unavailable" } });
+        expect(calls).toHaveLength(1);
+        yield* replica.demand.pins.clear("headers");
+        expect(yield* blobs.collectGarbage({ olderThanMs: 0, maxBytes: 0 })).toBeGreaterThan(0);
+    })
+);
+
+it.effect("conditional content obeys the chosen branch even when both arms return the same name", () =>
+    Effect.gen(function* () {
+        const { replica, calls } = yield* contentFixture();
+        const query = {
+            select: [
+                q.sub("projects", {
+                    from: { source: { objectType: "Project" }, binding: "p" },
+                    select: [
+                        q.sub("issues", {
+                            from: { source: q.related(q.local("p"), "issues"), binding: "i" },
+                            select: [
+                                q.selectCase({
+                                    branches: [
+                                        {
+                                            condition: q.eq(q.field("i", "id"), q.literal("two")),
+                                            select: [
+                                                q.selectField("file", q.field("i", "file"), {
+                                                    ensureContent: true,
+                                                }),
+                                            ],
+                                        },
+                                    ],
+                                    else: [q.selectField("file", q.field("i", "file"))],
+                                }),
+                            ],
+                        }),
+                    ],
+                }),
+            ],
+        };
+        const result = yield* replica.query(query);
+        expect(result).toMatchObject({
+            projects: [
+                { issues: [{ file: { id: "file-a" } }] },
+                { issues: [{ file: { id: "file-b" } }] },
+                { issues: [] },
+            ],
+        });
+        expect(calls).toEqual([["file-b", undefined]]);
+        yield* replica.demand.pins.set({ name: "conditional", query });
+        expect(calls).toHaveLength(1);
+        expect(yield* replica.query(query, { readFrom: "replica", waitFor: "complete" })).toEqual(result);
+    })
+);
+
+it.effect("replica pulls finish the cache fill before publishing the first page", () =>
+    Effect.gen(function* () {
+        const { replica, calls, blobs } = yield* contentFixture();
+        yield* replica.query(headerQuery, { readFrom: "replica", waitFor: "complete" });
+        expect(yield* blobs.usage).toBe(3);
+        expect(calls).toEqual([["file-a", { offset: 1, length: 3 }]]);
+    })
+);
+
+it.effect("live content follows changed rows, concurrent consumers and demand idle retention", () =>
+    Effect.gen(function* () {
+        const { blobs, replica, calls, data } = yield* contentFixture(100);
+        const open = Effect.fnUntraced(function* () {
+            const scope = yield* Scope.fork(yield* Effect.scope);
+            const next = yield* Scope.provide(
+                Stream.toPull(replica.liveQuery(headerQuery, { readFrom: "replica", waitFor: "complete" })),
+                scope
+            );
+            yield* next;
+            return { next, close: Scope.close(scope, Exit.void) };
+        });
+        const evict = blobs.collectGarbage({ olderThanMs: 0, maxBytes: 0 });
+        const first = yield* open();
+        const second = yield* open();
+        yield* first.close;
+        yield* TestClock.adjust(101);
+        expect(yield* evict).toBe(0);
+        expect(calls).toHaveLength(1);
+        data.Issue = [data.Issue![1]!];
+        yield* replica.revalidate;
+        for (let i = 0; i < 8 && calls.length < 2; i++) yield* second.next;
+        expect(calls).toEqual([
+            ["file-a", { offset: 1, length: 3 }],
+            ["file-b", { offset: 1, length: 3 }],
+        ]);
+        expect(yield* evict).toBe(0);
+        yield* TestClock.adjust(101);
+        expect(yield* evict).toBe(1);
+        expect(yield* blobs.usage).toBe(3);
+        yield* second.close;
+        expect(yield* evict).toBe(0);
+        yield* TestClock.adjust(101);
+        expect(yield* evict).toBe(1);
+        expect(yield* blobs.usage).toBe(0);
+    })
+);
+
+it.effect("an empty slice at EOF can be pinned without claiming the whole file", () =>
+    Effect.gen(function* () {
+        const { blobs, replica, calls } = yield* contentFixture();
+        const query = compileQuery(
+            issues
+                .from({ i: "Issue" })
+                .orderBy(({ i }) => i.id)
+                .limit(1)
+                .select(({ i }) => ({ tail: ensureContent(slice(i.file, { offset: 8, length: 5 })) }))
+        ).document;
+        yield* replica.demand.pins.set({ name: "tail", query });
+        expect(calls).toEqual([["file-a", { offset: 8, length: 5 }]]);
+        expect(yield* blobs.usage).toBe(0);
+        expect(yield* blobs.read("file-a")).toBeUndefined();
+        yield* replica.query(query, { readFrom: "local" });
+        expect(calls).toHaveLength(1);
+    })
+);
+
+it.effect("a pin and a live view retain only their union, then give back the expired window", () =>
+    Effect.gen(function* () {
+        const { blobs, replica, calls } = yield* contentFixture(100);
+        yield* blobs.cache("file-a", new Blob(["abcdefgh"]));
+        yield* replica.demand.pins.set({ name: "header", query: headerQuery });
+        const body = compileQuery(
+            issues
+                .from({ i: "Issue" })
+                .orderBy(({ i }) => i.id)
+                .limit(1)
+                .select(({ i }) => ({ body: ensureContent(slice(i.file, { offset: 3, length: 4 })) }))
+        ).document;
+        const scope = yield* Scope.fork(yield* Effect.scope);
+        const next = yield* Scope.provide(
+            Stream.toPull(replica.liveQuery(body, { readFrom: "local" })),
+            scope
+        );
+        yield* next;
+        const evict = blobs.collectGarbage({ olderThanMs: 0, maxBytes: 0 });
+        expect(yield* evict).toBe(1);
+        expect(yield* blobs.usage).toBe(6);
+        yield* Scope.close(scope, Exit.void);
+        expect(yield* evict).toBe(0);
+        yield* TestClock.adjust(101);
+        expect(yield* evict).toBe(1);
+        expect(yield* blobs.usage).toBe(3);
+        yield* replica.query(headerQuery, { readFrom: "local" });
+        expect(yield* Effect.result(replica.query(body, { readFrom: "local" }))).toMatchObject({
+            _tag: "Failure",
+            failure: { kind: "Unavailable" },
+        });
+        expect(calls).toEqual([]);
+        yield* replica.demand.pins.clear("header");
+        // The local snapshot above also acquired the header for the idle window.
+        expect(yield* evict).toBe(0);
+        yield* TestClock.adjust(101);
+        yield* evict;
+        expect(yield* blobs.usage).toBe(0);
+    })
+);

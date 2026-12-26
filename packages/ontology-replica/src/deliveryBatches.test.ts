@@ -1,5 +1,5 @@
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
-import { o, type OntologyIR } from "@party-stack/ontology-spec";
+import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Effect, Stream } from "effect";
 import { expect, test } from "vitest";
@@ -15,7 +15,7 @@ const ir: OntologyIR = {
             displayName: "Row",
             pluralDisplayName: "Rows",
             primaryKey: "id",
-            properties: [{ name: "id", displayName: "ID", type: o.string({}) }],
+            properties: [{ name: "id", displayName: "ID", type: Type.string({}) }],
         },
     ],
     actionTypes: [{ name: "seed", displayName: "Seed", parameters: [], logic: [] }],

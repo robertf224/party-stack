@@ -1,7 +1,9 @@
+import { queryHandler } from "@party-stack/ontology-backend";
 import { CurrentExecutionContext } from "@party-stack/ontology-backend/policy";
+import { objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
-import { o } from "@party-stack/ontology-spec";
+import { Type } from "@party-stack/ontology-spec";
 import { make } from "@party-stack/ontology-storage/memory/tables";
 import { Deferred, Effect, Exit, Fiber, Scope, Stream } from "effect";
 import { FetchHttpClient } from "effect/http";
@@ -29,7 +31,7 @@ test.each([false, true])(
                     displayName: "Issue",
                     pluralDisplayName: "Issues",
                     primaryKey: "id",
-                    properties: [{ name: "id", displayName: "ID", type: o.string({}) }],
+                    properties: [{ name: "id", displayName: "ID", type: Type.string({}) }],
                 },
             ],
         };
@@ -52,9 +54,8 @@ test.each([false, true])(
                     kind: "owned",
                     backend: {
                         ...owned,
-                        watchSubset: () =>
-                            Effect.succeed(Stream.concat(Stream.succeed(undefined), Stream.never)),
-                        loadSubset: (subset) =>
+                        watch: () => Effect.succeed(Stream.concat(Stream.succeed(undefined), Stream.never)),
+                        query: queryHandler(owned.query, (subset) =>
                             hold
                                 ? Effect.acquireUseRelease(
                                       Deferred.succeed(entered, undefined),
@@ -64,7 +65,8 @@ test.each([false, true])(
                                               cancelled++;
                                           })
                                   )
-                                : owned.loadSubset(subset),
+                                : owned.query(subset)
+                        ),
                     },
                     dangerouslyAllowInternalAccess: true,
                     ...(authenticated
@@ -100,20 +102,21 @@ test.each([false, true])(
                                     server.handler(new Request(input, init))
                                 )
                             );
-                        expect((yield* client.backend.loadSubset(objectSubset("Issue"))).rows).toEqual([]);
+                        expect((yield* client.backend.query(objectSubset("Issue"))).rows).toEqual([]);
                         expect(opened).toBe(1);
                         expect(closed).toBe(0);
                         hold = true;
-                        const request = yield* Effect.forkScoped(
-                            client.backend.loadSubset(objectSubset("Issue"))
-                        );
+                        const request = yield* Effect.forkScoped(client.backend.query(objectSubset("Issue")));
                         yield* Deferred.await(entered);
                         yield* Fiber.interrupt(request);
                         yield* Effect.promise(() => vi.waitFor(() => expect(cancelled).toBe(1)));
                         yield* Effect.promise(() => vi.waitFor(() => expect(authenticating).toBe(0)));
                         hold = false;
                         const watchScope = yield* Scope.fork(yield* Effect.scope);
-                        yield* Scope.provide(client.backend.watchSubset!(objectSubset("Issue"))!, watchScope);
+                        yield* Scope.provide(
+                            client.backend.watch!(objectDocument(objectSubset("Issue")))!,
+                            watchScope
+                        );
                         expect(authenticating).toBe(authenticated ? 1 : 0);
                         yield* Scope.close(watchScope, Exit.void);
                         yield* Effect.promise(() => vi.waitFor(() => expect(authenticating).toBe(0)));
@@ -135,15 +138,14 @@ test.each(["predicate", "flag"] as const)(
         const ir = {
             types: [],
             linkTypes: [],
-            functions: [{ name: "actor", displayName: "Actor", parameters: [], returnType: o.string({}) }],
+            functions: [{ name: "actor", displayName: "Actor", parameters: [], returnType: Type.string({}) }],
             context: {
-                type: o.struct({
+                type: Type.struct({
                     fields: [
-                        { name: "user", displayName: "User", type: o.string({}) },
-                        { name: "role", displayName: "Role", type: o.string({}) },
+                        { name: "user", displayName: "User", type: Type.string({}) },
+                        { name: "role", displayName: "Role", type: Type.string({}) },
                     ],
                 }),
-                partition: [["user"]],
             },
             objectTypes: [
                 {
@@ -154,7 +156,7 @@ test.each(["predicate", "flag"] as const)(
                     properties: ["id", "owner", "secret"].map((name) => ({
                         name,
                         displayName: name,
-                        type: o.string({}),
+                        type: Type.string({}),
                     })),
                 },
             ],
@@ -163,8 +165,8 @@ test.each(["predicate", "flag"] as const)(
                     name: "create",
                     displayName: "Create",
                     parameters: [
-                        { name: "id", displayName: "ID", type: o.string({}) },
-                        { name: "owner", displayName: "Owner", type: o.string({}) },
+                        { name: "id", displayName: "ID", type: Type.string({}) },
+                        { name: "owner", displayName: "Owner", type: Type.string({}) },
                     ],
                     logic: [],
                 },
@@ -259,7 +261,7 @@ test.each(["predicate", "flag"] as const)(
                 client: Effect.Success<
                     ReturnType<Effect.Success<ReturnType<typeof makeOntologyHttpClient>>["ontology"]>
                 >
-            ) => Effect.Effect<A, unknown>
+            ) => Effect.Effect<A, unknown, Scope.Scope>
         ) =>
             Effect.scoped(
                 Effect.gen(function* () {
@@ -305,16 +307,16 @@ test.each(["predicate", "flag"] as const)(
                                     "id",
                                     "owner",
                                 ]);
-                                expect((yield* client.backend.loadSubset(objectSubset("Note"))).rows).toEqual(
-                                    [{ key: user, value: { id: user, owner: user } }]
-                                );
+                                expect((yield* client.backend.query(objectSubset("Note"))).rows).toEqual([
+                                    { key: user, value: { id: user, owner: user } },
+                                ]);
                                 yield* client.backend.applyAction({
                                     id: "same-id-per-caller",
                                     name: "create",
                                     parameters: { id: `new-${user}` },
                                 });
                                 expect(
-                                    (yield* client.backend.loadSubset(objectSubset("Note"))).rows.map(
+                                    (yield* client.backend.query(objectSubset("Note"))).rows.map(
                                         (row) => row.value.owner
                                     )
                                 ).toEqual([user, user]);
@@ -325,7 +327,18 @@ test.each(["predicate", "flag"] as const)(
                                         : { _tag: "Failure", failure: { kind: "NotFound" } }
                                 );
                                 // Public projected descriptions must not expose raw journals or speculative state.
-                                expect(client.backend.changes).toBeUndefined();
+                                expect(client.backend.changes?.mode).toBe("projection");
+                                const changes = yield* client.backend.changes!.pull({});
+                                expect(changes.commits.flatMap((commit) => commit.changes)).toEqual(
+                                    [user, `new-${user}`]
+                                        .map((id) => ({
+                                            kind: "put",
+                                            objectType: "Note",
+                                            key: id,
+                                            value: { id, owner: user },
+                                        }))
+                                        .sort((a, b) => a.key.localeCompare(b.key))
+                                );
                             })
                         )
                     ),
@@ -341,13 +354,33 @@ test.each(["predicate", "flag"] as const)(
                             "owner",
                         ]);
                         expect(client.ir!.actionTypes[0]!.parameters.map((p) => p.name)).toEqual(["id"]);
-                        expect((yield* client.backend.loadSubset(objectSubset("Note"))).rows).toEqual([
+                        expect((yield* client.backend.query(objectSubset("Note"))).rows).toEqual([
                             { key: "alice", value: { id: "alice", owner: "alice" } },
                             { key: "new-alice", value: { id: "new-alice", owner: "alice" } },
                         ]);
-                        expect(client.backend.changes).toBeUndefined();
-                        expect(client.backend.subscribeSelection).toBeUndefined();
-                        expect(client.replication.kind).toBe("committed");
+                        expect(client.backend.changes?.mode).toBe("projection");
+                        const selected = yield* client.backend.liveQuery!(
+                            objectDocument(objectSubset("Note")),
+                            { delivery: {} }
+                        );
+                        const frames = yield* Stream.runCollect(
+                            Stream.takeUntil(selected.frames, (frame) => frame.end)
+                        );
+                        expect(frames.flatMap((frame) => frame.changes)).toEqual(
+                            ["alice", "new-alice"].map((key) => ({
+                                kind: "put",
+                                record: {
+                                    kind: "base",
+                                    objectType: "Note",
+                                    key,
+                                    value: { id: key, owner: "alice" },
+                                },
+                            }))
+                        );
+                        const end = frames.at(-1)!;
+                        expect(end.metadata?.retention).toBe("selection");
+                        yield* selected.acknowledge({ streamId: end.streamId, sequence: end.sequence });
+                        expect(client.description.speculative).toBeUndefined();
                         const rejected = yield* Effect.result(
                             client.backend.applyAction({
                                 id: "forbidden-action",
@@ -361,7 +394,7 @@ test.each(["predicate", "flag"] as const)(
                             name: "create",
                             parameters: { id: "admin-new", owner: "bob" },
                         });
-                        const rows = (yield* client.backend.loadSubset(objectSubset("Note"))).rows;
+                        const rows = (yield* client.backend.query(objectSubset("Note"))).rows;
                         expect(rows).toHaveLength(3);
                         expect(rows.find((row) => row.key === "admin-new")?.value).toEqual({
                             id: "admin-new",
@@ -446,7 +479,7 @@ test.each(["missing-context", "async-internal-access", "auth-defect"] as const)(
                         linkTypes: [],
                         actionTypes: [],
                         functions: [],
-                        context: { type: o.struct({ fields: [] }) },
+                        context: { type: Type.struct({ fields: [] }) },
                         policy: { objects: { select: [] } },
                     };
                     const backend = yield* ownedFixture({

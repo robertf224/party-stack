@@ -10,7 +10,7 @@ export interface HttpClientOptions {
     readonly fetch?: typeof globalThis.fetch;
 }
 
-/** Lazy browser/Fetch binding. createLiveOntology or OntologyProvider owns its Scope. */
+/** Lazy browser/Fetch binding. createOntologyReplica or OntologyProvider owns its Scope. */
 export const httpClient = Effect.fnUntraced(function* (url: string | URL, options: HttpClientOptions = {}) {
     const endpoint = yield* Effect.try({
         try: () => new URL(url, globalThis.location?.href).href,

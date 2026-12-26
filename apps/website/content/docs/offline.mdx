@@ -13,14 +13,14 @@ A descriptor names a family of downloads. Its query can be bundled with an app o
 constructed at runtime from a dynamic ontology.
 
 ```ts
-import { definePin, o } from "@party-stack/ontology";
+import { definePin, schema } from "@party-stack/ontology";
 import { eq, related } from "@party-stack/ontology/query";
 import { query } from "./ontology/generated/query";
 
 export const downloadProject = definePin("downloadProject", {
     attachments: "all",
     query: {
-        project: query({ inputs: { projectId: o.string({}) } })
+        project: query({ inputs: { projectId: schema.string() } })
             .from({ project: "Project" })
             .where(({ project, $inputs }) => eq(project.id, $inputs.projectId))
             .select(({ project }) => ({
@@ -39,8 +39,10 @@ queries describe related objects to retain, and their predicates can refer to
 parent bindings without selecting those fields. Field selections remain allowed
 when reusing a query document, but do not limit which object fields are synced.
 `attachments: "all"` also downloads every attachment referenced by those objects;
-the default, `"none"`, retains objects only. Pins follow data changes rather than
-freezing a snapshot.
+the default, `"none"`, only downloads bytes explicitly requested with
+[`ensureContent`](/docs/attachments). For example, selecting
+`header: ensureContent(slice(issue.file, { offset: 0, length: 4096 }))` requests the
+first 4 KiB of each selected file. Pins follow data changes as they arrive.
 
 For object types known only at runtime, pass a query document built with the
 IR builders from `@party-stack/ontology/query/ir`, and give its inputs as the type
@@ -49,7 +51,7 @@ argument: `definePin<{ projectId: string }>("downloadProject", { query })`.
 ## Request, cancel and remove
 
 Bind the descriptor to an ontology. The descriptor's input type flows into its
-commands and collection without registration.
+commands and a live query without registration.
 
 ```ts
 const downloads = ontology.pins(downloadProject);
@@ -62,7 +64,7 @@ await downloads.remove({ projectId: "beta" });
 await downloads.clear(); // Every download named downloadProject, across query revisions.
 ```
 
-The SDK uses a normal memory replica for optimistic commands. Its pin collection
+The SDK uses a normal memory replica for optimistic commands. Its pin query
 updates before the persistent owner confirms the action. The Promise resolves
 when the owner accepts the command; acquisition continues in the background.
 `remove` cancels an unfinished download or releases a completed download.
@@ -74,59 +76,47 @@ standalone view targets its own replica. Native Effect callers use
 Identity includes the name, query definition, attachment policy and inputs.
 Repeated `set` calls address the same download. Changing a query under the same
 name creates a separate revision; existing downloads remain until removed.
-`downloads.collection` contains only this descriptor's revision.
-`ontology.pins.collection` contains every name and revision; use
+`downloads.entries` contains only this descriptor's revision.
+`ontology.pins.entries` contains every name and revision; use
 `ontology.pins.remove(id)` or `ontology.pins.clear(name)` to manage that inventory.
 
 ## Query download status
 
-Pins are TanStack DB collections. Use ordinary queries and joins; there is no
-special React pin hook.
+Read `entries` with the same hooks as any live query. The project list and
+download status come from different ontologies. Index the active pins by
+project so that rendering the list takes one pass.
 
 ```tsx
-import { useOntology } from "@party-stack/ontology-react";
-import { useLiveSuspenseQuery } from "@tanstack/react-db";
-import { eq } from "@tanstack/db";
-import { objects } from "./ontology/generated/collections";
+import { useLiveSuspenseQuery, useOntology } from "@party-stack/ontology-react";
+import { query } from "./ontology/generated/query";
 
 function Projects({ showError }: { showError: (error: unknown) => void }) {
-    const ontology = useOntology();
-    const downloads = ontology.pins(downloadProject);
-    const { data } = useLiveSuspenseQuery((q) =>
-        q
-            .from({ project: objects.Project })
-            .leftJoin({ pin: downloads.collection }, ({ project, pin }) =>
-                eq(project.id, pin.inputs.projectId)
-            )
-            .select(({ project, pin }) => ({
-                id: project.id,
-                name: project.name,
-                pinId: pin.id,
-                ready: pin.ready,
-                error: pin.error,
-            }))
-    );
-
-    return data.map((project) => (
-        <button
-            key={project.id}
-            onClick={() => {
-                const command = project.pinId
-                    ? downloads.remove({ projectId: project.id })
-                    : downloads.set({ projectId: project.id });
-                void command.catch(showError);
-            }}
-        >
-            {project.name}:{" "}
-            {project.error
-                ? "Download interrupted"
-                : project.ready
-                  ? "Available offline"
-                  : project.pinId
-                    ? "Downloading…"
-                    : "Download"}
-        </button>
-    ));
+    const downloads = useOntology().pins(downloadProject);
+    const { data: projects } = useLiveSuspenseQuery(query.from({ project: "Project" }));
+    const { data: pins } = useLiveSuspenseQuery(downloads.entries);
+    const byProject = new Map(pins.map((pin) => [pin.inputs.projectId, pin]));
+    return projects.map((project) => {
+        const pin = byProject.get(project.id);
+        const inputs = { projectId: project.id };
+        return (
+            <button
+                key={project.id}
+                onClick={() => {
+                    const command = pin ? downloads.remove(inputs) : downloads.set(inputs);
+                    void command.catch(showError);
+                }}
+            >
+                {project.name}{" "}
+                {pin?.error
+                    ? "Download interrupted"
+                    : pin?.ready
+                      ? "Available offline"
+                      : pin
+                        ? "Downloading…"
+                        : "Download"}
+            </button>
+        );
+    });
 }
 ```
 
@@ -148,8 +138,8 @@ once and each input set with its status and a command to remove or cancel it.
 
 ## Configure the owning replica
 
-Set these options on the owning replica, or on a server route returning
-`kind: "replica"` alongside `ir`, `context`, and `backend`:
+Set these options on the owning replica or include them in the configuration
+returned by the replica host alongside `definition`, `context` and `backend`.
 
 ```ts
 const settings = {
@@ -206,7 +196,7 @@ recommends it. Polling does not drive action retries or cache maintenance.
 ## Pending actions
 
 A persistent owner keeps queued actions through restarts. The SDK's action Promise
-waits for the final result; the outbox collection lets a UI inspect paused work.
+waits for the final result; `ontology.outbox.entries` lets a UI inspect paused work.
 
 Memory tabs lose unaccepted local work when closed. A tab connected to a persistent
 SharedWorker can continue offline once the worker has accepted its action.

@@ -1,19 +1,24 @@
 import { Temporal } from "temporal-polyfill";
-import { describe, expect, expectTypeOf, it } from "vitest";
-import { o } from "../ir/index.js";
+import { describe, expect, expectTypeOf, it, vi } from "vitest";
+import { Type, Expression } from "../ir/index.js";
 import * as raw from "./ir.js";
 import {
+    add,
+    literal,
+    and,
     caseWhen,
     compileQuery,
     concat,
     count,
     eq,
+    exists,
     gt,
     isTypedQuery,
     lt,
     map,
     max,
     ne,
+    not,
     percentile,
     queryBuilder,
     related,
@@ -21,11 +26,12 @@ import {
     sum,
     timeBucket,
     type Expr,
+    type FragmentData,
     type QueryInputs,
     type QueryResult,
 } from "./index.js";
 import type { OntologyIR, TypeDef } from "../ir/generated/types.js";
-import type { date, timestamp } from "../utils/values.js";
+import type { attachment, date, timestamp } from "../utils/values.js";
 
 const property = (name: string, type: TypeDef) => ({ name, displayName: name, type });
 const objectType = (name: string, properties: ReturnType<typeof property>[]) => ({
@@ -38,10 +44,13 @@ const objectType = (name: string, properties: ReturnType<typeof property>[]) => 
 const ir: OntologyIR = {
     types: [],
     context: {
-        type: o.struct({
+        type: Type.struct({
             fields: [
-                property("userId", o.string({})),
-                property("team", o.optional({ type: o.struct({ fields: [property("id", o.string({}))] }) })),
+                property("userId", Type.string({})),
+                property(
+                    "team",
+                    Type.optional({ type: Type.struct({ fields: [property("id", Type.string({}))] }) })
+                ),
             ],
         }),
     },
@@ -57,23 +66,23 @@ const ir: OntologyIR = {
     functions: [],
     objectTypes: [
         objectType("Task", [
-            property("id", o.string({})),
-            property("status", o.optional({ type: o.string({}) })),
-            property("estimate", o.optional({ type: o.double({}) })),
-            property("projectId", o.optional({ type: o.string({}) })),
-            property("labels", o.optional({ type: o.list({ elementType: o.string({}) }) })),
-            property("createdAt", o.timestamp({})),
+            property("id", Type.string({})),
+            property("status", Type.optional({ type: Type.string({}) })),
+            property("estimate", Type.optional({ type: Type.double({}) })),
+            property("projectId", Type.optional({ type: Type.string({}) })),
+            property("labels", Type.optional({ type: Type.list({ elementType: Type.string({}) }) })),
+            property("createdAt", Type.timestamp({})),
         ]),
         objectType("Project", [
-            property("id", o.string({})),
-            property("title", o.optional({ type: o.string({}) })),
+            property("id", Type.string({})),
+            property("title", Type.optional({ type: Type.string({}) })),
             property(
                 "site",
-                o.optional({
-                    type: o.struct({
+                Type.optional({
+                    type: Type.struct({
                         fields: [
-                            property("city", o.string({})),
-                            property("zip", o.optional({ type: o.string({}) })),
+                            property("city", Type.string({})),
+                            property("zip", Type.optional({ type: Type.string({}) })),
                         ],
                     }),
                 })
@@ -85,16 +94,22 @@ type TrackerOntology = {
     context: { userId: string; team?: { id: string } } & Record<string, unknown>;
     objectTypes: {
         Task: {
-            id: string;
-            status?: string;
-            estimate?: number;
-            projectId?: string;
-            labels?: string[];
-            createdAt: timestamp;
+            primaryKey: "id";
+            properties: {
+                id: string;
+                status?: string;
+                estimate?: number;
+                projectId?: string;
+                labels?: string[];
+                createdAt: timestamp;
+            };
         };
-        Project: { id: string; title?: string; site?: { city: string; zip?: string } };
+        Project: {
+            primaryKey: "id";
+            properties: { id: string; title?: string; site?: { city: string; zip?: string } };
+        };
     };
-    links: {
+    linkTypes: {
         Task: { project: { objectType: "Project"; cardinality: "one" } };
         Project: { tasks: { objectType: "Task"; cardinality: "many" } };
     };
@@ -107,6 +122,110 @@ const valid = (document: raw.QueryDocument) =>
     expect(raw.validateQueryDocument(ir, document).map((issue) => issue.message)).toEqual([]);
 
 describe("typed queries", () => {
+    it("composes typed fragments into ordinary projections without broadening their row type", () => {
+        const label = query.fragment("Task", (task) => ({ name: task.status }));
+        const card = query.fragment("Task", (task) => ({ key: task.id, label: label(task) }));
+        type Data = FragmentData<typeof card>;
+        expectTypeOf<Data>().toEqualTypeOf<{ key: string; label: { name: string | undefined } }>();
+        const list = query.from({ task: "Task" }).select(({ task }) => ({ card: card(task) }));
+        expectTypeOf<QueryResult<typeof list>>().toEqualTypeOf<{ card: Data }[]>();
+        const inline = query
+            .from({ task: "Task" })
+            .select(({ task }) => ({ card: { key: task.id, label: { name: task.status } } }));
+        expect(list.ir).toEqual(inline.ir);
+        valid(compileQuery(list).document);
+        const nested = query.from({ project: "Project" }).select(({ project }) => ({
+            tasks: query
+                .from({ task: related(project, "tasks") })
+                .select(({ task }) => ({ card: card(task) })),
+        }));
+        valid(compileQuery(nested).document);
+        // @ts-expect-error a Project is not a Task
+        query.from({ project: "Project" }).select(({ project }) => ({ card: card(project) }));
+        // @ts-expect-error a query must be selected at a query boundary
+        query.fragment("Task", (task) => ({ children: query.from({ project: related(task, "project") }) }));
+    });
+
+    it("after(row) resolves the real primary key and nested sort fields without embedding unrelated properties", () => {
+        type Directory = {
+            objectTypes: {
+                Team: {
+                    primaryKey: "code";
+                    properties: {
+                        code: number;
+                        site?: { address: string };
+                        note: string;
+                        key: string;
+                        values: number[];
+                    };
+                };
+            };
+            actionTypes: {};
+            functions: {};
+        };
+        const schema = { ...ir, objectTypes: [{ ...objectType("Team", []), primaryKey: "code" }] };
+        const teams = queryBuilder<Directory>().from({ team: "Team" });
+        const row = { code: 42, site: { address: "Broad" }, note: "omitted", key: "other", values: [8] };
+        const page = teams
+            .orderBy(({ team }) => team.site.address, "desc")
+            .after(row)
+            .limit(4);
+        const { document } = compileQuery(page, { ir: schema });
+        expect(document.select[0]).toMatchObject({
+            value: { query: { page: { after: { key: 42, values: ["Broad"] }, limit: 4 } } },
+        });
+        expect(JSON.stringify(document)).not.toContain("omitted");
+        expect(() => compileQuery(page)).toThrow(/ir/);
+        expect(() =>
+            compileQuery(teams.orderBy(({ team }) => concat(team.key, "!")).after(row), { ir: schema })
+        ).toThrow(/computed/);
+        expect(() => compileQuery(teams.after({ ...row, code: NaN }), { ir: schema })).toThrow(/primary key/);
+        expect(compileQuery(teams.after(row), { ir: schema }).document.select[0]).toMatchObject({
+            value: { query: { page: { after: { key: 42, values: [] } } } },
+        });
+        // @ts-expect-error projected rows must provide an explicit cursor
+        teams.after({ code: 42 });
+    });
+    it("resolves after(row) in a correlated query against the linked type", () => {
+        const byProject = from({ task: "Task" }).select(({ task }) => ({
+            project: from({ project: related(task, "project") })
+                .orderBy(({ project }) => project.title)
+                .after({ id: "p1", title: "Pine" }),
+        }));
+        const { document } = compileQuery(byProject, { ir });
+        valid(document);
+        expect(document.select[0]).toMatchObject({
+            value: {
+                query: {
+                    select: [{ value: { query: { page: { after: { key: "p1", values: ["Pine"] } } } } }],
+                },
+            },
+        });
+    });
+    it("continues a source order without leaking the cursor into the original query", () => {
+        const tasks = from({ task: "Task" })
+            .orderBy(({ task }) => task.status, "desc", "last")
+            .where(({ task }) => ne(task.status, "Archived"))
+            .orderBy(({ task }) => task.estimate)
+            .limit(5);
+        const values: [string, number] = ["Open", 2];
+        const next = tasks.afterCursor({ values, key: "t42" }).select(({ task }) => ({ id: task.id }));
+        values[0] = "New";
+        expect(next.ir.page).toEqual({ limit: 5, after: { values: ["Open", 2], key: "t42" } });
+        expect(tasks.select(() => ({})).ir.page).toEqual({ limit: 5 });
+        valid(compileQuery(next).document);
+        valid(compileQuery(from({ task: "Task" }).afterCursor({ values: [], key: "key" })).document);
+        // @ts-expect-error Each explicit order contributes one cursor value
+        tasks.afterCursor({ values: ["Open"], key: "t42" });
+        // @ts-expect-error Tuple order and types follow orderBy
+        tasks.afterCursor({ values: [2, "Open"], key: "t42" });
+        const continued = tasks.afterCursor({ values: ["Open", undefined], key: "t1" });
+        expect(() => compileQuery(continued.offset(0))).toThrow(/offset/);
+        expect(() => compileQuery(continued.orderBy(({ task }) => task.id))).toThrow(/orderBy/);
+        expect(
+            () => continued.groupBy(({ task }) => ({ s: task.status })).select(({ s }) => ({ s })).ir
+        ).toThrow(/grouping/);
+    });
     it("compile to the same IR as the low-level builders, with bindings named by their aliases", () => {
         const byStatus = from({ task: "Task" })
             .where(({ task }) => ne(task.status, "Archived"))
@@ -225,6 +344,199 @@ describe("typed queries", () => {
         >();
     });
 
+    it("filter by whether related or correlated rows exist", () => {
+        const linked = from({ task: "Task" }).where(({ task }) =>
+            exists(
+                from({ project: related(task, "project") }).where(({ project }) =>
+                    eq(project.title, "Launch")
+                )
+            )
+        );
+        const correlated = from({ task: "Task" }).where(({ task }) =>
+            exists(from({ project: "Project" }).where(({ project }) => eq(project.id, task.projectId)))
+        );
+        const { document } = compileQuery({ linked, correlated });
+        // Only the outer query returns whole rows; EXISTS selects nothing.
+        const tasks = (where: raw.Query["where"]): raw.Query => ({
+            from: { source: { objectType: "Task" }, binding: "task" },
+            where,
+            select: [raw.selectField("~row", raw.local("task"))],
+        });
+        expect(document).toEqual({
+            select: [
+                raw.sub(
+                    "linked",
+                    tasks(
+                        raw.exists({
+                            from: { source: raw.related(raw.local("task"), "project"), binding: "project" },
+                            where: raw.eq(raw.field("project", "title"), raw.literal("Launch")),
+                            select: [],
+                        })
+                    )
+                ),
+                raw.sub(
+                    "correlated",
+                    tasks(
+                        raw.exists({
+                            from: { source: { objectType: "Project" }, binding: "project" },
+                            where: raw.eq(raw.field("project", "id"), raw.field("task", "projectId")),
+                            select: [],
+                        })
+                    )
+                ),
+            ],
+        });
+        valid(document);
+        expectTypeOf<QueryResult<typeof linked>>().toEqualTypeOf<
+            TrackerOntology["objectTypes"]["Task"]["properties"][]
+        >();
+        expectTypeOf<QueryInputs<typeof linked>>().toBeNever();
+
+        // It is a boolean wherever a row is read, at any depth, and composes with other conditions.
+        const projects = from({ project: "Project" }).select(({ project }) => ({
+            id: project.id,
+            open: not(
+                exists(
+                    from({ task: related(project, "tasks") }).where(({ task }) =>
+                        and(
+                            eq(task.status, "Done"),
+                            exists(
+                                from({ other: "Task" }).where(({ other }) =>
+                                    and(eq(other.projectId, project.id), ne(other.id, task.id))
+                                )
+                            )
+                        )
+                    )
+                )
+            ),
+        }));
+        const counts = from({ task: "Task" })
+            .groupBy(({ task }) => ({
+                assigned: exists(from({ project: related(task, "project") })),
+            }))
+            .select(({ assigned, task }) => ({
+                assigned,
+                titled: count({
+                    where: exists(
+                        from({ project: related(task, "project") }).where(({ project }) =>
+                            ne(project.title, undefined)
+                        )
+                    ),
+                }),
+            }));
+        valid(compileQuery({ projects, counts }).document);
+        expectTypeOf<QueryResult<{ projects: typeof projects; counts: typeof counts }>>().toEqualTypeOf<{
+            projects: { id: string; open: boolean }[];
+            counts: { assigned: boolean; titled: number }[];
+        }>();
+    });
+
+    it("require the inputs an exists query reads", () => {
+        const projects = query({ inputs: { title: Type.string({}) } });
+        const tasks = query({ inputs: { status: Type.string({}) } })
+            .from({ task: "Task" })
+            .where(({ task, $inputs }) =>
+                and(
+                    eq(task.status, $inputs.status),
+                    exists(
+                        projects
+                            .from({ project: related(task, "project") })
+                            .where(({ project, $inputs }) => eq(project.title, $inputs.title))
+                    )
+                )
+            );
+        expectTypeOf<QueryInputs<typeof tasks>>().toEqualTypeOf<{ status: string; title: string }>();
+        const { document } = compileQuery(tasks);
+        expect(document.inputs?.map(({ name }) => name)).toEqual(["status", "title"]);
+        valid(document);
+        const clash = query({ inputs: { title: Type.double({}) } })
+            .from({ task: "Task" })
+            .where(({ task }) => exists(projects.from({ project: related(task, "project") })));
+        expect(() => compileQuery(clash)).toThrow('Input "title" is declared with two different types.');
+    });
+
+    it("compile exists in an entity document, as pins and policy grants read", () => {
+        const tasks = from({ task: "Task" }).where(({ task }) =>
+            exists(from({ project: related(task, "project") }))
+        );
+        const issues = (document: raw.QueryDocument) =>
+            raw.validateQueryDocument(ir, document, { mode: "entity" }).map((issue) => issue.message);
+        expect(issues(compileQuery(tasks, { entityMode: true }).document)).toEqual([]);
+        // A query that selects an object's own properties is the same document in both modes.
+        const selected = tasks.select(({ task }) => ({ id: task.id }));
+        const { document } = compileQuery(selected);
+        expect(document).toEqual(compileQuery(selected, { entityMode: true }).document);
+        expect(issues(document)).toEqual([]);
+        // An unselected query's projection document returns whole rows, so it names no entity.
+        expect(issues(compileQuery(tasks).document)).toEqual([
+            "Entity selections must preserve the source property name and binding.",
+        ]);
+    });
+
+    it("carry a hint for which side of a link to read first, and nothing else", () => {
+        const tasks = (flip?: boolean) =>
+            from({ task: "Task" }).where(({ task }) =>
+                exists(
+                    from({ project: related(task, "project") }).where(({ project }) =>
+                        eq(project.title, "Launch")
+                    ),
+                    { flip }
+                )
+            );
+        const hinted = (flip: boolean) => {
+            const { document } = compileQuery(tasks(flip));
+            valid(document);
+            expect(document).toMatchObject({
+                select: [{ value: { query: { where: { kind: "exists", value: { flip } } } } }],
+            });
+            return document;
+        };
+        const planned = compileQuery(tasks()).document;
+        valid(planned);
+        // Left to the planner, the document has no hint at all.
+        expect(JSON.stringify(planned)).not.toContain("flip");
+        for (const flip of [true, false]) {
+            const { flip: _, ...rest } = (
+                hinted(flip).select[0] as Extract<raw.QuerySelection, { kind: "sub" }>
+            ).value.query.where!.value as raw.ExistsExpression;
+            expect(rest).toEqual(
+                (planned.select[0] as Extract<raw.QuerySelection, { kind: "sub" }>).value.query.where!
+                    .value as raw.ExistsExpression
+            );
+        }
+        // @ts-expect-error The hint is a boolean.
+        expectTypeOf(exists).toBeCallableWith(from({ project: "Project" }), { flip: "related" });
+    });
+
+    it("reject exists over results, outside a row, and under an enclosing row's name", () => {
+        const tasks = from({ task: "Task" });
+        const groups = tasks.groupBy(({ task }) => ({ status: task.status }));
+        const invalid = [
+            // @ts-expect-error Groups are not rows.
+            () => exists(groups),
+            // @ts-expect-error An aggregate always has one row.
+            () => exists(tasks.aggregate(() => ({ count: count() }))),
+            // @ts-expect-error Existence takes a row query before projection.
+            () => exists(tasks.select(({ task }) => ({ id: task.id }))),
+            // @ts-expect-error A selected first row is a result.
+            () => exists(tasks.first()),
+            // @ts-expect-error A string is an object type name.
+            () => exists("Task"),
+        ];
+        for (const predicate of invalid) expect(predicate).toThrow("Pass a row query to exists");
+        // @ts-expect-error It reads the row around it, which a group's value can't.
+        groups.select(({ task }) => ({ assigned: exists(from({ p: related(task, "project") })) }));
+        // @ts-expect-error It is a boolean.
+        tasks.where(({ task }) => eq(exists(from({ p: related(task, "project") })), "yes"));
+        // Expressions don't know the query around them, so validation rejects a reused name.
+        const reused = tasks.where(({ task }) =>
+            exists(from({ task: "Task" }).where(({ task: other }) => eq(other.projectId, task.projectId)))
+        );
+        expect(
+            raw.validateQueryDocument(ir, compileQuery(reused).document).map((issue) => issue.message)
+        ).toEqual(["Query binding is empty or shadows an ancestor binding."]);
+    });
+
     it("read struct fields through references, map lists, and build structs from objects", () => {
         const sites = from({ project: "Project" }).select(({ project }) => ({
             city: project.site.city,
@@ -237,7 +549,7 @@ describe("typed queries", () => {
             raw.selectField("city", raw.field("project", "site", "city")),
             raw.selectField(
                 "place",
-                o.Expression.struct({
+                Expression.struct({
                     fields: [
                         { name: "city", value: raw.field("project", "site", "city") },
                         { name: "zip", value: raw.field("project", "site", "zip") },
@@ -248,7 +560,7 @@ describe("typed queries", () => {
         expect(tags.ir.select).toEqual([
             raw.selectField(
                 "tags",
-                o.Expression.map({
+                Expression.map({
                     source: raw.field("task", "labels"),
                     binding: "label",
                     body: raw.concat(raw.literal("#"), raw.local("label")),
@@ -263,7 +575,7 @@ describe("typed queries", () => {
     });
 
     it("declare their inputs up front, in their document", () => {
-        const tasks = query({ inputs: { status: o.string({}), minimum: o.double({}) } });
+        const tasks = query({ inputs: { status: Type.string({}), minimum: Type.double({}) } });
         const open = tasks
             .from({ task: "Task" })
             .where(({ task, $inputs }) => {
@@ -279,7 +591,7 @@ describe("typed queries", () => {
                     count: count({ where: gt(other.estimate, $inputs.minimum) }),
                 })),
             }));
-        const site = query({ inputs: { city: o.optional({ type: o.string({}) }) } })
+        const site = query({ inputs: { city: Type.optional({ type: Type.string({}) }) } })
             .from({ project: "Project" })
             .select(({ project, $inputs }) => ({ near: eq(project.site.city, $inputs.city) }));
         expectTypeOf<QueryInputs<typeof open>>().toEqualTypeOf<{ status: string; minimum: number }>();
@@ -300,12 +612,12 @@ describe("typed queries", () => {
             eq(task.status, $inputs.status)
         );
         const declared = [
-            { name: "status", displayName: "status", type: o.string({}) },
-            { name: "minimum", displayName: "minimum", type: o.double({}) },
+            { name: "status", displayName: "status", type: Type.string({}) },
+            { name: "minimum", displayName: "minimum", type: Type.double({}) },
         ];
         expect(compileQuery(unread).document.inputs).toEqual(declared);
         expect(compileQuery(outer).document.inputs).toEqual([
-            { name: "city", displayName: "city", type: o.optional({ type: o.string({}) }) },
+            { name: "city", displayName: "city", type: Type.optional({ type: Type.string({}) }) },
         ]);
         const { document } = compileQuery({ open });
         expect(document.inputs).toEqual(declared);
@@ -313,7 +625,7 @@ describe("typed queries", () => {
         valid(document);
         const plain = from({ task: "Task" }).select(({ task }) => ({ id: task.id }));
         expectTypeOf<QueryInputs<typeof plain>>().toBeNever();
-        const clash = query({ inputs: { status: o.double({}) } })
+        const clash = query({ inputs: { status: Type.double({}) } })
             .from({ task: "Task" })
             .select(() => ({}));
         expect(() => compileQuery({ open, clash })).toThrow(
@@ -357,7 +669,7 @@ describe("typed queries", () => {
             raw.selectField("since", raw.literal(since)),
             raw.selectField(
                 "meta",
-                o.Expression.struct({
+                Expression.struct({
                     fields: [
                         { name: "day", value: raw.literal(day) },
                         { name: "kind", value: raw.literal("x") },
@@ -415,7 +727,7 @@ describe("typed queries", () => {
         ).toContain("Entity selections must preserve the source property name and binding.");
         // Policy reads take operation parameters, not caller inputs.
         const withInputs = compileQuery({
-            tasks: query({ inputs: { status: o.string({}) } })
+            tasks: query({ inputs: { status: Type.string({}) } })
                 .from({ task: "Task" })
                 .where(({ task, $inputs }) => eq(task.status, $inputs.status))
                 .select(({ task }) => ({ id: task.id })),
@@ -427,7 +739,9 @@ describe("typed queries", () => {
 
     it("return whole objects from a query without a selection", () => {
         const tasks = from({ task: "Task" }).where(({ task }) => eq(task.status, "Done"));
-        expectTypeOf<QueryResult<typeof tasks>>().toEqualTypeOf<TrackerOntology["objectTypes"]["Task"][]>();
+        expectTypeOf<QueryResult<typeof tasks>>().toEqualTypeOf<
+            TrackerOntology["objectTypes"]["Task"]["properties"][]
+        >();
         const { document, unwrap } = compileQuery(tasks);
         expect(document.select[0]).toMatchObject({
             kind: "sub",
@@ -445,8 +759,8 @@ describe("typed queries", () => {
         }));
         const lead = from({ task: "Task" }).first();
         expectTypeOf<QueryResult<{ projects: typeof projects; lead: typeof lead }>>().toEqualTypeOf<{
-            projects: { id: string; tasks: TrackerOntology["objectTypes"]["Task"][] }[];
-            lead: TrackerOntology["objectTypes"]["Task"] | undefined;
+            projects: { id: string; tasks: TrackerOntology["objectTypes"]["Task"]["properties"][] }[];
+            lead: TrackerOntology["objectTypes"]["Task"]["properties"] | undefined;
         }>();
         const both = compileQuery({ projects, lead });
         valid(both.document);
@@ -566,7 +880,7 @@ describe("typed queries", () => {
     });
 
     it("include fields by condition with selectCase", () => {
-        const tasks = query({ inputs: { expanded: o.boolean({}) } });
+        const tasks = query({ inputs: { expanded: Type.boolean({}) } });
         const projects = tasks.from({ project: "Project" }).select(({ project, $inputs }) => ({
             id: project.id,
             ...selectCase(
@@ -641,7 +955,7 @@ describe("typed queries", () => {
                 expectTypeOf(item.project).toEqualTypeOf<undefined>();
             }
         };
-        void narrow;
+        narrow;
         valid(compileQuery(items).document);
         // Spread cases combine: every arm of one with every arm of the other.
         const two = from({ task: "Task" }).select(({ task }) => ({
@@ -682,7 +996,7 @@ describe("typed queries", () => {
     });
 
     it("bucket time in a time zone that can be an input", () => {
-        const days = query({ inputs: { zone: o.string({}) } })
+        const days = query({ inputs: { zone: Type.string({}) } })
             .from({ task: "Task" })
             .groupBy(({ task, $inputs }) => ({
                 day: timeBucket(task.createdAt, { unit: "day", timeZone: $inputs.zone }),
@@ -718,4 +1032,61 @@ describe("typed queries", () => {
         // @ts-expect-error Comparing a string property with a number.
         from({ task: "Task" }).where(({ task }) => eq(task.status, 1));
     });
+});
+
+it("arithmetic on required numeric parameters can populate a required field", () => {
+    expectTypeOf(add(literal(2), 1)).toEqualTypeOf<Expr<number>>();
+    const optional = literal<number | undefined>(2);
+    expectTypeOf(add(optional, 1)).toEqualTypeOf<Expr<number | undefined>>();
+    expectTypeOf(add(1, optional)).toEqualTypeOf<Expr<number | undefined>>();
+});
+
+it("compiles queries and expressions from separate copies of the builder", async () => {
+    // An app and its SDK can load independent bundles in the same browser.
+    vi.resetModules();
+    const other = await import("./index.js");
+    expect(other.queryBuilder).not.toBe(queryBuilder);
+    const build = (api: Pick<typeof other, "queryBuilder" | "eq">) => {
+        const tasks = api.queryBuilder<TrackerOntology>()({ inputs: { status: Type.string({}) } });
+        return tasks
+            .from({ task: "Task" })
+            .where(({ task, $inputs }) => eq(task.status, $inputs.status))
+            .select(({ task }) => ({
+                id: task.id,
+                ...selectCase({ when: api.eq(task.status, "Done"), then: { done: true } }),
+                projects: from({ project: related(task, "project") }),
+            }));
+    };
+    const app = build(other);
+    expect(isTypedQuery(app)).toBe(true);
+    expect(isTypedQuery({ app })).toBe(true);
+    const single = compileQuery(app);
+    expect(single.single).toBe(true);
+    expect(single.document).toEqual(compileQuery(build({ queryBuilder, eq })).document);
+    const { document } = compileQuery({ app });
+    valid(document);
+    expect(isTypedQuery(document)).toBe(false);
+    expect(isTypedQuery({ ...app })).toBe(false);
+    type WithFile = TrackerOntology & {
+        objectTypes: { File: { primaryKey: "id"; properties: { id: string; data: attachment } } };
+    };
+    const files = queryBuilder<WithFile>()
+        .from({ file: "File" })
+        .select(({ file }) => ({
+            preview: other.ensureContent(other.slice(file.data, { length: 64 })),
+        }));
+    expect(files.ir.select).toMatchObject([{ value: { name: "preview", ensureContent: true } }]);
+});
+
+it("keeps both conditional selections when two independent bundles contribute their first case", async () => {
+    vi.resetModules();
+    const a = await import("./index.js");
+    vi.resetModules();
+    const b = await import("./index.js");
+    const q = from({ task: "Task" }).select(({ task }) => ({
+        ...a.selectCase({ when: eq(task.status, "Done"), then: { done: true } }),
+        ...b.selectCase({ when: ne(task.estimate, undefined), then: { estimate: task.estimate } }),
+    }));
+    expect(q.ir.select.map((item) => item.kind)).toEqual(["selectCase", "selectCase"]);
+    valid(compileQuery(q).document);
 });

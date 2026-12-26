@@ -53,7 +53,7 @@ export const uploadAllowanceMs = Effect.fn("Ontology.uploadAllowanceMs")(functio
     return Math.ceil(allowance);
 });
 
-type Manager = Pick<BlobManagerService, "storage" | "source">;
+type Manager = Pick<BlobManagerService, "storage" | "open">;
 
 /** Keep all positions of a reused handle until every constraint has been checked. */
 function attachmentPositions(
@@ -168,7 +168,7 @@ const prepareUploads = Effect.fnUntraced(function* (
                 continue;
             }
             if (record?.state !== "staged") continue;
-            const blob = yield* manager.source(id).pipe(Effect.mapError(failure));
+            const blob = yield* manager.open(id).pipe(Effect.mapError(failure));
             uploads.push(yield* resolveUpload(entries, blob));
         }
     }

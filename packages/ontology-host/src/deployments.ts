@@ -1,0 +1,227 @@
+import { BackendError, classifyBackendFailure } from "@party-stack/ontology-backend";
+import { immutableDefinition } from "@party-stack/ontology-spec";
+import { digestBytesSync } from "@party-stack/ontology-storage/blobs";
+import {
+    compositionPlan,
+    moduleLineage,
+    decodeGraph,
+    encodeGraph,
+    nodeOntology,
+    verifyGraph,
+    type ReleaseGraph,
+} from "@party-stack/ontology-storage/module";
+import { Table, type TablesService } from "@party-stack/ontology-storage/tables";
+import { Effect, Redacted } from "effect";
+import type { EgressTarget } from "./egress.js";
+
+export function failure(kind: BackendError["kind"], message: string, cause?: unknown) {
+    return new BackendError({
+        operation: "host",
+        kind,
+        message,
+        retryable: false,
+        actionOutcome: "not-committed",
+        ...(cause !== undefined && { cause: Redacted.make(cause) }),
+    });
+}
+export const attempt = <A>(work: () => A, message: string) =>
+    Effect.try({ try: work, catch: (cause) => failure("InvalidConfiguration", message, cause) });
+export const protect = <A, E, R>(work: Effect.Effect<A, E, R>) =>
+    work.pipe(
+        Effect.mapError((cause) =>
+            cause instanceof BackendError ? cause : classifyBackendFailure("host", cause)
+        )
+    );
+
+export interface Deployment {
+    readonly name: string;
+    readonly generation: number;
+    readonly release: string;
+    /** BackendAdapter versions belong to the installation and are pinned across host restarts. */
+    readonly adapters?: Readonly<Record<string, string>>;
+    /** Public target configuration only. Credentials stay on the host. */
+    readonly egress?: Readonly<Record<string, EgressTarget>>;
+}
+// A partition can sleep through any number of deployments. Every admitted owned
+// revision needs a path to the current one until an explicit retirement proves otherwise.
+interface History {
+    readonly key: string;
+    readonly revisions: readonly string[];
+    readonly identities: Readonly<Record<string, string>>;
+}
+const histories = Table.make<History>({ name: "ontology-host.history" });
+const graphs = Table.make<string>({ name: "ontology-host.releases" });
+const heads = Table.make<Deployment>({ name: "ontology-host.deployments" });
+const values = Table.make<unknown>({ name: "ontology-host.identity" });
+const bytes = new TextEncoder();
+export const identity = (value: unknown) => digestBytesSync(bytes.encode(values.encode(value)));
+const stale = () => failure("ViewReplaced", "The deployment changed. Resolve the binding again.");
+
+/** Persistent, exact-digest release registry and deployment heads on the host's bootstrap store.
+ * Publication never executes code. Only trusted control-plane callers receive these operations. */
+export function makeDeployments(tables: TablesService) {
+    const recent = new Map<string, ReleaseGraph>();
+    const remember = (graph: ReleaseGraph) => {
+        if (recent.size >= 32) recent.delete(recent.keys().next().value!);
+        recent.set(graph.id, graph);
+        return graph;
+    };
+    const inspect = Effect.fn("Deployment.inspect")(function* (input: ReleaseGraph) {
+        const graph = yield* attempt(() => verifyGraph(input), "Invalid release graph.");
+        for (const node of Object.values(graph.nodes))
+            if (!nodeOntology(graph, node).id?.trim())
+                return yield* failure(
+                    "InvalidConfiguration",
+                    "Every published module requires an ontology ID."
+                );
+        return graph;
+    });
+    const publish = Effect.fn("Deployment.publish")(function* (input: ReleaseGraph) {
+        const graph = yield* inspect(input);
+        const encoded = yield* attempt(() => encodeGraph(graph), "Invalid release encoding.");
+        yield* protect(tables.insert(graphs, graph.id, encoded));
+        remember(graph);
+        return graph.id;
+    });
+    const resolve = Effect.fn("Deployment.resolve")(function* (id: string) {
+        const loaded = recent.get(id);
+        if (loaded) return loaded;
+        const encoded = yield* protect(tables.get(graphs, id));
+        if (!encoded) return yield* failure("NotFound", "Unknown module release.");
+        return remember(yield* attempt(() => decodeGraph(encoded, id), "Invalid stored release."));
+    });
+    const current = Effect.fnUntraced(function* (name: string): Effect.fn.Return<Deployment, BackendError> {
+        const head = yield* protect(tables.get(heads, name));
+        if (!head) return yield* failure("NotFound", "Unknown deployment.");
+        return immutableDefinition(head);
+    });
+    const check = Effect.fnUntraced(function* (deployment: Deployment) {
+        const head = yield* current(deployment.name);
+        if (head.generation !== deployment.generation || head.release !== deployment.release)
+            return yield* stale();
+    });
+    // Planning and activation run the same lineage and migration checks.
+    // Only activation writes history, together with the new deployment head.
+    const transition = Effect.fn("Deployment.transition")(function* (
+        apply: boolean,
+        name: string,
+        graph: ReleaseGraph,
+        expected?: number | null,
+        adapters?: Readonly<Record<string, string>>,
+        egress?: Deployment["egress"]
+    ) {
+        if (!name.trim()) return yield* failure("InvalidConfiguration", "Expected a deployment name.");
+        const release = graph.id;
+        const shapes = Object.entries(graph.nodes).map(([id, node]) => {
+            const ir = nodeOntology(graph, node);
+            const { implementation: impl } = node;
+            const manifest = impl.kind === "owned" ? graph.releases[impl.release]!.manifest : undefined;
+            const identities = new Map(manifest && moduleLineage(manifest));
+            if (impl.kind === "composed") {
+                // A slot rename selects a different physical store even when
+                // both versions satisfy the same structural contract.
+                const plan = compositionPlan(node);
+                for (const kind of ["objects", "actions", "functions"] as const)
+                    for (const [member, slot] of Object.entries(plan[kind]))
+                        identities.set("composition:" + kind + ":" + member, node.imports[slot]!.target);
+            }
+            return {
+                id,
+                key: identity([
+                    ir.id,
+                    impl.kind,
+                    undefined,
+                    [], // Preserve the original unpartitioned storage lineage.
+                    {},
+                    ...(impl.kind === "owned" && impl.storage ? [impl.storage] : []),
+                    ...(impl.kind === "upstream" ? [impl.mode] : []),
+                    ...(impl.kind === "adapter" ? [impl.name] : []),
+                ]),
+                revision: manifest?.revision,
+                identities,
+            };
+        });
+        return yield* protect(
+            tables.transaction((tx) =>
+                Effect.gen(function* () {
+                    const previous = yield* tx.get(heads, name, { forUpdate: apply });
+                    if (expected !== undefined && expected !== (previous?.generation ?? null))
+                        return yield* failure("Conflict", "Deployment generation changed.");
+                    if (
+                        previous?.release === release &&
+                        identity([previous.adapters, previous.egress]) === identity([adapters, egress])
+                    )
+                        return { previous, result: { ...previous, changed: false } };
+                    for (const { id, key, revision, identities } of shapes) {
+                        const path = JSON.stringify([name, id]);
+                        const history = yield* tx.get(histories, path, { forUpdate: apply });
+                        if (history && history.key !== key)
+                            return yield* failure(
+                                "Conflict",
+                                "Changing an installed identity or instance key requires an explicit move."
+                            );
+                        const revisions = new Set(history?.revisions);
+                        const recorded = { ...history?.identities };
+                        if (revision) {
+                            for (const prior of revisions)
+                                if (!identities.has("revision:" + prior))
+                                    return yield* failure(
+                                        "SchemaMismatch",
+                                        "Missing migration from an installed revision of " + id
+                                    );
+                            revisions.add(revision);
+                        }
+                        for (const [entry, value] of identities) {
+                            if (Object.hasOwn(recorded, entry) && recorded[entry] !== value)
+                                return yield* failure(
+                                    "Conflict",
+                                    entry.startsWith("composition:")
+                                        ? "Changing a composed member’s owner requires an explicit move."
+                                        : "An immutable module identity changed at " + id
+                                );
+                            recorded[entry] = value;
+                        }
+                        if (apply)
+                            yield* tx.put(histories, path, {
+                                key,
+                                revisions: [...revisions],
+                                identities: recorded,
+                            });
+                    }
+                    const generation = (previous?.generation ?? 0) + 1;
+                    const next = {
+                        name,
+                        release,
+                        generation,
+                        ...(adapters && { adapters }),
+                        ...(egress && { egress }),
+                    };
+                    if (apply) {
+                        if (previous) yield* tx.put(heads, name, next);
+                        else if (!(yield* tx.insert(heads, name, next)))
+                            return yield* failure("Conflict", "Deployment already exists.");
+                    }
+                    return { previous, result: { ...next, changed: true } };
+                })
+            )
+        );
+    });
+    const activate = Effect.fn("Deployment.activate")(function* (
+        name: string,
+        release: string,
+        expected?: number | null,
+        adapters?: Deployment["adapters"],
+        egress?: Deployment["egress"]
+    ) {
+        const graph = yield* resolve(release);
+        return (yield* transition(true, name, graph, expected, adapters, egress)).result;
+    });
+    const preview = (
+        name: string,
+        graph: ReleaseGraph,
+        pins?: Deployment["adapters"],
+        egress?: Deployment["egress"]
+    ) => transition(false, name, graph, undefined, pins, egress);
+    return { inspect, publish, resolve, current, check, activate, preview };
+}
+export type Deployments = ReturnType<typeof makeDeployments>;

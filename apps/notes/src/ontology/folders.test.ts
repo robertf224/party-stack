@@ -101,7 +101,7 @@ test("editing and deleting a folder preserves its notes in trash in one journal 
                     color: "#829bbc",
                     ownerId: "device",
                 });
-                const before = yield* backend.loadSubset(objectSubset("Notebook"));
+                const before = yield* backend.query(objectSubset("Notebook"));
                 yield* backend.applyAction({
                     id: "delete",
                     name: "deleteNotebook",
@@ -178,7 +178,7 @@ test("a failure midway through folder deletion rolls back every note and the fol
                         yield* tx.put("Note", note("second"));
                     })
                 );
-                const before = yield* backend.loadSubset(objectSubset("Notebook"));
+                const before = yield* backend.query(objectSubset("Notebook"));
                 const failed = yield* Effect.exit(
                     backend.applyAction({
                         id: "delete",

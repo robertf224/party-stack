@@ -2,7 +2,7 @@ import { expect, test } from "vite-plus/test";
 import { demandAttribution, transformDemandAttribution } from "./index.js";
 
 test("instruments named query hooks and DOM ownership without changing query arguments", async () => {
-    const source = `import { useLiveQuery as useRows } from '@tanstack/react-db';
+    const source = `import { useLiveQuery as useRows } from '@party-stack/ontology-react';
       export function List({ collection }) {
         const result = useRows({ query: q => q.from({ collection }) });
         return <><section>{result.data.map(row => <span key={row.id}>{row.id}</span>)}</section></>;
@@ -17,7 +17,7 @@ test("instruments named query hooks and DOM ownership without changing query arg
 
 test("supports distinct component scopes and avoids custom hooks or shadowed imports", async () => {
     const result = await transformDemandAttribution(
-        `import { useLiveQuery } from '@tanstack/react-db';
+        `import { useLiveQuery } from '@party-stack/ontology-react';
       const First = () => <div>{useLiveQuery({ query }).data.length}</div>;
       function Second() { const q = useLiveQuery({ query }); return <aside /> }
       function useCustom() { return useLiveQuery({ query }); }
@@ -31,36 +31,49 @@ test("supports distinct component scopes and avoids custom hooks or shadowed imp
     expect(demandAttribution().apply).toBe("serve");
 });
 
-test("instruments fragment consumers imported through the SDK or standalone package", async () => {
-    for (const source of ["@party-stack/ontology-react", "@party-stack/db-fragments/react"]) {
-        for (const hook of ["useListFragment", "useLiveSuspenseQuery"]) {
-            const result = await transformDemandAttribution(
-                `import { ${hook} as useNote } from '${source}';
-             function Preview({ note }) { const { data } = useNote(note); return <article>{data.length}</article> }`,
-                "Preview.tsx"
-            );
-            expect(result?.code).toContain("usePartyStackDemandQuery(_demandOwner, useNote(note))");
-            expect(result?.code).toContain("data-ps-demand-owner=");
-        }
-    }
+test("tracks committed fragments through aliases, defaults, optional props and memo", async () => {
+    const source = `import type {FragmentData as Data} from '@party-stack/ontology/query';
+        import {useLiveSuspenseQuery as useNotes} from '@party-stack/ontology-react';
+        type Preview = Data<typeof notePreview>;
+        interface CardProps { note: Preview; menu?: Data<typeof menu>; title:string }
+        const Card = memo(function Card({note: row, menu = makeMenu(), title}: CardProps) {
+            const {data} = useNotes(query);
+            return <section>{title}{row.id}</section>;
+        });
+        const Child = ({row}: {row: Data<typeof preview>}) => <p>{row.title}</p>;
+        const Header = (props: CardProps) => <h1>{props.note.title}</h1>;
+        function useNamed({note}: CardProps) { return note; }
+        function Ordinary({title}: CardProps) { return <div>{title}</div> }
+    `;
+    const result = await transformDemandAttribution(source, "Preview.tsx");
+    expect(result?.code).toContain("usePartyStackDemandFragment(_demandOwner, row)");
+    expect(result?.code).toContain("usePartyStackDemandFragment(_demandOwner, menu)");
+    expect(result?.code).toContain("usePartyStackDemandQuery(_demandOwner, useNotes(query))");
+    expect(result?.code).toContain('props, "note"');
+    expect(result?.code.match(/makeMenu\(\)/g)).toHaveLength(1);
+    expect(result?.code.match(/usePartyStackDemandOwner\(/g)).toHaveLength(3);
+    expect(result?.code.match(/usePartyStackDemandFragment\(/g)).toHaveLength(5);
+    expect(result?.code.match(/data-ps-demand-owner=/g)).toHaveLength(3);
+    expect(await transformDemandAttribution(result!.code, "Preview.tsx")).toBeNull();
 });
 
-test("attributes direct fragment values to their input collection without repeating input evaluation", async () => {
-    for (const source of ["@party-stack/ontology-react", "@party-stack/db-fragments/react"]) {
-        const result = await transformDemandAttribution(
-            `import { useFragment as useNote } from '${source}';
-             function Preview() {
-               const note = useNote(readFragment());
-               return <article>{note?.title}</article>;
-             }`,
-            "Preview.tsx"
-        );
-        expect(result?.code).toContain("usePartyStackDemandFragment(_demandOwner, useNote(");
-        expect(result?.code).toContain("_demandFragment = readFragment()");
-        expect(result?.code).toContain("), _demandFragment)");
-        expect(result?.code.match(/readFragment\(\)/g)).toHaveLength(1);
-        expect(result?.code).not.toContain("usePartyStackDemandQuery(");
-        expect(result?.code).toContain("data-ps-demand-owner=");
-        expect(await transformDemandAttribution(result!.code, "Preview.tsx")).toBeNull();
-    }
+test("tracks subscribed fragment props without invoking the reference", async () => {
+    const source = `import { type FragmentRef as CardRef, useFragment, type ListFragmentRef } from '@party-stack/ontology-react';
+    function Card({title, tasks: list}:{title: CardRef<{title:string}>; tasks: ListFragmentRef<Task>}) {
+        const {data}=useFragment(title);
+        return <p>{data.title}</p>
+    }`;
+    const result = await transformDemandAttribution(source, "Card.tsx");
+    expect(result?.code).toContain("usePartyStackDemandFragment(_demandOwner, title)");
+    expect(result?.code).toContain("usePartyStackDemandFragment(_demandOwner, list)");
+    expect(result?.code).not.toContain("getSnapshot");
+});
+
+test("leaves unrelated types, third party hooks and unused fragments untouched", async () => {
+    for (const code of [
+        "import type {FragmentData} from 'elsewhere'; function Card({row}:{row:FragmentData<X>}) {return <p/>}",
+        "import {useLiveQuery} from 'another-query-library'; function Card(){useLiveQuery(x);return <p/>}",
+        "import type {FragmentData} from '@party-stack/ontology/query'; type F = FragmentData<X>;",
+    ])
+        expect(await transformDemandAttribution(code, "Other.tsx")).toBeNull();
 });

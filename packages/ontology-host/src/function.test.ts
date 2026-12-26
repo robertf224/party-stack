@@ -1,0 +1,154 @@
+import { it } from "@effect/vitest";
+import {
+    defineModule,
+    provide,
+    schema as s,
+    type OntologyClient,
+    type OntologyReference,
+} from "@party-stack/ontology-spec";
+import { createOntology } from "@party-stack/ontology-spec/program";
+import { queryBuilder } from "@party-stack/ontology-spec/query";
+import { context, eq, field, literal, selectField, sub } from "@party-stack/ontology-spec/query/ir";
+import { build } from "@party-stack/ontology-storage/module";
+import { MemoryRuntime, Platform } from "@party-stack/runtime";
+import { Effect } from "effect";
+import { expect } from "vite-plus/test";
+import { makeHost } from "./index.js";
+
+const id = s.string();
+const notes = s.ontology({
+    id: "notes",
+    objectTypes: { Note: s.objectType({ primaryKey: "id", properties: { id } }) },
+    actionTypes: ({ createObject }) => ({
+        write: s.actionType({ parameters: { id }, program: (args) => [createObject("Note", args)] }),
+    }),
+});
+const documents = {
+    from: { source: { objectType: "Doc" }, binding: "d" },
+    select: [selectField("id", field("d", "id")), selectField("notes", field("d", "notes"))],
+};
+const workspace = s.ontology({
+    id: "docs",
+    context: { type: s.struct({ user: id }) },
+    objectTypes: {
+        Doc: s.objectType({ primaryKey: "id", properties: { id, notes: s.ontologyReference(notes) } }),
+    },
+    actionTypes: ({ createObject }) => ({
+        create: s.actionType({
+            parameters: { id },
+            program: ({ id }) => [createObject("Doc", { id, notes: createOntology(notes) })],
+        }),
+    }),
+    functions: {
+        summary: s.functionSignature({ parameters: {}, returnType: id }),
+        count: s.functionSignature({ parameters: {}, returnType: s.integer() }),
+    },
+    policy: {
+        objects: {
+            select: [sub("visible", { ...documents, where: eq(context("user"), literal("reader")) })],
+        },
+        actions: [{ actionType: "create", check: literal(true) }],
+        functions: [
+            { function: "summary", check: literal(true) },
+            {
+                function: "count",
+                check: literal(true),
+                additionalObjects: { select: [sub("all", documents)] },
+            },
+        ],
+    },
+});
+const docQuery = queryBuilder<typeof workspace.Type>().from({ d: "Doc" });
+const notesQuery = queryBuilder<typeof notes.Type>().from({ n: "Note" });
+const imports = { pinned: notes, notes: { ontology: notes, version: "^1.0.0" } } as const;
+const release = build(
+    provide(
+        defineModule({
+            ontology: workspace,
+            imports,
+            functions: {
+                summary: { javascript: "summary", export: "default" },
+                count: { javascript: "count", export: "default" },
+            },
+        }),
+        {
+            pinned: defineModule({ ontology: notes }),
+            notes: defineModule({ ontology: notes, version: "1.2.0" }),
+        }
+    )
+);
+
+it.live(
+    "a scoped SDK uses the caller's snapshot, typed imports and row grants in async and Effect handlers",
+    () =>
+        Effect.gen(function* () {
+            let escaped: OntologyClient<typeof workspace.Type> | undefined;
+            let stored: OntologyReference<"notes", typeof notes.Type> | undefined;
+            let rejected = false;
+            const granted: number[] = [];
+            const module = defineModule({
+                ontology: workspace,
+                imports,
+                functions: {
+                    summary: async (_, { context, env, ontology }) => {
+                        if (false) {
+                            // @ts-expect-error The row, not the version constraint, grants an instance.
+                            void env.notes;
+                            // @ts-expect-error No mutations on a function's borrowed snapshot.
+                            void ontology.actions;
+                            // @ts-expect-error The original principal's private fields are absent.
+                            void context.extra;
+                        }
+                        escaped = ontology;
+                        const [doc] = await ontology.query(docQuery);
+                        if (!doc) return context.user + "-empty";
+                        stored = doc.notes;
+                        const target = await ontology.open(doc.notes);
+                        const pinned = await ontology.open(env.pinned);
+                        try {
+                            await ontology.open({ ...env.pinned });
+                        } catch {
+                            rejected = true;
+                        }
+                        const [note] = await target.query(notesQuery);
+                        return [
+                            context.user,
+                            doc.id,
+                            note?.id ?? "empty",
+                            (await pinned.query(notesQuery)).length,
+                        ].join("-");
+                    },
+                    count: (_, { ontology }) =>
+                        Effect.gen(function* () {
+                            const rows = yield* ontology.effect.query(docQuery);
+                            granted.push(rows.length);
+                            const view = yield* ontology.effect.open(rows[0]!.notes);
+                            return (yield* view.query(notesQuery)).length;
+                        }),
+                },
+            });
+            const host = yield* makeHost({
+                functions: {
+                    loadJavaScript: ({ source }) =>
+                        Effect.succeed({ default: module.functions[source as "count" | "summary"] }),
+                },
+            });
+            yield* host.deploy("app", release);
+            const app = yield* host.bind("app", workspace);
+            const reader = yield* app.get({ user: "reader" });
+            const other = yield* app.get({ user: "guest" });
+            yield* reader.backend.applyAction({ id: "new", name: "create", parameters: { id: "doc" } });
+            expect(yield* reader.backend.executeFunction("summary", {})).toBe("reader-doc-empty-0");
+            expect(rejected).toBe(true);
+            const target = yield* reader.open(stored!);
+            yield* target.backend.applyAction({ id: "new", name: "write", parameters: { id: "text" } });
+            const leaked = escaped!;
+            expect(yield* Effect.isFailure(leaked.effect.query(docQuery))).toBe(true);
+            yield* Effect.promise(() => expect(leaked.query(docQuery)).rejects.toBeDefined());
+            expect(yield* reader.backend.executeFunction("summary", {})).toBe("reader-doc-text-0");
+            expect(yield* reader.backend.executeFunction("count", {})).toBe(1);
+            expect(yield* other.backend.executeFunction("summary", {})).toBe("guest-empty");
+            expect(yield* Effect.isFailure(other.backend.executeFunction("count", {}))).toBe(true);
+            expect(granted).toEqual([1, 1]);
+        }).pipe(Effect.scoped, Effect.provide(Platform.layer(MemoryRuntime.layer)))
+);

@@ -2,19 +2,44 @@ import { Effect, Result as EffectResult, Schema, SchemaIssue, SchemaTransformati
 import { Temporal } from "temporal-polyfill";
 import type { Encrypted as EncryptedValue } from "../utils/values.js";
 
+export const HandleSource = Schema.Struct({
+    objectType: Schema.String,
+    primaryKey: Schema.Union([Schema.String, Schema.Finite]),
+    property: Schema.String,
+});
+
+/** Opening a reference requires the owning property even for an otherwise valid handle. */
+export const SourcedOntologyReference = Schema.Struct({
+    ontology: Schema.NonEmptyString,
+    id: Schema.NonEmptyString,
+    source: HandleSource,
+});
+
+/** A stored handle has no source until an object read supplies it. */
+export const OntologyReference = <const Id extends string>(ontology: Id) =>
+    Schema.Struct({
+        ontology: Schema.Literal(ontology),
+        id: Schema.NonEmptyString,
+        source: Schema.optional(HandleSource),
+    });
+
+export const SourcedEgressReference = Schema.Struct({
+    egress: Schema.NonEmptyString,
+    source: HandleSource,
+});
+export const EgressReference = <const N extends string>(egress: N) =>
+    Schema.Struct({
+        egress: Schema.Literal(egress),
+        source: Schema.optional(HandleSource),
+    });
+
 /** Validate only the handle. Parsing a record never decrypts its protected value. */
 export function Encrypted<A, AI>(
     _plaintext: Schema.Codec<A, AI>
 ): Schema.Codec<EncryptedValue<A>, EncryptedValue<AI>> {
     return Schema.Struct({
         ciphertext: Schema.String,
-        source: Schema.optional(
-            Schema.Struct({
-                objectType: Schema.String,
-                primaryKey: Schema.Union([Schema.String, Schema.Finite]),
-                property: Schema.String,
-            })
-        ),
+        source: Schema.optional(HandleSource),
     });
 }
 

@@ -1,5 +1,6 @@
+import { queryHandler } from "@party-stack/ontology-backend";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
-import { o, type OntologyIR } from "@party-stack/ontology-spec";
+import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import { eq, field, like } from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Effect } from "effect";
@@ -18,8 +19,8 @@ const ir: OntologyIR = {
             pluralDisplayName: "Facilities",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "ID", type: o.string({}) },
-                { name: "title", displayName: "Title", type: o.string({}) },
+                { name: "id", displayName: "ID", type: Type.string({}) },
+                { name: "title", displayName: "Title", type: Type.string({}) },
             ],
         },
     ],
@@ -48,11 +49,12 @@ for (const shape of ["equality", "ordered prefix window"] as const)
                     const backend = {
                         ...owned,
                         changes: undefined,
-                        subscribeSelection: undefined,
+                        liveQuery: undefined,
                         acknowledgeDelivery: undefined,
-                        watchSubset: undefined,
-                        loadSubset: (subset: Parameters<typeof owned.loadSubset>[0]) =>
-                            Effect.delay(owned.loadSubset(subset), 300),
+                        watch: undefined,
+                        query: queryHandler(owned.query, (subset: Parameters<typeof owned.query>[0]) =>
+                            Effect.delay(owned.query(subset), 300)
+                        ),
                     };
                     const parent = yield* makeReplica({
                         namespace: "worker",

@@ -1,6 +1,6 @@
 import { makeOntologyBackend } from "@party-stack/ontology-backend";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
-import { o, type OntologyIR } from "@party-stack/ontology-spec";
+import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import { eq, evaluateQuery, field } from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Deferred, Effect, Fiber } from "effect";
@@ -12,7 +12,7 @@ const objectType = (name: string) => ({
     displayName: name,
     pluralDisplayName: `${name}s`,
     primaryKey: "id",
-    properties: [{ name: "id", displayName: "Id", type: o.string({}) }],
+    properties: [{ name: "id", displayName: "Id", type: Type.string({}) }],
 });
 const ir: OntologyIR = {
     types: [],
@@ -48,7 +48,7 @@ const fixture = Effect.fnUntraced(function* (options: { hold?: boolean }) {
             executeFunction: () => Effect.void,
             applyAction: (request) =>
                 Effect.succeed({ operationId: request.id, outcome: "committed", affected: [] }),
-            loadSubset: (request) =>
+            scan: (request) =>
                 Effect.flatMap(compileObjectSubset(ir, request), (subset) =>
                     Effect.gen(function* () {
                         const type = subset.objectType as "Item" | "Tag";

@@ -1,5 +1,5 @@
 import { it } from "@effect/vitest";
-import { o } from "@party-stack/ontology-spec";
+import { Type } from "@party-stack/ontology-spec";
 import * as q from "@party-stack/ontology-spec/query/ir";
 import { Effect, Schema } from "effect";
 import { Temporal } from "temporal-polyfill";
@@ -23,11 +23,11 @@ const ir: OntologyIR = {
             pluralDisplayName: "Tasks",
             primaryKey: "id",
             properties: [
-                property("id", o.string({})),
-                property("status", o.string({})),
-                property("owner", o.optional({ type: o.string({}) })),
-                property("estimate", o.optional({ type: o.double({}) })),
-                property("createdAt", o.timestamp({})),
+                property("id", Type.string({})),
+                property("status", Type.string({})),
+                property("owner", Type.optional({ type: Type.string({}) })),
+                property("estimate", Type.optional({ type: Type.double({}) })),
+                property("createdAt", Type.timestamp({})),
             ],
         },
     ],
@@ -138,7 +138,7 @@ describe("grouped query evaluation", () => {
                 ],
             };
             const document: QueryDocument = {
-                inputs: [{ name: "status", displayName: "status", type: o.string({}) }],
+                inputs: [{ name: "status", displayName: "status", type: Type.string({}) }],
                 ...groups(query, "one"),
             };
             expect((yield* run(document, { inputs: { status: "missing" } })).groups).toEqual({
@@ -285,7 +285,7 @@ describe("grouped query evaluation", () => {
                 {
                     reader: native,
                     inputs: { excluded: "archived" },
-                    inputDefinitions: [{ name: "excluded", displayName: "excluded", type: o.string({}) }],
+                    inputDefinitions: [{ name: "excluded", displayName: "excluded", type: Type.string({}) }],
                 }
             );
             expect(value.groups).toEqual({

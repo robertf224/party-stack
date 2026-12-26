@@ -1,4 +1,4 @@
-import { o, type OntologyIR } from "@party-stack/ontology";
+import { Type, type OntologyIR } from "@party-stack/ontology";
 import { BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import {
@@ -6,16 +6,16 @@ import {
     ontologyRpcHandlers,
     OntologyRpcs,
 } from "@party-stack/ontology-server/rpc";
-import { contextPartition } from "@party-stack/ontology-spec/utils";
+import { queryBuilder } from "@party-stack/ontology-spec/query";
+import { replicaOwner } from "@party-stack/ontology-spec/utils";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
-import { MemoryBlobBytesStore, Runtime, RuntimePartition, Runtimes } from "@party-stack/runtime";
+import { MemoryBlobBytesStore, Runtime, RuntimePartition, Platform } from "@party-stack/runtime";
 import { makeTestRuntime } from "@party-stack/runtime/testing";
-import { queryOnce } from "@tanstack/db";
 import { Effect, Layer, Stream } from "effect";
 import { RpcTest } from "effect/rpc";
 import { expect, test, expectTypeOf } from "vite-plus/test";
-import { createLiveOntology } from "../live/LiveOntology.js";
-import type { OntologyClient, OntologyDescription } from "@party-stack/ontology-server/rpc";
+import { createOntologyReplica } from "../live/OntologyReplica.js";
+import type { OntologyEndpoint, OntologyDescription } from "@party-stack/ontology-server/rpc";
 
 const ir: OntologyIR = {
     types: [],
@@ -28,8 +28,8 @@ const ir: OntologyIR = {
             pluralDisplayName: "Counters",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "ID", type: o.string({}) },
-                { name: "count", displayName: "Count", type: o.integer({}) },
+                { name: "id", displayName: "ID", type: Type.string({}) },
+                { name: "count", displayName: "Count", type: Type.integer({}) },
             ],
         },
     ],
@@ -38,7 +38,7 @@ const ir: OntologyIR = {
 
 test("framework composition retains platform/transport after acquisition, confirms actions, and closes both", async () => {
     const released: string[] = [];
-    let parent: OntologyClient | undefined;
+    let parent: OntologyEndpoint | undefined;
     const requests: string[] = [];
     const runtime = Layer.effect(
         Runtime,
@@ -64,7 +64,7 @@ test("framework composition retains platform/transport after acquisition, confir
         const definition = {
             ...ir,
             context: {
-                type: o.struct({ fields: [{ name: "user", displayName: "User", type: o.string({}) }] }),
+                type: Type.struct({ fields: [{ name: "user", displayName: "User", type: Type.string({}) }] }),
             },
         };
         const backend = yield* ownedFixture({
@@ -97,13 +97,13 @@ test("framework composition retains platform/transport after acquisition, confir
         parent = yield* makeOntologyProtocolClient(client);
         return parent;
     });
-    const live = await createLiveOntology<{
+    const live = await createOntologyReplica<{
         context: { user: string };
-        objectTypes: { Counter: { id: string; count: number } };
+        objectTypes: { Counter: { primaryKey: "id"; properties: { id: string; count: number } } };
         actionTypes: { increment: { parameters: Record<string, never> } };
         functions: {};
     }>({
-        runtime: Runtimes.layer(runtime),
+        platform: Platform.layer(runtime),
         client,
         label: "Client",
         traceRecording: "buffer",
@@ -112,26 +112,44 @@ test("framework composition retains platform/transport after acquisition, confir
         demand: { idleRetentionMs: 30_000 },
         cache: { objects: { maxBytes: 64 * 1024 * 1024 } },
     });
+    const pending = live.outbox.entries;
+    const stop = pending.subscribe(() => {});
     try {
         expect(released).toEqual([]);
         expect(live.context).toEqual({ user: "alice" });
         expect(live.attachments).not.toBe(parent!.operations.attachments);
-        expect(parent!.replication.kind).toBe("committed");
-        const rows = await queryOnce((q) => q.from({ counter: live.objects.Counter! }));
+        expect(parent!.description.speculative).toBeUndefined();
+        const rows = await live.query(
+            queryBuilder<{
+                objectTypes: { Counter: { primaryKey: "id"; properties: { id: string; count: number } } };
+                actionTypes: {};
+                functions: {};
+            }>().from({ counter: "Counter" }),
+            { readFrom: "replica" }
+        );
         expectTypeOf(rows[0]!.count).toEqualTypeOf<number>();
         expect(rows[0]?.count).toBe(1);
         await live.actions.increment!({});
-        expect((await queryOnce((q) => q.from({ counter: live.objects.Counter! })))[0]?.count).toBe(2);
+        expect(
+            (
+                await live.query(
+                    queryBuilder<{
+                        objectTypes: {
+                            Counter: { primaryKey: "id"; properties: { id: string; count: number } };
+                        };
+                        actionTypes: {};
+                        functions: {};
+                    }>().from({ counter: "Counter" }),
+                    { readFrom: "replica" }
+                )
+            )[0]?.count
+        ).toBe(2);
         expect(live.diagnostics?.parent?.label).toBe("Authority");
         expect(live.diagnostics?.parent?.replica).toBe(parent!.operations.replicaMonitor);
         expect(live.diagnostics?.parent?.traces).toBe(parent!.operations.traces);
-        expect(requests).toEqual(
-            expect.arrayContaining(["SubscribeSelection", "AckDelivery", "ApplyAction"])
-        );
+        expect(requests).toEqual(expect.arrayContaining(["LiveQuery", "AckDelivery", "ApplyAction"]));
         expect(
-            requests.some((operation) =>
-                ["OpenClient", "Read", "Submit", "Acknowledge", "Demand"].includes(operation)
-            )
+            requests.some((operation) => ["OpenClient", "Read", "Submit", "Acknowledge"].includes(operation))
         ).toBe(false);
         expect(live.traces?.getSnapshot().length).toBeGreaterThan(0);
     } finally {
@@ -139,21 +157,21 @@ test("framework composition retains platform/transport after acquisition, confir
     }
     await live.cleanup();
     expect(released).toEqual(["transport", "runtime"]);
-    expect(live.objects.Counter!.status).toBe("cleaned-up");
+    expect(pending.getSnapshot().status).toBe("loading");
+    stop();
 });
 
 test("automatic client namespaces separate sources under the declared context owner", async () => {
-    const context = { user: "alice", tenant: "first" };
+    const account = { user: "alice", tenant: "first" };
     const definition: OntologyIR = {
         ...ir,
         context: {
-            type: o.struct({
+            type: Type.struct({
                 fields: [
-                    { name: "user", displayName: "User", type: o.string({}) },
-                    { name: "tenant", displayName: "Tenant", type: o.string({}) },
+                    { name: "user", displayName: "User", type: Type.string({}) },
+                    { name: "tenant", displayName: "Tenant", type: Type.string({}) },
                 ],
             }),
-            partition: [["tenant"], ["user"]],
         },
     };
     const partitions: { owner: string; namespace: string }[] = [];
@@ -165,19 +183,19 @@ test("automatic client namespaces separate sources under the declared context ow
             return yield* makeTestRuntime({ ...partition, blobBytes: new MemoryBlobBytesStore() });
         })
     );
-    const open = (sourceId: string, id?: string) => {
+    const open = (sourceId: string, id?: string, context = account) => {
         const description: OntologyDescription = {
             version: 1,
-            replication: "committed",
             sourceId,
             context,
             supportsIdempotency: false,
         };
-        return createLiveOntology({
-            runtime: Runtimes.layer(runtime),
+        return createOntologyReplica({
+            platform: Platform.layer(runtime),
             id,
             client: Effect.succeed({
                 description,
+                open: () => Effect.die("No hosted references."),
                 definition: {
                     get: Effect.succeed({ status: "current" as const, refreshing: false }),
                     changes: Stream.empty,
@@ -186,14 +204,13 @@ test("automatic client namespaces separate sources under the declared context ow
                 sourceId,
                 ir: definition,
                 context,
-                replication: { kind: "committed" as const },
-                operations: {} as OntologyClient["operations"],
+                operations: {} as OntologyEndpoint["operations"],
                 backend: makeOntologyBackend({
                     ir: definition,
                     name: sourceId,
                     sourceId,
                     supportsIdempotency: false,
-                    loadSubset: () => Effect.succeed({ complete: true, rows: [] }),
+                    scan: () => Effect.succeed({ complete: true, rows: [] }),
                     executeFunction: () => Effect.void,
                     applyAction: () => Effect.die("No action is applied in this test."),
                 }),
@@ -204,7 +221,7 @@ test("automatic client namespaces separate sources under the declared context ow
     const second = await open("two");
     const override = await open("one", "explicit-cache");
     try {
-        const owner = contextPartition(definition, context);
+        const owner = replicaOwner(account);
         expect(partitions).toEqual([
             { owner, namespace: JSON.stringify(["source", "one"]) },
             { owner, namespace: JSON.stringify(["source", "two"]) },
@@ -212,6 +229,15 @@ test("automatic client namespaces separate sources under the declared context ow
         ]);
     } finally {
         await Promise.all([first.cleanup(), second.cleanup(), override.cleanup()]);
+    }
+    // A shared tenant authority must not imply a shared device outbox.
+
+    const alice = await open("shared", "device", account);
+    const bob = await open("shared", "device", { ...account, user: "bob" });
+    try {
+        expect(partitions.at(-2)).not.toEqual(partitions.at(-1));
+    } finally {
+        await Promise.all([alice.cleanup(), bob.cleanup()]);
     }
 });
 
@@ -246,6 +272,8 @@ test("failed description closes the partial transport before platform acquisitio
         );
         return yield* failure;
     });
-    await expect(createLiveOntology({ ir, runtime: Runtimes.layer(runtime), client })).rejects.toBe(failure);
+    await expect(createOntologyReplica({ ir, platform: Platform.layer(runtime), client })).rejects.toBe(
+        failure
+    );
     expect(released).toEqual(["transport"]);
 });

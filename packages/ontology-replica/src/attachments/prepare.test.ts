@@ -1,5 +1,5 @@
 import { BackendError, classifyBackendFailure } from "@party-stack/ontology-backend";
-import { o } from "@party-stack/ontology-spec";
+import { Type } from "@party-stack/ontology-spec";
 import { collectByteBlob } from "@party-stack/ontology-storage/blobs";
 import { makeBlobStorage, exclusiveOwnerLiveness } from "@party-stack/ontology-storage/blobs";
 import { Runtime } from "@party-stack/runtime";
@@ -21,7 +21,7 @@ const ir: OntologyIR = {
                 {
                     name: "file",
                     displayName: "File",
-                    type: o.attachment({}),
+                    type: Type.attachment({}),
                 },
             ],
             logic: [],
@@ -77,7 +77,7 @@ describe("prepareActionParameters", () => {
                                 parameters: { file: { id: "local" } },
                                 blobManager: {
                                     ...manager,
-                                    source: () =>
+                                    open: () =>
                                         Effect.fail(
                                             new BackendError({
                                                 operation: "attachment.read",

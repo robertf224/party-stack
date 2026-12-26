@@ -2,17 +2,18 @@ import { runMain } from "@effect/platform-browser/BrowserRuntime";
 import { layer as workerRunner } from "@effect/platform-browser/BrowserWorkerRunner";
 import { makeConnectManager, connectDeviceRoute } from "@party-stack/connect";
 import { BackendError } from "@party-stack/ontology-backend";
-import { makeOntologyServer } from "@party-stack/ontology-server";
+import { makeReplicaHost } from "@party-stack/ontology-host";
+import { replicaResolver, makeOntologyServer } from "@party-stack/ontology-server";
 import { serveOntologyWorker } from "@party-stack/ontology-server/rpc/worker";
-import { o } from "@party-stack/ontology-spec";
+import { Type } from "@party-stack/ontology-spec";
 import metaOntology from "@party-stack/ontology-spec/meta";
-import { Runtime, Runtimes } from "@party-stack/runtime";
+import { Runtime, Platform } from "@party-stack/runtime";
 import { makeSalesforceServiceConnector } from "@party-stack/salesforce-ontology";
 import {
     makeSalesforceBackend,
     makeSalesforceMetadataBackend,
 } from "@party-stack/salesforce-ontology/connect";
-import { webRuntime } from "@party-stack/web-runtime";
+import { webPlatform } from "@party-stack/web-runtime";
 import { Effect, Fiber, Schema } from "effect";
 import ontology from "../ontology/ontology";
 import { SALESFORCE_TASK_MANAGER_ONTOLOGY_ID } from "../settings";
@@ -21,12 +22,11 @@ import { instanceUrl, loginUrl, clientId, redirectUrl, apiVersion } from "./sale
 const metadata = {
     ...metaOntology,
     context: {
-        type: o.struct({ fields: [{ name: "userId", displayName: "User", type: o.string({}) }] }),
-        partition: [["userId"]],
+        type: Type.struct({ fields: [{ name: "user", displayName: "User", type: Type.string({}) }] }),
     },
 };
 const server = Effect.gen(function* () {
-    const runtime = yield* (yield* Runtimes).acquire({
+    const runtime = yield* (yield* Platform).acquire({
         owner: "connect",
         namespace: `salesforce:${instanceUrl}`,
     });
@@ -73,7 +73,7 @@ const server = Effect.gen(function* () {
                 )
             );
             const access = yield* manager.connections.acquire(ref);
-            const context = meta ? { userId: access.userId } : { user: access.userId };
+            const context = { user: access.userId };
             const backend = meta
                 ? yield* makeSalesforceMetadataBackend({ instanceUrl, apiVersion, egress: access.egress })
                 : yield* makeSalesforceBackend({
@@ -84,7 +84,6 @@ const server = Effect.gen(function* () {
                       context,
                   });
             return {
-                kind: "replica" as const,
                 definition: { kind: "static" as const, ir: meta ? metadata : ontology },
                 namespace: `${SALESFORCE_TASK_MANAGER_ONTOLOGY_ID}:${meta ? "metadata" : "data"}`,
                 context,
@@ -92,19 +91,19 @@ const server = Effect.gen(function* () {
                 authentication: access.authentication,
             };
         });
+    const localReplicas = yield* makeReplicaHost({
+        resolve: { "data/:type/:connection": route(false), "metadata/:type/:connection": route(true) },
+    });
     return yield* makeOntologyServer({
         enableRealtime: true,
-        routes: {
-            connect: connectDeviceRoute(manager),
-            "data/:type/:connection": { dangerouslyAllowInternalAccess: true, open: route(false) },
-            "metadata/:type/:connection": { dangerouslyAllowInternalAccess: true, open: route(true) },
-        },
+        routes: { connect: connectDeviceRoute(manager) },
+        resolve: replicaResolver(localReplicas, { dangerouslyAllowInternalAccess: true }),
     });
 });
 serveOntologyWorker(server).pipe(
     Effect.flatMap(Fiber.join),
     Effect.scoped,
-    Effect.provide(webRuntime({ persistEncryptionKeys: true })),
+    Effect.provide(webPlatform({ persistEncryptionKeys: true })),
     Effect.provide(workerRunner),
     runMain
 );

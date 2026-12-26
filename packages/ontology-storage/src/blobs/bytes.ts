@@ -1,9 +1,13 @@
+import { validByteRange, type ByteRange } from "@party-stack/ontology-spec";
+export { validByteRange, type ByteRange };
 import { sha256 } from "@noble/hashes/sha2.js";
 import { Deferred, Effect, Exit, Fiber, Scope, Stream } from "effect";
 import { blobFailure } from "./model.js";
 
 /** Lazy bytes. Durable sources reopen on every consumption; incoming streams may be one-shot. */
 export interface ByteSource {
+    /** Complete file length, if this is a range of a known-size representation. */
+    readonly totalSize?: number;
     readonly stream: Stream.Stream<Uint8Array, unknown>;
     readonly size?: number;
     readonly type: string;
@@ -142,6 +146,21 @@ export const configureNativeSha256 = (digest: NativeSha256 | undefined) => {
 };
 const hex = (bytes: Uint8Array) => Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
 
+/** Hash an already materialized string without slicing it into upload frames
+ * and copying them back into a contiguous buffer. Respect the same bound and
+ * explicit platform digest as streamed attachments. */
+export const digestText = Effect.fnUntraced(function* (text: string) {
+    const bytes = new TextEncoder().encode(text);
+    const native = nativeSha256;
+    if (bytes.byteLength > nativeDigestLimit)
+        return yield* digestBytes({ type: "text/plain", size: bytes.byteLength, stream: Stream.make(bytes) });
+    if (!native && !globalThis.crypto?.subtle) return digestBytesSync(bytes);
+    const hash = yield* Effect.tryPromise(() =>
+        native ? native(bytes) : globalThis.crypto.subtle.digest("SHA-256", bytes)
+    );
+    return hex(new Uint8Array(hash));
+});
+
 export const digestBytes = Effect.fnUntraced(function* (input: ByteInput) {
     const native = nativeSha256;
     const source = byteSource(input);
@@ -172,21 +191,21 @@ export const digestBytes = Effect.fnUntraced(function* (input: ByteInput) {
     return hex(new Uint8Array(digest));
 });
 
-/** Portable fallback until a byte driver/provider exposes native range reads. */
+export const byteRangeSize = (size: number | undefined, { offset = 0, length }: ByteRange = {}) =>
+    length === 0
+        ? 0
+        : size === undefined
+          ? undefined
+          : Math.min(Math.max(0, size - offset), length ?? Infinity);
+
 export const sliceByteSource = (input: ByteInput, offset = 0, length?: number): ByteSource => {
     const source = byteSource(input);
     return {
         ...source,
-        size:
-            source.size === undefined
-                ? undefined
-                : Math.min(Math.max(0, source.size - offset), length ?? Infinity),
+        totalSize: source.totalSize ?? source.size,
+        size: byteRangeSize(source.size, { offset, length }),
         stream: Stream.suspend(() => {
-            if (
-                !Number.isSafeInteger(offset) ||
-                offset < 0 ||
-                (length !== undefined && (!Number.isSafeInteger(length) || length < 0))
-            )
+            if (!validByteRange({ offset, length }))
                 return Stream.fail(blobFailure("InvalidValue", "Invalid attachment byte range."));
             if (length === 0) return Stream.empty;
             let position = 0;

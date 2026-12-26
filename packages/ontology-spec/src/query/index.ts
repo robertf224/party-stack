@@ -7,6 +7,7 @@ export {
     and,
     avg,
     caseWhen,
+    cast,
     coalesce,
     compileQuery,
     concat,
@@ -14,6 +15,7 @@ export {
     count,
     divide,
     eq,
+    exists,
     exprIr,
     gt,
     gte,
@@ -23,6 +25,8 @@ export {
     length,
     like,
     literal,
+    now,
+    uuid,
     lt,
     lte,
     map,
@@ -33,6 +37,7 @@ export {
     not,
     or,
     percentile,
+    projectRecord,
     queryBuilder,
     related,
     selectCase,
@@ -47,6 +52,8 @@ export type {
     Expr,
     ExprScope,
     From,
+    Fragment,
+    FragmentData,
     Grouped,
     Operand,
     QueryInputs,
@@ -63,3 +70,5 @@ export type {
 export type { Query, QueryDocument } from "./ir.js";
 /** `text` as a LIKE pattern that matches it literally. */
 export { escapeLike } from "./like.js";
+
+export { ensureContent, slice } from "../slice.js";

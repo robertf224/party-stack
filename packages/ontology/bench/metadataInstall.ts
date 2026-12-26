@@ -1,3 +1,8 @@
+import { parseArgs } from "node:util";
+import { queryHandler } from "@party-stack/ontology-backend";
+import { makeOntologyBackend } from "@party-stack/ontology-backend";
+import { makeMetadataBackend, pull } from "@party-stack/ontology-backend/meta";
+import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
 /// <reference types="node" />
 /**
  * Benchmark: open a route whose definition follows a large Ontology's metadata, as an app does,
@@ -5,12 +10,12 @@
  *
  *   node packages/ontology/bench/metadataInstall.ts [--scale 1] [--storage sqlite|memory] [--reopen]
  *
- * The metadata is synthetic (`syntheticOntology.ts`), shaped like a large Foundry Ontology at
+ * The metadata is synthetic (`@party-stack/ontology-seed`), shaped like a large Foundry Ontology at
  * `--scale 1`. First the definition is pulled straight from the metadata backend. Then the app's
  * route opens: `{ kind: "replica", definition: { kind: "dynamic", meta }, onDefinitionChange:
  * "reset" }` on the chosen storage (SQLite mimics the Expo bridge: synchronous statements,
  * prepared per call, inside a native exclusive transaction), and a UI view opens a memory child
- * of it through `localClient` and `makeLiveOntology`. `--reopen` opens it again over the same
+ * of it through `localClient` and `makeOntologyView`. `--reopen` opens it again over the same
  * SQLite files, as an app restart does.
  *
  * It reports when the view is ready and when work stops, spans aggregated by name, and thread
@@ -20,16 +25,13 @@
  *
  * Packages are imported from their built `lib/`: rebuild a package after editing it.
  */
-import { parseArgs } from "node:util";
-import { makeOntologyBackend } from "@party-stack/ontology-backend";
-import { makeMetadataBackend, pull } from "@party-stack/ontology-backend/meta";
-import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
-import { makeOntologyServer } from "@party-stack/ontology-server";
+import { makeReplicaHost } from "@party-stack/ontology-host";
+import { describeOntology, syntheticOntology } from "@party-stack/ontology-seed";
+import { replicaResolver, makeOntologyServer } from "@party-stack/ontology-server";
 import { evaluateQuery } from "@party-stack/ontology-storage";
-import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
+import { MemoryRuntime, Platform } from "@party-stack/runtime";
 import { Effect, Exit, Layer, Scope } from "effect";
 import { makePlatform, makeSpanRecorder, makeStallProbe, time } from "./harness.ts";
-import { describeOntology, syntheticOntology } from "./syntheticOntology.ts";
 import type { StatementStats, Totals } from "./harness.ts";
 import type { OntologyBackendService } from "@party-stack/ontology-backend";
 import type { OntologyIR } from "@party-stack/ontology-spec";
@@ -37,8 +39,8 @@ import type { OntologyIR } from "@party-stack/ontology-spec";
 // This package's own modules run from its build; checks run before it, so take their types from
 // the sources and load the built modules by path.
 const built = <A>(path: string) => import(new URL(`../lib/${path}`, import.meta.url).href) as Promise<A>;
-const { makeLiveOntology } =
-    await built<typeof import("../src/live/LiveOntology.js")>("live/LiveOntology.js");
+const { makeOntologyView } =
+    await built<typeof import("../src/live/OntologyReplica.js")>("live/OntologyReplica.js");
 const { localClient } = await built<typeof import("../src/local.js")>("local.js");
 
 const { values: args } = parseArgs({
@@ -75,20 +77,22 @@ const countedMetadata = (ir: OntologyIR): OntologyBackendService => {
     const backend = makeMetadataBackend(ir);
     return {
         ...backend,
-        loadSubset: (subset) =>
-            backend.loadSubset(subset).pipe(
-                Effect.tap((result) =>
-                    Effect.sync(() => {
-                        counters.metaLoads++;
-                        counters.metaRows += result.rows.length;
-                    })
+        query: queryHandler(
+            (document, settings) =>
+                Effect.suspend(() => {
+                    counters.metaQueries++;
+                    return backend.query(document, settings);
+                }),
+            (subset) =>
+                backend.query(subset).pipe(
+                    Effect.tap((result) =>
+                        Effect.sync(() => {
+                            counters.metaLoads++;
+                            counters.metaRows += result.rows.length;
+                        })
+                    )
                 )
-            ),
-        query: (document, settings) =>
-            Effect.suspend(() => {
-                counters.metaQueries++;
-                return backend.query(document, settings);
-            }),
+        ),
     };
 };
 const emptyData = (ir: OntologyIR) =>
@@ -98,7 +102,7 @@ const emptyData = (ir: OntologyIR) =>
         sourceId: "data",
         supportsIdempotency: true,
         executeFunction: () => Effect.void,
-        loadSubset: (request) =>
+        scan: (request) =>
             Effect.map(compileObjectSubset(ir, request), (subset) => ({
                 complete: true,
                 rows: evaluateQuery([], subset.query ?? {}),
@@ -107,7 +111,7 @@ const emptyData = (ir: OntologyIR) =>
     });
 
 // ---- Phases ------------------------------------------------------------------------------------
-const ir = syntheticOntology(scale);
+const ir = syntheticOntology({ scale });
 console.log(`scale ${scale}, storage ${storage}:`, JSON.stringify(describeOntology(ir)));
 const metadata = countedMetadata(ir);
 const report: Record<string, unknown> = { scale, storage, shape: describeOntology(ir) };
@@ -131,26 +135,27 @@ const openRoute = async (label: string) => {
     const server = await run(
         Effect.gen(function* () {
             const context = yield* Layer.build(platform);
-            return yield* makeOntologyServer({
-                enableRealtime: true,
-                replicas: { scope: "bench" },
-                routes: {
+            const localReplicas = yield* makeReplicaHost({
+                scope: "bench",
+                resolve: {
                     host: {
-                        kind: "replica",
                         definition: { kind: "dynamic", meta: metadata },
                         onDefinitionChange: "reset",
                         backend: (ir: OntologyIR) => Effect.succeed(emptyData(ir)),
-                        dangerouslyAllowInternalAccess: true,
                     },
                 },
             }).pipe(Effect.provideContext(context));
+            return yield* makeOntologyServer({
+                enableRealtime: true,
+                resolve: replicaResolver(localReplicas, { dangerouslyAllowInternalAccess: true }),
+            });
         })
     );
     const view = await run(
         Effect.gen(function* () {
             const client = yield* localClient(server, { ontology: "host" });
-            return yield* makeLiveOntology({ client }).pipe(
-                Effect.provide(Runtimes.layer(MemoryRuntime.layer))
+            return yield* makeOntologyView({ client }).pipe(
+                Effect.provide(Platform.layer(MemoryRuntime.layer))
             );
         })
     );
@@ -162,7 +167,7 @@ const openRoute = async (label: string) => {
     const settledMs = readyMs + settledAfter;
     const afterSpans = snapshotSpans();
     console.log(
-        `\n${label}: view ready ${readyMs} ms (${Object.keys(view.objects).length} object types), idle after ${settledMs} ms`
+        `\n${label}: view ready ${readyMs} ms (${view.ir.objectTypes.length} object types), idle after ${settledMs} ms`
     );
     console.log(
         `  stalls >100ms: ${JSON.stringify(stallSummary())}; until ready ${JSON.stringify(readyStalls)}`

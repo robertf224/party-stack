@@ -1,8 +1,7 @@
-import { DbClient } from "@tanstack/db";
 import { Component, StrictMode, Suspense, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { OntologyProvider, useAttachmentMetadata, useAttachmentUrl } from "../src/index.js";
-import type { LiveOntology } from "@party-stack/ontology";
+import type { OntologyReplica } from "@party-stack/ontology";
 import type { attachment } from "@party-stack/ontology/values";
 import type { ReactNode } from "react";
 
@@ -27,7 +26,6 @@ URL.createObjectURL = (blob) => {
     return url;
 };
 const ontology = {
-    dbClient: new DbClient(),
     attachments: {
         blob: (value: attachment, { signal }: { signal: AbortSignal }) =>
             new Promise<Blob>((resolve, reject) => reads.push({ value, signal, resolve, reject })),
@@ -36,7 +34,7 @@ const ontology = {
             return Promise.resolve({ name: "photo.png", size: 123 });
         },
     },
-} as unknown as LiveOntology;
+} as unknown as OntologyReplica;
 function Hooks({ enabled, slot, source }: { enabled: boolean; slot: string; source: number }) {
     // Fresh equivalent handles and reversed field order must still share requests.
     const handle = { id: "photo", source: { objectType: "File", primaryKey: source, property: "file" } };

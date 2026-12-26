@@ -1,7 +1,7 @@
 import { DatabaseSync } from "node:sqlite";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
-import { o, type OntologyIR, type TypeDef } from "@party-stack/ontology-spec";
+import { Type, projectFields, type OntologyIR, type TypeDef } from "@party-stack/ontology-spec";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Tables } from "@party-stack/ontology-storage/tables";
 import * as SQLite from "@party-stack/sql-ontology-storage/sqlite";
@@ -13,9 +13,9 @@ import { partyStack } from "../partyStack.js";
 import { makeBetterAuthStorage } from "./index.js";
 import type { AuthModelView } from "./view.js";
 
-const optional = (type: TypeDef) => o.optional({ type });
-const str = o.string({});
-const timestamp = o.timestamp({});
+const optional = (type: TypeDef) => Type.optional({ type });
+const str = Type.string({});
+const timestamp = Type.timestamp({});
 const object = (name: string, fields: Record<string, TypeDef>, primaryKey = "id") => ({
     name,
     displayName: name,
@@ -34,25 +34,25 @@ const ir: OntologyIR = {
             {
                 personId: str,
                 displayName: str,
-                contact: o.struct({
+                contact: Type.struct({
                     fields: [
                         { name: "email", displayName: "Email", type: str },
                         { name: "phone", displayName: "Phone", type: optional(str) },
                     ],
                 }),
-                emailVerified: o.boolean({}),
+                emailVerified: Type.boolean({}),
                 avatar: optional(str),
                 createdAt: timestamp,
                 updatedAt: timestamp,
-                labels: optional(o.list({ elementType: str })),
-                profile: optional(o.unknown({})),
+                labels: optional(Type.list({ elementType: str })),
+                profile: optional(Type.unknown({})),
                 department: str,
             },
             "personId"
         ),
         object("LoginSession", {
             id: str,
-            userId: o.objectReference({ objectType: "Person" }),
+            userId: Type.objectReference({ objectType: "Person" }),
             token: str,
             expiresAt: timestamp,
             createdAt: timestamp,
@@ -65,7 +65,7 @@ const ir: OntologyIR = {
             issuer: str,
             accountId: str,
             providerId: str,
-            userId: o.objectReference({ objectType: "Person" }),
+            userId: Type.objectReference({ objectType: "Person" }),
             accessToken: optional(str),
             refreshToken: optional(str),
             idToken: optional(str),
@@ -84,7 +84,7 @@ const ir: OntologyIR = {
             createdAt: timestamp,
             updatedAt: timestamp,
         }),
-        object("Counter", { id: str, value: o.double({}) }),
+        object("Counter", { id: str, value: Type.double({}) }),
         object("Membership", { id: str, owner: str, role: str }),
     ],
 };
@@ -92,33 +92,21 @@ const models: Record<string, AuthModelView> = {
     user: {
         objectType: "Person",
         defaults: { department: "Engineering" },
-        lens: {
-            operations: [
-                o.LensOp.move({ from: ["personId"], to: ["id"] }),
-                o.LensOp.move({ from: ["displayName"], to: ["name"] }),
-                o.LensOp.move({ from: ["avatar"], to: ["image"] }),
-                o.LensOp.move({ from: ["contact", "email"], to: ["email"] }),
-                o.LensOp.select({
-                    properties: [
-                        "id",
-                        "name",
-                        "email",
-                        "emailVerified",
-                        "image",
-                        "createdAt",
-                        "updatedAt",
-                        "labels",
-                        "profile",
-                    ],
-                }),
-            ],
-        },
+        lens: projectFields(
+            { id: "personId", name: "displayName", email: ["contact", "email"] },
+            "emailVerified",
+            { image: "avatar" },
+            "createdAt",
+            "updatedAt",
+            "labels",
+            "profile"
+        ),
     },
-    session: { objectType: "LoginSession", lens: { operations: [] } },
-    account: { objectType: "LoginAccount", lens: { operations: [] } },
-    verification: { objectType: "LoginVerification", lens: { operations: [] } },
-    counter: { objectType: "Counter", lens: { operations: [] } },
-    membership: { objectType: "Membership", lens: { operations: [] } },
+    session: { objectType: "LoginSession" },
+    account: { objectType: "LoginAccount" },
+    verification: { objectType: "LoginVerification" },
+    counter: { objectType: "Counter" },
+    membership: { objectType: "Membership" },
 };
 
 const closers: Array<() => Promise<void>> = [];
@@ -269,7 +257,7 @@ for (const sqlite of [false, true])
 
         it("journals auth transactions as one batch and persists that history across backend reconstruction", async () => {
             const { adapter, backend, runtime, tables, namespace, owner } = await setup(sqlite);
-            const before = await runtime.runPromise(backend.loadSubset(objectSubset("Person")));
+            const before = await runtime.runPromise(backend.query(objectSubset("Person")));
             let id = "";
             await adapter.transaction(async (tx) => {
                 const row = await tx.create<{ id: string }>({ model: "user", data: user() });
@@ -315,7 +303,7 @@ for (const sqlite of [false, true])
 
         it("rolls back every callback write and rejects a transaction handle used after settlement", async () => {
             const { adapter, backend, runtime } = await setup(sqlite);
-            const before = await runtime.runPromise(backend.loadSubset(objectSubset("Person")));
+            const before = await runtime.runPromise(backend.query(objectSubset("Person")));
             let transaction!: Parameters<Parameters<typeof adapter.transaction>[0]>[0];
             const marker = new Error("rollback fixture");
             await expect(

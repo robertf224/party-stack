@@ -1,5 +1,5 @@
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
-import { o, type OntologyIR } from "@party-stack/ontology-spec";
+import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import { eq, field } from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Effect } from "effect";
@@ -17,9 +17,9 @@ const ir: OntologyIR = {
             pluralDisplayName: "Items",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "ID", type: o.string({}) },
-                { name: "group", displayName: "Group", type: o.string({}) },
-                { name: "shelf", displayName: "Shelf", type: o.string({}) },
+                { name: "id", displayName: "ID", type: Type.string({}) },
+                { name: "group", displayName: "Group", type: Type.string({}) },
+                { name: "shelf", displayName: "Shelf", type: Type.string({}) },
             ],
         },
     ],
@@ -27,7 +27,7 @@ const ir: OntologyIR = {
         {
             name: "remove",
             displayName: "Remove",
-            parameters: [{ name: "id", displayName: "ID", type: o.string({}) }],
+            parameters: [{ name: "id", displayName: "ID", type: Type.string({}) }],
             logic: [],
         },
     ],

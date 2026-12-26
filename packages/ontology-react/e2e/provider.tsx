@@ -1,16 +1,20 @@
-import { useDbClient } from "@tanstack/react-db";
+import { queryHandler } from "@party-stack/ontology-backend";
 import { Effect, Layer } from "effect";
 import { Component, StrictMode, Suspense, useEffect, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { BackendError } from "../../ontology-backend/lib/index.js";
-import { MemoryRuntime, Runtimes } from "../../runtime/lib/index.js";
+import { MemoryRuntime, Platform } from "../../runtime/lib/index.js";
 import { AuthenticationProvider, useAuthentication } from "../src/authentication.js";
 import { OntologyProvider, OntologyEnvironmentProvider, useOntology } from "../src/index.js";
-import type { CreateLiveOntologyOpts, OntologyClient, OntologyServerClient } from "@party-stack/ontology";
+import type {
+    CreateOntologyReplicaOpts,
+    OntologyEndpoint,
+    OntologyServerClient,
+} from "@party-stack/ontology";
 
 const commands: string[] = [];
 const requests: { userId: string; closed: number; release: () => void }[] = [];
-type AwaitedBackend = NonNullable<OntologyClient["backend"]>;
+type AwaitedBackend = NonNullable<OntologyEndpoint["backend"]>;
 const params = new URL(location.href).searchParams;
 const construction = params.has("construction");
 const setups = Object.fromEntries(
@@ -33,8 +37,11 @@ const setups = Object.fromEntries(
                                             name: "provider-fixture",
                                             sourceId: userId,
                                             supportsIdempotency: true,
-                                            loadSubset: () => Effect.succeed({ rows: [], complete: true }),
-                                            query: () => Effect.succeed({}),
+                                            query: queryHandler(
+                                                () => Effect.succeed({}),
+                                                () => Effect.succeed({ rows: [], complete: true })
+                                            ),
+
                                             executeFunction: () => Effect.succeed(undefined),
                                             applyAction: (action: { id: string; name: string }) =>
                                                 Effect.sync(() => {
@@ -56,30 +63,34 @@ const setups = Object.fromEntries(
                         })
                 );
             }),
-        } satisfies CreateLiveOntologyOpts,
+        } satisfies CreateOntologyReplicaOpts,
     ])
 );
 
 const clients: OntologyServerClient = {
     ontology: (ontology = "alice") =>
         Effect.gen(function* () {
+            if (typeof ontology !== "string") return yield* Effect.die("This fixture only has named roots.");
             const setup = setups[ontology === "connect" ? "alice" : ontology]!;
             const backend = yield* setup.backend;
             return {
+                description: {
+                    version: 1,
+                    sourceId: ontology,
+                    context: setup.context,
+                    supportsIdempotency: true,
+                },
                 ir: setup.ir,
                 context: setup.context,
                 sourceId: ontology,
                 backend,
-                replication: { kind: "committed" as const },
                 operations: {},
-            } as unknown as OntologyClient;
+            } as unknown as OntologyEndpoint;
         }),
 };
 
 function Consumer() {
     const ontology = useOntology();
-    const client = useDbClient();
-    if (client !== ontology.dbClient) throw new Error("Provider supplied a different query client.");
     return (
         <>
             <span data-testid="account">{String(ontology.context.user)}</span>
@@ -162,7 +173,7 @@ const ownedTransport = (client: OntologyServerClient, held = false) =>
     );
 const shared = params.has("owned") ? ownedTransport(clients, params.has("held")) : clients;
 const replacement = ownedTransport({ ontology: () => clients.ontology("bob") });
-const openingRuntime = Runtimes.layer(MemoryRuntime.layer).pipe(
+const openingRuntime = Platform.layer(MemoryRuntime.layer).pipe(
     Layer.tap(() =>
         Effect.sync(() => {
             startup.childOpens++;
@@ -198,7 +209,7 @@ function EnvironmentApp() {
             <OntologyEnvironmentProvider
                 client={client}
                 label="Environment"
-                runtime={params.has("held") ? openingRuntime : undefined}
+                platform={params.has("held") ? openingRuntime : undefined}
             >
                 {params.has("connect") ? (
                     <Suspense fallback={<span>Opening Connect</span>}>

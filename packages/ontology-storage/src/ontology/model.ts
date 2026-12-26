@@ -1,9 +1,10 @@
 import { cloneDefinition } from "@party-stack/ontology-spec";
-import { compileEffectSchemas } from "@party-stack/ontology-spec/effect";
-import { hasAttachments } from "@party-stack/ontology-spec/utils";
+import { compileEffectSchemas, compileEffectStruct } from "@party-stack/ontology-spec/effect";
+import { hasAttachments, handleTypes } from "@party-stack/ontology-spec/utils";
 import { Effect, Predicate, Schema } from "effect";
 import { configurationError, type OntologyStorageError } from "../errors.js";
-import { Table, type Key } from "../model.js";
+import { Table, type Key, type ReadTable } from "../model.js";
+import { mapSources } from "./references.js";
 import type { ObjectTypeDef, OntologyIR, TypeDef } from "@party-stack/ontology-spec";
 
 export type ObjectCodecs = Readonly<
@@ -30,9 +31,27 @@ type ObjectKey<IR extends OntologyIR, N extends string, A> =
 type ObjectsFor<IR extends OntologyIR, C extends ObjectCodecs> = {
     readonly [N in keyof C & string]: ObjectStore<C[N]["Type"], ObjectKey<IR, N, C[N]["Type"]>>;
 };
+/** The installer's private physical mapping; logical type names and table names
+ * can change independently. */
+export interface StorageLayout {
+    readonly generation: number;
+    readonly objects: Readonly<
+        Record<
+            string,
+            {
+                readonly table: string;
+                readonly owner: string;
+                /** Direct, same-type projections keep the original encoded field name. */
+                readonly fields?: Readonly<Record<string, string>>;
+            }
+        >
+    >;
+}
 export interface CompiledObject {
+    readonly owner: string;
     readonly hasAttachments: boolean;
     readonly table: Table<Record<string, unknown>>;
+    readonly project: (fields: readonly string[]) => ReadTable<Record<string, unknown>>;
     readonly key: (input: unknown) => Key;
     readonly encode: (value: unknown) => Record<string, unknown>;
     readonly decode: (value: unknown) => Record<string, unknown>;
@@ -54,7 +73,15 @@ export function compiledModel(model: StorageModel): CompiledModel {
 const compare = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 function typeIdentity(value: unknown): unknown {
     if (Array.isArray(value))
-        return value.map(typeIdentity).sort((a, b) => compare(JSON.stringify(a), JSON.stringify(b)));
+        // Comparison keys can be complete object definitions. Serialize each
+        // once per list, preserving the exact ordering of existing stamps.
+        return value
+            .map((entry) => {
+                const item = typeIdentity(entry);
+                return { item, key: JSON.stringify(item) };
+            })
+            .sort((a, b) => compare(a.key, b.key))
+            .map(({ item }) => item);
     if (Predicate.isObject(value)) {
         return Object.fromEntries(
             Object.entries(value)
@@ -90,14 +117,15 @@ function primaryKeySchema(ir: OntologyIR, type: TypeDef, seen = new Set<string>(
     if (type.kind === "float" || type.kind === "double") return Schema.Finite;
     let target: TypeDef | undefined;
     const name =
-        type.kind === "ref"
+        type.kind === "reference"
             ? `type:${type.value.name}`
             : type.kind === "objectReference"
               ? `object:${type.value.objectType}`
               : undefined;
     if (name === undefined || seen.has(name))
         throw new TypeError("Ontology primary keys must resolve to required strings or numbers.");
-    if (type.kind === "ref") target = ir.types.find((candidate) => candidate.name === type.value.name)?.type;
+    if (type.kind === "reference")
+        target = ir.types.find((candidate) => candidate.name === type.value.name)?.type;
     if (type.kind === "objectReference") {
         const object = ir.objectTypes.find((candidate) => candidate.name === type.value.objectType);
         target = object?.properties.find((property) => property.name === object.primaryKey)?.type;
@@ -111,6 +139,32 @@ function freezeDefinition(value: unknown, seen = new WeakSet<object>()): void {
     for (const entry of Object.values(value)) freezeDefinition(entry, seen);
     Object.freeze(value);
 }
+/** Row codecs, hidden attachment owners and database indexes refer to one
+ * physical row. Alias only known, distinct fields. A new field reusing an
+ * earlier logical name must never decode an unrelated stored value. */
+function fieldBinding(names: readonly string[], fields: Readonly<Record<string, string>> | undefined) {
+    if (!fields) return;
+    const physical = new Map(names.map((name) => [name, Object.hasOwn(fields, name) ? fields[name]! : name]));
+    if (
+        Object.keys(fields).some((name) => !physical.has(name)) ||
+        new Set(physical.values()).size !== names.length
+    )
+        throw new TypeError("Invalid field binding.");
+    const logical = new Map(Array.from(physical, ([name, key]) => [key, name]));
+    const rename = (map: Map<string, string>, record: unknown) => {
+        if (!record || typeof record !== "object" || Array.isArray(record))
+            throw new TypeError("Invalid stored row.");
+        return Object.fromEntries(
+            Object.entries(record).flatMap(([name, value]) =>
+                map.has(name) ? [[map.get(name)!, value]] : []
+            )
+        );
+    };
+    return {
+        write: (record: unknown) => rename(physical, record),
+        read: (record: unknown) => rename(logical, record),
+    };
+}
 const Stamp = Schema.Struct({ signature: Schema.String });
 
 /** Derive runtime codecs or bind generated codecs to the existing ontology definitions. */
@@ -120,6 +174,7 @@ export const makeStorageModel = Effect.fnUntraced(function* <
 >(options: {
     readonly namespace: string;
     readonly ir: IR;
+    readonly layout?: StorageLayout;
     readonly schemas?: C & Record<IR["objectTypes"][number]["name"], ObjectCodecs[string]>;
 }): Effect.fn.Return<StorageModel<ObjectsFor<IR, C>>, OntologyStorageError> {
     return yield* Effect.try({
@@ -149,21 +204,81 @@ export const makeStorageModel = Effect.fnUntraced(function* <
                         throw new TypeError(`Missing primary key property for ${definition.name}.`);
                     const key = Schema.decodeUnknownSync(primaryKeySchema(ir, primaryKey.type));
                     const core = Schema.decodeUnknownSync(Schema.toEncoded(schema));
+                    const encode = Schema.encodeUnknownSync(schema);
+                    const references = definition.properties.filter(({ type }) =>
+                        Array.from(handleTypes(type, types)).some(
+                            (h) => h.kind === "ontologyReference" || h.kind === "egressReference"
+                        )
+                    );
                     const object = Object.freeze({
                         name: definition.name,
                         definition,
                         [ObjectTypeId]: undefined,
                     }) as unknown as ObjectStore<unknown>;
+                    const binding = options.layout?.objects[definition.name];
+                    if (options.layout && (!binding || !binding.table || !binding.owner))
+                        throw new TypeError(`Missing layout binding for ${definition.name}.`);
+                    const aliases = fieldBinding(
+                        definition.properties.map((p) => p.name),
+                        binding?.fields
+                    );
+                    const table = Table.make({
+                        name:
+                            binding?.table ??
+                            JSON.stringify(["ontology", options.namespace, "object", definition.name]),
+                        keyField: definition.primaryKey,
+                        codec: aliases
+                            ? {
+                                  encode: (value) => aliases.write(core(value)),
+                                  decode: (value) => core(aliases.read(value)),
+                              }
+                            : { encode: core, decode: core },
+                    });
+                    const readers = new Map<string, ReadTable<Record<string, unknown>>>();
                     stores.set(object, {
+                        owner: binding?.owner ?? definition.name,
                         // Even an empty value can release previous roots. Skip root queries only
                         // when the schema rules out attachments for every row of this object type.
                         hasAttachments: definition.properties.some(({ type }) => hasAttachments(type, types)),
                         key,
-                        table: Table.make({
-                            name: JSON.stringify(["ontology", options.namespace, "object", definition.name]),
-                            codec: { encode: core, decode: core },
-                        }),
-                        encode: Schema.encodeUnknownSync(schema),
+                        table,
+                        project: (fields) => {
+                            const columns = Array.from(new Set([definition.primaryKey, ...fields]));
+                            const id = JSON.stringify(columns);
+                            const cached = readers.get(id);
+                            if (cached) return cached;
+                            const selected = definition.properties.filter((p) => columns.includes(p.name));
+                            if (selected.length !== columns.length)
+                                throw new Error("Unknown projected property.");
+                            if (columns.length === definition.properties.length) return table;
+                            const decode = Schema.decodeUnknownSync(
+                                Schema.toEncoded(compileEffectStruct(ir, selected))
+                            );
+                            const reader = {
+                                ...Table.make<Record<string, unknown>>({
+                                    name: table.name,
+                                    keyField: table.keyField,
+                                    codec: {
+                                        encode: (value) => value,
+                                        decode: aliases ? (value) => decode(aliases.read(value)) : decode,
+                                    },
+                                }),
+                                columns,
+                            };
+                            if (readers.size >= 64) readers.delete(readers.keys().next().value!);
+                            readers.set(id, reader);
+                            return reader;
+                        },
+                        encode: references.length
+                            ? (value) => {
+                                  const row = { ...encode(value) };
+                                  for (const { name, type } of references) {
+                                      if (Object.hasOwn(row, name))
+                                          row[name] = mapSources(ir, type, row[name]);
+                                  }
+                                  return row;
+                              }
+                            : encode,
                         decode: Schema.decodeUnknownSync(schema),
                     });
                     return [definition.name, object];
@@ -174,7 +289,7 @@ export const makeStorageModel = Effect.fnUntraced(function* <
                 objects: Object.freeze(objects),
                 [StorageModelId]: true as const,
             });
-            const signature = JSON.stringify(
+            const shape = JSON.stringify(
                 typeIdentity({
                     types: ir.types.map(({ name, type }) => ({ name, type })),
                     objects: ir.objectTypes.map(({ name, primaryKey, properties }) => ({
@@ -184,6 +299,23 @@ export const makeStorageModel = Effect.fnUntraced(function* <
                     })),
                 })
             );
+            const mappings = Object.entries(options.layout?.objects ?? {})
+                .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+                .flatMap(([name, binding]) =>
+                    binding.fields
+                        ? [
+                              [
+                                  name,
+                                  Object.entries(binding.fields).sort(([a], [b]) =>
+                                      a < b ? -1 : a > b ? 1 : 0
+                                  ),
+                              ],
+                          ]
+                        : []
+                );
+            const signature = options.layout
+                ? JSON.stringify([options.layout.generation, shape, ...mappings])
+                : shape;
             const stamp = Table.make({
                 name: JSON.stringify(["ontology", options.namespace, "model"]),
                 codec: { encode: Schema.encodeSync(Stamp), decode: Schema.decodeUnknownSync(Stamp) },

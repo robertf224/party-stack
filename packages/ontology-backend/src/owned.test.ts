@@ -1,4 +1,4 @@
-import { o, type OntologyIR } from "@party-stack/ontology-spec";
+import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import { OntologyStorageError, SchemaMismatch } from "@party-stack/ontology-storage";
 import { byteSource } from "@party-stack/ontology-storage/blobs";
 import { collectByteBlob } from "@party-stack/ontology-storage/blobs";
@@ -22,8 +22,8 @@ const ir: OntologyIR = {
         pluralDisplayName: name,
         primaryKey: "id",
         properties: [
-            { name: "id", displayName: "Id", type: o.string({}) },
-            { name: "count", displayName: "Count", type: o.integer({}) },
+            { name: "id", displayName: "Id", type: Type.string({}) },
+            { name: "count", displayName: "Count", type: Type.integer({}) },
         ],
     })),
     actionTypes: ["increment", "fail"].map((name) => ({
@@ -31,8 +31,8 @@ const ir: OntologyIR = {
         displayName: name,
         logic: [],
         parameters: [
-            { name: "id", displayName: "Id", type: o.string({}) },
-            { name: "amount", displayName: "Amount", type: o.integer({}) },
+            { name: "id", displayName: "Id", type: Type.string({}) },
+            { name: "amount", displayName: "Amount", type: Type.integer({}) },
         ],
     })),
 };
@@ -115,15 +115,15 @@ test("owned commits atomically persist rows, receipts, and ordered source-scoped
                 backend.applyAction({ ...invocation, parameters: { id: "counter", amount: 2 } })
             );
             expect(Result.isFailure(conflict) && conflict.failure.kind).toBe("Conflict");
-            const snapshot = yield* backend.loadSubset(objectSubset("Counter"));
+            const snapshot = yield* backend.query(objectSubset("Counter"));
             expect(snapshot.rows).toEqual([{ key: "counter", value: { id: "counter", count: 1 } }]);
             expect(snapshot.cursor).toBe(receipt.cursor);
             const failed = yield* Effect.result(
                 backend.applyAction({ id: "failed", name: "fail", parameters: { id: "ignored", amount: 1 } })
             );
             expect(Result.isFailure(failed)).toBe(true);
-            expect((yield* backend.loadSubset(objectSubset("Other"))).rows).toEqual([]);
-            expect((yield* backend.loadSubset(objectSubset("Counter"))).rows).toEqual(snapshot.rows);
+            expect((yield* backend.query(objectSubset("Other"))).rows).toEqual([]);
+            expect((yield* backend.query(objectSubset("Counter"))).rows).toEqual(snapshot.rows);
             const all = yield* backend.changes!.pull({});
             expect(all.commits).toEqual([
                 {
@@ -178,7 +178,7 @@ test("concurrent actions read their transaction state and journal pagination nev
                 ),
                 { concurrency: "unbounded" }
             );
-            expect((yield* backend.loadSubset(objectSubset("Counter"))).rows[0]?.value.count).toBe(12);
+            expect((yield* backend.query(objectSubset("Counter"))).rows[0]?.value.count).toBe(12);
             let cursor: string | undefined;
             const ids: string[] = [];
             do {
@@ -230,8 +230,8 @@ test("owned action transactions reject uploads collected before commit and retai
                             pluralDisplayName: "Assets",
                             primaryKey: "id",
                             properties: [
-                                { name: "id", displayName: "ID", type: o.string({}) },
-                                { name: "photo", displayName: "Photo", type: o.attachment({}) },
+                                { name: "id", displayName: "ID", type: Type.string({}) },
+                                { name: "photo", displayName: "Photo", type: Type.attachment({}) },
                             ],
                         },
                     ],
@@ -241,8 +241,8 @@ test("owned action transactions reject uploads collected before commit and retai
                             displayName: "Create",
                             logic: [],
                             parameters: [
-                                { name: "id", displayName: "ID", type: o.string({}) },
-                                { name: "photo", displayName: "Photo", type: o.attachment({}) },
+                                { name: "id", displayName: "ID", type: Type.string({}) },
+                                { name: "photo", displayName: "Photo", type: Type.attachment({}) },
                             ],
                         },
                     ],
@@ -285,7 +285,7 @@ test("owned action transactions reject uploads collected before commit and retai
                 yield* Deferred.succeed(finish, undefined);
                 const collectedFirst = yield* Fiber.join(action);
                 expect(Result.isFailure(collectedFirst)).toBe(true);
-                expect((yield* backend.loadSubset(objectSubset("Asset"))).rows).toEqual([]);
+                expect((yield* backend.query(objectSubset("Asset"))).rows).toEqual([]);
                 expect(yield* blobs.metadata("photo")).toBeUndefined();
                 // No successful receipt was recorded: the same invocation can upload again.
                 const committedFirst = yield* backend.applyAction({
@@ -315,7 +315,7 @@ test("trusted integrations share the action journal and preserve callback errors
                 tables,
                 mutators: {},
             });
-            const before = yield* backend.loadSubset(objectSubset("Counter"));
+            const before = yield* backend.query(objectSubset("Counter"));
             const value = yield* backend.storage.transaction((tx) =>
                 Effect.gen(function* () {
                     yield* tx.put("Counter", { id: "one", count: 1 });
@@ -388,7 +388,7 @@ test("a failed journal append rolls back the integration's object writes", async
                 tables,
                 mutators: {},
             });
-            const before = yield* backend.loadSubset(objectSubset("Counter"));
+            const before = yield* backend.query(objectSubset("Counter"));
             rejectJournal = true;
             const exit = yield* Effect.exit(
                 backend.storage.transaction((tx) => tx.put("Counter", { id: "one", count: 1 }))
@@ -397,7 +397,7 @@ test("a failed journal append rolls back the integration's object writes", async
             rejectJournal = false;
             expect(yield* backend.storage.read((tx) => tx.get("Counter", "one"))).toBeUndefined();
             expect((yield* backend.changes!.pull({ cursor: before.cursor })).commits).toEqual([]);
-            expect((yield* backend.loadSubset(objectSubset("Counter"))).cursor).toBe(before.cursor);
+            expect((yield* backend.query(objectSubset("Counter"))).cursor).toBe(before.cursor);
             yield* backend.storage.transaction((tx) => tx.put("Counter", { id: "one", count: 1 }));
             expect((yield* backend.changes!.pull({ cursor: before.cursor })).commits).toHaveLength(1);
         }).pipe(Effect.scoped)
@@ -417,7 +417,7 @@ test("unknown names are invalid requests, while declared capabilities without ha
                             name: "declared",
                             displayName: "Declared",
                             parameters: [],
-                            returnType: o.string({}),
+                            returnType: Type.string({}),
                         },
                     ],
                 },
@@ -464,14 +464,14 @@ test("action results commit with edits and survive receipt recovery without reex
                             displayName: "Result",
                             parameters: [],
                             logic: [],
-                            returnType: o.timestamp({}),
+                            returnType: Type.timestamp({}),
                         },
                         {
                             name: "invalidResult",
                             displayName: "Invalid result",
                             parameters: [],
                             logic: [],
-                            returnType: o.integer({}),
+                            returnType: Type.integer({}),
                         },
                     ],
                 };
@@ -507,9 +507,9 @@ test("action results commit with edits and survive receipt recovery without reex
                     _tag: "Failure",
                     failure: { kind: "InvalidResponse", actionOutcome: "not-committed" },
                 });
-                expect(
-                    (yield* reopened.loadSubset(objectSubset("Counter"))).rows.map((row) => row.key)
-                ).toEqual(["one"]);
+                expect((yield* reopened.query(objectSubset("Counter"))).rows.map((row) => row.key)).toEqual([
+                    "one",
+                ]);
             })
         )
     );
@@ -551,7 +551,7 @@ test("acquired owned watches buffer commits before stream consumption", async ()
                     name: "increment",
                     parameters: { id: "one", amount: 4 },
                 });
-                expect((yield* backend.loadSubset(objectSubset("Counter"))).rows[0]?.value.count).toBe(4);
+                expect((yield* backend.query(objectSubset("Counter"))).rows[0]?.value.count).toBe(4);
             })
         )
     );

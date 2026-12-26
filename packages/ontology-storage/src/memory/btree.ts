@@ -34,6 +34,30 @@ const branch = <A>(children: readonly Node<A>[]): Branch<A> => ({
 });
 const occupancy = <A>(node: Node<A>) => (node.kind === "leaf" ? node.items.length : node.children.length);
 
+/** Load an already ordered, duplicate-free run without copying a path per key.
+ * Distribute the last short group across its siblings so deletion can rely on
+ * every non-root node having at least the minimum occupancy. */
+export function fromSorted<A>(items: readonly A[]): BTree<A> {
+    if (!items.length) return undefined;
+    const level = <B>(input: readonly B[], make: (group: readonly B[]) => Node<A>) => {
+        const groups = Math.ceil(input.length / maximum);
+        const nodes: Node<A>[] = [];
+        for (let i = 0; i < groups; i++)
+            nodes.push(
+                make(
+                    input.slice(
+                        Math.floor((i * input.length) / groups),
+                        Math.floor(((i + 1) * input.length) / groups)
+                    )
+                )
+            );
+        return nodes;
+    };
+    let nodes = level(items, leaf<A>);
+    while (nodes.length > 1) nodes = level(nodes, branch<A>);
+    return nodes[0];
+}
+
 /** Lower-bound position, or upper-bound position when inclusive counts equality. */
 function position<A>(items: readonly A[], compare: (item: A) => number, inclusive: boolean): number {
     let lo = 0,

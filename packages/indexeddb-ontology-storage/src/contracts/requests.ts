@@ -42,6 +42,10 @@ export const checkRequestLifetime = () =>
                 const keys = Array.from({ length: 200 }, (_, i) => i);
                 expect(yield* tables.getMany(rows, keys)).toEqual(keys.map((key) => ({ key, value: key })));
                 expect(peak).toBeGreaterThan(1);
+                const missing = [199, ...keys.slice().reverse(), 201, 202, 0, 0, 128, 129];
+                expect(yield* tables.getMany(rows, missing)).toEqual(
+                    missing.filter((key) => key < 200).map((key) => ({ key, value: key }))
+                );
                 expect(peak).toBeLessThanOrEqual(128);
                 expect(active).toBe(0);
             } finally {
@@ -77,7 +81,7 @@ export const checkRequestLifetime = () =>
             try {
                 yield* tables.put(indexed, "one", { name: "First", tags: ["old", "old"] });
                 yield* tables.put(indexed, "one", { name: "FIRST", tags: ["new"] });
-                expect(peak).toBeGreaterThan(1);
+                expect(peak).toBe(0);
                 expect(active).toBe(0);
                 yield* tables.putMany(
                     rows,
@@ -93,6 +97,49 @@ export const checkRequestLifetime = () =>
             expect(yield* tables.query(indexed, { where: ilike(field("name"), "first") })).toHaveLength(1);
             expect(yield* tables.query(indexed, { where: contains(field("tags"), "old") })).toEqual([]);
             expect(yield* tables.query(indexed, { where: contains(field("tags"), "new") })).toHaveLength(1);
+            {
+                // A synchronous native exception after the first page must
+                // not commit a prefix, even if the application catches it.
+                let n = 0;
+                const broken = vi.spyOn(IDBObjectStore.prototype, "put").mockImplementation(function (
+                    this: IDBObjectStore,
+                    ...args
+                ) {
+                    if (this.name === "rows" && args[0].table === rows.name && ++n === 150)
+                        throw new DOMException("test quota", "QuotaExceededError");
+                    return Reflect.apply(nativePut, this, args);
+                });
+                const batch = Array.from({ length: 210 }, (_, i) => ({ key: i + 300, value: i }));
+                try {
+                    const attempt = yield* Effect.exit(
+                        tables.transaction((tx) => Effect.exit(tx.putMany(rows, batch)))
+                    );
+                    expect(n).toBe(150);
+                    expect(Exit.isFailure(attempt)).toBe(true);
+                } finally {
+                    broken.mockRestore();
+                }
+                expect(
+                    yield* tables.getMany(
+                        rows,
+                        batch.map((r) => r.key)
+                    )
+                ).toEqual([]);
+                yield* tables.transaction((tx) =>
+                    Effect.gen(function* () {
+                        const data = batch.map(({ key }) => ({
+                            key,
+                            value: { name: "name" + key, tags: ["native"] },
+                        }));
+                        yield* tx.putMany(indexed, data);
+                        const keys = data.slice(1).map((r) => r.key);
+                        yield* tx.deleteMany!(indexed, [...keys, ...keys, "missing"]);
+                        expect(
+                            yield* tx.query(indexed, { where: contains(field("tags"), "native") })
+                        ).toEqual(data.slice(0, 1));
+                    })
+                );
+            }
             const entered = yield* Deferred.make<void>();
             const resume = yield* Deferred.make<void>();
             const writing = yield* Effect.forkChild(

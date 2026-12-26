@@ -1,11 +1,12 @@
 import { makeOntologyBackend } from "@party-stack/ontology-backend";
-import { o, type OntologyIR } from "@party-stack/ontology-spec";
+import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import { and, field, inArray, isUndefined, not, ne } from "@party-stack/ontology-storage";
-import { makeBlobStorage } from "@party-stack/ontology-storage/blobs";
+import { makeBlobStorage, type BlobRoots } from "@party-stack/ontology-storage/blobs";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { MemoryBlobBytesStore } from "@party-stack/runtime";
 import { Effect, Exit, Scope, Stream } from "effect";
 import { expect, test } from "vitest";
+import { testSessions } from "./testing.js";
 import { makeReplica, replicaStateSource } from "./testing.js";
 import type { DeliveryChange, DeliveryRecord } from "@party-stack/ontology-backend/delivery";
 import type { Query } from "@party-stack/ontology-storage";
@@ -22,8 +23,8 @@ const ir: OntologyIR = {
             pluralDisplayName: "Documents",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "ID", type: o.string({}) },
-                { name: "file", displayName: "File", type: o.optional({ type: o.attachment({}) }) },
+                { name: "id", displayName: "ID", type: Type.string({}) },
+                { name: "file", displayName: "File", type: Type.optional({ type: Type.attachment({}) }) },
             ],
         },
     ],
@@ -47,7 +48,7 @@ const fixture = Effect.fnUntraced(function* (batch = true) {
     const reads: number[] = [];
     const repairQueries: string[] = [];
     const ownerPages: number[] = [];
-    const rootIds: string[][] = [];
+    const rootIds: BlobRoots["ids"][] = [];
     const baseName = JSON.stringify(["replica", "delivery-child", "parent-base:Document"]);
     const tables: typeof storage = {
         ...storage,
@@ -94,7 +95,7 @@ const fixture = Effect.fnUntraced(function* (batch = true) {
             sourceId: "empty",
             supportsIdempotency: false,
             executeFunction: () => Effect.void,
-            loadSubset: () => Effect.succeed({ rows: [], complete: true }),
+            scan: () => Effect.succeed({ rows: [], complete: true }),
             applyAction: () => Effect.die("No action is expected."),
         }),
     });
@@ -110,12 +111,15 @@ const fixture = Effect.fnUntraced(function* (batch = true) {
             ...blobs,
             in: (tx) => ({
                 ...blobs.in(tx),
-                ownersWithRoots: batch
-                    ? (owners) => {
-                          ownerPages.push(owners.length);
-                          return blobs.in(tx).ownersWithRoots!(owners);
-                      }
-                    : undefined,
+                retainMany: (changes) => {
+                    ownerPages.push(changes.length);
+                    for (const { owner, ids, group } of changes)
+                        if (group === JSON.stringify(["replica-row", "delivery-child", "base", "Document"])) {
+                            retained.push(owner);
+                            rootIds.push([...ids]);
+                        }
+                    return blobs.in(tx).retainMany(changes);
+                },
                 retain: (owner, ids, settings) => {
                     if (
                         settings?.group ===
@@ -131,7 +135,7 @@ const fixture = Effect.fnUntraced(function* (batch = true) {
     });
     // Acquire a real session and definition witness; frames below vary only the selected rows.
     const connection = yield* Scope.fork(yield* Effect.scope);
-    const opened = yield* Scope.provide(child.openParentDelivery(source), connection);
+    const opened = yield* Scope.provide(child.openParentDelivery(testSessions(source)), connection);
     const pull = yield* Scope.provide(Stream.toPull(opened.subscription.frames), connection);
     const metadata = (yield* pull)[0]!.metadata!;
     yield* Scope.close(connection, Exit.void);
@@ -323,7 +327,9 @@ test.each([true, false])(
                     expect(yield* f.blobs.collectGarbage({ olderThanMs: 0, orphanGraceMs: 0 })).toBe(1);
                     expect((yield* f.blobs.metadata("old"))?.byteKey).toBeUndefined();
                     const singles = reads.filter((n) => n === 1).length;
-                    expect(singles < 10).toBe(batch);
+                    // Selection reads stay batched even on drivers with only scalar deletes.
+                    expect(singles).toBeLessThan(10);
+                    expect(reads).toContain(128);
                 })
             )
         );
@@ -392,8 +398,8 @@ test.each([true, false])(
                         ...Array.from({ length: 129 }, (_, i) => plain("blank-" + i)),
                     ];
                     yield* f.patch(rows.map((record) => ({ kind: "put", record })));
-                    expect(f.ownerPages).toEqual(batch ? [128, 3] : []);
-                    expect(f.rootIds).toHaveLength(batch ? 2 : 131);
+                    expect(f.ownerPages).toEqual([128, 3]);
+                    expect(f.rootIds).toHaveLength(131);
                     expect(f.rootIds.filter((group) => group.length)).toEqual([["new"]]);
                     expect(yield* f.blobs.collectGarbage({ olderThanMs: 0, orphanGraceMs: 0 })).toBe(1);
                     expect((yield* f.blobs.metadata("old"))?.byteKey).toBeUndefined();

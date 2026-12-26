@@ -10,10 +10,15 @@ import {
 import type { BlobManagerService } from "./manager.js";
 import type { BlobMetadataField, PartialBlobMetadata } from "./types.js";
 import type { BackendAttachments } from "@party-stack/ontology-backend";
-import type { OntologyIR } from "@party-stack/ontology-spec";
+import type { AttachmentSlice, OntologyIR } from "@party-stack/ontology-spec";
 import type { OntologyAttachmentCreateTarget } from "@party-stack/ontology-spec/utils";
 import type { attachment } from "@party-stack/ontology-spec/values";
-import type { ByteInput, ByteSource, ReadableByteInput } from "@party-stack/ontology-storage/blobs";
+import type {
+    ByteInput,
+    ByteSource,
+    ByteRange,
+    ReadableByteInput,
+} from "@party-stack/ontology-storage/blobs";
 import type { Scope } from "effect";
 
 export interface AttachmentCreateOptions {
@@ -32,11 +37,11 @@ export interface ReplicaAttachments {
         options?: AttachmentCreateOptions
     ) => Effect.Effect<AttachmentCreation, BackendError>;
     /** The caller Scope owns this read, including cold-cache fill before consumption. */
-    readonly source: (
-        value: attachment,
-        options?: { readonly signal?: AbortSignal }
+    readonly open: (
+        value: attachment | AttachmentSlice,
+        options?: { readonly signal?: AbortSignal; readonly range?: ByteRange }
     ) => Effect.Effect<ByteSource, BackendError, Scope.Scope>;
-    readonly blob: (value: attachment) => Effect.Effect<Blob, BackendError>;
+    readonly blob: (value: attachment | AttachmentSlice) => Effect.Effect<Blob, BackendError>;
     readonly metadata: (
         value: attachment,
         options?: { readonly select?: readonly BlobMetadataField[] }
@@ -115,7 +120,7 @@ export const makeReplicaAttachments = Effect.fnUntraced(function* (options: {
             if (!settings?.eager || !options.stage) return { attachment: value };
             const fiber = yield* Effect.forkIn(
                 Effect.gen(function* () {
-                    const bytes = yield* manager.source(id);
+                    const bytes = yield* manager.open(id);
                     const materialized = yield* options.stage!(value, bytes, {
                         target: type?.kind === "attachment" ? type.value : undefined,
                     });
@@ -126,14 +131,25 @@ export const makeReplicaAttachments = Effect.fnUntraced(function* (options: {
             );
             return { attachment: value, isMaterialized: Fiber.join(fiber) };
         }),
-        source: (value, settings) =>
-            Effect.flatMap(requireManager(), (manager) =>
-                manager.source(value.id, { signal: settings?.signal, meta: { attachment: value } })
-            ),
-        blob: (value) =>
-            Effect.flatMap(requireManager(), (manager) =>
-                manager.read(value.id, { meta: { attachment: value } })
-            ),
+        open: (input, settings) =>
+            Effect.flatMap(requireManager(), (manager) => {
+                const value = "attachment" in input ? input.attachment : input;
+                if ("attachment" in input && settings?.range)
+                    return Effect.fail(invalid("A slice already specifies a range."));
+                return manager.open(value.id, {
+                    signal: settings?.signal,
+                    range: "attachment" in input ? input.range : settings?.range,
+                    meta: { attachment: value },
+                });
+            }),
+        blob: (input) =>
+            Effect.flatMap(requireManager(), (manager) => {
+                const value = "attachment" in input ? input.attachment : input;
+                return manager.read(value.id, {
+                    range: "attachment" in input ? input.range : undefined,
+                    meta: { attachment: value },
+                });
+            }),
         metadata: Effect.fn("Replica.attachments.metadata")(function* (value, settings) {
             const manager = yield* requireManager();
             const select = settings?.select ?? ["size", "type", "name"];

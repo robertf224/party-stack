@@ -1,7 +1,8 @@
 import { BackendError } from "@party-stack/ontology-backend";
+import { liveQueryHandler } from "@party-stack/ontology-backend";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
-import { replicaStateSource } from "@party-stack/ontology-replica/infrastructure";
-import { o, type OntologyIR } from "@party-stack/ontology-spec";
+import { replicaSessions } from "@party-stack/ontology-replica/infrastructure";
+import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Runtime } from "@party-stack/runtime";
 import { makeTestRuntime } from "@party-stack/runtime/testing";
@@ -10,8 +11,9 @@ import { Effect, Exit, Scope, Fiber, Deferred } from "effect";
 import { expect, test, vi } from "vite-plus/test";
 import { replicaController } from "../../../ontology-replica/lib/internal.js";
 import { makeReplica as makeNativeReplica } from "../../../ontology-replica/lib/service.js";
+import { observe } from "../live/observe.test-support.js";
 import { makeReplicaOntologyView } from "./view.js";
-import type { LiveOntology } from "../live/LiveOntology.js";
+import type { OntologyReplica } from "../live/OntologyReplica.js";
 import type { ActionRequest } from "@party-stack/ontology-backend";
 import type { OwnedTransaction } from "@party-stack/ontology-backend/owned";
 
@@ -34,8 +36,8 @@ const ir: OntologyIR = {
             pluralDisplayName: "Notes",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "ID", type: o.string({}) },
-                { name: "title", displayName: "Title", type: o.string({}) },
+                { name: "id", displayName: "ID", type: Type.string({}) },
+                { name: "title", displayName: "Title", type: Type.string({}) },
             ],
         },
     ],
@@ -70,7 +72,7 @@ test("SDK commands start local work before returning their Promise and never run
                     makeReplicaOntologyView({
                         ir,
                         context: {},
-                        attachments: {} as LiveOntology["attachments"],
+                        attachments: {} as OntologyReplica["attachments"],
                         replica: {
                             ...replica,
                             actions: {
@@ -149,12 +151,24 @@ test.each(["incremental", "snapshot"] as const)(
                         parameters: { title: "old" },
                     });
                     yield* Effect.result(owner.syncOnce);
-                    const parent = replicaStateSource(owner);
+                    const parent = replicaSessions(owner);
                     const child = yield* makeReplica({
                         namespace: "controls-child",
                         ir,
                         tables: runtime.tables,
-                        source: delivery === "snapshot" ? { ...parent, subscribe: undefined } : parent,
+                        backend: {
+                            ...owned,
+                            sourceId: owner.sourceId,
+                            ...parent,
+                            liveQuery: liveQueryHandler(parent.liveQuery, (document, { delivery: request }) =>
+                                parent.liveQuery(document, {
+                                    delivery: {
+                                        ...request,
+                                        policy: { ...request.policy, snapshotOnly: delivery === "snapshot" },
+                                    },
+                                })
+                            ),
+                        },
                         mutators: { rename },
                         cache: { objects: false },
                     });
@@ -165,18 +179,18 @@ test.each(["incremental", "snapshot"] as const)(
                             ...child,
                             syncOnce: Effect.die("Outbox controls must not run a bridge sync pass."),
                         },
-                        attachments: {} as LiveOntology["attachments"],
+                        attachments: {} as OntologyReplica["attachments"],
                     }).pipe(Effect.provideService(Runtime, runtime));
                     yield* Effect.promise(async () => {
-                        await view.outbox.collection._sync.loadSubset({});
+                        const entries = await observe(view.outbox.entries);
                         await vi.waitFor(() =>
-                            expect(view.outbox.collection.get("controlled")).toMatchObject({
+                            expect(entries().find((entry) => entry.id === "controlled")).toMatchObject({
                                 status: "blocked",
                             })
                         );
                         await view.outbox.retry("controlled");
                         await vi.waitFor(() =>
-                            expect(view.outbox.collection.get("controlled")).toMatchObject({
+                            expect(entries().find((entry) => entry.id === "controlled")).toMatchObject({
                                 status: "queued",
                             })
                         );
@@ -184,16 +198,16 @@ test.each(["incremental", "snapshot"] as const)(
                             request.parameters.title = "corrected";
                         });
                         await vi.waitFor(() =>
-                            expect(view.outbox.collection.get("controlled")?.request.parameters.title).toBe(
-                                "corrected"
-                            )
+                            expect(
+                                entries().find((entry) => entry.id === "controlled")?.request.parameters.title
+                            ).toBe("corrected")
                         );
                         expect(
                             (await Effect.runPromise(replicaController(owner).pending))[0]?.failureOutcome
                         ).toBe("not-committed");
                         await view.outbox.remove("controlled");
                         await vi.waitFor(() =>
-                            expect(view.outbox.collection.get("controlled")).toBeUndefined()
+                            expect(entries().find((entry) => entry.id === "controlled")).toBeUndefined()
                         );
                     });
                     expect(yield* replicaController(owner).pendingActions).toEqual([]);
@@ -266,7 +280,11 @@ test.each(["pause", "discard-all"] as const)(
                         namespace: "rejected-child",
                         ir,
                         tables: runtime.tables,
-                        source: replicaStateSource(owner),
+                        backend: {
+                            ...owned,
+                            sourceId: owner.sourceId,
+                            ...replicaSessions(owner),
+                        },
                         mutators: { rename },
                         live: false,
                         cache: { objects: false },
@@ -275,7 +293,7 @@ test.each(["pause", "discard-all"] as const)(
                         ir,
                         context: {},
                         replica: child,
-                        attachments: {} as LiveOntology["attachments"],
+                        attachments: {} as OntologyReplica["attachments"],
                     }).pipe(Effect.provideService(Runtime, runtime));
                     yield* replicaController(child).retainActions();
                     const enqueue = Effect.fnUntraced(function* (id: string) {
@@ -309,10 +327,10 @@ test.each(["pause", "discard-all"] as const)(
                             actionOutcome: "not-committed",
                             issues: [{ path: ["title"], code: "TooShort" }],
                         });
-                        await view.outbox.collection._sync.loadSubset({});
                     });
+                    const entries = yield* Effect.promise(() => observe(view.outbox.entries));
                     if (failureStrategy === "discard-all") {
-                        expect(view.outbox.collection.get("correct")).toBeUndefined();
+                        expect(entries().find((entry) => entry.id === "correct")).toBeUndefined();
                         expect(yield* replicaController(owner).pendingActions).toEqual([]);
                         expect(yield* replicaController(child).pendingActions).toEqual([]);
                         const lateWait = yield* Effect.result(child.outbox.wait("correct"));
@@ -322,7 +340,7 @@ test.each(["pause", "discard-all"] as const)(
                         });
                         return;
                     }
-                    expect(view.outbox.collection.get("correct")).toMatchObject({
+                    expect(entries().find((entry) => entry.id === "correct")).toMatchObject({
                         status: "blocked",
                         attempts: 1,
                         lastError: {
@@ -394,13 +412,13 @@ test("memory views await durable owner acceptance, inspect shared actions and su
                     live: false,
                     cache: { objects: false },
                 });
-                const parent = replicaStateSource(owner);
+                const parent = replicaSessions(owner);
                 const source = {
-                    ...parent,
-                    submit: (request: Parameters<typeof parent.submit>[0]) =>
+                    ...parent.speculative,
+                    submit: (request: Parameters<typeof parent.speculative.submit>[0]) =>
                         Deferred.succeed(forwarding, undefined).pipe(
                             Effect.andThen(Deferred.await(allowForward)),
-                            Effect.andThen(parent.submit(request))
+                            Effect.andThen(parent.speculative.submit(request))
                         ),
                 };
                 const open = Effect.fnUntraced(function* (name: string) {
@@ -418,7 +436,12 @@ test("memory views await durable owner acceptance, inspect shared actions and su
                                 namespace: name,
                                 ir,
                                 tables: runtime.tables,
-                                source,
+                                backend: {
+                                    ...backend,
+                                    sourceId: owner.sourceId,
+                                    ...parent,
+                                    speculative: source,
+                                },
                                 mutators: { rename },
                                 live: false,
                                 cache: { objects: false },
@@ -428,7 +451,7 @@ test("memory views await durable owner acceptance, inspect shared actions and su
                                 context: {},
                                 replica,
                                 writes: { defaultVisibility: "optimistic" },
-                                attachments: {} as LiveOntology["attachments"],
+                                attachments: {} as OntologyReplica["attachments"],
                             }).pipe(Effect.provideService(Runtime, runtime));
                             return { replica, view };
                         }),
@@ -463,9 +486,7 @@ test("memory views await durable owner acceptance, inspect shared actions and su
                     )
                 );
                 expect(accepted).toBe(false);
-                yield* Effect.promise(async () => {
-                    await first.view.outbox.collection._sync.loadSubset({});
-                });
+                const firstEntries = yield* Effect.promise(() => observe(first.view.outbox.entries));
                 const forwardingFiber = yield* Effect.forkChild(first.replica.syncOnce);
                 yield* Deferred.await(forwarding);
                 expect((yield* first.replica.outbox.entries)[0]).toMatchObject({
@@ -474,7 +495,7 @@ test("memory views await durable owner acceptance, inspect shared actions and su
                 });
                 yield* Effect.promise(() =>
                     vi.waitFor(() =>
-                        expect(first.view.outbox.collection.get("rename")).toMatchObject({
+                        expect(firstEntries().find((entry) => entry.id === "rename")).toMatchObject({
                             status: "sending",
                             attemptStage: "forwarding",
                         })
@@ -494,7 +515,7 @@ test("memory views await durable owner acceptance, inspect shared actions and su
                 });
                 yield* Effect.promise(() =>
                     vi.waitFor(() =>
-                        expect(first.view.outbox.collection.get("rename")).toMatchObject({
+                        expect(firstEntries().find((entry) => entry.id === "rename")).toMatchObject({
                             status: "queued",
                             attemptStage: "execution",
                             attempts: 0,
@@ -502,9 +523,7 @@ test("memory views await durable owner acceptance, inspect shared actions and su
                     )
                 );
                 yield* second.replica.syncOnce;
-                yield* Effect.promise(async () => {
-                    await second.view.outbox.collection._sync.loadSubset({});
-                });
+                const secondEntries = yield* Effect.promise(() => observe(second.view.outbox.entries));
                 expect((yield* second.replica.outbox.entries).map((entry) => entry.invocation.id)).toEqual([
                     "rename",
                 ]);
@@ -518,7 +537,7 @@ test("memory views await durable owner acceptance, inspect shared actions and su
                 yield* second.replica.syncOnce;
                 yield* Effect.promise(() =>
                     vi.waitFor(() =>
-                        expect(second.view.outbox.collection.get("rename")).toMatchObject({
+                        expect(secondEntries().find((entry) => entry.id === "rename")).toMatchObject({
                             status: "sending",
                             attemptStage: "execution",
                             attempts: 1,

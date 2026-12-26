@@ -1,6 +1,6 @@
 import { pull } from "@party-stack/ontology-backend/meta";
 import { objectSubset, resolveSubsetSnapshot } from "@party-stack/ontology-backend/subset";
-import { o } from "@party-stack/ontology-spec";
+import { Type } from "@party-stack/ontology-spec";
 import metaOntology from "@party-stack/ontology-spec/meta";
 import { eq, field, inArray } from "@party-stack/ontology-storage";
 import { Effect } from "effect";
@@ -34,8 +34,7 @@ test("pull declares the known Foundry current-user context without an app transf
         })
     );
     expect(result.context).toEqual({
-        type: o.struct({ fields: [{ name: "userId", displayName: "User ID", type: o.string({}) }] }),
-        partition: [["userId"]],
+        type: Type.struct({ fields: [{ name: "user", displayName: "User ID", type: Type.string({}) }] }),
     });
 });
 
@@ -73,7 +72,7 @@ test("malformed metadata identities are nonretryable response failures", async (
 
 function loadSubset(subset: import("@party-stack/ontology-spec/query/ir").ObjectSubset) {
     return backend()
-        .loadSubset(subset)
+        .query(subset)
         .pipe(
             Effect.flatMap((snapshot) => resolveSubsetSnapshot(metaOntology, subset, snapshot)),
             Effect.map((result) => result.snapshot)
@@ -82,7 +81,7 @@ function loadSubset(subset: import("@party-stack/ontology-spec/query/ir").Object
 
 test("an empty name selection does not certify an empty complete metadata collection", async () => {
     const requested = objectSubset("ObjectType", { where: inArray(field("name"), []) });
-    const snapshot = await Effect.runPromise(backend().loadSubset(requested));
+    const snapshot = await Effect.runPromise(backend().query(requested));
     expect(snapshot.fulfilledSubset).toEqual(requested);
     expect(snapshot.rows).toEqual([]);
     expect(mocks.load).not.toHaveBeenCalled();

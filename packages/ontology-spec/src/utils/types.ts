@@ -1,10 +1,19 @@
-import { inputAttachmentTypes } from "./attachmentTypes.js";
+import { handleTypes } from "./handleTypes.js";
 import type { OntologyIR, TypeDef } from "../ir/generated/types.js";
 import type { OntologyAttachmentCreateTarget } from "./targets.js";
 
+export { handleTypes };
+export { referenceTargets, egressTargets } from "./handleTypes.js";
+
 /** Whether a value can contain an attachment, following named types but leaving encrypted data opaque. */
 export function hasAttachments(type: TypeDef, types: ReadonlyMap<string, TypeDef>): boolean {
-    return !inputAttachmentTypes(type, types).next().done;
+    for (const handle of handleTypes(type, types)) if (handle.kind === "attachment") return true;
+    return false;
+}
+
+export function hasOntologyReferences(type: TypeDef, types: ReadonlyMap<string, TypeDef>): boolean {
+    for (const handle of handleTypes(type, types)) if (handle.kind === "ontologyReference") return true;
+    return false;
 }
 
 export function unwrapType(type: TypeDef): { type: TypeDef; isOptional: boolean } {
@@ -14,8 +23,8 @@ export function unwrapType(type: TypeDef): { type: TypeDef; isOptional: boolean 
     return { type, isOptional: false };
 }
 
-export function resolveType(ir: OntologyIR, type: TypeDef): TypeDef {
-    if (type.kind !== "ref") {
+export function resolveType(ir: Pick<OntologyIR, "types">, type: TypeDef): TypeDef {
+    if (type.kind !== "reference") {
         return type;
     }
     const resolvedType = ir.types.find((candidate) => candidate.name === type.value.name)?.type;
@@ -94,7 +103,8 @@ function getFunctionParameterValueType(
         throw new Error(`Unknown parameter "${target.parameter}" on "${target.function}".`);
     const types = new Map(ir.types.map((entry) => [entry.name, entry.type]));
     let found: Extract<TypeDef, { kind: "attachment" }> | undefined;
-    for (const candidate of inputAttachmentTypes(parameter.type, types)) {
+    for (const candidate of handleTypes(parameter.type, types)) {
+        if (candidate.kind !== "attachment") continue;
         if (found && attachmentKey(found) !== attachmentKey(candidate))
             throw new Error(
                 `Ambiguous attachment target for parameter "${target.parameter}" on "${target.function}". Pass the file directly at its position instead.`

@@ -1,13 +1,13 @@
 import { it } from "@effect/vitest";
 import { makeOntologyBackend } from "@party-stack/ontology-backend";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
-import { o, type OntologyIR } from "@party-stack/ontology-spec";
+import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import { and, eq, evaluateQuery, field } from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Deferred, Effect, Exit, Fiber, Schema, Scope } from "effect";
 import { expect } from "vitest";
 import { makeReplica, replicaStateSource } from "./testing.js";
-import type { OntologySource } from "@party-stack/ontology-backend/protocol";
+import type { TestParent as BoundParent } from "./testing.js";
 import type { CompiledSubset } from "@party-stack/ontology-backend/subset";
 import type { Query } from "@party-stack/ontology-storage";
 
@@ -28,9 +28,9 @@ const ir: OntologyIR = {
             pluralDisplayName: "Items",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "ID", type: o.string({}) },
-                { name: "group", displayName: "Group", type: o.string({}) },
-                { name: "rank", displayName: "Rank", type: o.integer({}) },
+                { name: "id", displayName: "ID", type: Type.string({}) },
+                { name: "group", displayName: "Group", type: Type.string({}) },
+                { name: "rank", displayName: "Rank", type: Type.integer({}) },
             ],
         },
     ],
@@ -72,7 +72,7 @@ const fixture = (initial: readonly Item[]) =>
                 supportsIdempotency: false,
                 applyAction: () => Effect.die("Unexpected action"),
                 executeFunction: () => Effect.void,
-                loadSubset: (request) =>
+                scan: (request) =>
                     Effect.map(compileObjectSubset(ir, request), (subset) => ({
                         complete: true,
                         rows: evaluateQuery(truth, subset.query ?? {}),
@@ -84,12 +84,12 @@ const fixture = (initial: readonly Item[]) =>
         let held = false;
         const stalled = yield* Deferred.make<never>();
         const parent = replicaStateSource(owner);
-        const source: OntologySource = {
+        const source: BoundParent = {
             ...parent,
             updateView: (session, view) =>
                 held ? Deferred.await(stalled) : parent.updateView!(session, view),
-            subscribe: (session, view, policy, resume) =>
-                held ? Deferred.await(stalled) : parent.subscribe!(session, view, policy, resume),
+            openDelivery: (session, view, policy, resume) =>
+                held ? Deferred.await(stalled) : parent.openDelivery!(session, view, policy, resume),
         };
         const local = yield* Memory.make();
         const recounts: number[] = [];

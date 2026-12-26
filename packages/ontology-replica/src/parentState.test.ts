@@ -4,13 +4,14 @@ import { clientRegistry } from "@party-stack/ontology-backend/clients";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
-import { o } from "@party-stack/ontology-spec";
+import { Type } from "@party-stack/ontology-spec";
 import { evaluateQuery } from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
-import { Deferred, Effect, Exit, Scope, Stream } from "effect";
+import { Table } from "@party-stack/ontology-storage/tables";
+import { Deferred, Effect, Exit, Fiber, Scope } from "effect";
 import { TestClock } from "effect/testing";
 import { expect, test } from "vitest";
-import { connectReplicaParent, makeReplica, replicaStateSource } from "./testing.js";
+import { connectReplicaDelivery, makeReplica, replicaStateSource } from "./testing.js";
 import type { ClientSubmission, ReplicaOptions, ReplicaService, ReplicaStateSnapshot } from "./testing.js";
 import type { ActionRequest, OntologyBackendService } from "@party-stack/ontology-backend";
 import type { OntologyIR } from "@party-stack/ontology-spec";
@@ -26,8 +27,8 @@ const ir: OntologyIR = {
             pluralDisplayName: "Counters",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "ID", type: o.string({}) },
-                { name: "count", displayName: "Count", type: o.integer({}) },
+                { name: "id", displayName: "ID", type: Type.string({}) },
+                { name: "count", displayName: "Count", type: Type.integer({}) },
             ],
         },
     ],
@@ -35,7 +36,7 @@ const ir: OntologyIR = {
         {
             name: "increment",
             displayName: "Increment",
-            parameters: [{ name: "delta", displayName: "Delta", type: o.integer({}) }],
+            parameters: [{ name: "delta", displayName: "Delta", type: Type.integer({}) }],
             logic: [],
         },
     ],
@@ -71,7 +72,7 @@ const fixture = Effect.fnUntraced(function* () {
         name: "authoritative",
         sourceId: "authoritative",
         supportsIdempotency: false,
-        loadSubset: (request) =>
+        scan: (request) =>
             Effect.flatMap(compileObjectSubset(ir, request), (subset) =>
                 Effect.sync(() => ({
                     complete: true,
@@ -136,8 +137,6 @@ const client = Effect.fnUntraced(function* (
             openClient: () => Effect.fail(failure()),
             read: () => Effect.fail(failure()),
             acknowledge: () => Effect.fail(failure()),
-            demand: () => Stream.concat(Stream.make(undefined), Stream.never),
-            subscribeChanges: Effect.succeed(Stream.never),
             submit: () => Effect.fail(failure()),
         },
         publish: settings?.publish,
@@ -293,7 +292,7 @@ test("source prediction forwards actions unresolved and shows the parent's predi
                 expect(entry.prediction).toBe("none");
                 expect(entry.optimistic).toBe(true);
                 expect(yield* count(child)).toBe(10);
-                yield* connectReplicaParent(child, replicaStateSource(f.parent));
+                yield* connectReplicaDelivery(child, replicaStateSource(f.parent));
                 yield* until(Effect.map(count(child), (value) => value === 11));
                 const [forwarded] = yield* f.parent.pending;
                 expect([forwarded?.invocation.id, forwarded?.optimistic, forwarded?.prediction]).toEqual([
@@ -329,8 +328,8 @@ test("scoped parent connections transfer local actions and shared progress autom
                 const snapshot = yield* f.parent.snapshotState;
                 const first = (yield* client(snapshot)).replica;
                 const second = (yield* client(snapshot)).replica;
-                yield* connectReplicaParent(first, replicaStateSource(f.parent));
-                yield* connectReplicaParent(second, replicaStateSource(f.parent));
+                yield* connectReplicaDelivery(first, replicaStateSource(f.parent));
+                yield* connectReplicaDelivery(second, replicaStateSource(f.parent));
                 yield* first.enqueue(invocation("B", 1));
                 yield* until(
                     Effect.gen(function* () {
@@ -436,14 +435,10 @@ test("closing a connection interrupts transfer but preserves already accepted wo
                         return yield* Effect.never;
                     }),
                 };
-                const connection = yield* Scope.provide(
-                    connectReplicaParent(child, slowSource),
-                    connectionScope
-                );
+                yield* Scope.provide(connectReplicaDelivery(child, slowSource), connectionScope);
                 yield* child.enqueue(invocation("B", 1));
                 yield* Deferred.await(accepted);
                 yield* Scope.close(connectionScope, Exit.void);
-                expect((yield* Effect.result(connection.syncOnce))._tag).toBe("Failure");
                 expect((yield* child.pending)[0]?.state).toBe("sending");
                 expect((yield* f.parent.pending).map((entry) => entry.invocation.id)).toEqual(["B"]);
                 yield* f.parent.enqueue(invocation("C", 3));
@@ -463,10 +458,21 @@ test("the same parent connection composes across an intermediate memory Replica"
         Effect.scoped(
             Effect.gen(function* () {
                 const f = yield* fixture();
-                const middle = (yield* client(yield* f.parent.snapshotState)).replica;
-                const leaf = (yield* client(yield* middle.snapshotState)).replica;
-                yield* connectReplicaParent(middle, replicaStateSource(f.parent));
-                yield* connectReplicaParent(leaf, replicaStateSource(middle));
+                const link = Effect.fnUntraced(function* (parent: ReplicaService, namespace: string) {
+                    const replica = yield* makeReplica({
+                        namespace,
+                        ir,
+                        tables: yield* Memory.make(),
+                        source: replicaStateSource(parent),
+                        execute,
+                    });
+                    yield* replica.retainActions();
+                    yield* replica.demand({ objectType: "Counter" });
+                    yield* replica.syncSubset({ objectType: "Counter" });
+                    return replica;
+                });
+                const middle = yield* link(f.parent, "middle");
+                const leaf = yield* link(middle, "leaf");
                 yield* leaf.enqueue(invocation("B", 1));
                 yield* until(
                     Effect.gen(function* () {
@@ -491,19 +497,76 @@ test("the same parent connection composes across an intermediate memory Replica"
     );
 });
 
-test("connection retries unavailable submissions and retains non-optimistic behavior", async () => {
+test("a lost snapshot after acceptance never requeues the submission", async () => {
     await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
                 const f = yield* fixture();
                 const child = (yield* client(yield* f.parent.snapshotState)).replica;
                 const source = replicaStateSource(f.parent);
+                let submissions = 0;
+                let loseSnapshot = true;
+                const upstream = {
+                    ...source,
+                    submit: (request: ClientSubmission) =>
+                        source.submit(request).pipe(
+                            Effect.tap(() =>
+                                Effect.sync(() => {
+                                    submissions++;
+                                })
+                            )
+                        ),
+                    read: (...args: Parameters<typeof source.read>) =>
+                        submissions && loseSnapshot
+                            ? Effect.fail(
+                                  new BackendError({
+                                      operation: "read",
+                                      kind: "Unavailable",
+                                      retryable: true,
+                                      message: "Snapshot lost.",
+                                  })
+                              )
+                            : source.read(...args),
+                };
+                yield* child.enqueue(invocation("B", 1));
+                expect(yield* Effect.result(child.syncParent(upstream))).toMatchObject({
+                    _tag: "Failure",
+                    failure: { operation: "read" },
+                });
+                expect((yield* child.pending)[0]?.state).toBe("acknowledged");
+                yield* child.forwardParentActions(upstream);
+                loseSnapshot = false;
+                yield* child.syncParent(upstream);
+                yield* f.parent.syncOnce;
+                yield* child.syncParent(upstream);
+                expect(submissions).toBe(1);
+                expect(f.submitted).toEqual(["B"]);
+                expect((yield* child.actionStatus("B")).receipt?.outcome).toBe("committed");
+                expect(yield* count(child)).toBe(11);
+            })
+        )
+    );
+});
+
+test("connection retries unavailable submissions and retains non-optimistic behavior", async () => {
+    await Effect.runPromise(
+        Effect.scoped(
+            Effect.gen(function* () {
+                const f = yield* fixture();
+                const source = replicaStateSource(f.parent);
+                expect(yield* f.parent.snapshotState).not.toHaveProperty("visibleRevision");
                 let online = false;
-                const connection = yield* connectReplicaParent(
-                    child,
-                    {
+                let attempts = 0;
+                const child = yield* makeReplica({
+                    namespace: "retry-child",
+                    ir,
+                    tables: yield* Memory.make(),
+                    execute,
+                    outbox: { retryDelayMs: 5 },
+                    source: {
                         ...source,
                         submit: Effect.fnUntraced(function* (request: ClientSubmission) {
+                            attempts++;
                             if (!online)
                                 return yield* new BackendError({
                                     operation: "test",
@@ -514,16 +577,18 @@ test("connection retries unavailable submissions and retains non-optimistic beha
                             return yield* source.submit(request);
                         }),
                     },
-                    { retryIntervalMs: 5 }
-                );
+                });
+                yield* child.retainActions();
+                yield* child.demand({ objectType: "Counter" });
+                yield* child.syncSubset({ objectType: "Counter" });
                 yield* child.enqueue(invocation("B", 1), { optimistic: false });
-                yield* until(Effect.map(connection.lastError, (error) => error?.kind === "Unavailable"));
+                yield* until(Effect.sync(() => attempts > 0));
                 expect(yield* count(child)).toBe(10);
                 online = true;
                 yield* until(Effect.map(child.pending, (pending) => pending.length === 0));
                 expect((yield* f.parent.pending)[0]?.optimistic).toBe(false);
                 expect(yield* count(f.parent)).toBe(10);
-                yield* until(Effect.map(connection.lastError, (error) => error === undefined));
+                expect(attempts).toBeGreaterThan(1);
                 yield* f.parent.syncOnce;
                 yield* until(Effect.map(child.receipt("B"), (receipt) => receipt?.outcome === "committed"));
                 expect(yield* count(child)).toBe(11);
@@ -541,13 +606,13 @@ test("an offline initial read preserves cached state and retries the connection"
                 const child = (yield* client(yield* f.parent.snapshotState)).replica;
                 const source = replicaStateSource(f.parent);
                 let online = false;
-                const connection = yield* connectReplicaParent(
+                const connection = yield* connectReplicaDelivery(
                     child,
                     {
                         ...source,
-                        read: (session, view) =>
+                        openDelivery: (...args) =>
                             online
-                                ? source.read(session, view)
+                                ? source.openDelivery!(...args)
                                 : Effect.fail(
                                       new BackendError({
                                           operation: "test.read",
@@ -559,7 +624,7 @@ test("an offline initial read preserves cached state and retries the connection"
                     },
                     { retryIntervalMs: 5 }
                 );
-                expect((yield* connection.lastError)?.kind).toBe("Unavailable");
+                yield* until(Effect.map(connection.lastError, (error) => error?.kind === "Unavailable"));
                 expect(yield* count(child)).toBe(10);
                 yield* child.enqueue(invocation("offline", 1));
                 expect(yield* count(child)).toBe(11);
@@ -580,14 +645,16 @@ test("a failed change stream reacquires its subscription and refreshes missed ch
                 const child = (yield* client(yield* f.parent.snapshotState)).replica;
                 const source = replicaStateSource(f.parent);
                 let subscriptions = 0;
-                yield* connectReplicaParent(
+                yield* connectReplicaDelivery(
                     child,
                     {
                         ...source,
-                        subscribeChanges: Effect.gen(function* () {
+                        openDelivery: Effect.fnUntraced(function* (
+                            ...args: Parameters<NonNullable<typeof source.openDelivery>>
+                        ) {
                             subscriptions++;
                             if (subscriptions === 1)
-                                return Stream.fail(
+                                return yield* Effect.fail(
                                     new BackendError({
                                         operation: "test.changes",
                                         kind: "Unavailable",
@@ -596,10 +663,10 @@ test("a failed change stream reacquires its subscription and refreshes missed ch
                                     })
                                 );
                             yield* f.parent.enqueue(invocation("missed", 1));
-                            return Stream.never;
+                            return yield* source.openDelivery!(...args);
                         }),
                     },
-                    { retryIntervalMs: 5, heartbeatIntervalMs: 60_000 }
+                    { retryIntervalMs: 5 }
                 );
                 yield* until(Effect.map(count(child), (value) => value === 11));
                 expect(subscriptions).toBe(2);
@@ -783,6 +850,34 @@ test("parent restart keeps identity; reset, conflicting payloads and invalid row
     );
 });
 
+test("an imported snapshot shares the local definition and retains it across a cosmetic rename", async () => {
+    await Effect.runPromise(
+        Effect.scoped(
+            Effect.gen(function* () {
+                const f = yield* fixture();
+                const tables = yield* Memory.make();
+                const state = yield* f.parent.snapshotState;
+                const head = Table.make<{ definition?: string }>({
+                    name: JSON.stringify(["replica", "child", "parent-head"]),
+                });
+                const scope = yield* Scope.make();
+                const first = yield* Scope.provide(client(state, { tables }), scope);
+                expect(yield* tables.get(head, "head")).toMatchObject({ sourceId: state.sourceId });
+                expect((yield* tables.get(head, "head"))!.definition).toBeUndefined();
+                expect((yield* first.replica.parentState)?.definition).toBe(state.definition);
+                yield* Scope.close(scope, Exit.void);
+                const renamed = {
+                    ...ir,
+                    objectTypes: ir.objectTypes.map((type) => ({ ...type, displayName: "Total" })),
+                };
+                const reopened = yield* makeReplica({ ...first.options, ir: renamed });
+                expect((yield* reopened.parentState)?.definition).toBe(state.definition);
+                expect(yield* count(reopened)).toBe(10);
+            })
+        )
+    );
+});
+
 test("memory client restart retains handoff identity and never dispatches mirrored work", async () => {
     await Effect.runPromise(
         Effect.scoped(
@@ -806,6 +901,63 @@ test("memory client restart retains handoff identity and never dispatches mirror
                 const dispatch = yield* Effect.result(reopened.syncOnce);
                 expect(dispatch).toMatchObject({ _tag: "Failure", failure: { kind: "NotImplemented" } });
                 expect(f.submitted).toEqual([]);
+            })
+        )
+    );
+});
+
+test("a finite child can read an in-flight prediction before the owner finishes dispatch", async () => {
+    await Effect.runPromise(
+        Effect.scoped(
+            Effect.gen(function* () {
+                const owned = yield* ownedFixture({
+                    namespace: "in-flight-source",
+                    ir,
+                    tables: yield* Memory.make(),
+                    mutators: { increment: execute },
+                });
+                const started = yield* Deferred.make<void>();
+                const finish = yield* Deferred.make<void>();
+                const parent = yield* makeReplica({
+                    namespace: "in-flight-parent",
+                    ir,
+                    tables: yield* Memory.make(),
+                    execute,
+                    backend: {
+                        ...owned,
+                        applyAction: (action) =>
+                            Deferred.succeed(started, undefined).pipe(
+                                Effect.andThen(Deferred.await(finish)),
+                                Effect.andThen(owned.applyAction(action))
+                            ),
+                    },
+                    startSync: false,
+                    live: false,
+                });
+                const child = yield* makeReplica({
+                    namespace: "in-flight-child",
+                    ir,
+                    tables: yield* Memory.make(),
+                    execute,
+                    source: replicaStateSource(parent),
+                    startSync: false,
+                    live: false,
+                });
+                yield* child.retainActions();
+                yield* child.demand({ objectType: "Counter" });
+                yield* parent.enqueue(invocation("A", 2));
+                yield* child.syncOnce;
+                expect(yield* count(child)).toBe(2);
+                const running = yield* Effect.forkScoped(parent.syncOnce);
+                yield* Deferred.await(started);
+                yield* child.syncOnce.pipe(Effect.timeout(500));
+                expect((yield* child.parentState)?.pending[0]?.state).toBe("sending");
+                expect(yield* count(child)).toBe(2);
+                yield* Deferred.succeed(finish, undefined);
+                yield* Fiber.join(running);
+                yield* child.syncOnce;
+                expect((yield* child.parentState)?.pending).toEqual([]);
+                expect(yield* count(child)).toBe(2);
             })
         )
     );
@@ -852,7 +1004,7 @@ test("an expired parent session renews without losing queued work or reusing its
                 yield* child.syncOnce;
                 expect(yield* child.pending).toEqual([]);
                 expect(yield* count(child)).toBe(3);
-                expect((yield* owned.loadSubset(objectSubset("Counter"))).rows[0]?.value.count).toBe(3);
+                expect((yield* owned.query(objectSubset("Counter"))).rows[0]?.value.count).toBe(3);
             })
         ).pipe(Effect.provide(TestClock.layer()))
     );

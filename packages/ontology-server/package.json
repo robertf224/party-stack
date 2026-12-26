@@ -43,6 +43,7 @@
     },
     "dependencies": {
         "@party-stack/ontology-backend": "workspace:*",
+        "@party-stack/ontology-host": "workspace:*",
         "@party-stack/ontology-replica": "workspace:*",
         "@party-stack/ontology-spec": "workspace:*",
         "@party-stack/ontology-storage": "workspace:*",

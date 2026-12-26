@@ -5,7 +5,7 @@ function isStruct(value: unknown): value is Record<string, unknown> {
 export function getAtPath(value: unknown, path: readonly string[]): unknown {
     let current = value;
     for (const segment of path) {
-        if (!isStruct(current)) return undefined;
+        if (!isStruct(current) || !Object.hasOwn(current, segment)) return undefined;
         current = current[segment];
     }
     return current;
@@ -36,10 +36,13 @@ function setAtPathInternal(
     const struct = value ?? {};
     return {
         ...struct,
-        [segment!]: setAtPathInternal(struct[segment!], rest, replacement, fullPath, [
-            ...traversedPath,
-            segment!,
-        ]),
+        [segment!]: setAtPathInternal(
+            Object.hasOwn(struct, segment!) ? struct[segment!] : undefined,
+            rest,
+            replacement,
+            fullPath,
+            [...traversedPath, segment!]
+        ),
     };
 }
 

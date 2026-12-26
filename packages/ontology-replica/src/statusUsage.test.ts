@@ -1,7 +1,9 @@
 import { it } from "@effect/vitest";
 import { makeOntologyBackend } from "@party-stack/ontology-backend";
-import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
-import { o, type OntologyIR } from "@party-stack/ontology-spec";
+import { objectDocument } from "@party-stack/ontology-backend/query";
+import { materializeQuery } from "@party-stack/ontology-backend/query";
+import { compileObjectSubset, objectSubset } from "@party-stack/ontology-backend/subset";
+import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import { evaluateQuery } from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { makeNetworkConnectivity } from "@party-stack/runtime";
@@ -16,7 +18,14 @@ const ir: OntologyIR = {
     types: [],
     linkTypes: [],
     functions: [],
-    actionTypes: [],
+    actionTypes: [
+        {
+            name: "edit",
+            displayName: "Edit",
+            logic: [],
+            parameters: [{ name: "secret", displayName: "Secret", type: Type.string({}) }],
+        },
+    ],
     objectTypes: [
         {
             name: "Item",
@@ -24,8 +33,8 @@ const ir: OntologyIR = {
             pluralDisplayName: "Items",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "Id", type: o.string({}) },
-                { name: "title", displayName: "Title", type: o.string({}) },
+                { name: "id", displayName: "Id", type: Type.string({}) },
+                { name: "title", displayName: "Title", type: Type.string({}) },
             ],
         },
     ],
@@ -61,13 +70,13 @@ const counted = (tables: TablesService) => {
     return { tables: wrapped, counts };
 };
 
-const fixture = Effect.fnUntraced(function* (namespace: string) {
+const fixture = Effect.fnUntraced(function* (namespace: string, online = true) {
     const storage = counted(yield* Memory.make());
     const replica = yield* makeReplica({
         namespace,
         ir,
         tables: storage.tables,
-        network: yield* makeNetworkConnectivity(true),
+        network: yield* makeNetworkConnectivity(online),
         backend: makeOntologyBackend({
             ir,
             name: "fixture",
@@ -75,7 +84,7 @@ const fixture = Effect.fnUntraced(function* (namespace: string) {
             supportsIdempotency: false,
             applyAction: () => Effect.die("Unexpected action"),
             executeFunction: () => Effect.void,
-            loadSubset: (request) =>
+            scan: (request) =>
                 Effect.map(compileObjectSubset(ir, request), (subset) => ({
                     complete: true,
                     rows: evaluateQuery(rows, subset.query ?? {}),
@@ -110,13 +119,63 @@ it.effect("the status and the system Replica row never measure or read cached ob
         expect(seen.at(-1)?.demands).toHaveLength(1);
         expect(seen.at(-1)).not.toHaveProperty("cache");
         expect(
-            (yield* system.loadSubset({ from: { source: { objectType: "Replica" }, binding: "r" } })).rows
+            (yield* system.query({ from: { source: { objectType: "Replica" }, binding: "r" } })).rows
         ).toHaveLength(1);
         expect(counts.measurements).toBe(0);
         yield* Fiber.interrupt(following);
     })
 );
 
+it.effect("the system ontology follows the local outbox without copying action arguments", () =>
+    Effect.gen(function* () {
+        const { replica } = yield* fixture("pending-row", false);
+        const system = yield* replica.demand.pins.backend;
+        const engine = replicaController(replica);
+        const events = yield* system.changes!.watch!;
+        const read = system.query({ from: { source: { objectType: "PendingAction" }, binding: "p" } });
+        const wait = (count: number) =>
+            Stream.concat(Stream.make(undefined), events).pipe(
+                Stream.mapEffect(() => read),
+                Stream.filter((page) => page.rows.length === count),
+                Stream.runHead,
+                Effect.flatMap((value) =>
+                    value._tag === "Some" ? Effect.succeed(value.value.rows) : Effect.die("stream ended")
+                )
+            );
+        yield* engine.enqueue(
+            { id: "one", name: "edit", parameters: { secret: "must stay private" } },
+            { optimistic: false }
+        );
+        const pending = yield* wait(1);
+        expect(pending[0]?.value).toMatchObject({ id: "one", actionType: "edit" });
+        expect(JSON.stringify(pending)).not.toContain("must stay private");
+        const details = objectDocument(objectSubset("PendingAction"), ["id", "entry"]);
+        const privateRows = yield* Stream.toPull(materializeQuery(replica.outbox.liveQuery(details)));
+        expect((yield* privateRows)[0]?.rows).toMatchObject([
+            {
+                id: "one",
+                entry: { invocation: { parameters: { secret: "must stay private" } } },
+            },
+        ]);
+        // A summary query stays redacted even if the caller knows the name
+        // of the owner-only column. Editing it invalidates the private view.
+        const refused = yield* Effect.exit(system.query(details));
+        expect(JSON.stringify(refused)).not.toContain("must stay private");
+        expect(refused._tag).toBe("Failure");
+        yield* replica.outbox.edit("one", { id: "one", name: "edit", parameters: { secret: "revised" } });
+        expect((yield* privateRows)[0]?.rows).toMatchObject([
+            {
+                id: "one",
+                entry: { invocation: { parameters: { secret: "revised" } } },
+            },
+        ]);
+        expect((yield* read).rows).toEqual(pending);
+        yield* system.applyAction({ id: "remove", name: "removePendingAction", parameters: { id: "one" } });
+        expect(yield* engine.pendingActions).toEqual([]);
+        expect(yield* wait(0)).toEqual([]);
+        expect((yield* privateRows)[0]?.rows).toEqual([]);
+    })
+);
 it.effect("usage is measured when asked for, exactly, without reading a row", () =>
     Effect.gen(function* () {
         const { replica, counts } = yield* fixture("usage");

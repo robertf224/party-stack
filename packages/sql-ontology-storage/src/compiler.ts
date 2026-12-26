@@ -19,7 +19,8 @@ import {
     type FilterOperand,
     type Query,
 } from "@party-stack/ontology-storage/tables";
-
+import { nativeComparison, nativeMembership, operators, scalarLiteral } from "./nativeComparison.js";
+import type { ObjectColumns } from "./columns.js";
 export type Dialect = "sqlite" | "pg";
 // Hex identifiers keep arbitrary logical index names out of SQL/JSON syntax.
 export const projectionKey = (index: string): string => `x${keyCode(index).slice(1)}`;
@@ -81,11 +82,25 @@ function encodedPattern(pattern: string) {
 }
 
 /** Let the engine plan a necessary predicate; leave only unsupported semantics as residuals. */
-export function compileQuery(dialect: Dialect, indexes: readonly StoredIndex[], query: Query) {
+export function compileQuery(
+    dialect: Dialect,
+    indexes: readonly StoredIndex[],
+    query: Query,
+    columns?: ObjectColumns,
+    parameterOffset = 0,
+    useIndex?: (name: string) => void
+) {
     const params: (string | number)[] = [];
     const bind = (value: string | number): string => {
         params.push(value);
-        return dialect === "pg" ? `$${params.length}` : "?";
+        return dialect === "pg" ? `$${parameterOffset + params.length}` : "?";
+    };
+    const number = (value: number) => {
+        const parameter = bind(value);
+        // Do not let an integer column narrow a fractional or very large bound.
+        return dialect === "pg" && (value | 0) !== value
+            ? `CAST(${parameter} AS double precision)`
+            : parameter;
     };
     // Native index expressions this query uses; see `presentExpression`.
     const used = new Set<string>();
@@ -94,25 +109,34 @@ export function compileQuery(dialect: Dialect, indexes: readonly StoredIndex[], 
         return expr;
     };
     const expression = (field: Field, insensitive = false): string | undefined => {
+        const column = !insensitive && columns?.orderBy(field);
+        if (column) return column;
         const index = indexes.find(
             (i) =>
                 fieldIndex(i) &&
                 i.field.path.length === field.path.length &&
                 i.field.path.every((part, n) => part === field.path[n])
         );
+        if (index) useIndex?.(index.name);
         return index
             ? native(indexExpression(dialect, insensitive ? caseInsensitiveIndex(index.name) : index.name))
             : undefined;
     };
     const sameField = (a: Field, b: Field) =>
         a.path.length === b.path.length && a.path.every((part, n) => part === b.path[n]);
+    // Prefer a declared typed column, then an existing lazy projection.
+    // Without either index the SQL engine can still filter a native cell.
+    const typed = (field: Field) =>
+        columns?.nativeKey(field, !indexes.some((i) => fieldIndex(i) && sameField(i.field, field)));
     const arrayIndex = (field: Field) => indexes.find((i) => i.multiEntry && sameField(i.field, field));
     const sizeIndex = (field: Field) => indexes.find((i) => i.size && sameField(i.field, field));
     /** Size index keys within any of the ranges. */
     const sizeCondition = (field: Field, ranges: readonly Range[] | undefined): Fragment | undefined => {
         const index = sizeIndex(field);
-        if (!index || !ranges) return undefined;
-        const expr = native(indexExpression(dialect, index.name));
+        const direct = columns?.size(field);
+        if (!direct && index) useIndex?.(index.name);
+        const expr = direct ?? (index && native(indexExpression(dialect, index.name)));
+        if (!expr || !ranges) return undefined;
         const terms = ranges.map((range) => {
             const bounds = [
                 ...(range.lower === undefined
@@ -131,6 +155,7 @@ export function compileQuery(dialect: Dialect, indexes: readonly StoredIndex[], 
     const lengthExpression = (field: Field): string | undefined => {
         const index = arrayIndex(field);
         if (!index) return undefined;
+        useIndex?.(index.name);
         return dialect === "pg"
             ? `jsonb_array_length(${arrayIndexExpression(dialect, index.name)})`
             : `COALESCE(json_array_length(projection, '$.${projectionKey(index.name)}'), 0)`;
@@ -174,9 +199,16 @@ export function compileQuery(dialect: Dialect, indexes: readonly StoredIndex[], 
         if (p.kind === "contains") {
             if (left.kind !== "field") return unsupported();
             const index = arrayIndex(left.field);
-            if (!index) return unsupported();
             const needle = operand(right);
             if (!needle) return unsupported();
+            const member = columns?.member(left.field);
+            if (member && right.kind === "literal")
+                return {
+                    sql: `row_key IN (SELECT row_key FROM "${member}" WHERE ${columns?.shared ? "table_name=" + literal(dialect, columns.spec.table) + " AND " : ""}value_key = ${needle})`,
+                    complete: true,
+                };
+            if (!index) return unsupported();
+            useIndex?.(index.name);
             const array = arrayIndexExpression(dialect, index.name);
             return {
                 sql:
@@ -219,6 +251,8 @@ export function compileQuery(dialect: Dialect, indexes: readonly StoredIndex[], 
             const values = inValues(p);
             if (values.length === 0) return { sql: "1=0", complete: true };
             if (values.length > 400) return unsupported();
+            const direct = left.kind === "field" && typed(left.field);
+            if (direct) return { sql: nativeMembership(direct, values, number), complete: true };
             const target = operand(left);
             if (!target) return unsupported();
             return {
@@ -227,9 +261,15 @@ export function compileQuery(dialect: Dialect, indexes: readonly StoredIndex[], 
             };
         }
         if (!isComparison(p)) return unsupported();
-        // A length compiles only as an emptiness test of a multi-entry projection.
+        // Missing lists count as zero. Presence checks below use the raw cell.
         const counted = lengthComparison(p);
         if (counted) {
+            const list = columns?.length(counted.field);
+            if (list && typeof counted.bound === "number" && Number.isFinite(counted.bound))
+                return {
+                    sql: list.expression + " " + operators[counted.op] + " " + number(counted.bound),
+                    complete: true,
+                };
             const sized = sizeCondition(counted.field, sizeRanges(counted.op, counted.bound));
             if (sized) return sized;
             const empty = lengthEmptiness(counted.op, counted.bound);
@@ -237,8 +277,26 @@ export function compileQuery(dialect: Dialect, indexes: readonly StoredIndex[], 
             if (empty === undefined || !length) return unsupported();
             return { sql: `${length} ${empty ? "=" : ">"} 0`, complete: true };
         }
-        // A list has no field index; its size index keys a missing list as the missing value.
+        const a = left.kind === "field" ? typed(left.field) : undefined;
+        const b = right.kind === "field" ? typed(right.field) : undefined;
+        if (a || b) {
+            const comparison = nativeComparison(p.kind, left, right, a, b, number);
+            if (comparison) return { sql: comparison, complete: true };
+            return unsupported();
+        }
+        // A list has no field index. Its size index keys a missing list as missing.
         const [checked, other] = left.kind === "field" ? [left, right] : [right, left];
+        // Lowering an ontology range adds explicit guards against null and
+        // absence. Required scalar properties cannot be either, even when
+        // a string uses the portable remainder instead of a SQL cell.
+        if (
+            (p.kind === "eq" || p.kind === "ne") &&
+            checked.kind === "field" &&
+            other.kind === "literal" &&
+            other.value == null &&
+            columns?.scalar(checked.field)?.optional === false
+        )
+            return { sql: p.kind === "ne" ? "1=1" : "1=0", complete: true };
         if (
             (p.kind === "eq" || p.kind === "ne") &&
             checked.kind === "field" &&
@@ -246,6 +304,12 @@ export function compileQuery(dialect: Dialect, indexes: readonly StoredIndex[], 
             other.value == null &&
             !expression(checked.field)
         ) {
+            const list = columns?.length(checked.field);
+            if (list) {
+                const equal = p.kind === "eq";
+                if (other.value === null) return { sql: equal ? "1=0" : "1=1", complete: true };
+                return { sql: list.column + (equal ? " IS NULL" : " IS NOT NULL"), complete: true };
+            }
             const key = scalarKey(other.value);
             const sized = sizeCondition(
                 checked.field,
@@ -258,48 +322,99 @@ export function compileQuery(dialect: Dialect, indexes: readonly StoredIndex[], 
             );
             if (sized) return sized;
         }
-        const a = operand(left);
-        if (!a) return unsupported();
-        const b = operand(right);
-        if (!b) return unsupported();
-        const operators = { eq: "=", ne: "<>", lt: "<", lte: "<=", gt: ">", gte: ">=" };
-        return { sql: `${a} ${operators[p.kind]} ${b}`, complete: true };
+        const first = operand(left);
+        if (!first) return unsupported();
+        const second = operand(right);
+        if (!second) return unsupported();
+        return { sql: `${first} ${operators[p.kind]} ${second}`, complete: true };
     };
     const where = query.where ? predicate(query.where) : { sql: "1=1", complete: true };
-    const ordering = (query.orderBy ?? []).flatMap<{
-        expr: string | undefined;
+    type Term = {
+        expr: string;
         desc: boolean;
-        value: string | number;
-    }>((o, i) => {
-        const expr = expression(o.field);
-        const value = query.after?.values[i];
-        if (!o.nulls || !expr) return [{ expr, desc: o.direction === "desc", value: scalarKey(value) }];
-        const nullish = `${expr} IN ('0','1')`;
-        return [
-            {
-                expr: `(CASE WHEN ${nullish} THEN ${o.nulls === "first" ? 0 : 1} ELSE ${o.nulls === "first" ? 1 : 0} END)`,
-                desc: false,
-                value: value == null ? (o.nulls === "first" ? 0 : 1) : o.nulls === "first" ? 1 : 0,
-            },
-            {
-                expr: `(CASE WHEN ${nullish} THEN '' ELSE ${expr} END)`,
-                desc: o.direction === "desc",
-                value: value == null ? "" : scalarKey(value),
-            },
-        ];
-    });
+        value: string | number | boolean | undefined;
+        nulls?: "first" | "last";
+    };
+    const ordering = (query.orderBy ?? []).flatMap<Omit<Term, "expr"> & { expr: string | undefined }>(
+        (o, i) => {
+            const value = query.after?.values[i];
+            const direct = typed(o.field);
+            const desc = o.direction === "desc";
+            if (direct) {
+                if (
+                    !query.after ||
+                    (typeof value === "number" && direct.kind === "number") ||
+                    (typeof value === "boolean" && direct.kind === "boolean") ||
+                    (direct.optional && (value === undefined || (value === null && o.nulls)))
+                ) {
+                    return [
+                        {
+                            expr: direct.column,
+                            desc,
+                            value:
+                                typeof value === "number" || typeof value === "boolean" ? value : undefined,
+                            nulls: direct.optional ? (o.nulls ?? (desc ? "last" : "first")) : undefined,
+                        },
+                    ];
+                }
+                // A hand-written cross-type cursor can fall between distinct
+                // empty states. Defer that unusual case to the row comparator.
+                return [{ expr: undefined, desc, value: undefined }];
+            }
+            const expr = expression(o.field);
+            if (!o.nulls || !expr) return [{ expr, desc: o.direction === "desc", value: scalarKey(value) }];
+            const nullish = `${expr} IN ('0','1')`;
+            return [
+                {
+                    expr: `(CASE WHEN ${nullish} THEN ${o.nulls === "first" ? 0 : 1} ELSE ${o.nulls === "first" ? 1 : 0} END)`,
+                    desc: false,
+                    value: value == null ? (o.nulls === "first" ? 0 : 1) : o.nulls === "first" ? 1 : 0,
+                },
+                {
+                    expr: `(CASE WHEN ${nullish} THEN '' ELSE ${expr} END)`,
+                    desc: o.direction === "desc",
+                    value: value == null ? "" : scalarKey(value),
+                },
+            ];
+        }
+    );
     const knownOrder = ordering.every((o) => o.expr !== undefined);
     let complete = where.complete && knownOrder;
     let condition = where.sql ?? "1=1";
     if (query.after && knownOrder) {
-        const terms = [
-            ...ordering.map((o) => ({ expr: o.expr!, desc: o.desc, value: o.value })),
+        const cursorValue = (x: NonNullable<Term["value"]>) =>
+            typeof x === "string" ? bind(x) : scalarLiteral(x, number);
+        const terms: Term[] = [
+            ...ordering.map((o) => ({ ...o, expr: o.expr! })),
             { expr: "row_key", desc: false, value: keyCode(query.after.key) },
         ];
-        condition += ` AND (${terms.map((term, i) => `(${[...terms.slice(0, i).map((before) => `${before.expr} = ${bind(before.value)}`), `${term.expr} ${term.desc ? "<" : ">"} ${bind(term.value)}`].join(" AND ")})`).join(" OR ")})`;
+        // A tuple seek is valid when any NULL encountered before the first
+        // mismatch belongs before the cursor. Otherwise compare each prefix
+        // explicitly, including ties between absent values.
+        if (
+            columns &&
+            terms.length > 1 &&
+            terms.every((t) => !t.desc && t.value !== undefined && t.nulls !== "last")
+        ) {
+            condition += ` AND (${terms.map((t) => t.expr).join(",")}) > (${terms.map((t) => cursorValue(t.value!)).join(",")})`;
+        } else {
+            const equal = (t: Term) =>
+                t.value === undefined ? `${t.expr} IS NULL` : `${t.expr} = ${cursorValue(t.value)}`;
+            const after = (t: Term) => {
+                if (t.value === undefined) return t.nulls === "first" ? `${t.expr} IS NOT NULL` : "1=0";
+                const comparison = `${t.expr} ${t.desc ? "<" : ">"} ${cursorValue(t.value)}`;
+                return t.nulls === "last" ? `(${t.expr} IS NULL OR ${comparison})` : comparison;
+            };
+            condition += ` AND (${terms.map((term, i) => `(${[...terms.slice(0, i).map(equal), after(term)].join(" AND ")})`).join(" OR ")})`;
+        }
     }
     const order = [
-        ...(knownOrder ? ordering.map((o) => `${o.expr} ${o.desc ? "DESC" : "ASC"}`) : []),
+        ...(knownOrder
+            ? ordering.map(
+                  (o) =>
+                      `${o.expr} ${o.desc ? "DESC" : "ASC"}${o.nulls ? " NULLS " + o.nulls.toUpperCase() : ""}`
+              )
+            : []),
         "row_key ASC",
     ].join(",");
     let pagination = "";
@@ -332,23 +447,51 @@ export function compileQuery(dialect: Dialect, indexes: readonly StoredIndex[], 
     return { condition, order, pagination, params, complete, batch };
 }
 
+/** Canonical scalar key from either a declared path or a lazy projection. */
+export function orderedExpression(
+    dialect: Dialect,
+    columns: ObjectColumns | undefined,
+    indexes: readonly StoredIndex[],
+    field: Field,
+    useIndex?: (name: string) => void
+) {
+    const column = columns?.orderBy(field);
+    if (column) return column;
+    const index = indexes.find(
+        (index) =>
+            fieldIndex(index) &&
+            index.field.path.length === field.path.length &&
+            index.field.path.every((part, i) => part === field.path[i])
+    );
+    if (!index) return;
+    useIndex?.(index.name);
+    return indexExpression(dialect, index.name);
+}
+
 /** Rank only after the complete predicate and portable ordering are native.
  * Unsupported predicates/projections must never consume a partition's window. */
 export function compileGroupedQuery(
     dialect: Dialect,
     indexes: readonly StoredIndex[],
     partition: Field,
-    query: Query
+    query: Query,
+    columns?: ObjectColumns,
+    useIndex?: (name: string) => void
 ) {
     if (query.after) return;
-    const index = indexes.find(
-        (index) =>
-            fieldIndex(index) &&
-            index.field.path.length === partition.path.length &&
-            index.field.path.every((part, i) => part === partition.path[i])
+    const partitionExpression =
+        columns?.nativeKey(partition)?.column ??
+        orderedExpression(dialect, columns, indexes, partition, useIndex) ??
+        columns?.nativeKey(partition, true)?.column;
+    if (!partitionExpression) return;
+    const plan = compileQuery(
+        dialect,
+        indexes,
+        { ...query, limit: undefined, offset: undefined },
+        columns,
+        0,
+        useIndex
     );
-    if (!index) return;
-    const plan = compileQuery(dialect, indexes, { ...query, limit: undefined, offset: undefined });
     if (!plan.complete) return;
     const offset = query.offset ?? 0;
     const end = query.limit === undefined ? undefined : offset + query.limit;
@@ -359,7 +502,6 @@ export function compileGroupedQuery(
     };
     const window = `row_rank > ${bind(offset)}${end === undefined ? "" : ` AND row_rank <= ${bind(end)}`}`;
     if (plan.params.length > 500) return;
-    const partitionExpression = indexExpression(dialect, index.name);
     return {
         ...plan,
         condition:

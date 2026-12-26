@@ -1,4 +1,10 @@
-import { applyLensToObjectType, o, type Lens, type ObjectTypeDef } from "@party-stack/ontology-spec";
+import {
+    applyLensToObjectType,
+    Type,
+    AttachmentContentConstraint,
+    type Lens,
+    type ObjectTypeDef,
+} from "@party-stack/ontology-spec";
 import type * as v from "@party-stack/ontology-spec/values";
 
 export const foundryUserObjectType: ObjectTypeDef = {
@@ -7,30 +13,30 @@ export const foundryUserObjectType: ObjectTypeDef = {
     pluralDisplayName: "Foundry users",
     primaryKey: "id",
     properties: [
-        { name: "id", displayName: "ID", type: o.string({}) },
-        { name: "username", displayName: "Username", type: o.string({}) },
+        { name: "id", displayName: "ID", type: Type.string({}) },
+        { name: "username", displayName: "Username", type: Type.string({}) },
         {
             name: "givenName",
             displayName: "Given name",
-            type: o.optional({ type: o.string({}) }),
+            type: Type.optional({ type: Type.string({}) }),
         },
         {
             name: "familyName",
             displayName: "Family name",
-            type: o.optional({ type: o.string({}) }),
+            type: Type.optional({ type: Type.string({}) }),
         },
         {
             name: "email",
             displayName: "Email",
-            type: o.optional({ type: o.string({}) }),
+            type: Type.optional({ type: Type.string({}) }),
         },
         {
             name: "profilePicture",
             displayName: "Profile picture",
-            type: o.optional({
-                type: o.attachment({
+            type: Type.optional({
+                type: Type.attachment({
                     constraint: {
-                        content: o.AttachmentContentConstraint.image({
+                        content: AttachmentContentConstraint.image({
                             // Accepted types shown by the "Edit profile picture" file input in Foundry settings.
                             mediaTypes: ["image/png", "image/jpeg", "image/gif", "image/svg+xml"],
                         }),

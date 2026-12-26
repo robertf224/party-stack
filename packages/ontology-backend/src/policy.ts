@@ -1,3 +1,6 @@
+import { replicaOwner } from "@party-stack/ontology-spec/utils";
+import { digestBytesSync } from "@party-stack/ontology-storage/blobs";
+import { Table } from "@party-stack/ontology-storage/tables";
 import { Context, Effect } from "effect";
 import { denied, evaluatePolicyView } from "./policy/view.js";
 import { queryExecutor } from "./query.js";
@@ -10,9 +13,23 @@ import type { Expression } from "@party-stack/ontology-spec";
 import type { Uncertain } from "@party-stack/ontology-spec/utils";
 import type { Schema } from "effect";
 
+const claims = Table.make<unknown>({ name: "receipt-claims" });
+/** Keep idempotency stable for an account even if its roles change. For a
+ * non-account principal (for example an approval link), scope to all claims. */
+export function receiptScope(context: Record<string, unknown>) {
+    const account = replicaOwner(context);
+    return account !== "anonymous" || !Object.keys(context).length
+        ? account
+        : "account:claims:" + receiptAccess(context);
+}
+export const receiptAccess = (context: Record<string, unknown>) =>
+    digestBytesSync(new TextEncoder().encode(claims.encode(context)));
+
 export interface ActionAuthorization {
     /** Stable authenticated partition, not a caller-supplied idempotency namespace. */
     readonly scope: string;
+    /** Only return a cached result payload under the original claims. */
+    readonly access?: string;
     /** Public input contracts exclude server-bound parameters. */
     readonly parameterSchemas: Readonly<Record<string, Schema.Codec<Record<string, unknown>>>>;
     readonly apply: (
@@ -45,6 +62,7 @@ export const CurrentQueryAuthorization = Context.Reference<
     | undefined
 >("@party-stack/ontology-backend/CurrentQueryAuthorization", { defaultValue: () => undefined });
 export { policyProperties } from "./policy/view.js";
+export { policyDependencies } from "./policy/planner.js";
 export { policyIndexes } from "./policy/indexes.js";
 export { actionReferenceIssues } from "./references.js";
 export type { PolicyViewOptions } from "./policy/view.js";

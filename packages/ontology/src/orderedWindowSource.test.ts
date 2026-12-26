@@ -1,14 +1,16 @@
 import { makeOntologyBackend } from "@party-stack/ontology-backend";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
-import { makeOntologyServer } from "@party-stack/ontology-server";
-import { o } from "@party-stack/ontology-spec";
+import { makeReplicaHost } from "@party-stack/ontology-host";
+import { replicaResolver, makeOntologyServer } from "@party-stack/ontology-server";
+import { Type } from "@party-stack/ontology-spec";
+import { queryBuilder } from "@party-stack/ontology-spec/query";
 import { evaluateQuery } from "@party-stack/ontology-storage";
-import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
-import { createLiveQueryCollection } from "@tanstack/db";
+import { MemoryRuntime, Platform } from "@party-stack/runtime";
 import { Effect, Layer, Queue, Stream } from "effect";
 import { expect, test } from "vite-plus/test";
-import { createOntologyClient } from "./client.js";
-import { createLiveOntology } from "./live/LiveOntology.js";
+import { createOntologyServerClient } from "./client.js";
+import { observe } from "./live/observe.test-support.js";
+import { createOntologyReplica } from "./live/OntologyReplica.js";
 import { localClient } from "./local.js";
 import type { BackendError, SubsetWatchEvent } from "@party-stack/ontology-backend";
 import type { OntologyIR } from "@party-stack/ontology-spec";
@@ -29,9 +31,9 @@ const ir: OntologyIR = {
             pluralDisplayName: "Tasks",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "ID", type: o.string({}) },
-                { name: "rank", displayName: "Rank", type: o.optional({ type: o.integer({}) }) },
-                { name: "title", displayName: "Title", type: o.string({}) },
+                { name: "id", displayName: "ID", type: Type.string({}) },
+                { name: "rank", displayName: "Rank", type: Type.optional({ type: Type.integer({}) }) },
+                { name: "title", displayName: "Title", type: Type.string({}) },
             ],
         },
     ],
@@ -58,7 +60,7 @@ const open = async () => {
         executeFunction: () => Effect.void,
         applyAction: (request) => Effect.succeed({ operationId: request.id, outcome: "committed" as const }),
         // Answers a window with only that window, as an adapter that pushes order and limit down.
-        loadSubset: (request) =>
+        scan: (request) =>
             Effect.gen(function* () {
                 const subset = yield* compileObjectSubset(ir, request);
                 const found = evaluateQuery(
@@ -69,7 +71,7 @@ const open = async () => {
                 return { complete: true, rows: found };
             }),
         // Reports every change to a watched subset's rows, whatever its window.
-        watchSubset: () =>
+        watch: () =>
             Effect.gen(function* () {
                 const events = yield* Queue.unbounded<SubsetWatchEvent, BackendError>();
                 yield* Effect.acquireRelease(
@@ -80,31 +82,32 @@ const open = async () => {
             }),
     });
     const server = Effect.gen(function* () {
-        const platform = yield* Layer.build(Runtimes.layer(MemoryRuntime.layer));
-        return yield* makeOntologyServer({
-            enableRealtime: true,
-            replicas: {},
-            routes: {
+        const platform = yield* Layer.build(Platform.layer(MemoryRuntime.layer));
+        const localReplicas = yield* makeReplicaHost({
+            resolve: {
                 tasks: {
-                    kind: "replica",
                     definition: { kind: "static", ir },
                     backend,
-                    dangerouslyAllowInternalAccess: true,
                 },
             },
         }).pipe(Effect.provideContext(platform));
+        return yield* makeOntologyServer({
+            enableRealtime: true,
+            resolve: replicaResolver(localReplicas, { dangerouslyAllowInternalAccess: true }),
+        });
     });
-    const client = await createOntologyClient(localClient(server));
-    const live = await createLiveOntology({ client, ontology: "tasks" });
-    const list = createLiveQueryCollection((q) =>
-        q
-            .from({ task: live.objects.Task! })
-            .orderBy(({ task }) => task.rank, { direction: "asc", nulls: "last" })
-            .orderBy(({ task }) => task.id, "asc")
-            .limit(limit)
-    );
-    list.subscribeChanges(() => undefined);
-    await list.preload();
+    const client = await createOntologyServerClient(localClient(server));
+    const live = await createOntologyReplica({ client, ontology: "tasks" });
+    const tasks = queryBuilder<{
+        objectTypes: { Task: { primaryKey: "id"; properties: Task } };
+        actionTypes: {};
+        functions: {};
+    }>()
+        .from({ task: "Task" })
+        .orderBy(({ task }) => task.rank, "asc", "last")
+        .orderBy(({ task }) => task.id)
+        .limit(limit);
+    const list = await observe(live.liveQuery(tasks));
     const expected = () =>
         evaluateQuery(
             [...rows.values()].map((value) => ({ key: value.id, value })),
@@ -119,7 +122,7 @@ const open = async () => {
     return {
         loads,
         expected,
-        shown: () => list.toArray.map((row) => String(row.id)),
+        shown: () => list().map((row) => String(row.id)),
         /** Change the source, report it to the watches, and wait for the list to follow. */
         change: async (id: string, next: Task | undefined) => {
             if (next) rows.set(id, next);
@@ -131,11 +134,11 @@ const open = async () => {
                     ],
                 });
             await expect
-                .poll(() => list.toArray.map((row) => String(row.id)), { timeout: 5_000 })
+                .poll(() => list().map((row) => String(row.id)), { timeout: 5_000 })
                 .toEqual(expected());
         },
         close: async () => {
-            await list.cleanup();
+            list.stop();
             await live.cleanup();
             await client.cleanup();
         },

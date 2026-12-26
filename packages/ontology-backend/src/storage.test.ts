@@ -1,13 +1,17 @@
-import { o } from "@party-stack/ontology-spec";
+import { Type } from "@party-stack/ontology-spec";
 import { compileEffectSchemas } from "@party-stack/ontology-spec/effect";
 import { context } from "@party-stack/ontology-spec/query/ir";
-import { contextPartition } from "@party-stack/ontology-spec/utils";
 import { byteSource, collectByteBlob, makeBlobStorage } from "@party-stack/ontology-storage/blobs";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Effect } from "effect";
 import { TestClock } from "effect/testing";
 import { expect, test } from "vitest";
-import { CurrentActionAuthorization, CurrentExecutionContext } from "./policy.js";
+import {
+    receiptAccess,
+    receiptScope,
+    CurrentActionAuthorization,
+    CurrentExecutionContext,
+} from "./policy.js";
 import { ownedFixture } from "./testing.js";
 import type { OwnedFixtureOptions } from "./testing.js";
 import type { OntologyIR } from "@party-stack/ontology-spec";
@@ -17,8 +21,7 @@ const ir: OntologyIR = {
     linkTypes: [],
     functions: [],
     context: {
-        type: o.struct({ fields: [{ name: "tenant", displayName: "Tenant", type: o.string({}) }] }),
-        partition: [["tenant"]],
+        type: Type.struct({ fields: [{ name: "tenant", displayName: "Tenant", type: Type.string({}) }] }),
     },
     objectTypes: [
         {
@@ -27,8 +30,8 @@ const ir: OntologyIR = {
             pluralDisplayName: "Counters",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "ID", type: o.string({}) },
-                { name: "count", displayName: "Count", type: o.integer({}) },
+                { name: "id", displayName: "ID", type: Type.string({}) },
+                { name: "count", displayName: "Count", type: Type.integer({}) },
             ],
         },
     ],
@@ -40,7 +43,7 @@ const ir: OntologyIR = {
                 {
                     name: "tenantHint",
                     displayName: "Tenant",
-                    type: o.optional({ type: o.string({}) }),
+                    type: Type.optional({ type: Type.string({}) }),
                     defaultValue: context("tenant"),
                 },
             ],
@@ -49,7 +52,7 @@ const ir: OntologyIR = {
     ],
 };
 
-test("fixed storage bindings scope idempotency by the declared context partition, without requiring context.user", async () => {
+test("fixed storage bindings scope idempotency by the trusted claims, without requiring context.user", async () => {
     await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
@@ -97,7 +100,21 @@ test("fixed storage bindings scope idempotency by the declared context partition
                     id: "one",
                     count: 2,
                 });
-                expect(yield* Effect.result(ownedFixture({ ...options, context: {} }))).toMatchObject({
+                const asRole = (role: string) =>
+                    ownedFixture({ ...options, context: { user: "same", role } });
+                const admin = yield* asRole("admin");
+                const viewer = yield* asRole("viewer");
+                const saved = yield* admin.applyAction(action);
+                expect(saved.affected).toHaveLength(1);
+                expect(yield* viewer.applyAction(action)).toEqual({
+                    operationId: action.id,
+                    outcome: "committed",
+                });
+                expect(yield* admin.applyAction(action)).toEqual(saved);
+                expect(yield* a.storage.read((tx) => tx.get("Counter", "one"))).toMatchObject({ count: 3 });
+                expect(
+                    yield* Effect.result(ownedFixture({ ...options, context: { user: "" } }))
+                ).toMatchObject({
                     _tag: "Failure",
                     failure: { kind: "InvalidConfiguration", retryable: false },
                 });
@@ -142,7 +159,8 @@ test("one storage owner preserves partitioned receipts across authenticated bind
                     work.pipe(
                         Effect.provideService(CurrentExecutionContext, { tenant }),
                         Effect.provideService(CurrentActionAuthorization, {
-                            scope: contextPartition(ir, { tenant }),
+                            scope: receiptScope({ tenant }),
+                            access: receiptAccess({ tenant }),
                             parameterSchemas: schemas.actionParameterSchemas,
                             apply: (read, request) =>
                                 Effect.succeed({ read, parameters: request.parameters }),

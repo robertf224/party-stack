@@ -1,11 +1,13 @@
 import { PartyStackLogomark } from "@party-stack/design-system/brand";
-import { useLiveSuspenseQuery } from "@tanstack/react-db";
+import { systemQuery } from "@party-stack/ontology";
+import { useLiveSuspenseQuery } from "@party-stack/ontology-react";
 import { CircleAlert, CircleCheck, LoaderCircle, Paperclip, Pin } from "lucide-react";
 import { Suspense } from "react";
 import { DisclosureSummary } from "./DisclosureSummary.js";
 import { PinnedFamily, groupPinDownloads } from "./PinnedFamily.js";
 import { QueryDocumentView, QueryExpression } from "./QueryView.js";
-import type { LiveOntology, OntologyIR, QueryDocument } from "@party-stack/ontology";
+import type { InspectedReplica } from "./types.js";
+import type { OntologyIR, QueryDocument } from "@party-stack/ontology";
 
 /** One download's definition and readiness, as the inspector shows it. */
 export interface DownloadStatus {
@@ -16,7 +18,7 @@ export interface DownloadStatus {
     readonly error?: { readonly kind: string; readonly message: string };
 }
 
-export function Pinned({ ontology }: { ontology: LiveOntology }) {
+export function Pinned({ ontology }: { ontology: InspectedReplica }) {
     return (
         <div className="ps-pinned-inventory">
             <Suspense fallback={<PinnedContent ir={ontology.ir} loading />}>
@@ -26,13 +28,14 @@ export function Pinned({ ontology }: { ontology: LiveOntology }) {
     );
 }
 
-function PinInventory({ ontology }: { ontology: LiveOntology }) {
-    const { pins } = ontology;
-    const { data: downloads } = useLiveSuspenseQuery((q) =>
-        q
-            .from({ pin: pins.collection })
-            .orderBy(({ pin }) => pin.name, "asc")
-            .orderBy(({ pin }) => pin.id, "asc")
+function PinInventory({ ontology }: { ontology: InspectedReplica }) {
+    const { data: downloads } = useLiveSuspenseQuery(
+        ontology.system.liveQuery(
+            systemQuery
+                .from({ pin: "Pin" })
+                .orderBy(({ pin }) => pin.name)
+                .orderBy(({ pin }) => pin.id)
+        )
     );
     if (!downloads.length) return <PinnedContent ir={ontology.ir} />;
     return (

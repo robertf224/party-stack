@@ -66,19 +66,19 @@ test("interrupting a program closes the whole runtime without an explicit cleanu
     expect(p.remove).toHaveBeenCalledTimes(2);
 });
 
-test("failed storage acquisition releases earlier platform resources", async () => {
+test("the native multiEntry layout opens v3 and cleans up on failure", async () => {
     const p = platform();
     vi.stubGlobal("navigator", { onLine: true, storage: { getDirectory: vi.fn() } });
-    vi.stubGlobal("indexedDB", {
-        open: () => {
-            throw new Error("Storage denied");
-        },
+    const open = vi.fn(() => {
+        throw new Error("Storage denied");
     });
+    vi.stubGlobal("indexedDB", { open });
     vi.stubGlobal("IDBKeyRange", {});
     const result = await Effect.runPromise(
         Effect.result(Runtime.pipe(Effect.provide(layer({ owner: "test", namespace: "denied" }))))
     );
     expect(result._tag).toBe("Failure");
+    expect(open).toHaveBeenCalledWith('party-stack:["test","denied"]:storage', 3);
     expect(p.remove).toHaveBeenCalledTimes(2);
 });
 

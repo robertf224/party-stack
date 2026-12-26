@@ -1,4 +1,4 @@
-import { o, type OntologyIR } from "@party-stack/ontology-spec";
+import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Effect } from "effect";
 import { expect, test } from "vitest";
@@ -14,7 +14,7 @@ const ir: OntologyIR = {
         displayName: name,
         pluralDisplayName: name,
         primaryKey: "id",
-        properties: [{ name: "id", displayName: "ID", type: o.string({}) }],
+        properties: [{ name: "id", displayName: "ID", type: Type.string({}) }],
     })),
     actionTypes: [
         {
@@ -25,7 +25,7 @@ const ir: OntologyIR = {
                 {
                     name: "project",
                     displayName: "Project",
-                    type: o.optional({ type: o.objectReference({ objectType: "Project" }) }),
+                    type: Type.optional({ type: Type.objectReference({ objectType: "Project" }) }),
                 },
             ],
         },
@@ -52,7 +52,7 @@ test("reference validation is rechecked in the commit transaction and returns pa
                 certain: false,
             });
             yield* owned.storage.transaction((tx) => tx.delete("Project", "project"));
-            const before = yield* owned.loadSubset(objectSubset("Issue"));
+            const before = yield* owned.query(objectSubset("Issue"));
             const failure = yield* Effect.result(
                 owned.applyAction({ id: "same-action", name: "create", parameters: { project: "project" } })
             );

@@ -1,5 +1,5 @@
 import { it } from "@effect/vitest";
-import { o } from "@party-stack/ontology-spec";
+import { Type } from "@party-stack/ontology-spec";
 import * as q from "@party-stack/ontology-spec/query/ir";
 import { Effect } from "effect";
 import { describe, expect } from "vite-plus/test";
@@ -20,9 +20,9 @@ const ir: OntologyIR = {
             pluralDisplayName: "Facilities",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "ID", type: o.string({}) },
-                { name: "region", displayName: "Region", type: o.string({}) },
-                { name: "beds", displayName: "Beds", type: o.integer({}) },
+                { name: "id", displayName: "ID", type: Type.string({}) },
+                { name: "region", displayName: "Region", type: Type.string({}) },
+                { name: "beds", displayName: "Beds", type: Type.integer({}) },
             ],
         },
     ],
@@ -47,25 +47,25 @@ const document: QueryDocument = {
     ],
 };
 const provider = (
-    extra: Partial<Pick<OntologyBackendService, "aggregateSubset">> = {}
-): Omit<OntologyBackendService, "query"> => ({
+    extra: Pick<import("./query.js").QueryAdapter, "group"> = {}
+): Omit<OntologyBackendService, "query"> & import("./query.js").QueryAdapter => ({
     name: "test",
     sourceId: "test",
     supportsIdempotency: false,
-    loadSubset: () => Effect.succeed({ rows, complete: true }),
+    scan: () => Effect.succeed({ rows, complete: true }),
     applyAction: () => Effect.die("unused"),
     executeFunction: () => Effect.die("unused"),
     ...extra,
 });
 
 describe("provider grouped queries", () => {
-    it.effect("push down to aggregateSubset over the row binding", () =>
+    it.effect("push down grouped measures over the row binding", () =>
         Effect.gen(function* () {
             const requests: AggregateSubset[] = [];
             const backend = makeOntologyBackend({
                 ir,
                 ...provider({
-                    aggregateSubset: (subset) =>
+                    group: (subset) =>
                         Effect.sync(() => {
                             requests.push(subset);
                             return {
@@ -91,6 +91,46 @@ describe("provider grouped queries", () => {
                 keys: [{ name: "region", expression: q.field("row", "region") }],
                 measures: [{ name: "m0", expression: q.sum(q.field("row", "beds")) }],
                 accuracy: "exact",
+            });
+        })
+    );
+
+    it.effect("never let internal measures overwrite a user-defined group key", () =>
+        Effect.gen(function* () {
+            const backend = makeOntologyBackend({
+                ir,
+                ...provider({
+                    group: ({ keys, measures }) =>
+                        Effect.sync(() => {
+                            expect(keys.map((key) => key.name)).toEqual(["m0"]);
+                            expect(measures).toHaveLength(1);
+                            const measure = measures[0]!.name;
+                            expect(measure).not.toBe("m0");
+                            return {
+                                rows: [
+                                    { m0: "north", [measure]: 40 },
+                                    { m0: "south", [measure]: 5 },
+                                ],
+                                approximate: false,
+                                truncated: false,
+                            };
+                        }),
+                }),
+            });
+            const regions = q.sub("regions", {
+                from: { source: { objectType: "Facility" }, binding: "f" },
+                groupBy: { binding: "g", keys: [{ name: "m0", expression: q.field("f", "region") }] },
+                orderBy: [{ expression: q.sum(q.field("f", "beds")), direction: "desc" }],
+                select: [
+                    q.selectField("region", q.field("g", "m0")),
+                    q.selectField("total", q.sum(q.field("f", "beds"))),
+                ],
+            });
+            expect(yield* backend.query({ select: [regions] })).toEqual({
+                regions: [
+                    { region: "north", total: 40 },
+                    { region: "south", total: 5 },
+                ],
             });
         })
     );

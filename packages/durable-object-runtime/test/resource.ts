@@ -194,7 +194,7 @@ export const runOntologyResource: (
         );
     const denied = yield* Effect.result(connect("wrong"));
     const client = yield* connect("test");
-    if (client.replication.kind !== "committed")
+    if (client.backend.speculative)
         return yield* new BackendError({
             operation: "test",
             kind: "Internal",
@@ -255,7 +255,7 @@ export const runOntologyResource: (
             return reopenedFetch(request);
         })
     );
-    const snapshot = yield* restored.backend.loadSubset(objectSubset("Note"));
+    const snapshot = yield* restored.backend.query(objectSubset("Note"));
     return {
         encryptionConfigured: definition.encryptionConfigured(),
         advertisesChanges: client.backend.changes !== undefined,

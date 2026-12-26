@@ -1,23 +1,28 @@
 ---
 title: Queries
-description: Read reactive collections and the local cache.
+description: Use one typed query for a snapshot, a live result or a React component.
 ---
 
 ## Render a filtered list
 
+`ontology generate` writes the typed builder to `generated/query.ts`. Describe
+the result once, then decide where to read it. An active view comes from
+[OntologyProvider](/docs/tanstack-start#let-the-provider-open-the-view).
+
 ```tsx
-import { eq } from "@tanstack/db";
-import { useLiveSuspenseQuery } from "@tanstack/react-db";
-import { objects } from "./ontology/generated/collections";
+import { eq } from "@party-stack/ontology/query";
+import { useLiveSuspenseQuery } from "@party-stack/ontology-react";
+import { query } from "./ontology/generated/query";
+
+const openIssues = query
+    .from({ issue: "Issue" })
+    .where(({ issue }) => eq(issue.status, "Open"))
+    .orderBy(({ issue }) => issue.title)
+    .limit(50)
+    .select(({ issue }) => ({ id: issue.id, title: issue.title }));
 
 function OpenIssues() {
-    const { data: issues } = useLiveSuspenseQuery({
-        query: (q) =>
-            q
-                .from({ issue: objects.Issue })
-                .where(({ issue }) => eq(issue.status, "Open"))
-                .orderBy(({ issue }) => issue.title, "asc"),
-    });
+    const { data: issues } = useLiveSuspenseQuery(openIssues);
     return (
         <ul>
             {issues.map((issue) => (
@@ -28,225 +33,82 @@ function OpenIssues() {
 }
 ```
 
-`ontology generate` writes these descriptors to `generated/collections.ts`. They
-resolve against the active provider, so switching accounts changes their source.
+Put a Suspense boundary around the list. The hook waits for the requested
+window, including a confirmed empty result. Use `useLiveQuery(openIssues)` to
+handle `loading`, `error` and `ready` states yourself. Equivalent active queries
+share a subscription in the same view. The last reader releases it.
 
-Queries acquire the data they need and update when local rows change. They include
-optimistic predictions by default. Collections are created lazily on first access.
-String sorts use lexical ordering by default, matching the native store. For stable
-pagination, include the object's primary key as the final sort field.
+A live entity query acquires missing data and includes optimistic edits. A
+previously confirmed answer can render from cache while the replica refreshes.
+[Choose when to show a result](#when-to-show-a-query) with `waitFor`.
 
-Place the component inside an [OntologyProvider](/docs/tanstack-start#let-the-provider-open-the-view)
-and a React Suspense boundary. Initial load failures reach your error boundary.
-
-Normal queries can render a previously confirmed result from the replica cache
-while it refreshes in the background. This includes a previously confirmed empty
-result. A watch restarting does not make retained data unusable; evicting required
-rows removes that cached guarantee. If the replica has only partial data and no
-retained confirmation for the query, initial loading still waits.
-
-This is different from `cachedObjects`: normal queries continue acquiring and
-syncing upstream data. `cachedObjects` only observes whatever is already local.
-
-Background refresh failures do not hide retained data. Inspect them in devtools;
-query-level cached/fresh status is not yet exposed by the React hooks.
+Outside React, call `await ontology.query(openIssues)` for a committed snapshot
+or `ontology.liveQuery(openIssues)` for a subscribable handle. Pass
+`{ readFrom: "replica" }` to a one-time query to include pending edits and
+fetch missing rows. For example, a combobox can use that option to load choices.
 
 ## Missing values
 
-An optional property without a value is `undefined` in every row, whatever the
-source stores. Filter on it with `isUndefined`; `isNull` never matches a stored
-object.
+A missing optional property reads as `undefined`. Compare it with `undefined`
+to test for absence. An explicit `null` is a different value.
 
-```tsx
-import { and, isUndefined, not } from "@tanstack/db";
-import { useLiveSuspenseQuery } from "@tanstack/react-db";
-import { objects } from "./ontology/generated/collections";
-
-function UnlabeledIssues() {
-    const { data: issues } = useLiveSuspenseQuery({
-        query: (q) =>
-            q
-                .from({ issue: objects.Issue })
-                .where(({ issue }) => and(isUndefined(issue.issueLabels), not(isUndefined(issue.assignee)))),
-    });
-    return (
-        <ul>
-            {issues.map((issue) => (
-                <li key={issue.id}>{issue.title}</li>
-            ))}
-        </ul>
-    );
-}
+```ts
+const unlabeled = query.from({ issue: "Issue" }).where(({ issue }) => eq(issue.status, undefined));
 ```
-
-Missing-value checks work on any property, including lists and structs, and
-narrow what is fetched. An empty list is a value, not a missing one. To find lists
-with no elements, compare `length(issue.issueLabels)` with 0: a missing list has
-length 0, so this matches missing and empty lists, and `gt(length(...), 0)` matches
-lists with elements. Length comparisons on lists and strings narrow what is fetched
-too, and sources such as Foundry answer the emptiness checks exactly. Don't compare
-a list with `[]` using `eq`: TanStack DB compares arrays by identity, so it never
-matches.
-
-## Join local collections
-
-Inside a component, join `Issue.projectId` to `Project.id`:
-
-```tsx
-const { data } = useLiveSuspenseQuery({
-    query: (q) =>
-        q
-            .from({ issue: objects.Issue })
-            .join({ project: objects.Project }, ({ issue, project }) => eq(issue.projectId, project.id))
-            .select(({ issue, project }) => ({
-                id: issue.id,
-                title: issue.title,
-                project: project?.name,
-            })),
-});
-```
-
-TanStack DB maintains the UI result. Remote demand currently uses object subsets;
-this does not request a server-maintained join.
 
 ## Component fragments
 
-Keep each component's selection beside it. A component exports a fragment, built
-with `defineFragment` over a generated collection descriptor, and reads it with
-`useFragment`:
-
-```tsx title="src/IssueCard.tsx"
-import { defineFragment, useFragment, type FragmentRef } from "@party-stack/ontology-react";
-import { objects } from "./ontology/generated/collections";
-
-export const issueCard = defineFragment(objects.Issue, (issue) => ({
-    title: issue.title,
-    status: issue.status,
-}));
-
-export function IssueCard({ issue }: { issue: FragmentRef<typeof issueCard> }) {
-    const { data } = useFragment(issue);
-    // Undefined once the issue is deleted.
-    if (!data) return null;
-    return (
-        <article>
-            <h2>{data.title}</h2>
-            <p>{data.status}</p>
-        </article>
-    );
-}
-```
-
-A parent in another file chooses which issues to show and includes the card's
-fragment in its own query. `.include` creates a native TanStack DB `include`, and
-the parent passes each reference down:
-
-```tsx title="src/IssueList.tsx"
-import { useLiveSuspenseQuery } from "@tanstack/react-db";
-import { IssueCard, issueCard } from "./IssueCard";
-import { objects } from "./ontology/generated/collections";
-
-export function IssueList() {
-    const { data } = useLiveSuspenseQuery((q) =>
-        q
-            .from({ issue: objects.Issue })
-            .orderBy(({ issue }) => issue.title)
-            .select(({ issue }) => ({ id: issue.id, card: issueCard.include(issue) }))
-    );
-    return (
-        <ul>
-            {data.map((row) => (
-                <li key={row.id}>
-                    <IssueCard issue={row.card} />
-                </li>
-            ))}
-        </ul>
-    );
-}
-```
-
-The parent controls membership and ordering. Each child sees only its selected
-fields, and an unselected field change does not change its fragment. `useFragment` returns `{ data }`. Deletion
-empties the child collection, so `data` can become `undefined`. For a declared link, use
-`userCard.include(objects.Issue.links.assignee(issue))`. Generated
-link helpers return parent-correlated native queries. Fragments can nest those
-queries and other fragments.
-
-Without a declared link, pass your own correlated query:
-
-```ts
-userCard.include(new Query().from({ row: objects.User }).where(({ row }) => eq(row.id, issue.assigneeId)));
-```
-
-Generated descriptors supply the primary-key field for indexed correlation.
-Plain TanStack collections use their existing collection identity. To correlate on
-a different field, pass a third argument such as `{ key: user => user.email }`.
-Fragment callers do not need to pass a query builder through refs.
-
-### Fragment arguments
-
-Arguments are inferred from defaults on the callback's second parameter:
+Declare a reusable projection with the generated query builder. By default the
+parent receives the selected values. To let a child subscribe to its own
+field, list the field in `fragments` on a local or pull-through entity query.
 
 ```tsx
-import { defineFragment } from "@party-stack/ontology-react";
+import {
+    useLiveSuspenseQuery,
+    useFragment,
+    useListFragment,
+    type FragmentRef,
+    type ListFragmentRef,
+} from "@party-stack/ontology-react";
+import { related, type FragmentData } from "@party-stack/ontology/query";
+import { query } from "./ontology/generated/query";
 
-const issueCard = defineFragment(objects.Issue, (issue, { includeStatus = true }) => ({
-    title: issue.title,
-    ...(includeStatus ? { status: issue.status } : {}),
+const card = query.fragment("Project", (project) => ({ title: project.title }));
+const projects = query.from({ project: "Project" }).select(({ project }) => ({
+    id: project.id,
+    preview: card(project),
+    tasks: query
+        .from({ task: related(project, "tasks") })
+        .orderBy(({ task }) => task.title)
+        .limit(5)
+        .select(({ task }) => ({ id: task.id, title: task.title })),
 }));
 
-const { data } = useLiveSuspenseQuery((q) =>
-    q.from({ issue: objects.Issue }).select(({ issue }) => ({
-        id: issue.id,
-        card: issueCard.include(issue, { includeStatus: false }),
-    }))
-);
-```
+function Projects() {
+    const { data } = useLiveSuspenseQuery(projects, { fragments: ["preview", "tasks"] });
+    return data.map((row) => (
+        <section key={row.id}>
+            <Preview value={row.preview} />
+            <Tasks items={row.tasks} />
+        </section>
+    ));
+}
 
-Use `query = undefined as string | undefined` for an optional argument without a
-default, or annotate the parameter as `args: Args` for required arguments and
-constrained types. Required argument properties must be supplied.
-Parent fragments can forward arguments to their children.
-Bindings belong to each reference, so the same issue can appear with different
-selections. Change bindings through the enclosing live query. A conditionally
-selected field is optional in the component's data type.
+function Preview({ value }: { value: FragmentRef<FragmentData<typeof card>> }) {
+    const { data } = useFragment(value);
+    return <h2>{data.title}</h2>;
+}
 
-The framework-independent helpers also live in `@party-stack/db-fragments`;
-the React hook is exported from `@party-stack/db-fragments/react`. These reuse
-the enclosing query's execution and collection demand, with no separate cache.
-
-### Related lists
-
-This example uses a notebook schema with a `notes` link. As above, each component
-lives in its own file with the fragment it needs. `NoteCard.tsx` exports `noteCard`
-and `NoteCard` like the issue card. The list owns its filters, ordering and pages:
-
-```tsx title="src/NoteList.tsx"
-import { eq } from "@tanstack/db";
-import { defineListFragment, useListFragment, type ListFragmentRef } from "@party-stack/ontology-react";
-import { NoteCard, noteCard } from "./NoteCard";
-import { objects } from "./ontology/generated/collections";
-
-export const noteList = defineListFragment(objects.Note, (notes, { limit = 50 }) =>
-    notes
-        .where(({ row }) => eq(row.trashed, false))
-        .orderBy(({ row }) => row.favorite, "desc")
-        .orderBy(({ row }) => row.updatedAt, "desc")
-        .orderBy(({ row }) => row.id, "asc")
-        .limit(limit)
-        .select(({ row }) => ({ id: row.id, card: noteCard.include(row) }))
-);
-
-export function NoteList({ notes }: { notes: ListFragmentRef<typeof noteList> }) {
-    const { data, fetchNextPage, hasNextPage, isFetchingNextPage } = useListFragment(notes);
+function Tasks({ items }: { items: ListFragmentRef<{ id: string; title: string }> }) {
+    const page = useListFragment(items, { pageSize: 20 });
     return (
         <>
-            {data.map((note) => (
-                <NoteCard key={note.id} note={note.card} />
+            {page.data.map((task) => (
+                <p key={task.id}>{task.title}</p>
             ))}
-            {hasNextPage && (
-                <button disabled={isFetchingNextPage} onClick={() => void fetchNextPage()}>
-                    Load more
+            {page.hasNextPage && (
+                <button disabled={page.isFetchingNextPage} onClick={page.fetchNextPage}>
+                    More
                 </button>
             )}
         </>
@@ -254,61 +116,21 @@ export function NoteList({ notes }: { notes: ListFragmentRef<typeof noteList> })
 }
 ```
 
-A folder view is itself a fragment that includes the list through the link, so it
-can be nested further up; the page at the top runs the one live query:
+A title edit updates its preview. The parent wakes on a change to the order,
+membership, unmasked data or coverage. Keep the parent mounted while reading
+its references. Removing a row ends updates to its old references.
 
-```tsx title="src/Folder.tsx"
-import { eq } from "@tanstack/db";
-import { useLiveSuspenseQuery } from "@tanstack/react-db";
-import { defineFragment, useFragment, type FragmentRef } from "@party-stack/ontology-react";
-import { NoteList, noteList } from "./NoteList";
-import { objects } from "./ontology/generated/collections";
-
-export const folderView = defineFragment(objects.Notebook, (folder, { limit = 50 }) => ({
-    name: folder.name,
-    notes: noteList.include(objects.Notebook.links.notes(folder), { limit }),
-}));
-
-export function FolderContents({ folder }: { folder: FragmentRef<typeof folderView> }) {
-    const { data } = useFragment(folder);
-    return data ? (
-        <section>
-            <h1>{data.name}</h1>
-            <NoteList notes={data.notes} />
-        </section>
-    ) : null;
-}
-
-export function FolderPage({ id }: { id: string }) {
-    const { data } = useLiveSuspenseQuery((q) =>
-        q
-            .from({ folder: objects.Notebook })
-            .where(({ folder }) => eq(folder.id, id))
-            .select(({ folder }) => ({ view: folderView.include(folder) }))
-    );
-    return data[0] ? <FolderContents folder={data[0].view} /> : null;
-}
-```
-
-The parent chooses membership through the link; the list adds its own filters and
-ordering. Link helpers also work in reverse, such as `objects.Note.links.notebook(note)`.
-They use the `row` alias and the IR's foreign keys, including nested paths.
-
-`limit` is the initial page size. The child owns later pages through `fetchNextPage`;
-the parent does not update the limit. The first page uses Suspense, and later pages
-keep the existing list visible. Changing the parent or arguments resets pagination.
-Use a unique final sort key to break ties.
-
-Each mounted list owns its pagination. Internally, the reader re-roots the original query with concrete parent bindings
-and uses TanStack's infinite-query controller. This adds one query per mounted
-list reader, sharing source data and replica coverage. Compose the outer tree with
-fragment `.include` helpers so the bound recipe is retained. Current grouped includes
-can still overfetch on the initial load; independent windows do not guarantee bounded
-provider reads.
+The first five tasks come from the parent. Clicking More opens the same
+selection at limit 25 for that project alone. React keeps the existing page
+visible during the transition. The page size defaults to the original limit.
+A full window enables another request, which can return the same rows at the
+end of the list. Growth requires a direct equality with the parent's primary
+key, as produced by a to-many relationship. The replica can reuse a verified
+prefix and fetch just its missing suffix.
 
 ## Aggregate and query the source
 
-`ontology.query` runs a query once at the source and resolves to its typed result.
+By default, `ontology.query` runs once at the source and resolves to its typed result.
 Use it for counts, sums and other grouped results that would otherwise need every
 row on the device. `ontology generate` writes a typed builder for your ontology to
 `generated/query.ts`.
@@ -353,6 +175,190 @@ type IssueStats = QueryResult<typeof issueStats>;
 Results are a snapshot: run the query again when its data changes. Reads outside
 their scope fail to compile, such as a row read outside an aggregate.
 
+### Filter through a link
+
+Use `exists` when a related row decides whether to include a result. For example,
+these issues belong to projects in the West region. Each issue appears once and
+the limit applies to the matching issues across all projects.
+
+```ts
+import { definePin } from "@party-stack/ontology";
+import { eq, exists, related } from "@party-stack/ontology/query";
+import { query } from "./ontology/generated/query";
+
+const issues = query
+    .from({ issue: "Issue" })
+    .where(({ issue }) =>
+        exists(
+            query
+                .from({ project: related(issue, "project") })
+                .where(({ project }) => eq(project.region, "West"))
+        )
+    )
+    .orderBy(({ issue }) => issue.title)
+    .limit(50);
+
+const page = await ontology.query(issues, { readFrom: "replica" });
+const live = ontology.liveQuery(issues);
+const stop = live.subscribe({
+    onData: (rows) => console.log(rows),
+    onError: (error) => console.error(error),
+});
+// Call stop() to unsubscribe early. Closing the ontology view also stops the subscription.
+
+const download = definePin("westIssues", { query: issues });
+await ontology.pins(download).set();
+```
+
+Choose where a one-time query reads its data with `readFrom`.
+
+- `"committed"` (default) runs directly against the backend without populating the replica.
+- `"replica"` takes the first result of the same plan as `liveQuery`. It can reuse cached
+  rows, request missing rows and include pending edits. It releases its interest after
+  the read or on cancellation. Pass an `AbortSignal` as `signal` to cancel. Use a pin
+  to keep the data available offline.
+- `"local"` evaluates only the rows currently on this device, including pending edits.
+  The result can be incomplete. An empty result does not prove the source has no matches.
+
+For a growing list, increase the limit on the same query. For a separate page, use
+`issues.after(lastRow)`. The SDK resolves the primary key from the ontology and
+uses it to break ties, even if the sort fields omit it. Only the order values
+and key go into the query. Use `.afterCursor({ values: [last.title], key: last.id })`
+for a projection or a computed ordering, with one evaluated value per
+`orderBy`. When manually compiling `.after(row)`, use `compileQuery(page, { ir })`.
+
+For grouped queries use `"committed"` or `"local"`. Pull-through rejects groups to avoid
+downloading every matching row. This applies to the whole document, including nested groups.
+
+Use the generated query builder for this predicate. A link name identifies a
+relationship. A property path such as `issue.details.region` reads a field stored
+on the issue. To display the related rows, select a nested query over the link.
+
+Like a database that flips a join, the planner chooses which side of the link to
+read first. It has no table statistics, so it reads a small probe of each side:
+up to 17 matching projects and the first page of issues in order. Without a
+limit, such as for a download, it reads issues only once the projects turn out
+to be many. A side that fits its probe is read first:
+
+- A filter on the project's primary key, such as `eq(project.id, id)`, names the
+  project. The planner reads it and filters issues by `projectId`, as if you had
+  written that equality. Another equality, such as a title that several projects
+  can share, is planned like any other filter.
+- If few projects match, their IDs filter one ordered read of the issues.
+- If few issues match their own conditions, only the projects they reference are
+  checked.
+- If both sides are broad, the first page of issues shows how densely they match.
+  Dense matches keep the issues first, sizing the next page to fill the window.
+  For sparse matches the planner asks the source for the distinct project IDs
+  that issues reference, verifies that no new references fall outside that set,
+  then checks just those projects. If grouping is unavailable, slow or too large,
+  it tries a larger project lookup. If that also fills up, it checks the projects
+  on each ordered page of issues until the window is full or the source runs out.
+
+A matching project must still exist, be visible and pass its filter. Neither
+cached keys nor a partial grouping can establish which issues match. Sparse
+matches can require many pages. If a row moves across pages or key batches
+during a read, only its first match counts toward the offset and limit.
+A provider that cannot push down a filter or order may read more rows.
+
+A one-to-many link, such as a project's issues, works the same way in the other
+direction. A project can have many matching issues, so the planner finds the
+projects that matching issues reference. A filter on the issue's primary key
+names a single issue, and so a single project. When many issues match, the
+planner checks the projects on each ordered page together. Once an issue proves
+a project matches, further reads skip that project's remaining issues.
+
+To choose the side yourself, pass `flip` to `exists`. `flip: true` reads every
+matching project first and `flip: false` reads issues in order first. The result
+is the same either way.
+
+```ts
+exists(
+    query.from({ project: related(issue, "project") }).where(({ project }) => eq(project.ownerId, userId)),
+    { flip: true }
+);
+```
+
+The planner handles an `exists` that the query requires on a declared link. Other
+expressions, such as a negated `exists` or one inside `or`, use ordinary query
+evaluation, and `flip` has no effect there.
+
+For a UI store, use `live.subscribe(listener)` with `live.getSnapshot()`. A snapshot
+has status `loading`, `ready` with `data`, or `error` with `error`. Both subscriber
+styles share the same work on this handle. The first listener starts the query
+and the last unsubscribe releases it. Pass `{ readFrom: "committed" }` to
+follow source results without local predictions. Use `ontology.system.liveQuery`
+to follow a query on `Pin`, `Replica` or the safe columns of `PendingAction`.
+
+### When to show a query
+
+`readFrom` chooses the data source. `waitFor` chooses the minimum evidence
+for the **first** result of a replica read. Subsequent changes stay visible
+even when an edit temporarily makes the current result less certain.
+
+```ts
+const matches = query
+    .from({ issue: "Issue" })
+    .orderBy(({ issue }) => issue.title)
+    .limit(20);
+const choices = ontology.liveQuery(matches, { readFrom: "replica", waitFor: "prefix" });
+const unsubscribe = choices.subscribe(() => {
+    const snapshot = choices.getSnapshot();
+    if (snapshot.status !== "ready") return;
+    const known =
+        snapshot.completeness === "prefix" ? snapshot.data.slice(0, snapshot.prefixLength) : snapshot.data;
+    renderChoices(known, snapshot.completeness);
+});
+```
+
+- `local` allows any available rows, including an unconfirmed empty result.
+  With `readFrom: "replica"`, demand continues loading in the background.
+  With `readFrom: "local"`, the query never requests anything upstream.
+- `prefix` waits for at least one proven leading row or a complete answer.
+  Only the first `prefixLength` rows of a prefix are proven. Later cached
+  matches can have unseen rows in front of them. A prefix of one input
+  cannot prove a prefix of a join, so complex results wait for all inputs.
+- `complete` means the requested window is covered, including an empty page
+  or a short final page. There can still be results beyond a full page.
+
+Omit `waitFor` to keep the replica's normal cached-read behavior. Completeness
+describes the local view relative to its upstream evidence. It does not promise
+freshness or an uninterrupted history. A listener passed directly to
+`subscribe` sees progress even when the data is identical. `onData` is only
+called when the materialized result changes.
+
+For a frequently reopened query with a selective filter, opt into
+`ontology.liveQuery(matches, { checkpoint: true })`. The replica remembers
+the matching keys of eligible local inputs and records which keys change in
+the same transaction as each visible revision. On reopen it checks for a
+continuous history, reads current values and repairs the affected membership.
+A bounded cache miss, a history gap or an unsupported shape uses a fresh read.
+The cache stores neither projected rows nor an event stream. It adds writes
+while a checkpoint can be reused. It does not extend coverage, keep upstream
+demand alive or change what counts as ready.
+
+An observer follows changes on both sides, including a first reference to a
+project. The probes are part of the subscription, so an edit that changes which
+side is selective changes the plan. It waits for the requested rows before
+publishing a result. During continuous edits you may see intermediate results
+while the reads catch up. An error ends the subscription. Call `ontology.liveQuery`
+again to retry.
+
+For a live aggregate, pass the same grouped query to `ontology.liveQuery`.
+When any part of a document groups rows, the entire document runs at the
+source. It refreshes on committed changes and skips identical results.
+This requires source aggregation and a watch covering every dependency.
+If either is unavailable, use `ontology.query` for a one-time read where
+supported, or pass `{ readFrom: "local" }` to `liveQuery` to group just the rows
+on this device. Local results include pending edits and may cover only
+part of the source.
+
+A [pin](/docs/offline) keeps the original query and its inputs as its identity,
+so adding `flip` makes a new pin. It also keeps the rows its plan read, including
+the probes, so it can choose the same plan offline. Remove the limit to download
+all matching issues. To download attachments from the projects too, select the
+projects in a nested query.
+
 ### Conditions
 
 `caseWhen` picks a value, like SQL's `CASE WHEN`. `selectCase` includes fields by
@@ -393,13 +399,9 @@ object types known only at runtime.
 
 ## Inspect the local cache
 
-Use `cachedObjects.Issue` in a query to display only data already on the
-device. It observes the same local view as `objects.Issue`, but does not request
-additional remote data. This is useful for cache inspection, not a replacement for
-normal app queries.
+A local read tracks only resident rows. It never asks the parent for missing
+data. An empty list can mean the device has not loaded any matching rows.
 
 ```tsx
-const { data: cached } = useLiveSuspenseQuery({
-    query: (q) => q.from({ issue: cachedObjects.Issue }),
-});
+const { data: cached } = useLiveSuspenseQuery(query.from({ issue: "Issue" }), { readFrom: "local" });
 ```

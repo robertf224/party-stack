@@ -39,10 +39,10 @@ overrides:
     "vitest@*": "5.1.2"
     # One Vite identity for Vite+, Vitest and Cloudflare's plugin.
     "@voidzero-dev/vite-plus-core>esbuild": "0.28.2"
-# Native pnpm configuration generated from the shared package's patch files.
+# The optional adapter owns these exact-version fixes for TanStack DB and React DB.
 patchedDependencies:
-    "@tanstack/db@1.0.0-rc.1.8": packages/dependency-patches/patches/@tanstack__db@1.0.0-rc.1.8.patch
-    "@tanstack/react-db@1.0.0-rc.1.8": packages/dependency-patches/patches/@tanstack__react-db@1.0.0-rc.1.8.patch
+    "@tanstack/db@1.0.0-rc.1.8": packages/ontology-tanstack-db/patches/@tanstack__db@1.0.0-rc.1.8.patch
+    "@tanstack/react-db@1.0.0-rc.1.8": packages/ontology-tanstack-db/patches/@tanstack__react-db@1.0.0-rc.1.8.patch
 # Plugins may still declare peer ranges for upstream Vite or older Vitest.
 # https://pnpm.io/settings/peer-dependencies#peerdependencyrulesallowany
 peerDependencyRules:

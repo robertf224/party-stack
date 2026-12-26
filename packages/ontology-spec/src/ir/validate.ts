@@ -2,7 +2,7 @@ import { validatePolicy } from "../query/policy.js";
 import { analyzeQueryDocument, type ActionInputs } from "../query/validate.js";
 import { nestedEncryptedIssues } from "./encrypted.js";
 import { ImageMediaTypeOptions } from "./generated/constants.js";
-import { linkTypeId } from "./ids.js";
+import { actionParameterId, linkTypeId } from "./ids.js";
 import type { ValidationIssue } from "../utils/validation.js";
 import type { Result } from "../utils/values.js";
 import type {
@@ -104,6 +104,14 @@ function validateTypeDef(
                 path: [...path, ...(error.path ?? [])],
             }));
 
+        case "egressReference":
+            return type.value.egress && type.value.egress.trim() === type.value.egress
+                ? []
+                : [{ message: "Expected an egress binding name.", path: [...path, "egress"] }];
+        case "ontologyReference":
+            return type.value.ontology && type.value.ontology.trim() === type.value.ontology
+                ? []
+                : [{ message: "Expected a stable target ontology ID.", path: [...path, "ontology"] }];
         case "objectReference":
             return objectTypeNames.has(type.value.objectType)
                 ? []
@@ -168,7 +176,7 @@ function validateTypeDef(
                 ...validateTypeDef(type.value.errType, [...path, "errType"], valueTypeNames, objectTypeNames),
             ];
 
-        case "ref":
+        case "reference":
             return valueTypeNames.has(type.value.name)
                 ? []
                 : [
@@ -265,7 +273,7 @@ function resolveType(
     valueTypes: ReadonlyMap<string, TypeDef>,
     seen = new Set<string>()
 ): TypeDef | undefined {
-    if (type.kind !== "ref") {
+    if (type.kind !== "reference") {
         return type;
     }
 
@@ -324,7 +332,12 @@ interface ActionScope {
 
 /** Actions and queries share one expression checker. Only execution-context
  * capabilities differ; provider compilation has its own target limitations. */
-function analyzeActionExpression(expression: Expression, inputs: ActionInputs, scope: ActionScope) {
+function analyzeActionExpression(
+    expression: Expression,
+    inputs: ActionInputs,
+    scope: ActionScope,
+    assignment = false
+) {
     const analysis = analyzeQueryDocument(
         scope.ir,
         {
@@ -332,6 +345,7 @@ function analyzeActionExpression(expression: Expression, inputs: ActionInputs, s
         },
         {
             execution: "action",
+            assignment,
             untypedContext: !scope.contextType,
             // The analyzed object types are `[...objectTypes.values()]`, so the map finds the same ones.
             objectTypes: scope.objectTypes,
@@ -383,6 +397,10 @@ function areValueTypesCompatible(
     )
         return true;
     if (targetType.kind !== sourceType.kind) return false;
+    if (targetType.kind === "egressReference" && sourceType.kind === "egressReference")
+        return targetType.value.egress === sourceType.value.egress;
+    if (targetType.kind === "ontologyReference" && sourceType.kind === "ontologyReference")
+        return targetType.value.ontology === sourceType.value.ontology;
     if (targetType.kind === "objectReference" && sourceType.kind === "objectReference") {
         return targetType.value.objectType === sourceType.value.objectType;
     }
@@ -472,7 +490,7 @@ function validateActionPropertyAssignment(
     }
 
     const resolved = resolveFieldType(property.type, rest, valueTypes);
-    const analysis = analyzeActionExpression(assignment.value, inputs, scope);
+    const analysis = analyzeActionExpression(assignment.value, inputs, scope, true);
     const errors: ValidationIssue[] = analysis.issues.map((issue) => ({
         ...issue,
         path: [...path, "value", ...(issue.path?.slice(4) ?? [])],
@@ -503,8 +521,12 @@ function describeType(type: TypeDef): string {
                 return noun(type.value.type);
             case "list":
                 return `list of ${noun(type.value.elementType)} values`;
-            case "ref":
+            case "reference":
                 return type.value.name;
+            case "egressReference":
+                return `${type.value.egress} egress reference`;
+            case "ontologyReference":
+                return `${type.value.ontology} ontology reference`;
             case "objectReference":
                 return `${type.value.objectType} reference`;
             default:
@@ -532,12 +554,21 @@ function validateAction(
         valueTypes,
         expanded: new Map(),
     };
+    const parameterIds = new Map<string, string>();
     const seenParameters = new Set<string>();
 
     for (let index = 0; index < action.parameters.length; index++) {
         const parameter = action.parameters[index]!;
         const parameterPath = [...path, "parameters", index];
 
+        const id = actionParameterId(parameter);
+        if (!id || (parameterIds.has(id) && parameterIds.get(id) !== parameter.name)) {
+            errors.push({
+                message: `Invalid or duplicate action parameter id: "${id}".`,
+                path: [...parameterPath, "id"],
+            });
+        }
+        parameterIds.set(id, parameter.name);
         if (seenParameters.has(parameter.name)) {
             errors.push({
                 message: `Duplicate action parameter name: "${parameter.name}".`,
@@ -682,10 +713,22 @@ export const INCOMPATIBLE_ASSIGNMENT = "IncompatibleAssignment";
 export function validate(ontology: OntologyIR): ValidationResult {
     const errors: ValidationIssue[] = nestedEncryptedIssues(ontology);
 
+    if (ontology.id !== undefined && (!ontology.id || ontology.id.trim() !== ontology.id)) {
+        errors.push({
+            message: "Ontology ID must be non-empty with no surrounding whitespace.",
+            path: ["id"],
+        });
+    }
+
     // Collect value type names for ref resolution
     const valueTypeNames = new Set<string>();
     for (let i = 0; i < ontology.types.length; i++) {
         const vt = ontology.types[i]!;
+        if (vt.nominal && !ontology.id)
+            errors.push({
+                message: "A nominal type requires an ontology ID.",
+                path: ["types", i, "nominal"],
+            });
         if (valueTypeNames.has(vt.name)) {
             errors.push({
                 message: `Duplicate value type name: "${vt.name}".`,
@@ -730,6 +773,17 @@ export function validate(ontology: OntologyIR): ValidationResult {
     };
 
     if (ontology.context?.type) {
+        const contextType = resolveType(ontology.context.type, valueTypes);
+        if (contextType?.kind === "struct") {
+            const field = contextType.value.fields.find((f) => f.name === "user");
+            const type = field && resolveType(field.type, valueTypes);
+            const account = type?.kind === "optional" ? resolveType(type.value.type, valueTypes) : type;
+            if (account && !["string", "integer", "objectReference"].includes(account.kind))
+                errors.push({
+                    message: "context.user must be a stable string, integer, or object reference.",
+                    path: ["context", "type", "user"],
+                });
+        }
         errors.push(
             ...validateTypeDef(ontology.context?.type, ["context", "type"], valueTypeNames, objectTypeNames)
         );

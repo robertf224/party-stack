@@ -1,14 +1,15 @@
 import { BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
+import { objectDocument } from "@party-stack/ontology-backend/query";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
-import { o } from "@party-stack/ontology-spec";
+import { Type } from "@party-stack/ontology-spec";
 import { evaluateQuery, ontologyDefinitionContractHash } from "@party-stack/ontology-storage";
-import { MemoryRuntime, Runtime, Runtimes } from "@party-stack/runtime";
+import { MemoryRuntime, Runtime, Platform } from "@party-stack/runtime";
 import { Effect, Queue, Stream } from "effect";
 import { expect, test } from "vite-plus/test";
 import { makeReplica } from "./make.js";
 import { editableMetadata } from "./testing.js";
 import type { ReplicaStatus } from "./status.js";
-import type { ReplicaRowsBatch } from "./visible.js";
+import type { LiveQueryBatch } from "@party-stack/ontology-backend/query";
 import type { OntologyIR } from "@party-stack/ontology-spec";
 
 const item = (extra: OntologyIR["objectTypes"][number]["properties"] = []) => ({
@@ -17,8 +18,8 @@ const item = (extra: OntologyIR["objectTypes"][number]["properties"] = []) => ({
     pluralDisplayName: "Items",
     primaryKey: "id",
     properties: [
-        { name: "id", displayName: "Id", type: o.string({}) },
-        { name: "count", displayName: "Count", type: o.integer({}) },
+        { name: "id", displayName: "Id", type: Type.string({}) },
+        { name: "count", displayName: "Count", type: Type.integer({}) },
         ...extra,
     ],
 });
@@ -27,7 +28,7 @@ const other = {
     displayName: "Other",
     pluralDisplayName: "Others",
     primaryKey: "id",
-    properties: [{ name: "id", displayName: "Id", type: o.string({}) }],
+    properties: [{ name: "id", displayName: "Id", type: Type.string({}) }],
 };
 const v1: OntologyIR = {
     types: [],
@@ -41,7 +42,7 @@ const labelled = (ir: OntologyIR) =>
 // Item gains a property; Other is unchanged.
 const v2: OntologyIR = {
     ...v1,
-    objectTypes: [item([{ name: "label", displayName: "Label", type: o.string({}) }]), other],
+    objectTypes: [item([{ name: "label", displayName: "Label", type: Type.string({}) }]), other],
 };
 
 test("a replica that follows its definition reopens behind the same handle", async () => {
@@ -57,7 +58,7 @@ test("a replica that follows its definition reopens behind the same handle", asy
                         sourceId: "follow",
                         supportsIdempotency: true,
                         executeFunction: () => Effect.void,
-                        loadSubset: (request) =>
+                        scan: (request) =>
                             Effect.gen(function* () {
                                 const subset = yield* compileObjectSubset(ir, request);
                                 const isLabelled = labelled(ir);
@@ -83,7 +84,7 @@ test("a replica that follows its definition reopens behind the same handle", asy
                     });
                 const metadata = yield* editableMetadata(v1);
                 const built: OntologyIR[] = [];
-                const runtime = yield* (yield* Runtimes).acquire({ owner: "anonymous", namespace: "follow" });
+                const runtime = yield* (yield* Platform).acquire({ owner: "anonymous", namespace: "follow" });
                 const replica = yield* makeReplica({
                     definition: { kind: "dynamic", meta: metadata.backend },
                     backend: (ir) => Effect.sync(() => (built.push(ir), source(ir))),
@@ -96,18 +97,23 @@ test("a replica that follows its definition reopens behind the same handle", asy
                     { from: { source: { objectType: "Item" }, binding: "item" } },
                     { resultType: "complete" }
                 );
-                const batches = yield* Queue.unbounded<ReplicaRowsBatch>();
+                const batches = yield* Queue.unbounded<LiveQueryBatch>();
                 const observer = yield* replica
-                    .observeSubset({ from: { source: { objectType: "Item" }, binding: "item" } })
+                    .liveQuery(
+                        objectDocument({
+                            from: { source: { objectType: "Item" }, binding: "item" },
+                        }),
+                        { readFrom: "local" }
+                    )
                     .pipe(
                         Stream.runForEach((batch) => Queue.offer(batches, batch)),
                         Effect.forkScoped
                     );
-                const rowsOf = (batch: ReplicaRowsBatch) => batch.rows.map((row) => row.value);
                 const untilRows = Effect.gen(function* () {
                     while (true) {
-                        const batch = yield* Queue.take(batches);
-                        if (batch.rows.length > 0) return rowsOf(batch);
+                        const root = (yield* Queue.take(batches)).roots.rows;
+                        if (root?.kind === "rows" && root.rows.length)
+                            return root.rows.map((row) => row.value.value);
                     }
                 });
                 expect(yield* untilRows).toEqual([{ id: "a", count: 1 }]);
@@ -137,7 +143,7 @@ test("a replica that follows its definition reopens behind the same handle", asy
                 yield* Effect.sleep("200 millis");
                 expect(yield* replica.get("Item", "a")).toMatchObject({ id: "a" });
                 expect(built.map(labelled)).toEqual([false, true]);
-            }).pipe(Effect.provide(Runtimes.layer(MemoryRuntime.layer)))
+            }).pipe(Effect.provide(Platform.layer(MemoryRuntime.layer)))
         )
     );
 });
@@ -145,7 +151,7 @@ test("a replica that follows its definition reopens behind the same handle", asy
 test("a definition that cannot open is reported in status until one opens", async () => {
     const v3: OntologyIR = {
         ...v1,
-        objectTypes: [item([{ name: "size", displayName: "Size", type: o.integer({}) }]), other],
+        objectTypes: [item([{ name: "size", displayName: "Size", type: Type.integer({}) }]), other],
     };
     await Effect.runPromise(
         Effect.scoped(
@@ -170,7 +176,7 @@ test("a definition that cannot open is reported in status until one opens", asyn
                                   sourceId: "failing",
                                   supportsIdempotency: true,
                                   executeFunction: () => Effect.void,
-                                  loadSubset: () => Effect.succeed({ complete: true, rows: [] }),
+                                  scan: () => Effect.succeed({ complete: true, rows: [] }),
                                   applyAction: (request) =>
                                       Effect.succeed({
                                           operationId: request.id,
@@ -178,7 +184,7 @@ test("a definition that cannot open is reported in status until one opens", asyn
                                       }),
                               })
                           );
-                const runtime = yield* (yield* Runtimes).acquire({
+                const runtime = yield* (yield* Platform).acquire({
                     owner: "anonymous",
                     namespace: "failing",
                 });
@@ -206,7 +212,7 @@ test("a definition that cannot open is reported in status until one opens", asyn
                 yield* metadata.edit(v3);
                 yield* statusWhere((status) => status.definition?.hash === h3 && !status.definition?.error);
                 expect(has(replica.ir, "size")).toBe(true);
-            }).pipe(Effect.provide(Runtimes.layer(MemoryRuntime.layer)))
+            }).pipe(Effect.provide(Platform.layer(MemoryRuntime.layer)))
         )
     );
 });

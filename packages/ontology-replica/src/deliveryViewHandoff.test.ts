@@ -1,17 +1,19 @@
 import { it } from "@effect/vitest";
 import { makeOntologyBackend } from "@party-stack/ontology-backend";
+import { objectDocument } from "@party-stack/ontology-backend/query";
+import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
-import { o, type OntologyIR } from "@party-stack/ontology-spec";
+import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import { eq, evaluateQuery, field } from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Deferred, Effect, Exit, Fiber, Option, Schema, Scope, Stream } from "effect";
 import { TestClock } from "effect/testing";
 import { expect } from "vitest";
-import { connectReplicaDelivery } from "./parent.js";
+import { connectReplicaDelivery } from "./testing.js";
 import { makeReplica, replicaStateSource } from "./testing.js";
+import type { TestParent as BoundParent } from "./testing.js";
 import type { DeliverySubscription } from "@party-stack/ontology-backend/delivery";
-import type { OntologySource } from "@party-stack/ontology-backend/protocol";
 
 const ir: OntologyIR = {
     types: [],
@@ -24,8 +26,8 @@ const ir: OntologyIR = {
             pluralDisplayName: "Items",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "ID", type: o.string({}) },
-                { name: "group", displayName: "Group", type: o.string({}) },
+                { name: "id", displayName: "ID", type: Type.string({}) },
+                { name: "group", displayName: "Group", type: Type.string({}) },
             ],
         },
     ],
@@ -42,15 +44,11 @@ const groupC = { objectType: "Item", query: { where: eq(field("group"), "c") } }
 
 // Like an RPC client: subscribing returns at once, and the parent opens the subscription,
 // acquiring its demand, only once its frames are consumed.
-const lazySubscriptions = (
-    source: OntologySource,
-    inPlace: boolean,
-    subscribed?: () => void
-): OntologySource => ({
+const lazySubscriptions = (source: BoundParent, inPlace: boolean, subscribed?: () => void): BoundParent => ({
     ...source,
     // Without in-place updates the child replaces its subscription on every view change.
     updateView: inPlace ? source.updateView : undefined,
-    subscribe: (session, view, policy, resume) =>
+    openDelivery: (session, view, policy, resume) =>
         Effect.sync(() => {
             subscribed?.();
             let opened: DeliverySubscription | undefined;
@@ -60,7 +58,7 @@ const lazySubscriptions = (
                     Effect.map(
                         Effect.andThen(
                             Effect.sleep("30 millis"),
-                            source.subscribe!(session, view, policy, resume)
+                            source.openDelivery!(session, view, policy, resume)
                         ),
                         (subscription) => {
                             opened = subscription;
@@ -92,7 +90,7 @@ const handoff = (options: { rapid: boolean; inPlace: boolean; idleRetentionMs?: 
                 supportsIdempotency: false,
                 executeFunction: () => Effect.void,
                 applyAction: (request) => Effect.succeed({ operationId: request.id, outcome: "committed" }),
-                loadSubset: (request) =>
+                scan: (request) =>
                     Effect.gen(function* () {
                         const subset = yield* compileObjectSubset(ir, request);
                         const key = JSON.stringify(subset.query?.where ?? null);
@@ -201,7 +199,7 @@ it.live.prop(
                     executeFunction: () => Effect.void,
                     applyAction: (request) =>
                         Effect.succeed({ operationId: request.id, outcome: "committed" }),
-                    loadSubset: (request) =>
+                    scan: (request) =>
                         Effect.gen(function* () {
                             const subset = yield* compileObjectSubset(ir, request);
                             const key = JSON.stringify(subset.query?.where ?? null);
@@ -327,14 +325,40 @@ const updateDuringCapture = (outboxMode: "unobserved" | "empty" | "pending") =>
             const session = yield* parent.openClient();
             const delivery = yield* parent.subscribeClient(session, {
                 generation: 1,
-                selection: { inspectActions, actionIds: [], subsets: [groupA, groupB] },
+                query: objectDocument([
+                    objectSubset("Item", groupA.query),
+                    objectSubset("Item", groupB.query),
+                    ...(inspectActions
+                        ? [
+                              {
+                                  from: {
+                                      source: { ontology: "system", objectType: "PendingAction" },
+                                      binding: "row",
+                                  },
+                              },
+                          ]
+                        : []),
+                ]),
             });
             const next = yield* Effect.forkScoped(Stream.runHead(delivery.frames));
             yield* Deferred.await(entered);
             const update = yield* Effect.forkScoped(
                 parent.updateClientView(session, {
                     generation: 2,
-                    selection: { inspectActions, actionIds: [], subsets: [groupB, groupC] },
+                    query: objectDocument([
+                        objectSubset("Item", groupB.query),
+                        objectSubset("Item", groupC.query),
+                        ...(inspectActions
+                            ? [
+                                  {
+                                      from: {
+                                          source: { ontology: "system", objectType: "PendingAction" },
+                                          binding: "row",
+                                      },
+                                  },
+                              ]
+                            : []),
+                    ]),
                 }),
                 { startImmediately: true }
             );
@@ -413,10 +437,10 @@ const ackDuringUpdate = (stalled: boolean) =>
             const updating = yield* Deferred.make<void>();
             const release = yield* Deferred.make<void>();
             const events: string[] = [];
-            const source: OntologySource = {
+            const source: BoundParent = {
                 ...direct,
-                subscribe: (session, view, policy, resume) =>
-                    Effect.map(direct.subscribe!(session, view, policy, resume), (delivery) => ({
+                openDelivery: (session, view, policy, resume) =>
+                    Effect.map(direct.openDelivery!(session, view, policy, resume), (delivery) => ({
                         ...delivery,
                         frames: delivery.frames.pipe(
                             Stream.tap(() =>
@@ -510,10 +534,10 @@ it.effect("releasing an unfinished subset advances the child view while the pare
             yield* owner.syncOnce;
             const direct = replicaStateSource(owner);
             const published: number[] = [];
-            const source: OntologySource = {
+            const source: BoundParent = {
                 ...direct,
-                subscribe: (session, view, policy, resumeFrom) =>
-                    Effect.map(direct.subscribe!(session, view, policy, resumeFrom), (delivery) => ({
+                openDelivery: (session, view, policy, resumeFrom) =>
+                    Effect.map(direct.openDelivery!(session, view, policy, resumeFrom), (delivery) => ({
                         ...delivery,
                         frames: delivery.frames.pipe(
                             Stream.tap((frame) =>
@@ -589,7 +613,7 @@ const interruptWorkerRead = () =>
             const session = yield* parent.openClient();
             const subscription = yield* parent.subscribeClient(session, {
                 generation: 1,
-                selection: { actionIds: [], subsets: [groupA] },
+                query: objectDocument(objectSubset("Item", groupA.query)),
             });
             const capture = yield* Effect.forkScoped(
                 Stream.runHead(subscription.frames).pipe(
@@ -633,7 +657,7 @@ it.effect("a replacement queued during coverage lookup wins before an obsolete v
                     supportsIdempotency: false,
                     executeFunction: () => Effect.void,
                     applyAction: () => Effect.die("unexpected action"),
-                    loadSubset: () => Effect.never,
+                    scan: () => Effect.never,
                 }),
                 startSync: false,
                 execute: () => Effect.void,
@@ -670,7 +694,7 @@ it.effect("a replacement queued during coverage lookup wins before an obsolete v
             const session = yield* parent.openClient();
             const delivery = yield* parent.subscribeClient(session, {
                 generation: 1,
-                selection: { actionIds: [], subsets: [groupA] },
+                query: objectDocument(objectSubset("Item", groupA.query)),
             });
             const first = yield* Effect.forkScoped(Stream.runHead(delivery.frames));
             yield* Deferred.await(entered);
@@ -682,7 +706,7 @@ it.effect("a replacement queued during coverage lookup wins before an obsolete v
             const update = yield* Effect.forkScoped(
                 parent.updateClientView(session, {
                     generation: 2,
-                    selection: { actionIds: [], subsets: [groupB] },
+                    query: objectDocument(objectSubset("Item", groupB.query)),
                 }),
                 { startImmediately: true }
             );

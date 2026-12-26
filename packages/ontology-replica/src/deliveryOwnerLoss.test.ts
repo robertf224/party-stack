@@ -1,12 +1,12 @@
 import { clientRegistry } from "@party-stack/ontology-backend/clients";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
-import { o, type OntologyIR } from "@party-stack/ontology-spec";
+import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Deferred, Effect, Exit, Scope, Stream } from "effect";
 import { expect, test } from "vitest";
-import { makeReplica, replicaStateSource } from "./testing.js";
+import { makeReplica } from "./testing.js";
+import type { TestParent as BoundParent } from "./testing.js";
 import type { OwnedTransaction } from "@party-stack/ontology-backend/owned";
-import type { OntologySource } from "@party-stack/ontology-backend/protocol";
 
 const ir: OntologyIR = {
     types: [],
@@ -19,8 +19,8 @@ const ir: OntologyIR = {
             pluralDisplayName: "Counters",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "ID", type: o.string({}) },
-                { name: "count", displayName: "Count", type: o.integer({}) },
+                { name: "id", displayName: "ID", type: Type.string({}) },
+                { name: "count", displayName: "Count", type: Type.integer({}) },
             ],
         },
     ],
@@ -83,14 +83,14 @@ test("delivery owner loss rebuilds the view while preserving accepted actions an
                     if (ready) yield* Deferred.await(ready);
                     return parent;
                 });
-                const source: OntologySource = {
+                const source: BoundParent = {
                     sourceId,
                     supportsIdempotency: true,
                     openClient: (resume) =>
                         Effect.flatMap(currentParent, (owner) => owner.openClient(resume)),
                     read: (session, view) =>
                         Effect.flatMap(currentParent, (owner) => owner.readClient(session, view)),
-                    subscribe: (session, view, policy, resume) =>
+                    openDelivery: (session, view, policy, resume) =>
                         Effect.gen(function* () {
                             const producer = yield* currentParent;
                             const subscription = yield* producer
@@ -129,18 +129,11 @@ test("delivery owner loss rebuilds the view while preserving accepted actions an
                         }),
                     acknowledgeDelivery: (position) =>
                         Effect.flatMap(currentParent, (owner) => owner.acknowledgeDelivery(position)),
-                    accept: (request) =>
+                    submit: (request) =>
                         Effect.gen(function* () {
-                            yield* Effect.flatMap(currentParent, (owner) => owner.acceptClient(request));
+                            yield* Effect.flatMap(currentParent, (owner) => owner.submitClient(request));
                             yield* Deferred.succeed(accepted, undefined);
                         }),
-                    demand: (subset) =>
-                        Stream.unwrap(
-                            Effect.map(currentParent, (owner) => replicaStateSource(owner).demand(subset))
-                        ),
-                    subscribeChanges: Effect.flatMap(currentParent, (owner) => owner.subscribeChanges),
-                    submit: (request) =>
-                        Effect.flatMap(currentParent, (owner) => owner.submitClient(request)),
                     acknowledge: (session, revision, through, generation) =>
                         Effect.flatMap(currentParent, (owner) =>
                             owner.acknowledgeClient(session, revision, through, generation)

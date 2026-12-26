@@ -1,16 +1,16 @@
 import { makeOntologyBackend } from "@party-stack/ontology-backend";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
-import { o } from "@party-stack/ontology-spec";
+import { Type } from "@party-stack/ontology-spec";
 import { evaluateQuery } from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
-import { MemoryRuntime, Runtime, Runtimes } from "@party-stack/runtime";
+import { MemoryRuntime, Runtime, Platform } from "@party-stack/runtime";
 import { Effect, Exit, Schedule, Scope, Stream } from "effect";
 import { expect, test } from "vite-plus/test";
-import { replicaStateSource } from "./infrastructure.js";
 import { makeReplica as makeFollowingReplica } from "./make.js";
+import { sessionFixture as sessions } from "./testing.js";
 import { editableMetadata, makeReplica as makeChild } from "./testing.js";
+import type { TestParent as BoundParent } from "./testing.js";
 import type { DeliveryFrame } from "@party-stack/ontology-backend/delivery";
-import type { OntologySource } from "@party-stack/ontology-backend/protocol";
 import type { OntologyIR } from "@party-stack/ontology-spec";
 
 const type = (name: string, extra: OntologyIR["objectTypes"][number]["properties"] = []) => ({
@@ -18,7 +18,7 @@ const type = (name: string, extra: OntologyIR["objectTypes"][number]["properties
     displayName: name,
     pluralDisplayName: name,
     primaryKey: "id",
-    properties: [{ name: "id", displayName: "Id", type: o.string({}) }, ...extra],
+    properties: [{ name: "id", displayName: "Id", type: Type.string({}) }, ...extra],
 });
 const definition = (itemExtra: OntologyIR["objectTypes"][number]["properties"] = []): OntologyIR => ({
     types: [],
@@ -31,7 +31,7 @@ const v1 = definition();
 const labelled = (ir: OntologyIR) =>
     ir.objectTypes.some((type) => type.properties.some(({ name }) => name === "label"));
 // Item gains a property; Other is unchanged.
-const v2 = definition([{ name: "label", displayName: "Label", type: o.string({}) }]);
+const v2 = definition([{ name: "label", displayName: "Label", type: Type.string({}) }]);
 
 // A reopened child holds the demand its previous run released for `idleRetentionMs`, so it
 // resumes with the same view: the parent re-sends only the types the definition changed, not rows
@@ -57,7 +57,7 @@ const reopen = (
                         value: { id, ...(objectType === "Item" && labelled(ir) ? { label: id } : {}) },
                     }));
                 const metadata = yield* editableMetadata(v1);
-                const runtime = yield* (yield* Runtimes).acquire({ owner: "anonymous", namespace: "parent" });
+                const runtime = yield* (yield* Platform).acquire({ owner: "anonymous", namespace: "parent" });
                 const parent = yield* makeFollowingReplica({
                     definition: { kind: "dynamic", meta: metadata.backend },
                     backend: (ir) =>
@@ -69,7 +69,7 @@ const reopen = (
                                 supportsIdempotency: false,
                                 applyAction: () => Effect.die("Unexpected action"),
                                 executeFunction: () => Effect.void,
-                                loadSubset: (request) =>
+                                scan: (request) =>
                                     Effect.map(compileObjectSubset(ir, request), (subset) => ({
                                         complete: true,
                                         rows: evaluateQuery(rows(ir, subset.objectType), subset.query ?? {}),
@@ -82,13 +82,15 @@ const reopen = (
                 // The child talks to whichever engine the parent has open, as a server does.
                 const delivered: { objectType: string; kind: string }[] = [];
                 const streams = new Set<string>();
-                const current = () => replicaStateSource(parent) as unknown as Record<string, unknown>;
-                const source = new Proxy({} as OntologySource, {
+                const current = (): Record<string, unknown> => {
+                    return { ...sessions(parent) };
+                };
+                const source = new Proxy({} as BoundParent, {
                     get: (_, key) => {
-                        if (key === "subscribe")
-                            return (...args: Parameters<NonNullable<OntologySource["subscribe"]>>) =>
+                        if (key === "openDelivery")
+                            return (...args: Parameters<NonNullable<BoundParent["openDelivery"]>>) =>
                                 Effect.map(
-                                    (current().subscribe as NonNullable<OntologySource["subscribe"]>)(
+                                    (current().openDelivery as NonNullable<BoundParent["openDelivery"]>)(
                                         ...args
                                     ),
                                     (subscription) => ({
@@ -181,7 +183,7 @@ const reopen = (
                 const sent = { delivered: [...delivered], streams: streams.size, removedAfterMs: 0 };
                 yield* second.close;
                 return sent;
-            }).pipe(Effect.provide(Runtimes.layer(MemoryRuntime.layer)))
+            }).pipe(Effect.provide(Platform.layer(MemoryRuntime.layer)))
         )
     );
 

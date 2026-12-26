@@ -14,7 +14,7 @@ import {
     makeMemoryEncryptionKeyring,
     Runtime,
     RuntimePartition,
-    Runtimes,
+    Platform,
 } from "@party-stack/runtime";
 import * as SQLite from "@party-stack/sql-ontology-storage/sqlite";
 import * as SqlTables from "@party-stack/sql-ontology-storage/tables";
@@ -189,7 +189,23 @@ export const makePlatform = (storage: "sqlite" | "memory", statementStats?: Stat
                         all: (...values) => {
                             const started = performance.now();
                             const result = statement.all(...(values as never[]));
-                            record(performance.now() - started);
+                            const elapsed = performance.now() - started;
+                            record(elapsed);
+                            if (
+                                process.env.BENCH_EXPLAIN === "1" &&
+                                elapsed > 2 &&
+                                /SELECT row_key,data .*ORDER BY/.test(query)
+                            )
+                                console.log(
+                                    "EXPLAIN",
+                                    JSON.stringify({
+                                        query,
+                                        elapsed,
+                                        plan: database
+                                            .prepare("EXPLAIN QUERY PLAN " + query)
+                                            .all(...(values as never[])),
+                                    })
+                                );
                             return result;
                         },
                         run: (...values) => {
@@ -225,7 +241,7 @@ export const makePlatform = (storage: "sqlite" | "memory", statementStats?: Stat
         })
     );
     return {
-        layer: storage === "sqlite" ? Runtimes.layer(sqliteRuntime) : Runtimes.layer(MemoryRuntime.layer),
+        layer: storage === "sqlite" ? Platform.layer(sqliteRuntime) : Platform.layer(MemoryRuntime.layer),
         summary: () =>
             [...databases].map((db) => {
                 const count = (query: string) => (db.prepare(query).get() as { n: number }).n;

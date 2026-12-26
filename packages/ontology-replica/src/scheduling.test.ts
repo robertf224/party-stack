@@ -1,7 +1,8 @@
+import { queryHandler } from "@party-stack/ontology-backend";
 import { makeOntologyBackend } from "@party-stack/ontology-backend";
 import { BackendError } from "@party-stack/ontology-backend";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
-import { o, type OntologyIR } from "@party-stack/ontology-spec";
+import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import { evaluateQuery } from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { makeNetworkConnectivity } from "@party-stack/runtime";
@@ -24,8 +25,8 @@ const ir: OntologyIR = {
             pluralDisplayName: "Items",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "Id", type: o.string({}) },
-                { name: "count", displayName: "Count", type: o.integer({}) },
+                { name: "id", displayName: "Id", type: Type.string({}) },
+                { name: "count", displayName: "Count", type: Type.integer({}) },
             ],
         },
     ],
@@ -39,7 +40,7 @@ const quiet: OntologyBackendService = makeOntologyBackend({
     supportsIdempotency: false,
     executeFunction: () => Effect.void,
     refresh: () => ({ pollIntervalMs: false }),
-    loadSubset: () => Effect.succeed({ complete: true, rows: [] }),
+    scan: () => Effect.succeed({ complete: true, rows: [] }),
     applyAction: (request) => Effect.succeed({ operationId: request.id, outcome: "committed", affected: [] }),
 });
 
@@ -64,7 +65,8 @@ test("parent acceptance forwards consecutive offline edits without waiting for r
                     ...original,
                     // Hold all row/action-state delivery back. Acceptance must still let
                     // the ephemeral child hand its entire action tail to the owner.
-                    subscribe: () => Effect.succeed({ frames: Stream.never, acknowledge: () => Effect.void }),
+                    openDelivery: () =>
+                        Effect.succeed({ frames: Stream.never, acknowledge: () => Effect.void }),
                 };
                 const child = yield* makeReplica({
                     namespace: "offline-tab",
@@ -118,7 +120,7 @@ test.each([100, 600_000])(
                                         affected: [{ objectType: "Item", keys: ["one"] }],
                                     };
                                 }),
-                            loadSubset: () =>
+                            query: queryHandler(quiet.query, () =>
                                 Effect.gen(function* () {
                                     reads++;
                                     if (reads === 1) {
@@ -135,7 +137,8 @@ test.each([100, 600_000])(
                                         complete: true,
                                         rows: [{ key: "one", value: { id: "one", count: 1 } }],
                                     };
-                                }),
+                                })
+                            ),
                         },
                     });
                     yield* replica.enqueue({ id: "one", name: "write", parameters: {} });
@@ -204,6 +207,7 @@ test("journal failure retries on its recovery deadline rather than the data poll
                     backend: {
                         ...quiet,
                         changes: {
+                            mode: "journal",
                             pull: () =>
                                 Effect.gen(function* () {
                                     pulls++;
@@ -259,11 +263,12 @@ test.each(["accepted", "mismatched identity"] as const)(
                         backend: {
                             ...quiet,
                             refresh: () => ({ pollIntervalMs: 100 }),
-                            loadSubset: () =>
+                            query: queryHandler(quiet.query, () =>
                                 Effect.sync(() => {
                                     reads++;
                                     return { rows: [], complete: true };
-                                }),
+                                })
+                            ),
                             applyAction: (request) =>
                                 Effect.sync(() => {
                                     writes++;
@@ -369,7 +374,7 @@ test("row GC progresses during submission and retains that action's dependencies
                         }),
                     backend: {
                         ...quiet,
-                        loadSubset: (request) =>
+                        query: queryHandler(quiet.query, (request) =>
                             Effect.flatMap(compileObjectSubset(ir, request), (subset) =>
                                 Effect.succeed({
                                     complete: true,
@@ -381,7 +386,8 @@ test("row GC progresses during submission and retains that action's dependencies
                                         subset.query
                                     ),
                                 })
-                            ),
+                            )
+                        ),
                         applyAction: (request) =>
                             Effect.gen(function* () {
                                 yield* Deferred.succeed(entered, undefined);
@@ -503,17 +509,21 @@ test.each([false, true])(
                     const accepted = yield* Deferred.make<void>();
                     const source = {
                         ...original,
-                        subscribe: incremental ? original.subscribe : undefined,
+                        openDelivery: (
+                            ...[session, view, policy, resume]: Parameters<
+                                NonNullable<typeof original.openDelivery>
+                            >
+                        ) =>
+                            original.openDelivery!(
+                                session,
+                                view,
+                                { ...policy, snapshotOnly: !incremental },
+                                resume
+                            ),
                         submit: (request: Parameters<typeof original.submit>[0]) =>
                             original
                                 .submit(request)
                                 .pipe(Effect.tap(() => Deferred.succeed(accepted, undefined))),
-                        accept:
-                            original.accept &&
-                            ((request: Parameters<NonNullable<typeof original.accept>>[0]) =>
-                                original.accept!(request).pipe(
-                                    Effect.tap(() => Deferred.succeed(accepted, undefined))
-                                )),
                     };
                     const child = yield* makeReplica({
                         namespace: "child-action-wake",
@@ -620,6 +630,7 @@ test("receipt catch-up and state refresh share a journal Retry-After deadline wi
                                 };
                             }),
                         changes: {
+                            mode: "journal",
                             pull: () =>
                                 Effect.gen(function* () {
                                     pulls++;
@@ -687,6 +698,7 @@ test("journal watch recovery catches up missed commits without a polling heartbe
                     backend: {
                         ...quiet,
                         changes: {
+                            mode: "journal",
                             pull: (request) =>
                                 Effect.gen(function* () {
                                     pulls++;

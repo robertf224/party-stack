@@ -1,7 +1,7 @@
 import { it } from "@effect/vitest";
 import { BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
-import { o, type OntologyIR } from "@party-stack/ontology-spec";
+import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import { evaluateQuery, field } from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Effect } from "effect";
@@ -19,7 +19,7 @@ const type = (name: string) => ({
     displayName: name,
     pluralDisplayName: `${name}s`,
     primaryKey: "id",
-    properties: [{ name: "id", displayName: "ID", type: o.string({}) }],
+    properties: [{ name: "id", displayName: "ID", type: Type.string({}) }],
 });
 const ir: OntologyIR = {
     types: [],
@@ -50,7 +50,7 @@ const fixture = (name: string) =>
                 supportsIdempotency: false,
                 applyAction: () => Effect.die("Unexpected action"),
                 executeFunction: () => Effect.void,
-                loadSubset: (request) =>
+                scan: (request) =>
                     Effect.gen(function* () {
                         const subset = yield* compileObjectSubset(ir, request);
                         if (subset.objectType === "Secret")

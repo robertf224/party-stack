@@ -1,9 +1,10 @@
+import { queryHandler } from "@party-stack/ontology-backend";
 import { makeOntologyBackend } from "@party-stack/ontology-backend";
 import { BackendError } from "@party-stack/ontology-backend";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
-import { o, type OntologyIR } from "@party-stack/ontology-spec";
+import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import { eq, field } from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Effect, Deferred, Scope, Exit, Result, Stream } from "effect";
@@ -24,8 +25,8 @@ const ir: OntologyIR = {
             pluralDisplayName: "Counters",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "Id", type: o.string({}) },
-                { name: "count", displayName: "Count", type: o.integer({}) },
+                { name: "id", displayName: "Id", type: Type.string({}) },
+                { name: "count", displayName: "Count", type: Type.integer({}) },
             ],
         },
     ],
@@ -66,12 +67,13 @@ test("offline enqueue, restart, ordered rebase and reconnect never require netwo
                 let requests = 0;
                 const remote: OntologyBackendService = {
                     ...backend,
-                    loadSubset: (subset) =>
+                    query: queryHandler(backend.query, (subset) =>
                         Effect.suspend(() => {
                             requests++;
                             if (!online) throw new Error("Replay attempted a network load");
-                            return backend.loadSubset(subset);
-                        }),
+                            return backend.query(subset);
+                        })
+                    ),
                     applyAction: (action) =>
                         Effect.suspend(() => {
                             requests++;
@@ -79,6 +81,7 @@ test("offline enqueue, restart, ordered rebase and reconnect never require netwo
                             return backend.applyAction(action);
                         }),
                     changes: {
+                        mode: "journal",
                         pull: (query) =>
                             Effect.suspend(() => {
                                 requests++;
@@ -120,7 +123,7 @@ test("offline enqueue, restart, ordered rebase and reconnect never require netwo
                 yield* reopened.syncOnce;
                 expect(yield* reopened.pending).toEqual([]);
                 expect((yield* reopened.confirmed.get("Counter", "shared"))?.count).toBe(4);
-                expect((yield* backend.loadSubset(objectSubset("Counter"))).rows[0]?.value.count).toBe(4);
+                expect((yield* backend.query(objectSubset("Counter"))).rows[0]?.value.count).toBe(4);
             })
         )
     );
@@ -253,13 +256,15 @@ test("historical journal pages cannot regress a newer coordinated subset snapsho
                 let replica: ReplicaService;
                 const backend: OntologyBackendService = {
                     ...server,
-                    loadSubset: () =>
+                    query: queryHandler(server.query, () =>
                         Effect.succeed({
                             rows: [{ key: "shared", value: { id: "shared", count: 100 } }],
                             complete: true,
                             cursor: "100",
-                        }),
+                        })
+                    ),
                     changes: {
+                        mode: "journal",
                         pull: (request) =>
                             Effect.gen(function* () {
                                 if (!catchingUp) return { commits: [], cursor: "0", hasMore: false };
@@ -356,7 +361,7 @@ test("a deduplicated receipt already behind the local journal head settles witho
                 expect(yield* replica.pending).toEqual([]);
                 expect((yield* replica.receipt(invocation.id))?.outcome).toBe("committed");
                 expect((yield* replica.get("Counter", "shared"))?.count).toBe(2);
-                expect((yield* backend.loadSubset(objectSubset("Counter"))).rows[0]?.value.count).toBe(2);
+                expect((yield* backend.query(objectSubset("Counter"))).rows[0]?.value.count).toBe(2);
             })
         )
     );
@@ -418,7 +423,7 @@ test("scoped watcher hints replace idle snapshot polling and repair invalidation
                 const backend: OntologyBackendService = {
                     ...server,
                     changes: undefined,
-                    watchSubset: () =>
+                    watch: () =>
                         Effect.gen(function* () {
                             yield* Effect.acquireRelease(
                                 Effect.sync(() => {
@@ -431,17 +436,18 @@ test("scoped watcher hints replace idle snapshot polling and repair invalidation
                             );
                             return Stream.fromQueue(hints);
                         }),
-                    loadSubset: (subset) =>
+                    query: queryHandler(server.query, (subset) =>
                         Effect.gen(function* () {
                             reads++;
-                            const snapshot = yield* server.loadSubset(subset);
+                            const snapshot = yield* server.query(subset);
                             if (invalidateDuringLoad) {
                                 invalidateDuringLoad = false;
                                 yield* Queue.offer(hints, undefined);
                                 yield* Effect.sleep(1);
                             }
                             return snapshot;
-                        }),
+                        })
+                    ),
                 };
                 const replica = yield* makeReplica({
                     namespace: "watcher-local",
@@ -514,7 +520,7 @@ test("another principal's colliding journal invocation ID cannot acknowledge our
                 expect(dispatches).toBe(1);
                 expect(yield* replica.pending).toEqual([]);
                 expect((yield* replica.get("Counter", "shared"))?.count).toBe(2);
-                expect((yield* bob.loadSubset(objectSubset("Counter"))).rows[0]?.value.count).toBe(2);
+                expect((yield* bob.query(objectSubset("Counter"))).rows[0]?.value.count).toBe(2);
             })
         )
     );
@@ -547,11 +553,12 @@ test("journal-maintained whole-collection coverage satisfies new primary-key and
                     startSync: false,
                     backend: {
                         ...backend,
-                        loadSubset: (subset) =>
+                        query: queryHandler(backend.query, (subset) =>
                             Effect.suspend(() => {
                                 snapshots++;
-                                return backend.loadSubset(subset);
-                            }),
+                                return backend.query(subset);
+                            })
+                        ),
                     },
                 });
                 const all = yield* Scope.make();
@@ -611,14 +618,15 @@ test("watch-only filtered snapshots repair rows that leave a filter without trea
                     backend: {
                         ...server,
                         changes: undefined,
-                        watchSubset: () => PubSub.subscribe(hints).pipe(Effect.map(Stream.fromSubscription)),
-                        loadSubset: (request) =>
+                        watch: () => PubSub.subscribe(hints).pipe(Effect.map(Stream.fromSubscription)),
+                        query: queryHandler(server.query, (request) =>
                             Effect.flatMap(compileObjectSubset(ir, request), (subset) =>
                                 Effect.suspend(() => {
                                     requests.push(subset);
-                                    return server.loadSubset(request);
+                                    return server.query(request);
                                 })
-                            ),
+                            )
+                        ),
                     },
                 });
                 yield* server.applyAction({
@@ -686,11 +694,12 @@ test("primary-key coverage includes known absence and stays current through jour
                     startSync: false,
                     backend: {
                         ...backend,
-                        loadSubset: (subset) =>
+                        query: queryHandler(backend.query, (subset) =>
                             Effect.suspend(() => {
                                 snapshots++;
-                                return backend.loadSubset(subset);
-                            }),
+                                return backend.query(subset);
+                            })
+                        ),
                     },
                 });
                 const first = yield* Scope.make();
@@ -735,11 +744,12 @@ test("a confirmed key reuses subset coverage until garbage collection invalidate
                     startSync: false,
                     backend: {
                         ...backend,
-                        loadSubset: (subset) =>
+                        query: queryHandler(backend.query, (subset) =>
                             Effect.suspend(() => {
                                 snapshots++;
-                                return backend.loadSubset(subset);
-                            }),
+                                return backend.query(subset);
+                            })
+                        ),
                     },
                 });
                 const initial = yield* Scope.make();
@@ -791,11 +801,12 @@ test("bounded coverage is not whole-collection coverage and idle journal windows
                     startSync: false,
                     backend: {
                         ...backend,
-                        loadSubset: (subset) =>
+                        query: queryHandler(backend.query, (subset) =>
                             Effect.suspend(() => {
                                 snapshots++;
-                                return backend.loadSubset(subset);
-                            }),
+                                return backend.query(subset);
+                            })
+                        ),
                     },
                 });
                 const scope = yield* Scope.make();
@@ -857,7 +868,7 @@ test("expired journal history rebuilds selected base while preserving and execut
                 expect(submissions).toBe(1);
                 expect(yield* replica.pending).toEqual([]);
                 expect((yield* replica.get("Counter", "shared"))?.count).toBe(4);
-                expect((yield* owned.loadSubset(objectSubset("Counter"))).rows[0]?.value.count).toBe(4);
+                expect((yield* owned.query(objectSubset("Counter"))).rows[0]?.value.count).toBe(4);
             })
         )
     );
@@ -885,7 +896,7 @@ test("background demand IO survives one consumer's cancellation and stops after 
                         supportsIdempotency: false,
                         applyAction: () => Effect.die("No writes expected"),
                         executeFunction: () => Effect.void,
-                        loadSubset: () =>
+                        scan: () =>
                             Effect.gen(function* () {
                                 yield* Deferred.succeed(entered, undefined);
                                 return yield* Effect.never;
@@ -941,7 +952,7 @@ test("one nonretryable subset cannot starve another subset or the outbox", async
                         sourceId: "fixture",
                         supportsIdempotency: true,
                         refresh: () => ({ pollIntervalMs: false }),
-                        loadSubset: (request) =>
+                        scan: (request) =>
                             Effect.flatMap(compileObjectSubset(ir, request), (subset) =>
                                 Effect.suspend(() => {
                                     const key = JSON.stringify(subset.query).includes('"bad"')
@@ -1027,10 +1038,11 @@ test("a fatal journal error stops background source IO until explicitly recovere
                         name: "source",
                         sourceId: "source",
                         supportsIdempotency: true,
-                        loadSubset: () => Effect.succeed({ rows: [], complete: true }),
+                        scan: () => Effect.succeed({ rows: [], complete: true }),
                         executeFunction: () => Effect.void,
                         applyAction: () => Effect.die("Unexpected write"),
                         changes: {
+                            mode: "journal",
                             pull: () =>
                                 Effect.suspend(() => {
                                     pulls++;
@@ -1089,10 +1101,11 @@ test("journal retry deadlines are not extended by intervening callers", async ()
                         name: "source",
                         sourceId: "source",
                         supportsIdempotency: true,
-                        loadSubset: () => Effect.succeed({ rows: [], complete: true }),
+                        scan: () => Effect.succeed({ rows: [], complete: true }),
                         executeFunction: () => Effect.void,
                         applyAction: () => Effect.die("Unexpected write"),
                         changes: {
+                            mode: "journal",
                             pull: () =>
                                 Effect.suspend(() =>
                                     ++pulls === 1
@@ -1142,7 +1155,7 @@ test("canceling a query wait cannot interrupt an already submitting outbox actio
                         name: "source",
                         sourceId: "source",
                         supportsIdempotency: false,
-                        loadSubset: () => Effect.succeed({ rows: [], complete: true }),
+                        scan: () => Effect.succeed({ rows: [], complete: true }),
                         executeFunction: () => Effect.void,
                         applyAction: (request) =>
                             Effect.gen(function* () {
@@ -1239,7 +1252,7 @@ test("whole snapshot refreshes preserve unchanged objects and only write changed
                         name: "snapshots",
                         sourceId: "snapshots",
                         supportsIdempotency: false,
-                        loadSubset: () => Effect.succeed({ rows, complete: true }),
+                        scan: () => Effect.succeed({ rows, complete: true }),
                         applyAction: () => Effect.die("unused"),
                         executeFunction: () => Effect.die("unused"),
                     }),

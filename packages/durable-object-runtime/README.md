@@ -214,3 +214,77 @@ the supplied resources consistently; updating a generated resource manually can
 be undone by a later deployment. The first transition away from the default must
 also preserve its existing v1 key/resource until its ciphertext is retired. Use
 Alchemy's resource move/retention mechanisms when changing infrastructure ownership.
+
+## Host a module leaf
+
+Use `@party-stack/durable-object-runtime/hosting` to place a single owned module
+behind a private Durable Object binding. The calling Worker runs the
+[host](../ontology-host/README.md). A verified caller opens the library and
+follows a readable pad reference. The host computes the partition and calls
+`getByName(partition.namespace)`. Two editors of one tenant's document reach
+the same object. Another document or tenant gets a different object.
+
+1. Build the owned release with `buildModule`. Declare the public leaf with
+   `adapter(defineModule({ ontology: pad, imports }), "pad")` and supply its
+   dependencies with `provide`. For a contract with ID `"pad"`, register
+   `adapters: { pad: durableObjectProvider(env.PADS, release.id) }` on the host.
+   The deployment pins the physical worker version. An object handler can call
+   `providerEnvironment({ imports })`, then `open(env.upstream)`.
+   Each fixed import has a request-scoped RPC capability. Opening the object
+   leaves its private imports idle until a handler uses them. The handler
+   can also call `open(row.notes)` on a stored reference. The host
+   verifies the source property using the object's current read transaction,
+   so a handler does not wait on a second request to its own object.
+2. In the object constructor, use `state.blockConcurrencyWhile` for the local
+   installation. Keep the Effect scope for the object's lifetime. Pass
+   `{ objectId: state.id.toString(), storage: state.storage, release }` to
+   `makeDurableObjectEndpoint`. Install on cold start even if the first event is
+   an alarm. Have `alarm()` run the returned `alarm` effect.
+3. Forward the private `ontology(request, invocation)` RPC to the endpoint.
+   Only trusted Workers may supply the invocation. Never build it from public
+   headers. The endpoint checks the object ID, release, contract and
+   declared dependency contracts and versions, including targets selected by
+   a row. It applies its own policy to each caller. Deploy compatible Worker
+   and object versions together. An older object rejects a different release ID.
+
+Enable [`enable_abortsignal_rpc`](https://developers.cloudflare.com/workers/configuration/compatibility-flags/#pass-abortsignal-over-rpc)
+when required by your compatibility date. Forwarding the streaming Request
+over Workers RPC includes the abort signal.
+
+A trusted module function in the object can use the same egress references
+as a local function. For a fixed destination, declare
+`egress: { request: ["directory"] }` on the owned module and
+`adapter(reader, "remote", { egress: ["directory"] })` on the hosting Worker.
+Supply `directory` with `egress` at assembly time.
+For access through a stored account, declare `egressReference("saved")` on the
+property and bind that slot to a provider that checks the account. Add
+`{ from: "inventory", objectType: "Account", property: "egress" }` to the request function's
+egress list when it opens the inventory import. The calling
+Worker owns the destination, credentials and request limits.
+
+```ts
+// Inside the object's module function
+if (mode === "fixed") {
+    const directory = await ontology.egress.open(env.directory);
+    return (await directory.fetch("/api/profile", { method: "POST", body: "hello" })).text();
+}
+const inventory = await ontology.open(env.inventory);
+const [account] = await inventory.query(accounts);
+if (!account) return "No account";
+const client = await inventory.egress.open(account.egress);
+return (await client.fetch("/api/profile")).text();
+```
+
+The private RPC sends the original path to the host for validation. Each use
+rechecks the source through the caller’s ordinary read policy, even when the
+function has extra read access. The handle expires with the function.
+Public ontology sessions can read authorized properties. Only trusted handlers
+can use them for egress. With `webSocket: true` on a binding, the Worker
+keeps the socket and forwards text and binary frames over private RPC. Deploy the Worker and Durable Object together when adding this capability.
+See the [function](test/egressFixture.ts) and [host setup](test/hostingEgress.test.ts).
+
+See the [contract and owned implementation](test/pad.ts), the complete
+[Durable Object](test/hosted.ts) and the [workerd tests](test/hosting.test.ts)
+for eviction, cold alarms, tenant isolation and rejected calls. The workspace
+test also exposes one public binding while its editor and read cache share a
+private, document-keyed object.

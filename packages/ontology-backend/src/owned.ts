@@ -1,13 +1,21 @@
+import { immutableDefinition, type ModuleRelease } from "@party-stack/ontology-spec";
 import { compileEffectSchemas } from "@party-stack/ontology-spec/effect";
-import { contextPartition, setAtPath } from "@party-stack/ontology-spec/utils";
-import { ontologyDefinitionContractSignature } from "@party-stack/ontology-storage";
+import { setAtPath } from "@party-stack/ontology-spec/utils";
 import {
+    ontologyDefinitionContractSignature,
+    ontologyDefinitionContractHash,
+} from "@party-stack/ontology-storage";
+import {
+    checkRetention,
+    type StoreWrites,
+    type StoreCapture,
+    type StorageModel,
+    type Expiration,
     makeOntologyStorage,
     OntologyStorageError,
     makeStorageModel,
     field,
     lte,
-    or,
     indexesForQuery,
 } from "@party-stack/ontology-storage";
 import {
@@ -15,39 +23,70 @@ import {
     digestBytes,
     makeBlobStorage,
     scopedByteSource,
-    sliceByteSource,
+    validByteRange,
+    byteRangeSize,
 } from "@party-stack/ontology-storage/blobs";
+import { configurationError, compiledModel } from "@party-stack/ontology-storage/driver";
 import { makeEncryptedValues } from "@party-stack/ontology-storage/encrypted";
-import { Table, gt } from "@party-stack/ontology-storage/tables";
+import {
+    installModuleIn,
+    readModuleState,
+    revisionGuard,
+    type Installation,
+    type ManagedChange,
+    type ModuleRequest,
+    type RevisionGuard,
+    type UpgradeRequest,
+} from "@party-stack/ontology-storage/module";
+import { Table, transactionMode, indexSweep } from "@party-stack/ontology-storage/tables";
 import { Runtime } from "@party-stack/runtime";
 import { Clock, Effect, PubSub, Redacted, Schema, Semaphore, Stream } from "effect";
+import { Temporal } from "temporal-polyfill";
 import { executeAction, resolveReadActionParameters } from "./actions.js";
 import { makeDeliveryManager, scanSelectedRows } from "./delivery.js";
+import { openHistory } from "./history.js";
 import { maintenanceInterval, scheduleMaintenance } from "./maintenance.js";
-import { CurrentActionAuthorization, CurrentQueryAuthorization, CurrentExecutionContext } from "./policy.js";
-import { executeQuery } from "./query.js";
+import {
+    CurrentActionAuthorization,
+    receiptScope,
+    receiptAccess,
+    CurrentQueryAuthorization,
+    CurrentExecutionContext,
+    policyView,
+} from "./policy.js";
+import { projectionCheckpoints } from "./policy/changes.js";
+import { documentIndexes } from "./policy/indexes.js";
+import { boundedReader, queryHandler, liveQueryHandler, watchObjects, type QueryReader } from "./query.js";
+import { planQuery, type QueryAdapter, type DocumentQuery, type MaintainQuery } from "./query.js";
+import { queryPlanner, validateMaintenance } from "./queryPlanner.js";
+import { resolveRelease, type FunctionResolvers } from "./resolveModule.js";
+import {
+    revisionBinding,
+    revisionHistory,
+    OriginalSubmission,
+    actionIdentity,
+    type RevisionBinding,
+} from "./revision.js";
+export { resolveRelease, type FunctionResolvers };
+export { preflightRelease } from "./resolveModule.js";
+import { openUpgrade } from "./upgradeSchedule.js";
+export type { RevisionBinding } from "./revision.js";
 import { actionReferenceIssues } from "./references.js";
-import { compileObjectSubset } from "./subset.js";
+import { compileObjectSubset, compileSubscription } from "./subset.js";
 import {
     classifyBackendFailure,
     schemaValidationIssues,
     BackendError,
     ActionReceiptSchema,
-    BackendCommitSchema,
     makePropertyDecryption,
 } from "./index.js";
 import type { DeliveryPolicy } from "./delivery.js";
-import type {
-    ActionRequest,
-    ActionReceipt,
-    AttachmentUpload,
-    BackendCommit,
-    ObjectChange,
-    OntologyBackendService,
-} from "./index.js";
-import type { OntologyIR } from "@party-stack/ontology-spec";
+import type { ActionRequest, ActionReceipt, AttachmentUpload, OntologyBackendService } from "./index.js";
+import type { OntologyIR, QueryDocument } from "@party-stack/ontology-spec";
 import type { attachment } from "@party-stack/ontology-spec/values";
 import type {
+    AggregateQuery,
+    AggregateResult,
     Index,
     Key,
     Query,
@@ -59,7 +98,32 @@ import type { BlobStorageOptions, BlobStorageService, ByteInput } from "@party-s
 import type { TablesService } from "@party-stack/ontology-storage/tables";
 import type { Scope } from "effect";
 
+export {
+    bindInvocation,
+    CurrentInvocation,
+    type OntologyView,
+    type ReferenceSnapshot,
+    type InvocationImport,
+    type EgressTarget,
+    type EgressGrant,
+    type EgressProvider,
+    type OpenedEgress,
+    type OpenEgress,
+} from "./invocation.js";
 export interface OwnedReadTransaction {
+    /** A function may be allowed extra rows for an aggregate. Opening a child
+     * still requires the ordinary principal's grant on the source property. */
+    readonly referenceRow?: (
+        objectType: string,
+        key: Key,
+        policy: OntologyIR
+    ) => Effect.Effect<Record<string, unknown> | undefined, BackendError>;
+    readonly projectRows?: QueryReader["projectRows"];
+    readonly semijoin?: QueryReader["semijoin"];
+    readonly aggregateSubset?: (
+        objectType: string,
+        query: AggregateQuery
+    ) => Effect.Effect<AggregateResult | undefined, BackendError>;
     /** Exact grouped-read capability for the finite query executor, when available. */
     readonly loadGroupedSubset?: (
         objectType: string,
@@ -72,7 +136,8 @@ export interface OwnedReadTransaction {
     get(objectType: string, key: Key): Effect.Effect<Record<string, unknown> | undefined, BackendError>;
     loadSubset(
         objectType: string,
-        query?: Query
+        query?: Query,
+        columns?: readonly string[]
     ): Effect.Effect<readonly { readonly key: Key; readonly value: Record<string, unknown> }[], BackendError>;
 }
 export interface OwnedTransaction extends OwnedReadTransaction {
@@ -85,40 +150,107 @@ export interface OwnedTransaction extends OwnedReadTransaction {
     ): Effect.Effect<void, BackendError>;
     delete(objectType: string, key: Key): Effect.Effect<void, BackendError>;
 }
+/** Authorized selection over an owned store. Validate caller queries against
+ * the public definition, then evaluate grants against the private one. */
+interface Projection {
+    readonly ir: OntologyIR;
+    readonly context: Record<string, unknown>;
+    readonly visible: OntologyIR;
+    readonly visibleContext?: Record<string, unknown>;
+}
+type SelectedDelivery = Required<Pick<OntologyBackendService, "liveQuery">> & {
+    readonly acknowledgeDelivery: {
+        readonly committed: import("./delivery.js").DeliverySubscription["acknowledge"];
+    };
+};
 /** Trusted persistence access, never exposed by the public backend/RPC contract. */
-export interface OwnedStorageTransaction extends OwnedTransaction {
+export interface OwnedWriteTransaction extends OwnedTransaction {
+    /** Insert a batch atomically. An existing key or duplicate aborts the action. */
+    append(objectType: string, values: readonly Record<string, unknown>[]): Effect.Effect<void, BackendError>;
+}
+export interface OwnedStorageTransaction extends OwnedWriteTransaction {
+    /** Retention is privileged. Custom action code only receives append. */
+    expire(objectType: string, request: Expiration): Effect.Effect<readonly Key[], BackendError>;
     ensureIndex(objectType: string, index: Index): Effect.Effect<void, BackendError>;
 }
 export interface OwnedStorageService {
     readonly ir: OntologyIR;
+    readonly projectReplication?: (
+        projection: Projection
+    ) => Effect.Effect<SelectedDelivery & Required<Pick<OntologyBackendService, "changes">>, BackendError>;
     readonly read: <A, E, R>(
-        body: (tx: OwnedReadTransaction) => Effect.Effect<A, E, R>
+        body: (tx: OwnedReadTransaction) => Effect.Effect<A, E, R>,
+        /** Optional public query to index before opening the read snapshot. */
+        plan?: { ir: OntologyIR; document: QueryDocument }
     ) => Effect.Effect<A, E | BackendError, R>;
     /** Data changes and their journal batch commit in the same native transaction. */
     readonly transaction: <A, E, R>(
         body: (tx: OwnedStorageTransaction) => Effect.Effect<A, E, R>
     ) => Effect.Effect<A, E | BackendError, R>;
 }
+/** Opt in independently. The store is trusted with private data. Authorized
+ * views always run their own grants and never receive private native results.
+ * A supported fragment must have the same result as evaluating it exactly. */
+export interface OwnedStoreAdapter
+    extends StoreWrites, Pick<QueryAdapter, "capabilityKey" | "estimateRows" | "indexes"> {
+    /** A single transactionally tagged log for all owned types. Optional on
+     * first install. The binding keeps its original log across restarts. */
+    readonly capture?: StoreCapture;
+    /** Plan a physical change before the portable copy path is selected.
+     * Only used by the deployment controller. */
+    readonly migrations?: ManagedChange;
+    /** Optional cheap, synchronous planning hint. A superset cannot answer a projection. */
+    readonly supports?: (document: QueryDocument) => Pick<import("./query.js").QuerySupport, "execute">;
+    /** Compile without I/O, returning undefined to decline. The returned Effect
+     * runs with tx in the same guarded snapshot as all residual work. Bound
+     * Tables/SQL effects join it. Failures never start a second plan. */
+    readonly execute?: (
+        document: QueryDocument,
+        settings: NonNullable<Parameters<DocumentQuery>[1]> & {
+            readonly tx: OwnedReadTransaction;
+            readonly context?: Record<string, unknown>;
+        }
+    ) => ReturnType<DocumentQuery> | undefined;
+    /** Committed results only. Accept the entire document or return undefined.
+     * Bind resources in stream scope. The normal retained delivery path still
+     * owns entity coverage, cursor leases, and acknowledgement. */
+    readonly liveQuery?: MaintainQuery;
+}
+
 /** The core's options: rows, actions, journal, receipts and delivery over tables. */
 interface OwnedCoreOptions {
+    readonly indexIdleMs?: number;
+    /** Optional storage engine capabilities for this binding. */
+    readonly store?: OwnedStoreAdapter;
+    /** Per-type row lifetime, independent of journal and receipt retention.
+     * Each maintenance pass expires up to 100 rows per configured type. */
+    readonly rowRetention?: Readonly<Record<string, { readonly by: string; readonly retainMs: number }>>;
+    readonly revisions?: ReturnType<typeof revisionHistory>;
+    readonly customActions: ReadonlySet<string>;
+    readonly retention: { readonly maxCommits: number; readonly resultRetentionMs: number };
+
     /** The execution context when a caller supplies none, such as a single-user owner's. */
     readonly context?: Record<string, unknown>;
     readonly namespace: string;
     readonly ir: OntologyIR;
+    readonly installation?: Installation;
+    readonly installedHistory?: Effect.Success<ReturnType<typeof openHistory>>;
     readonly tables: TablesService;
     /** Reuse an existing authoritative store for this namespace when supplied. */
     readonly blobs?: BlobStorageService;
     /** Explicit authority scope; otherwise use the authenticated partition, or system for trusted unbound calls. */
     readonly actionScope?: string;
     readonly delivery?: DeliveryPolicy;
-    /** Bounded replay history. Cursors behind this floor require a fresh snapshot. */
+    /** Cursors behind the retention floor require a fresh snapshot. Set
+     * maxCommits to zero at creation for a query and watch only store.
+     * Such a store has no replay positions or online upgrade catch-up. */
     readonly history?: { readonly maxCommits?: number; readonly maxAgeMs?: number };
     /** Infinity retains results indefinitely; finite windows bound idempotency. */
     readonly resultRetentionMs?: number;
     readonly mutators: Readonly<
         Record<
             string,
-            (tx: OwnedTransaction, invocation: ActionRequest) => Effect.Effect<unknown, BackendError>
+            (tx: OwnedWriteTransaction, invocation: ActionRequest) => Effect.Effect<unknown, BackendError>
         >
     >;
     readonly functions?: Readonly<
@@ -151,29 +283,26 @@ const fault = (operation: string, kind: BackendError["kind"], message: string, c
     });
 const boundary = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
     effect.pipe(Effect.mapError((error) => classifyBackendFailure("storage", error)));
-const CursorSchema = Schema.Struct({ source: Schema.String, revision: Schema.Int });
+interface StoredReceipt {
+    readonly access?: string;
+    readonly fingerprint: string;
+    readonly revision?: string;
+    readonly custom?: boolean;
+    readonly receipt: ActionReceipt;
+    readonly completedAt: number;
+}
 const ReceiptSchema = Schema.Struct({
+    access: Schema.optional(Schema.String),
+    revision: Schema.optional(Schema.String),
+    custom: Schema.optional(Schema.Boolean),
     fingerprint: Schema.String,
     receipt: ActionReceiptSchema,
     completedAt: Schema.Finite,
 });
-const JournalSchema = Schema.Struct({
-    revision: Schema.Int,
-    commit: BackendCommitSchema,
-    committedAt: Schema.Finite,
-});
-const stableValue = (value: unknown): unknown => {
-    if (Array.isArray(value)) return value.map(stableValue);
-    if (value !== null && typeof value === "object")
-        return Object.fromEntries(
-            Object.entries(value)
-                .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-                .map(([key, entry]) => [key, stableValue(entry)])
-        );
-    return value;
-};
-
 interface ChangeTarget {
+    /** Bulk writes already returned canonical rows. A later write to this key
+     * replaces the entire entry, dropping the earlier value. */
+    readonly value?: Record<string, unknown>;
     readonly kind: "put" | "delete";
     readonly objectType: string;
     readonly key: Key;
@@ -194,9 +323,11 @@ const makeOwnedCore = Effect.fnUntraced(function* (
     const objectSchemas = Object.fromEntries(
         Object.entries(schemas.objectSchemas).map(([name, schema]) => [name, Schema.toEncoded(schema)])
     );
-    const model = yield* boundary(
-        makeStorageModel({ namespace: options.namespace, ir: options.ir, schemas: objectSchemas })
-    );
+    const model =
+        options.installation?.model ??
+        (yield* boundary(
+            makeStorageModel({ namespace: options.namespace, ir: options.ir, schemas: objectSchemas })
+        ));
     // The backend owns the default context. An authenticated request always wins.
     const withHandlerContext = <A, E>(effect: Effect.Effect<A, E>) =>
         options.context
@@ -206,118 +337,86 @@ const makeOwnedCore = Effect.fnUntraced(function* (
                       : effect
               )
             : effect;
-    const storage = makeOntologyStorage(model, options.tables, { blobs: options.blobs });
+    const storage = makeOntologyStorage(model, options.tables, {
+        blobs: options.blobs,
+        writes: options.store,
+    });
     const tables = options.tables;
+    const store = options.store;
+    const planner = queryPlanner({
+        supports: store?.supports && ((document) => ({ ...store.supports!(document), watch: "unsupported" })),
+        capabilityKey: store?.capabilityKey,
+        estimateRows: store?.estimateRows,
+        indexes: store?.indexes,
+    });
+    const maintain = store?.liveQuery && validateMaintenance(options.ir, store.liveQuery);
+    // Guard the binding before acquiring the stream and on each emission.
+    // No SQL transaction is held open while the stream waits for a write.
+    const nativeLive: MaintainQuery | undefined =
+        maintain &&
+        ((document, settings) => {
+            const stream = maintain(document, settings);
+            if (!stream) return;
+            const check = boundary(storage.read(() => Effect.void));
+            return Stream.unwrap(
+                Effect.gen(function* () {
+                    yield* check;
+                    const context = (yield* CurrentExecutionContext) ?? options.context;
+                    return stream.pipe(
+                        Stream.provideService(CurrentExecutionContext, context),
+                        Stream.tap(() => check)
+                    );
+                })
+            );
+        });
     const deliveries = yield* makeDeliveryManager({ tables, namespace: options.namespace });
-    const definitionSignature = yield* Effect.try({
+    yield* Effect.try({
         try: () => ontologyDefinitionContractSignature(options.ir),
         catch: (cause) => fault("definition", "InvalidConfiguration", "Invalid ontology definition.", cause),
     });
-    const schemaHash = yield* boundary(
-        digestBytes({
-            type: "application/json",
-            stream: Stream.make(new TextEncoder().encode(definitionSignature)),
-        })
-    );
-    const maxCommits = options.history?.maxCommits ?? 10_000;
-    if ((maxCommits !== Infinity && !Number.isSafeInteger(maxCommits)) || maxCommits < 1)
-        return yield* fault(
-            "history",
-            "InvalidConfiguration",
-            "Journal retention requires a positive commit bound."
-        );
-    const resultRetentionMs = options.resultRetentionMs ?? 7 * 24 * 60 * 60 * 1000;
-    if (resultRetentionMs <= 0 || Number.isNaN(resultRetentionMs))
-        return yield* fault("retention", "InvalidConfiguration", "Result retention must be positive.");
-    if (
-        options.history?.maxAgeMs !== undefined &&
-        (options.history.maxAgeMs < 0 || Number.isNaN(options.history.maxAgeMs))
-    )
-        return yield* fault(
-            "retention",
-            "InvalidConfiguration",
-            "Journal retention age must be nonnegative."
-        );
+    const schemaHash = yield* boundary(ontologyDefinitionContractHash(options.ir));
+    const { maxCommits, resultRetentionMs } = options.retention;
     const receiptKey = (id: string, scope?: string, legacy = false) =>
         JSON.stringify([
             options.actionScope ?? (legacy ? "system" : (scope ?? "system")),
             ...(scope === undefined ? [] : [scope]),
             id,
         ]);
-    const metadata = Table.make<{ revision: number; source: string; journalFloor?: number }>({
-        name: JSON.stringify(["backend", options.namespace, "metadata"]),
-    });
-    const receipts = Table.make<{ fingerprint: string; receipt: ActionReceipt; completedAt: number }>({
+    const receipts = Table.make<StoredReceipt>({
         name: JSON.stringify(["backend", options.namespace, "receipts"]),
         codec: {
             encode: (value) => Schema.encodeSync(ReceiptSchema)(value),
-            decode: (value) =>
-                Schema.decodeUnknownSync(ReceiptSchema)(value) as {
-                    fingerprint: string;
-                    receipt: ActionReceipt;
-                    completedAt: number;
-                },
+            decode: (value) => Schema.decodeUnknownSync(ReceiptSchema)(value) as StoredReceipt,
         },
     });
-    const journal = Table.make<{ revision: number; commit: BackendCommit; committedAt: number }>({
-        name: JSON.stringify(["backend", options.namespace, "journal"]),
-        codec: {
-            encode: (value) => Schema.encodeSync(JournalSchema)(value),
-            decode: (value) =>
-                Schema.decodeUnknownSync(JournalSchema)(value) as {
-                    revision: number;
-                    commit: BackendCommit;
-                    committedAt: number;
-                },
-        },
-    });
-    let source = "";
-    const cursor = (revision: number) => JSON.stringify({ source, revision });
-    const parseCursor = Effect.fnUntraced(function* (encoded: string | undefined, current: number) {
-        if (encoded === undefined) return 0;
-        const parsed = yield* Effect.try({
-            try: () => Schema.decodeUnknownSync(Schema.fromJsonString(CursorSchema))(encoded),
-            catch: () => fault("changes", "HistoryExpired", "Invalid backend change cursor."),
-        });
-        if (parsed.source !== source)
-            return yield* fault("changes", "SourceMismatch", "Change cursor belongs to a different source.");
-        if (!Number.isSafeInteger(parsed.revision) || parsed.revision < 0 || parsed.revision > current)
-            return yield* fault("changes", "HistoryExpired", "Invalid backend change position.");
-        return parsed.revision;
-    });
-    // The head is derived from committed journal rows. Updating one MVCC head
-    // row on every action would make independent serializable writers conflict.
-    const current = Effect.gen(function* () {
-        const last = yield* tables.query(journal, {
-            orderBy: [{ field: field("revision"), direction: "desc" }],
-            limit: 1,
-        });
-        return Math.max(last[0]?.value.revision ?? 0, (yield* tables.get(metadata, "head"))?.revision ?? 0);
-    });
-    let initialRevision = 0;
+    const generation = options.installation?.state.dataGeneration ?? 0;
+    const history =
+        options.installedHistory ??
+        (yield* boundary(
+            storage.transaction(() =>
+                openHistory({
+                    tables,
+                    model,
+                    generation,
+                    maxCommits,
+                    maxAgeMs: options.history?.maxAgeMs,
+                    capture: store?.capture,
+                })
+            )
+        ));
+    const { current, cursor, source } = history;
+    const replay = maxCommits !== 0;
     const wakes = yield* PubSub.sliding<void>(1);
     yield* Effect.addFinalizer(() => PubSub.shutdown(wakes));
-    yield* boundary(
-        storage.transaction((native) =>
-            Effect.gen(function* () {
-                yield* tables.ensureIndex(journal, {
-                    name: "revision",
-                    field: { _tag: "Field", path: ["revision"] },
-                    unique: true,
-                });
-                for (const object of Object.values(model.objects))
-                    yield* native.ensureIndex(object, {
-                        name: "primaryKey",
-                        field: { _tag: "Field", path: [object.definition.primaryKey] },
-                        unique: true,
-                    });
-                const head = yield* tables.get(metadata, "head");
-                source = head?.source ?? `${options.namespace}:${crypto.randomUUID()}`;
-                if (!head) yield* tables.put(metadata, "head", { source, revision: 0 });
-                initialRevision = yield* current;
-            })
-        )
-    );
+    const changesWatch = PubSub.subscribe(wakes).pipe(Effect.map(Stream.fromSubscription));
+    const projections = projectionCheckpoints({
+        tables,
+        namespace: options.namespace,
+        delivery: options.delivery,
+        current,
+        wakes: changesWatch,
+        dirty: history.dirty,
+    });
     const object = (name: string) => {
         const store = model.objects[name];
         return store
@@ -326,8 +425,20 @@ const makeOwnedCore = Effect.fnUntraced(function* (
     };
     const read = (native: ReadStorageTransaction): OwnedReadTransaction => ({
         get: (name, key) => boundary(Effect.flatMap(object(name), (store) => native.get(store, key))),
-        loadSubset: (name, query) =>
-            boundary(Effect.flatMap(object(name), (store) => native.query(store, query))),
+        loadSubset: (name, query, columns) =>
+            boundary(
+                Effect.flatMap(object(name), (store) =>
+                    columns && native.project
+                        ? native.project(store, query ?? {}, columns)
+                        : native.query(store, query)
+                )
+            ),
+        ...(native.projectRows && { projectRows: (...args) => boundary(native.projectRows!(...args)) }),
+        ...(native.semijoin && { semijoin: (...args) => boundary(native.semijoin!(...args)) }),
+        ...(native.aggregate && {
+            aggregateSubset: (name: string, query: AggregateQuery) =>
+                boundary(Effect.flatMap(object(name), (store) => native.aggregate!(store, query))),
+        }),
         ...(native.queryGrouped
             ? {
                   loadGroupedSubset: (name: string, partition: Field, query: Query) =>
@@ -358,6 +469,34 @@ const makeOwnedCore = Effect.fnUntraced(function* (
                 })
             );
         const tx: OwnedStorageTransaction = {
+            append: (name, values) =>
+                boundary(
+                    Effect.gen(function* () {
+                        const store = yield* object(name);
+                        const rows = yield* native.append(store, values);
+                        for (const { key, value } of rows)
+                            changes.set(JSON.stringify([name, key]), {
+                                kind: "put",
+                                objectType: name,
+                                key,
+                                value,
+                            });
+                    })
+                ).pipe(gate.withPermits(1)),
+            expire: (name, request) =>
+                boundary(
+                    Effect.gen(function* () {
+                        const store = yield* object(name);
+                        const keys = yield* native.expire(store, request);
+                        for (const key of keys)
+                            changes.set(JSON.stringify([name, key]), {
+                                kind: "delete",
+                                objectType: name,
+                                key,
+                            });
+                        return keys;
+                    })
+                ).pipe(gate.withPermits(1)),
             ensureIndex: (name, index) =>
                 boundary(Effect.flatMap(object(name), (store) => native.ensureIndex(store, index))),
             ...read(native),
@@ -405,61 +544,96 @@ const makeOwnedCore = Effect.fnUntraced(function* (
         };
         return { tx, changes };
     };
-    const append = Effect.fnUntraced(function* (
+    const append = (
         native: ReadStorageTransaction,
         changes: ReadonlyMap<string, ChangeTarget>,
         operationId?: string
+    ) => history.append(changes, read(native).get, operationId);
+    // Remember prepared indexes between maintenance passes. Keep the set bounded
+    // by the declared fields, never by query literals. An aborted build
+    // must not make a future read skip preparation.
+    const preparedIndexes = new Set<string>();
+    const prepareIndexes = Effect.fnUntraced(function* (
+        requests: readonly { objectType: string; index: Index }[]
     ) {
-        // Read canonical final values once per touched object. A failed publication
-        // read rolls back the transaction rather than being caught inside a write.
-        const published: ObjectChange[] = yield* Effect.forEach(changes.values(), (change) =>
-            Effect.gen(function* () {
-                if (change.kind === "delete") return { ...change, kind: "delete" as const };
-                const value = yield* read(native).get(change.objectType, change.key);
-                if (value === undefined)
-                    return yield* fault(
-                        "commit",
-                        "Internal",
-                        "A written object is unavailable during publication."
-                    );
-                return { ...change, kind: "put" as const, value };
+        const missing = new Map<string, { objectType: string; index: Index }>();
+        for (const { objectType, index } of requests) {
+            if (!model.objects[objectType]) continue;
+            const id = JSON.stringify([objectType, index.name]);
+            if (!preparedIndexes.has(id)) missing.set(id, { objectType, index });
+        }
+        // A nested read (for example an earlier revision) must share the parent
+        // snapshot. Optional physical work can wait until the next top-level read.
+        if (!missing.size || (yield* transactionMode(tables))) return;
+        yield* boundary(
+            storage.transaction((tx) =>
+                Effect.forEach(
+                    missing.values(),
+                    ({ objectType, index }) =>
+                        tx.ensureIndex(model.objects[objectType]!, index, { automatic: true }),
+                    { discard: true }
+                )
+            )
+        );
+        for (const id of missing.keys()) preparedIndexes.add(id);
+    });
+    const prepareSubsets = (subsets: readonly import("./subset.js").CompiledSubset[]) =>
+        prepareIndexes(
+            subsets.flatMap(({ objectType, query }) => {
+                const store = model.objects[objectType];
+                return store
+                    ? indexesForQuery(query ?? {}, options.ir, store.definition).map((index) => ({
+                          objectType,
+                          index,
+                      }))
+                    : [];
             })
         );
-        const revision = yield* tables.allocateRevision(journal.name, initialRevision);
-        if (!Number.isSafeInteger(revision))
-            return yield* fault("commit", "Unavailable", "Backend journal revision exhausted.");
-        const encodedCursor = cursor(revision);
-        const commit: BackendCommit = { cursor: encodedCursor, operationId, changes: published };
-        if (
-            !(yield* tables.insert(journal, revision, {
-                revision,
-                commit,
-                committedAt: yield* Clock.currentTimeMillis,
-            }))
-        )
-            return yield* fault("commit", "Internal", "Publication revision was already committed.");
-        const journalFloor = Math.max(0, Number.isFinite(maxCommits) ? revision - maxCommits : 0);
-        if (journalFloor > 0)
-            for (const row of yield* tables.query(journal, {
-                where: lte(field("revision"), journalFloor),
-                orderBy: [{ field: field("revision") }],
-                limit: 100,
-            }))
-                yield* tables.delete(journal, row.key);
-        return encodedCursor;
-    });
     const trustedStorage: OwnedStorageService = {
         ir: options.ir,
-        read: (body) =>
-            storage
-                .read((native) => body(read(native)))
-                .pipe(
-                    Effect.mapError((error) =>
-                        error instanceof OntologyStorageError
-                            ? classifyBackendFailure("storage", error)
-                            : error
-                    )
-                ),
+        projectReplication: !replay
+            ? undefined
+            : (projection) =>
+                  Effect.gen(function* () {
+                      const projectedHash = yield* boundary(
+                          ontologyDefinitionContractHash(projection.visible)
+                      );
+                      const policyHash = yield* boundary(ontologyDefinitionContractHash(projection.ir));
+                      // Scope every retained frame and ACK to the entire bound policy
+                      // and principal. A cache partition may omit roles or grants.
+                      const binding = yield* boundary(
+                          digestBytes({
+                              type: "application/json",
+                              stream: Stream.make(
+                                  new TextEncoder().encode(
+                                      selectionIdentity.encode([
+                                          source,
+                                          ...(generation ? [generation] : []),
+                                          policyHash,
+                                          projection.context,
+                                          projectedHash,
+                                      ])
+                                  )
+                              ),
+                          })
+                      );
+                      return {
+                          ...selectedDelivery(binding, projectedHash, projection),
+                          changes: projections.bind(
+                              binding,
+                              { ir: projection.ir, ...read(storage) },
+                              projection.visible,
+                              projection.context
+                          ),
+                      };
+                  }),
+        read: (body, plan) =>
+            (plan ? prepareIndexes(documentIndexes(plan.ir, plan.document)) : Effect.void).pipe(
+                Effect.andThen(storage.read((native) => body(read(native)))),
+                Effect.mapError((error) =>
+                    error instanceof OntologyStorageError ? classifyBackendFailure("storage", error) : error
+                )
+            ),
         transaction: (body) =>
             Effect.gen(function* () {
                 const result = yield* storage
@@ -467,7 +641,7 @@ const makeOwnedCore = Effect.fnUntraced(function* (
                         Effect.gen(function* () {
                             const { tx, changes } = mutation(native);
                             const value = yield* body(tx);
-                            if (changes.size) yield* append(native, changes);
+                            if (replay && changes.size) yield* append(native, changes);
                             return { value, changed: changes.size > 0 };
                         })
                     )
@@ -527,9 +701,22 @@ const makeOwnedCore = Effect.fnUntraced(function* (
         );
         // A preflight avoids staging duplicate uploads on ordinary receipt retries. The
         // write transaction below rechecks identity to resolve concurrent invocations.
-        const identity = JSON.stringify(
-            stableValue([invocation.name, encodedParameters, attachmentIdentity, invocation.replay])
-        );
+        const requested = yield* OriginalSubmission;
+        const original =
+            requested?.installation === options.installation && requested?.id === invocation.id
+                ? requested
+                : undefined;
+        const identity = {
+            access: authorization?.access ?? (options.context && receiptAccess(options.context)),
+            revision: original?.revision ?? options.installation?.state.revision,
+            fingerprint: actionIdentity(
+                original?.name ?? invocation.name,
+                original?.encoded ?? encodedParameters,
+                attachmentIdentity,
+                invocation.replay
+            ),
+            ...(options.customActions.has(invocation.name) && { custom: true }),
+        };
         const key = receiptKey(invocation.id, authorization?.scope);
         const legacyKey = receiptKey(invocation.id, authorization?.scope, true);
         return {
@@ -539,14 +726,43 @@ const makeOwnedCore = Effect.fnUntraced(function* (
             legacyReceiptKey: key === legacyKey ? undefined : legacyKey,
         };
     });
+    type PreparedAction = Effect.Success<ReturnType<typeof prepare>>;
+    const retained = (previous: StoredReceipt, prepared: PreparedAction) => {
+        const matches =
+            options.revisions?.matches(previous, prepared.identity) ??
+            previous.fingerprint === prepared.identity.fingerprint;
+        if (!matches)
+            return Effect.fail(
+                fault(
+                    "applyAction",
+                    "Conflict",
+                    "An invocation ID was reused with different parameters or an incompatible action."
+                )
+            );
+        if (previous.access !== prepared.identity.access) {
+            // Acknowledging the same write must neither execute it twice nor
+            // replay data made visible under a previous set of claims.
+            return Effect.succeed({
+                operationId: previous.receipt.operationId,
+                outcome: previous.receipt.outcome,
+            } satisfies ActionReceipt);
+        }
+        if (options.installation && previous.revision !== options.installation.state.revision) {
+            // The old cursor and target names cannot acknowledge writes under a
+            // different layout. Ask the receiver for a conservative read-back.
+            const {
+                cursor: _cursor,
+                affected: _affected,
+                affectedComplete: _complete,
+                ...receipt
+            } = previous.receipt;
+            return Effect.succeed(receipt);
+        }
+        return Effect.succeed(previous.receipt);
+    };
     const invokeIn = Effect.fnUntraced(function* (
         native: StorageTransaction,
-        prepared: {
-            invocation: ActionRequest;
-            identity: string;
-            receiptKey: string;
-            legacyReceiptKey?: string;
-        },
+        prepared: PreparedAction,
         commitUploads: Effect.Effect<void, BackendError>
     ) {
         const { invocation } = prepared;
@@ -560,20 +776,13 @@ const makeOwnedCore = Effect.fnUntraced(function* (
             );
         if (!invocation.id)
             return yield* fault("applyAction", "InvalidRequest", "Actions require a stable invocation ID.");
-        const fingerprint = prepared.identity;
         const previous =
             (yield* tables.get(receipts, prepared.receiptKey, { forUpdate: true })) ??
             (prepared.legacyReceiptKey
                 ? yield* tables.get(receipts, prepared.legacyReceiptKey, { forUpdate: true })
                 : undefined);
         if (previous && previous.completedAt > (yield* Clock.currentTimeMillis) - resultRetentionMs) {
-            if (previous.fingerprint !== fingerprint)
-                return yield* fault(
-                    "applyAction",
-                    "Conflict",
-                    "An invocation ID was reused with different parameters."
-                );
-            return { receipt: previous.receipt, changed: false };
+            return { receipt: yield* retained(previous, prepared), changed: false };
         }
         const authorize = yield* CurrentActionAuthorization;
         const authorization = authorize ? yield* authorize.apply(read(native), invocation) : undefined;
@@ -605,7 +814,10 @@ const makeOwnedCore = Effect.fnUntraced(function* (
             });
         const { tx, changes } = mutation(native);
         const returned = yield* withHandlerContext(
-            mutator({ ...tx, ...permittedRead }, { ...invocation, parameters })
+            mutator(
+                { ...permittedRead, put: tx.put, patch: tx.patch, delete: tx.delete, append: tx.append },
+                { ...invocation, parameters }
+            )
         );
         const resultSchema = schemas.actionReturnSchemas[invocation.name];
         const result = resultSchema
@@ -636,10 +848,10 @@ const makeOwnedCore = Effect.fnUntraced(function* (
             operationId: invocation.id,
             outcome: "committed",
             ...(resultSchema ? { result } : {}),
-            cursor: yield* append(native, changes, invocation.id),
+            ...(replay && { cursor: yield* append(native, changes, invocation.id) }),
         };
         yield* tables.put(receipts, prepared.receiptKey, {
-            fingerprint,
+            ...prepared.identity,
             receipt,
             completedAt: yield* Clock.currentTimeMillis,
         });
@@ -652,7 +864,7 @@ const makeOwnedCore = Effect.fnUntraced(function* (
         tables.transaction((tx) =>
             Effect.gen(function* () {
                 yield* tx.ensureIndex(receipts, { name: "completedAt", field: field("completedAt") });
-                yield* tx.ensureIndex(journal, { name: "committedAt", field: field("committedAt") });
+                if (replay) yield* projections.ensureIndexes;
             })
         )
     );
@@ -670,11 +882,7 @@ const makeOwnedCore = Effect.fnUntraced(function* (
                 )
                     return true;
             }
-            const floor = Number.isFinite(maxCommits) ? (yield* current) - maxCommits : 0;
-            const expired = [lte(field("revision"), floor)];
-            if (options.history?.maxAgeMs !== undefined && Number.isFinite(options.history.maxAgeMs))
-                expired.push(lte(field("committedAt"), now - options.history.maxAgeMs));
-            return (yield* tx.query(journal, { where: or(...expired), limit: 1 })).length > 0;
+            return yield* history.hasGarbage(now);
         })
     );
     const collectGarbage = boundary(
@@ -690,146 +898,248 @@ const makeOwnedCore = Effect.fnUntraced(function* (
                               }))
                                   yield* tx.delete(receipts, row.key);
                           }
-                          const revision = yield* current;
-                          const floor = Number.isFinite(maxCommits) ? revision - maxCommits : 0;
-                          const conditions = [lte(field("revision"), floor)];
-                          if (
-                              options.history?.maxAgeMs !== undefined &&
-                              Number.isFinite(options.history.maxAgeMs)
-                          )
-                              conditions.push(lte(field("committedAt"), now - options.history.maxAgeMs));
-                          const expired = yield* tx.query(journal, {
-                              where: or(...conditions),
-                              orderBy: [{ field: field("revision") }],
-                              limit: 100,
-                          });
-                          const head = yield* tx.get(metadata, "head");
-                          if (head && expired.length)
-                              yield* tx.put(metadata, "head", {
-                                  ...head,
-                                  revision,
-                                  journalFloor: Math.max(
-                                      head.journalFloor ?? 0,
-                                      ...expired.map((row) => row.value.revision)
-                                  ),
-                              });
-                          for (const row of expired) yield* tx.delete(journal, row.key);
+                          yield* history.collect(now);
                       })
                   )
                 : Effect.void
         )
     );
-    const subscribeSelection: NonNullable<OntologyBackendService["subscribeSelection"]> = Effect.fnUntraced(
-        function* (selection, policy, resume) {
-            const context = yield* CurrentExecutionContext;
-            const subsets = yield* Effect.forEach(selection.subsets, (subset) =>
-                compileObjectSubset(options.ir, subset, context)
+    function selectedDelivery(binding: string, contract: string, projection?: Projection): SelectedDelivery {
+        return {
+            acknowledgeDelivery: { committed: (position) => deliveries.acknowledge(position, binding) },
+            liveQuery: liveQueryHandler(
+                projection ? undefined : nativeLive,
+                Effect.fnUntraced(function* (document, { delivery: { client, policy, resume } }) {
+                    if (client)
+                        return yield* new BackendError({
+                            operation: "liveQuery",
+                            kind: "NotImplemented",
+                            message: "This source has no speculative clients.",
+                            retryable: false,
+                        });
+                    const { subsets } = yield* compileSubscription(
+                        projection?.visible ?? options.ir,
+                        document,
+                        projection ? projection.visibleContext : yield* CurrentExecutionContext
+                    );
+                    yield* prepareSubsets(subsets);
+                    return yield* deliveries.open({
+                        policy: { ...options.delivery, ...policy },
+                        resume,
+                        binding,
+                        revalidateOnResume: !!projection,
+                        identity: selectionIdentity.encode(subsets),
+                        changes: changesWatch,
+                        capture: (_tx, emit) =>
+                            boundary(
+                                Effect.gen(function* () {
+                                    // All roots share one read transaction. Diff only authorized
+                                    // rows so a policy dependency can add, redact or remove an
+                                    // unchanged object. Never send private journal positions.
+                                    const view =
+                                        projection &&
+                                        (yield* policyView(
+                                            { ir: projection.ir, ...read(storage) },
+                                            projection.context
+                                        ));
+                                    for (const subset of subsets) {
+                                        const store = yield* object(subset.objectType);
+                                        const publish = (row: { key: Key; value: Record<string, unknown> }) =>
+                                            emit({ kind: "base", objectType: subset.objectType, ...row });
+                                        if (view) {
+                                            // One grant evaluation per root. Paged evaluation of a
+                                            // residual policy would repeat all grants for every page.
+                                            for (const row of yield* view.tx.loadSubset(
+                                                subset.objectType,
+                                                subset.query
+                                            ))
+                                                yield* publish(row);
+                                        } else
+                                            yield* scanSelectedRows(
+                                                (query) => boundary(storage.query(store, query)),
+                                                subset.query,
+                                                publish
+                                            );
+                                    }
+                                    const revision = projection ? undefined : yield* current;
+                                    return {
+                                        sourceId: source,
+                                        schemaHash: contract,
+                                        generation: 1,
+                                        ...(revision === undefined
+                                            ? { retention: "selection" as const, revision: 0 }
+                                            : { revision: revision + 1, cursor: cursor(revision) }),
+                                        coverage: subsets.map((subset) => ({ subset, complete: true })),
+                                    };
+                                })
+                            ),
+                    });
+                })
+            ),
+        };
+    }
+    const policies = Object.entries(options.rowRetention ?? {});
+    if (policies.length)
+        yield* prepareSubsets(
+            policies.map(([objectType, { by }]) => ({
+                objectType,
+                query: { orderBy: [{ field: field(by) }] },
+            }))
+        );
+    const expireRows = Effect.gen(function* () {
+        if (!policies.length) return;
+        const now = yield* Clock.currentTimeMillis;
+        for (const [type, { by, retainMs }] of policies) {
+            const cutoff = now - retainMs;
+            if (cutoff < -8640000000000000) continue;
+            yield* trustedStorage.transaction((tx) =>
+                tx.expire(type, {
+                    by,
+                    before: Temporal.Instant.fromEpochMilliseconds(cutoff),
+                    limit: 100,
+                })
             );
-            return yield* deliveries.open({
-                policy: { ...options.delivery, ...policy },
-                resume,
-                binding: JSON.stringify([source, schemaHash]),
-                // Through the value codec: filter values may be dates, bigints or undefined.
-                identity: selectionIdentity.encode(selection),
-                changes: PubSub.subscribe(wakes).pipe(Effect.map(Stream.fromSubscription)),
-                capture: (_tx, emit) =>
-                    boundary(
-                        Effect.gen(function* () {
-                            for (const subset of subsets) {
-                                const store = yield* object(subset.objectType);
-                                yield* scanSelectedRows(
-                                    (query) => boundary(storage.query(store, query)),
-                                    subset.query,
-                                    (row) => emit({ kind: "base", objectType: subset.objectType, ...row })
-                                );
-                            }
-                            const revision = yield* current;
-                            return {
-                                sourceId: source,
-                                schemaHash,
-                                generation: 1,
-                                revision: revision + 1,
-                                cursor: cursor(revision),
-                                coverage: subsets.map((subset) => ({ subset, complete: true })),
-                            };
-                        })
-                    ),
-            });
         }
+    });
+    const sweepIndexes = indexSweep(
+        JSON.stringify(["owned", options.namespace]),
+        Array.from(compiledModel(model).stores, ([object, store]) => [object.name, store.table] as const),
+        options.indexIdleMs
     );
-    const maintenance = collectGarbage.pipe(Effect.andThen(deliveries.collectGarbage), Effect.asVoid);
+    const maintainIndexes = boundary(storage.transaction(() => sweepIndexes(tables))).pipe(
+        // A different owner can also retire an index. Revalidate on the
+        // next demand, never on every read or during the sweep itself.
+        Effect.tap(() => Effect.sync(() => preparedIndexes.clear()))
+    );
+    const maintenance = expireRows.pipe(
+        Effect.andThen(maintainIndexes),
+        Effect.andThen(collectGarbage),
+        Effect.andThen(replay ? deliveries.collectGarbage : Effect.void),
+        Effect.andThen(replay ? projections.collectGarbage : Effect.void),
+        Effect.asVoid
+    );
     return {
         name: "owned",
+        networks: [],
         storage: trustedStorage,
         sourceId: source,
         maintenance,
         supportsIdempotency: true,
-        subscribeSelection,
-        acknowledgeDelivery: deliveries.acknowledge,
-        query: (document, settings) =>
-            boundary(
-                storage.read((native) =>
+        ...(replay
+            ? selectedDelivery(
+                  JSON.stringify([source, schemaHash, ...(generation ? [generation] : [])]),
+                  schemaHash
+              )
+            : { watch: watchObjects(() => changesWatch) }),
+
+        query: queryHandler(
+            Effect.fn("OwnedBackend.query")(function* (document, settings) {
+                const context = yield* CurrentExecutionContext;
+                // Offer roots before taking a storage lock or building indexes.
+                // This binding belongs to one execution. The operations are lazy,
+                // so providers can compose them while choosing a plan.
+                let snapshot: OwnedReadTransaction | undefined;
+                const bound = Effect.suspend(() =>
+                    snapshot
+                        ? Effect.succeed(snapshot)
+                        : Effect.fail(fault("query", "InvalidRequest", "The query snapshot is closed."))
+                );
+                const tx: OwnedReadTransaction = {
+                    get: (...args) => Effect.flatMap(bound, (read) => read.get(...args)),
+                    loadSubset: (...args) => Effect.flatMap(bound, (read) => read.loadSubset(...args)),
+                    projectRows: (...args) =>
+                        Effect.flatMap(
+                            bound,
+                            (read) => read.projectRows?.(...args) ?? Effect.succeed(undefined)
+                        ),
+                    semijoin: (...args) =>
+                        Effect.flatMap(
+                            bound,
+                            (read) => read.semijoin?.(...args) ?? Effect.succeed(undefined)
+                        ),
+                    aggregateSubset: (...args) =>
+                        Effect.flatMap(
+                            bound,
+                            (read) => read.aggregateSubset?.(...args) ?? Effect.succeed(undefined)
+                        ),
+                    loadGroupedSubset: (...args) =>
+                        Effect.flatMap(
+                            bound,
+                            (read) => read.loadGroupedSubset?.(...args) ?? Effect.succeed(undefined)
+                        ),
+                };
+                const reader = planner.reader(boundedReader({ ir: options.ir, ...tx }, settings?.readLimits));
+                const execute = store?.execute;
+                const { run, residual } = yield* planQuery(document, {
+                    reader,
+                    context,
+                    inputs: settings?.inputs,
+                    pushdown: planner.fragments(
+                        execute &&
+                            ((fragment, inputs) =>
+                                execute(fragment, {
+                                    tx: settings?.readLimits ? { ...tx, loadSubset: reader.loadSubset } : tx,
+                                    context,
+                                    inputs,
+                                    readLimits: settings?.readLimits,
+                                }))
+                    ),
+                });
+                return yield* trustedStorage.read(
+                    (read) => {
+                        snapshot = read;
+                        return run.pipe(
+                            Effect.map((result) => result.value),
+                            Effect.ensuring(
+                                Effect.sync(() => {
+                                    snapshot = undefined;
+                                })
+                            )
+                        );
+                    },
+                    residual && { ir: options.ir, document: residual }
+                );
+            }),
+            (request, settings) =>
+                boundary(
                     Effect.gen(function* () {
-                        const tx = read(native);
-                        return (yield* executeQuery(document, {
-                            reader: {
-                                ir: options.ir,
-                                loadSubset: (type, scan) => tx.loadSubset(type, scan),
-                                loadGroupedSubset: tx.loadGroupedSubset,
-                            },
-                            context: yield* CurrentExecutionContext,
-                            inputs: settings?.inputs,
-                        })).value;
+                        const subset = yield* compileObjectSubset(
+                            options.ir,
+                            request,
+                            yield* CurrentExecutionContext
+                        );
+                        yield* prepareSubsets([subset]);
+                        return yield* storage.read((native) =>
+                            Effect.gen(function* () {
+                                const rows = yield* boundedReader(
+                                    { ir: options.ir, loadSubset: read(native).loadSubset },
+                                    settings?.readLimits
+                                ).loadSubset(subset.objectType, subset.query);
+                                return {
+                                    rows,
+                                    complete: true,
+                                    ...(replay && { cursor: cursor(yield* current) }),
+                                };
+                            })
+                        );
                     })
                 )
-            ),
-        loadSubset: (request) =>
-            boundary(
-                Effect.gen(function* () {
-                    const subset = yield* compileObjectSubset(
-                        options.ir,
-                        request,
-                        yield* CurrentExecutionContext
-                    );
-                    const object = model.objects[subset.objectType];
-                    if (object)
-                        for (const index of indexesForQuery(
-                            subset.query ?? {},
-                            options.ir,
-                            object.definition
-                        ))
-                            yield* storage.ensureIndex(object, index);
-                    return yield* storage.read((native) =>
-                        Effect.gen(function* () {
-                            const rows = yield* read(native).loadSubset(subset.objectType, subset.query);
-                            return { rows, complete: true, cursor: cursor(yield* current) };
-                        })
-                    );
-                })
-            ),
+        ),
         applyAction: Effect.fn("OwnedBackend.applyAction")(function* (invocation: ActionRequest) {
             const prepared = yield* prepare(invocation);
             // Keep retrying retained receipts from older shared owners idempotent.
             // Both addresses include the exact authenticated scope; never probe another principal.
-            const prior = yield* boundary(
-                Effect.gen(function* () {
-                    return (
-                        (yield* tables.get(receipts, prepared.receiptKey)) ??
-                        (prepared.legacyReceiptKey
-                            ? yield* tables.get(receipts, prepared.legacyReceiptKey)
-                            : undefined)
-                    );
-                })
-            );
-            if (prior && prior.completedAt > (yield* Clock.currentTimeMillis) - resultRetentionMs) {
-                if (prior.fingerprint !== prepared.identity)
-                    return yield* fault(
-                        "applyAction",
-                        "Conflict",
-                        "An invocation ID was reused with different parameters."
-                    );
-                return prior.receipt;
-            }
+            const lookup = Effect.gen(function* () {
+                return (
+                    (yield* tables.get(receipts, prepared.receiptKey)) ??
+                    (prepared.legacyReceiptKey
+                        ? yield* tables.get(receipts, prepared.legacyReceiptKey)
+                        : undefined)
+                );
+            });
+            const prior = yield* boundary(options.installation ? storage.read(() => lookup) : lookup);
+            if (prior && prior.completedAt > (yield* Clock.currentTimeMillis) - resultRetentionMs)
+                return yield* retained(prior, prepared);
             const commitUploads = invocation.attachmentUploads?.length
                 ? options.prepareUploads
                     ? yield* options.prepareUploads(invocation)
@@ -932,52 +1242,30 @@ const makeOwnedCore = Effect.fnUntraced(function* (
                     })
                 )
             ),
-        changes: {
-            pull: (request) =>
-                boundary(
-                    storage.read(() =>
-                        Effect.gen(function* () {
-                            const head = yield* current;
-                            const after = yield* parseCursor(request.cursor, head);
-                            const floor = Math.max(
-                                (yield* tables.get(metadata, "head"))?.journalFloor ?? 0,
-                                Number.isFinite(maxCommits) ? head - maxCommits : 0
-                            );
-                            if (after < floor)
-                                return yield* fault(
-                                    "changes",
-                                    "HistoryExpired",
-                                    "Requested changes were compacted; acquire a fresh coordinated snapshot before resuming."
-                                );
-                            const limit = request.limit ?? 100;
-                            if (!Number.isSafeInteger(limit) || limit < 1 || limit > 1000)
-                                return yield* fault(
-                                    "changes",
-                                    "InvalidRequest",
-                                    "Change page limit must be between 1 and 1000."
-                                );
-                            const rows = yield* tables.query(journal, {
-                                where: gt(field("revision"), after),
-                                orderBy: [{ field: { _tag: "Field", path: ["revision"] } }],
-                                limit: limit + 1,
-                            });
-                            const page = rows.slice(0, limit);
-                            return {
-                                commits: page.map((row) => row.value.commit),
-                                cursor: cursor(page.at(-1)?.value.revision ?? head),
-                                hasMore: rows.length > limit,
-                            };
-                        })
-                    )
-                ),
-            watch: PubSub.subscribe(wakes).pipe(Effect.map(Stream.fromSubscription)),
-        },
+        changes: !replay
+            ? undefined
+            : {
+                  mode: "journal",
+                  pull: (request) => boundary(storage.read(() => history.pull(request))),
+                  watch: changesWatch,
+              },
         attachments: options.attachments,
         encrypted: options.encrypted,
     };
 });
 
-export interface OwnedBackendOptions extends Omit<OwnedCoreOptions, "mutators" | "namespace" | "tables"> {
+export interface OwnedBackendOptions extends Omit<
+    OwnedCoreOptions,
+    | "revisions"
+    | "customActions"
+    | "retention"
+    | "mutators"
+    | "namespace"
+    | "tables"
+    | "installation"
+    | "installedHistory"
+    | "indexIdleMs"
+> {
     /** Defaults to the runtime partition's namespace. */
     readonly namespace?: string;
     /** Only supply when the host can distinguish live byte owners from dead ones. */
@@ -991,12 +1279,25 @@ export interface OwnedBackendOptions extends Omit<OwnedCoreOptions, "mutators" |
      */
     readonly maintenance?: {
         readonly intervalMs?: number;
+        /** Unused automatic query indexes only. Defaults to seven days. */
+        readonly indexIdleMs?: number;
         readonly orphanGraceMs?: number;
         readonly limit?: number;
     };
 }
 
+/** Install a staged module instead of binding a legacy unversioned definition. */
+export interface OwnedModuleOptions
+    extends Omit<OwnedBackendOptions, "ir">, Omit<ModuleRequest, "namespace"> {}
+
 export interface OwnedBackendService extends OwnedCoreService {
+    /** Pin a supported older contract. For a policy-bound module, first project
+     * the current backend for this principal, then pass that binding here. */
+    readonly atRevision: (
+        revision: string,
+        current?: RevisionBinding
+    ) => Effect.Effect<RevisionBinding, BackendError>;
+    readonly installation?: Installation;
     readonly blobs: BlobStorageService;
     readonly resolveActionParameters: NonNullable<OntologyBackendService["resolveActionParameters"]>;
     /** One maintenance pass now: rows, receipts, delivery state and attachment bytes. Returns
@@ -1010,9 +1311,57 @@ export interface OwnedBackendService extends OwnedCoreService {
 const ownedFailure = (cause: unknown) => classifyBackendFailure("owned-backend", cause);
 const ownedBoundary = <A, E, R>(effect: Effect.Effect<A, E, R>) => effect.pipe(Effect.mapError(ownedFailure));
 
-/** Acquire the authority in the host's scope. Start its shared scheduler after
- * installing all backends and other deadline sources. */
-export const makeOwnedBackend = Effect.fn("OwnedBackend.make")(function* (options: OwnedBackendOptions) {
+const ownedBinding = Effect.fnUntraced(function* (request: OwnedBackendOptions | OwnedModuleOptions) {
+    if ("module" in request && "ir" in request)
+        return yield* fault(
+            "module",
+            "InvalidConfiguration",
+            "Specify one module or an unversioned definition."
+        );
+    const module =
+        "module" in request
+            ? yield* Effect.try({
+                  try: () => immutableDefinition(request.module),
+                  catch: (cause) => fault("module", "InvalidConfiguration", "Invalid module.", cause),
+              })
+            : undefined;
+    const options: OwnedBackendOptions = "module" in request ? { ...request, ir: module!.ontology } : request;
+    const rowRetention = yield* Effect.try({
+        try: () =>
+            Object.fromEntries(
+                Object.entries(options.rowRetention ?? {}).map(([type, { by, retainMs }]) => {
+                    checkRetention(options.ir, type, by);
+                    if (!Number.isSafeInteger(retainMs) || retainMs < 1) throw new TypeError();
+                    return [type, { by, retainMs }] as const;
+                })
+            ),
+        catch: () =>
+            fault(
+                "retention",
+                "InvalidConfiguration",
+                "Row retention requires a non-optional timestamp and a positive integer duration in milliseconds."
+            ),
+    });
+    const maxCommits = options.history?.maxCommits ?? 10_000;
+    if ((maxCommits !== Infinity && !Number.isSafeInteger(maxCommits)) || maxCommits < 0)
+        return yield* fault(
+            "history",
+            "InvalidConfiguration",
+            "Journal retention requires a nonnegative commit bound."
+        );
+    const resultRetentionMs = options.resultRetentionMs ?? 7 * 24 * 60 * 60 * 1000;
+    if (resultRetentionMs <= 0 || Number.isNaN(resultRetentionMs))
+        return yield* fault("retention", "InvalidConfiguration", "Result retention must be positive.");
+    if (
+        options.history?.maxAgeMs !== undefined &&
+        (options.history.maxAgeMs < 0 || Number.isNaN(options.history.maxAgeMs))
+    )
+        return yield* fault(
+            "retention",
+            "InvalidConfiguration",
+            "Journal retention age must be nonnegative."
+        );
+
     const runtime = yield* Runtime;
     const { tables, encryptionKeyring, scheduler } = runtime;
     const namespace = options.namespace ?? runtime.namespace;
@@ -1029,10 +1378,13 @@ export const makeOwnedBackend = Effect.fn("OwnedBackend.make")(function* (option
         ));
     const maintenancePolicy = options.maintenance;
     const interval = yield* maintenanceInterval(maintenancePolicy);
+    if (
+        maintenancePolicy?.indexIdleMs !== undefined &&
+        (!Number.isSafeInteger(maintenancePolicy.indexIdleMs) || maintenancePolicy.indexIdleMs < 0)
+    )
+        return yield* fault("maintenance", "InvalidConfiguration", "Invalid index idle time.");
     const actionScope = yield* Effect.try({
-        try: () =>
-            options.actionScope ??
-            (options.context ? contextPartition(options.ir, options.context) : undefined),
+        try: () => options.actionScope ?? (options.context ? receiptScope(options.context) : undefined),
         catch: (cause) =>
             new BackendError({
                 operation: "owned-backend",
@@ -1042,6 +1394,171 @@ export const makeOwnedBackend = Effect.fn("OwnedBackend.make")(function* (option
                 cause: Redacted.make(cause),
             }),
     });
+    if (module?.implementation)
+        for (const name of Object.keys(module.implementation.functions ?? {})) {
+            if (
+                !options.functions ||
+                !Object.hasOwn(options.functions, name) ||
+                typeof options.functions[name] !== "function"
+            )
+                return yield* fault("module", "InvalidConfiguration", `Unresolved function binding ${name}.`);
+        }
+    const history = (model: StorageModel, generation: number) =>
+        openHistory({
+            tables,
+            model,
+            generation,
+            maxCommits,
+            maxAgeMs: options.history?.maxAgeMs,
+            capture: options.store?.capture,
+        });
+    return {
+        module,
+        options,
+        rowRetention,
+        maxCommits,
+        resultRetentionMs,
+        tables,
+        encryptionKeyring,
+        scheduler,
+        namespace,
+        blobs,
+        maintenancePolicy,
+        interval,
+        actionScope,
+        history,
+    };
+});
+
+export interface OwnedUpgradeOptions extends Omit<OwnedModuleOptions, "adopt" | "expected"> {
+    readonly operationId: string;
+    readonly expected: RevisionGuard;
+    /** Attach a bounded driver to the runtime scheduler for this scope.
+     * Reattach from the host's approved deployment on every cold start.
+     * No promotion by default. Without this option, use advance manually. */
+    readonly schedule?: UpgradeRequest & { readonly intervalMs?: number };
+}
+
+/** Open or resume a host-controlled upgrade of a versioned authority.
+ * Acquire the new backend after activation. Existing bindings stay pinned to
+ * their original schema and fail closed after the switch. */
+export const prepareOwnedUpgrade = Effect.fn("OwnedBackend.prepareUpgrade")(function* (
+    request: OwnedUpgradeOptions
+) {
+    if (request.history?.maxCommits === 0)
+        return yield* fault("upgrade", "InvalidConfiguration", "An online upgrade requires change history.");
+    const { module, tables, namespace, blobs, history, scheduler } = yield* ownedBinding(request);
+    const bind = (model: StorageModel, state: Installation["state"]) =>
+        history(model, state.dataGeneration).pipe(
+            Effect.catchTag("BackendError", (cause) =>
+                Effect.fail(configurationError("upgrade", cause.message))
+            )
+        );
+    const controller = yield* ownedBoundary(
+        openUpgrade(scheduler, request.schedule, {
+            operationId: request.operationId,
+            expected: request.expected,
+            rewriteRenames: request.rewriteRenames,
+            module: module!,
+            tables,
+            namespace,
+            blobs,
+            migrations: request.store?.migrations,
+            capture: ({ model, state }) => Effect.map(bind(model, state), (log) => log.upgrade),
+            activate: (_tx, { model, state }) => Effect.asVoid(bind(model, state)),
+        })
+    );
+    return {
+        status: ownedBoundary(controller.status),
+        advance: (step?: UpgradeRequest) => ownedBoundary(controller.advance(step)),
+    };
+});
+
+const installOwned = (
+    request: OwnedModuleOptions,
+    binding: Effect.Success<ReturnType<typeof ownedBinding>>
+) => {
+    const { namespace, blobs, tables, module, history: bindHistory } = binding;
+    return ownedBoundary(
+        tables.transaction((tx) =>
+            Effect.gen(function* () {
+                const installed = yield* installModuleIn(tx, {
+                    namespace,
+                    blobs,
+                    module: module!,
+                    adopt: request.adopt,
+                    expected: request.expected,
+                    rewriteRenames: request.rewriteRenames,
+                });
+                // A publication covering only the old physical tables cannot
+                // serve the new layout. Roll back activation if binding fails.
+                const history = yield* bindHistory(installed.model, installed.state.dataGeneration);
+                return { installed, history };
+            })
+        )
+    );
+};
+
+export interface DeployOptions extends Omit<OwnedModuleOptions, "module" | "functions">, FunctionResolvers {}
+
+/** Install once under a write fence, independently of a serving scope. Opening
+ * later rechecks the installed generation and cannot reactivate superseded code. */
+export const deploy = Effect.fn("Module.deploy")(function* (
+    release: ModuleRelease,
+    options: DeployOptions = {}
+) {
+    const runtime = yield* Runtime;
+    const { externalFunctions, loadJavaScript, ...backend } = options;
+    const namespace = backend.namespace ?? runtime.namespace;
+    const previous = yield* ownedBoundary(readModuleState(runtime.tables, namespace));
+    const expected =
+        backend.expected !== undefined
+            ? backend.expected
+            : previous
+              ? revisionGuard(previous)
+              : backend.adopt?.length
+                ? undefined
+                : null;
+    const resolved = yield* resolveRelease(release, { externalFunctions, loadJavaScript });
+    const request = { ...backend, ...resolved, namespace, expected };
+    const binding = yield* ownedBinding(request);
+    yield* ownedBoundary(binding.blobs.recover);
+    const {
+        installed: { state, changed },
+    } = yield* installOwned(request, binding);
+    return {
+        id: state.release,
+        state,
+        changed,
+        open: makeOwnedBackend({
+            ...request,
+            blobs: binding.blobs,
+            expected: revisionGuard(state),
+            rewriteRenames: false,
+        }).pipe(Effect.provideService(Runtime, runtime)),
+    };
+});
+
+/** Acquire the authority in the host's scope. Start its shared scheduler after
+ * installing all backends and other deadline sources. */
+export const makeOwnedBackend = Effect.fn("OwnedBackend.make")(function* (
+    request: OwnedBackendOptions | OwnedModuleOptions
+) {
+    const binding = yield* ownedBinding(request);
+    const {
+        options,
+        rowRetention,
+        maxCommits,
+        resultRetentionMs,
+        tables,
+        encryptionKeyring,
+        scheduler,
+        namespace,
+        blobs,
+        maintenancePolicy,
+        interval,
+        actionScope,
+    } = binding;
     yield* ownedBoundary(blobs.recover);
     const stage = Effect.fn("OwnedBackend.stageAttachment")(function* (
         blobStorage: BlobStorageService,
@@ -1085,13 +1602,7 @@ export const makeOwnedBackend = Effect.fn("OwnedBackend.make")(function* (option
                                 message: "Attachment not found.",
                                 retryable: false,
                             });
-                        const offset = range?.offset ?? 0;
-                        const length = range?.length;
-                        if (
-                            !Number.isSafeInteger(offset) ||
-                            offset < 0 ||
-                            (length !== undefined && (!Number.isSafeInteger(length) || length < 0))
-                        )
+                        if (range && !validByteRange(range))
                             return yield* new BackendError({
                                 operation: "attachment.read",
                                 kind: "InvalidRequest",
@@ -1101,13 +1612,11 @@ export const makeOwnedBackend = Effect.fn("OwnedBackend.make")(function* (option
                         return {
                             type: metadata.type ?? "application/octet-stream",
                             name: metadata.name ?? undefined,
-                            size:
-                                metadata.size === undefined
-                                    ? undefined
-                                    : Math.min(Math.max(0, metadata.size - offset), length ?? Infinity),
+                            size: byteRangeSize(metadata.size, range),
+                            totalSize: range ? metadata.size : undefined,
                             stream: Stream.unwrap(
                                 Effect.gen(function* () {
-                                    const content = yield* blobStorage.readScoped(attachment.id);
+                                    const content = yield* blobStorage.readScoped(attachment.id, range);
                                     if (!content)
                                         return yield* new BackendError({
                                             operation: "attachment.read",
@@ -1115,7 +1624,7 @@ export const makeOwnedBackend = Effect.fn("OwnedBackend.make")(function* (option
                                             message: "Attachment bytes are unavailable.",
                                             retryable: false,
                                         });
-                                    return sliceByteSource(content, offset, length).stream;
+                                    return content.stream;
                                 })
                             ),
                         };
@@ -1137,8 +1646,20 @@ export const makeOwnedBackend = Effect.fn("OwnedBackend.make")(function* (option
                 })
             ),
     });
+    const release = "module" in request ? yield* installOwned(request, binding) : undefined;
+    const installation = release?.installed;
+    const customActions = new Set(Object.keys(options.mutators ?? {}));
+    const revisions = installation && revisionHistory(installation, customActions);
     const core: OwnedCoreService = yield* makeOwnedCore({
+        indexIdleMs: maintenancePolicy?.indexIdleMs,
+        store: options.store,
+        rowRetention,
+        customActions,
+        revisions,
         namespace,
+        installation,
+        installedHistory: release?.history,
+        retention: { maxCommits, resultRetentionMs },
         context: options.context,
         delivery: options.delivery,
         history: options.history,
@@ -1220,13 +1741,23 @@ export const makeOwnedBackend = Effect.fn("OwnedBackend.make")(function* (option
     yield* scheduleMaintenance({ tables, namespace, scheduler }, maintenance, interval);
     const service: OwnedBackendService = {
         ...core,
+        ...(installation && { installation }),
+        atRevision: (revision, current = { ir: options.ir, backend: service, context: options.context }) =>
+            installation && revisions
+                ? revisionBinding(installation, revisions, core.storage, revision, current)
+                : Effect.fail(
+                      fault("revision", "InvalidConfiguration", "Historical bindings require a module.")
+                  ),
         maintenance,
-        query: (document, settings) =>
-            Effect.flatMap(CurrentExecutionContext, (context) =>
-                core
-                    .query(document, settings)
-                    .pipe(Effect.provideService(CurrentExecutionContext, context ?? options.context))
-            ),
+        query: queryHandler(
+            (document, settings) =>
+                Effect.flatMap(CurrentExecutionContext, (context) =>
+                    core
+                        .query(document, settings)
+                        .pipe(Effect.provideService(CurrentExecutionContext, context ?? options.context))
+                ),
+            core.query
+        ),
         // Incoming HTTP sources may be one-shot. Owned storage accepts bytes into its final
         // byte store first; fingerprinting and retries reopen that store.
         applyAction: Effect.fn("OwnedBackend.applyAction")(function* (invocation: ActionRequest) {

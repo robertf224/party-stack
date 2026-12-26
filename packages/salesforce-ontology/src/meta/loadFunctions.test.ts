@@ -1,6 +1,6 @@
-import { createMetaLiveOntology } from "@party-stack/ontology";
+import { createMetaOntologyReplica, metaQuery } from "@party-stack/ontology";
+import { eq } from "@party-stack/ontology/query";
 import { apiError, make as makeTestClient } from "@party-stack/salesforce-client/testing";
-import { eq, queryOnce } from "@tanstack/db";
 import { Effect } from "effect";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { makeSalesforceMetadataBackend } from "./backend.js";
@@ -26,7 +26,7 @@ describe("Salesforce function metadata queries", () => {
                 ],
             })
         );
-        const meta = await createMetaLiveOntology({
+        const meta = await createMetaOntologyReplica({
             backend: makeSalesforceMetadataBackend({
                 client: makeTestClient({
                     // Composite isn't available, so each action is described on its own.
@@ -37,12 +37,11 @@ describe("Salesforce function metadata queries", () => {
         });
 
         try {
-            const reads = await queryOnce((q) =>
-                q
-                    .from({
-                        fn: meta.objects.Function,
-                    })
-                    .where(({ fn }) => eq(fn.name, "getConversationTranscript"))
+            const reads = await meta.query(
+                metaQuery
+                    .from({ fn: "Function" })
+                    .where(({ fn }) => eq(fn.name, "getConversationTranscript")),
+                { readFrom: "replica" }
             );
 
             expect(describeStandardAction).toHaveBeenCalledExactlyOnceWith("getConversationTranscript");
@@ -62,12 +61,9 @@ describe("Salesforce function metadata queries", () => {
             });
 
             describeStandardAction.mockClear();
-            const mutations = await queryOnce((q) =>
-                q
-                    .from({
-                        fn: meta.objects.Function,
-                    })
-                    .where(({ fn }) => eq(fn.name, "confirmSalesMeeting"))
+            const mutations = await meta.query(
+                metaQuery.from({ fn: "Function" }).where(({ fn }) => eq(fn.name, "confirmSalesMeeting")),
+                { readFrom: "replica" }
             );
 
             expect(mutations).toEqual([]);

@@ -12,7 +12,6 @@ import type { ReplicaDeliveries } from "./engine.js";
 import type { DefinitionSource } from "./follow.js";
 import type { ReplicaDefinition, ReplicaOptions as StorageReplicaOptions } from "./service.js";
 import type { BackendError, OntologyBackendService } from "@party-stack/ontology-backend";
-import type { OntologySource } from "@party-stack/ontology-backend/protocol";
 import type { OntologyIR } from "@party-stack/ontology-spec";
 import type { Scope } from "effect";
 
@@ -25,24 +24,17 @@ type Common = Omit<
     | "network"
     | "capacity"
     | "backend"
-    | "source"
     | "attachments"
     | "encrypted"
     | "encryptionKeyring"
     | "deliveries"
 > & {
     readonly id?: string;
-    readonly source?: OntologySource;
 };
-/** A backend together with the protocol source that feeds it, for a replica fed by another server. */
-export interface ReplicaConnection {
-    readonly backend: OntologyBackendService;
-    readonly source?: OntologySource;
-}
 /** Builds the backend for one definition, for providers whose adapter compiles the IR. */
 export type ReplicaBackendFactory = (
     ir: OntologyIR
-) => Effect.Effect<OntologyBackendService | ReplicaConnection, BackendError, Scope.Scope>;
+) => Effect.Effect<OntologyBackendService, BackendError, Scope.Scope>;
 
 export type ReplicaOptions = Common & {
     /**
@@ -63,10 +55,8 @@ export type ReplicaOptions = Common & {
 const connect = (
     backend: OntologyBackendService | ReplicaBackendFactory,
     ir: OntologyIR
-): Effect.Effect<ReplicaConnection, BackendError, Scope.Scope> =>
-    typeof backend === "function"
-        ? Effect.map(backend(ir), (built) => ("loadSubset" in built ? { backend: built } : built))
-        : Effect.succeed({ backend });
+): Effect.Effect<OntologyBackendService, BackendError, Scope.Scope> =>
+    typeof backend === "function" ? backend(ir) : Effect.succeed(backend);
 
 /** Platform composition only. Native operations and their lifecycle belong to Replica. */
 export const makeReplica = Effect.fn("Replica.open")(function* (options: ReplicaOptions) {
@@ -77,19 +67,18 @@ export const makeReplica = Effect.fn("Replica.open")(function* (options: Replica
         bytes: runtime.bytes,
         ...exclusiveOwnerLiveness(runtime.tables),
     }).pipe(Effect.mapError((cause) => classifyBackendFailure("attachment.storage", cause)));
-    const open = (ir: OntologyIR, connection: ReplicaConnection, deliveries?: ReplicaDeliveries) =>
+    const open = (ir: OntologyIR, binding: OntologyBackendService, deliveries?: ReplicaDeliveries) =>
         makeReplicaFromStorage({
             ...options,
             ir,
-            backend: connection.backend,
-            source: connection.source ?? options.source,
+            backend: binding,
             deliveries,
             namespace: options.id ?? runtime.namespace,
             tables: runtime.tables,
             blobs,
-            network: networkConnectivity(runtime.networkLinks, connection.backend.networks),
+            network: networkConnectivity(runtime.networkLinks, binding.networks),
             capacity: runtime.capacity,
-            encrypted: connection.backend.encrypted,
+            encrypted: binding.encrypted,
             encryptionKeyring: runtime.encryptionKeyring,
             clientSessions: options.clientSessions ?? { sessionIdleTimeoutMs: 10 * 60_000 },
         });
@@ -101,6 +90,7 @@ export const makeReplica = Effect.fn("Replica.open")(function* (options: Replica
         // Metadata the definition is read from, kept beside the data it describes.
         yield* makeReplicaFromStorage({
             ir: metaOntology,
+            accessRevision: options.accessRevision,
             backend: definition.meta,
             namespace: JSON.stringify([namespace, "meta"]),
             live: options.live,
@@ -127,14 +117,16 @@ export const makeReplica = Effect.fn("Replica.open")(function* (options: Replica
     // Children's delivery state outlives each engine, so a child resumes after a reopen and
     // receives only the object types whose rows changed shape.
     const deliveries = yield* makeReplicaDeliveries({ tables: runtime.tables, namespace });
-    const watched = ({ backend, source: protocol }: ReplicaConnection): ReplicaConnection => ({
-        backend: source.revalidate ? revalidateOnMismatch(backend, source.revalidate) : backend,
-        source: protocol,
-    });
     return yield* followReplicaDefinition({
         definition: source,
         open: (ir) =>
-            Effect.flatMap(connect(backend, ir), (connection) => open(ir, watched(connection), deliveries)),
+            Effect.flatMap(connect(backend, ir), (binding) =>
+                open(
+                    ir,
+                    source.revalidate ? revalidateOnMismatch(binding, source.revalidate) : binding,
+                    deliveries
+                )
+            ),
         changed: (previous, next) => {
             const plan = planDefinitionReset(previous, next);
             const types = plan.kind === "all" ? "all" : plan.kind === "types" ? plan.types : undefined;

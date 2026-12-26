@@ -1,14 +1,15 @@
 import * as BrowserWorkerRunner from "@effect/platform-browser/BrowserWorkerRunner";
 import { makeOntologyBackend, type OntologyBackendService } from "@party-stack/ontology-backend";
-import { makeOntologyServer } from "@party-stack/ontology-server";
+import { makeReplicaHost } from "@party-stack/ontology-host";
+import { replicaResolver, makeOntologyServer } from "@party-stack/ontology-server";
 import { serveOntologyWorker } from "@party-stack/ontology-server/rpc/worker";
-import { o, type OntologyIR } from "@party-stack/ontology-spec";
+import { Type, AttachmentContentConstraint, type OntologyIR } from "@party-stack/ontology-spec";
 import { collectByteBlob } from "@party-stack/ontology-storage/blobs";
-import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
+import { MemoryRuntime, Platform } from "@party-stack/runtime";
 import { Effect, Layer } from "effect";
 import { expect, test } from "vite-plus/test";
-import { createOntologyClient } from "./client.js";
-import { createLiveOntology } from "./live/LiveOntology.js";
+import { createOntologyServerClient } from "./client.js";
+import { createOntologyReplica } from "./live/OntologyReplica.js";
 import { localClient } from "./local.js";
 import { workerClient } from "./worker.js";
 import type { attachment } from "@party-stack/ontology-spec/values";
@@ -23,7 +24,7 @@ const ir: OntologyIR = {
             displayName: "Visit",
             pluralDisplayName: "Visits",
             primaryKey: "id",
-            properties: [{ name: "id", displayName: "ID", type: o.string({}) }],
+            properties: [{ name: "id", displayName: "ID", type: Type.string({}) }],
         },
     ],
     functions: [
@@ -34,17 +35,17 @@ const ir: OntologyIR = {
                 {
                     name: "pages",
                     displayName: "Pages",
-                    type: o.list({
-                        elementType: o.attachment({
+                    type: Type.list({
+                        elementType: Type.attachment({
                             constraint: {
-                                content: o.AttachmentContentConstraint.image({ mediaTypes: ["image/png"] }),
+                                content: AttachmentContentConstraint.image({ mediaTypes: ["image/png"] }),
                             },
                         }),
                     }),
                 },
-                { name: "prompt", displayName: "Prompt", type: o.string({}) },
+                { name: "prompt", displayName: "Prompt", type: Type.string({}) },
             ],
-            returnType: o.string({}),
+            returnType: Type.string({}),
         },
     ],
 };
@@ -73,26 +74,26 @@ const provider = (executeFunction: Handler) =>
         sourceId: "pages",
         supportsIdempotency: false,
         ir,
-        loadSubset: () => Effect.succeed({ rows: [], complete: true }),
+        scan: () => Effect.succeed({ rows: [], complete: true }),
         applyAction: () => Effect.die("Unexpected action"),
         executeFunction,
     });
 
 const serve = (executeFunction: Handler) =>
     Effect.gen(function* () {
-        const platform = yield* Layer.build(Runtimes.layer(MemoryRuntime.layer));
-        return yield* makeOntologyServer({
-            enableRealtime: true,
-            replicas: {},
-            routes: {
+        const platform = yield* Layer.build(Platform.layer(MemoryRuntime.layer));
+        const localReplicas = yield* makeReplicaHost({
+            resolve: {
                 visits: {
-                    kind: "replica",
                     definition: { kind: "static", ir },
                     backend: provider(executeFunction),
-                    dangerouslyAllowInternalAccess: true,
                 },
             },
         }).pipe(Effect.provideContext(platform));
+        return yield* makeOntologyServer({
+            enableRealtime: true,
+            resolve: replicaResolver(localReplicas, { dangerouslyAllowInternalAccess: true }),
+        });
     });
 
 const worker = Effect.gen(function* () {
@@ -106,11 +107,11 @@ const worker = Effect.gen(function* () {
 
 for (const transport of ["local", "worker"] as const) {
     test(`a ${transport} replica forwards inline files and reusable handles without reordering`, async () => {
-        const client = await createOntologyClient(
+        const client = await createOntologyServerClient(
             transport === "local" ? localClient(serve(readPages)) : worker
         );
         try {
-            const live = await createLiveOntology({ client, ontology: "visits" });
+            const live = await createOntologyReplica({ client, ontology: "visits" });
             try {
                 const { attachment } = await live.attachments.create(page(1, 2, 3), { target });
                 const file = new File([new Uint8Array(135000)], "page.png", { type: "image/png" });
@@ -129,7 +130,7 @@ for (const transport of ["local", "worker"] as const) {
 }
 
 test("the attachment target checks a file against the parameter's attachment type", async () => {
-    const live = await createLiveOntology({ ir, backend: Effect.succeed(provider(readPages)) });
+    const live = await createOntologyReplica({ ir, backend: Effect.succeed(provider(readPages)) });
     try {
         await expect(
             live.attachments.create(new Blob([new Uint8Array([1])], { type: "image/jpeg" }), { target })
@@ -149,9 +150,9 @@ test("aborting a function call interrupts it at the server", async () => {
             Effect.andThen(Effect.never),
             Effect.onInterrupt(() => Effect.sync(() => (interrupted = true)))
         );
-    const client = await createOntologyClient(localClient(serve(slow)));
+    const client = await createOntologyServerClient(localClient(serve(slow)));
     try {
-        const live = await createLiveOntology({ client, ontology: "visits" });
+        const live = await createOntologyReplica({ client, ontology: "visits" });
         try {
             const controller = new AbortController();
             const call = live.functions.readPages!(

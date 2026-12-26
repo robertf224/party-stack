@@ -18,7 +18,7 @@ Copying the row copies its encrypted data. Nested encrypted wrappers are rejecte
 including through named types and containers.
 
 Loading, observing, journaling or replicating rows never decrypts them. A top-level
-encrypted property loaded through LiveOntology receives its property `source`:
+encrypted property loaded through OntologyReplica receives its property `source`:
 
 ```ts
 const ssn = await ontology.decrypt(person.ssn); // Remote; cache defaults to false.

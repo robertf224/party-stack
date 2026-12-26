@@ -1,7 +1,7 @@
 import { it } from "@effect/vitest";
 import { makeOntologyBackend } from "@party-stack/ontology-backend";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
-import { o, type OntologyIR } from "@party-stack/ontology-spec";
+import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import { eq, evaluateQuery, field } from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Clock, Deferred, Effect, Exit, Fiber, Schema, Scope } from "effect";
@@ -26,8 +26,8 @@ const ir: OntologyIR = {
             pluralDisplayName: "Items",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "ID", type: o.string({}) },
-                { name: "name", displayName: "Name", type: o.string({}) },
+                { name: "id", displayName: "ID", type: Type.string({}) },
+                { name: "name", displayName: "Name", type: Type.string({}) },
             ],
         },
     ],
@@ -70,7 +70,7 @@ const fixture = Effect.fnUntraced(function* (latencyMs: number) {
             refresh: () => ({ pollIntervalMs: false }),
             applyAction: () => Effect.die("No writes expected"),
             executeFunction: () => Effect.void,
-            loadSubset: (request) =>
+            scan: (request) =>
                 Effect.flatMap(compileObjectSubset(ir, request), (subset) =>
                     Effect.gen(function* () {
                         // The searched term is the filter's only string literal of this shape.

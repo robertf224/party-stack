@@ -16,7 +16,7 @@ const serverLayer = OntologyHttpServer.layer(
                 catch: (cause) => classifyBackendFailure("authentication", cause),
             });
             if (!session) return yield* unauthenticated();
-            return { userId: session.user.id };
+            return { user: session.user.id };
         }),
     })
 );

@@ -1,4 +1,4 @@
-import { o, type OntologyIR } from "@party-stack/ontology-spec";
+import { Type, Expression, ActionLogicStep, type OntologyIR } from "@party-stack/ontology-spec";
 import blog from "@party-stack/ontology-spec/examples/blog";
 import metaOntology from "@party-stack/ontology-spec/meta";
 import { ontologyDefinitionHash } from "@party-stack/ontology-storage";
@@ -6,19 +6,20 @@ import { Effect, Queue, Stream } from "effect";
 import { Temporal } from "temporal-polyfill";
 import { expect, test } from "vitest";
 import { loadDefinition, makeMetadataBackend, pull } from "./meta.js";
+import { objectDocument } from "./query.js";
 import { makeOntologyBackend } from "./query.js";
 import { objectSubset } from "./subset.js";
 
 const ir: OntologyIR = {
     displayName: "Native metadata",
-    context: { type: o.ref({ name: "Identity" }), partition: [["tenant"]] },
+    context: { type: Type.reference({ name: "Identity" }) },
     types: [
         {
             name: "Identity",
-            type: o.struct({ fields: [{ name: "tenant", displayName: "Tenant", type: o.string({}) }] }),
+            type: Type.struct({ fields: [{ name: "tenant", displayName: "Tenant", type: Type.string({}) }] }),
         },
-        { name: "Return", type: o.ref({ name: "Leaf" }) },
-        { name: "Leaf", type: o.string({}) },
+        { name: "Return", type: Type.reference({ name: "Leaf" }) },
+        { name: "Leaf", type: Type.string({}) },
     ],
     objectTypes: [],
     linkTypes: [],
@@ -29,7 +30,7 @@ const ir: OntologyIR = {
             displayName: "Begin",
             parameters: [],
             logic: [],
-            returnType: o.ref({ name: "Return" }),
+            returnType: Type.reference({ name: "Return" }),
         },
     ],
 };
@@ -41,7 +42,7 @@ const named: OntologyIR = {
             displayName: "Item",
             pluralDisplayName: "Items",
             primaryKey: "id",
-            properties: [{ name: "id", displayName: "Id", type: o.string({}) }],
+            properties: [{ name: "id", displayName: "Id", type: Type.string({}) }],
         },
     ],
     functions: [
@@ -49,7 +50,7 @@ const named: OntologyIR = {
             name: "echo",
             displayName: "Echo",
             parameters: [],
-            returnType: o.string({}),
+            returnType: Type.string({}),
         },
     ],
 };
@@ -143,13 +144,14 @@ test("pull accepts a legitimate empty selection", async () => {
 
 test("native pull needs no replica and includes transitive context and action result types", async () => {
     const result = await Effect.runPromise(
-        pull(makeMetadataBackend(ir), {
+        pull(makeMetadataBackend({ ...ir, id: "sample.items" }), {
             objectTypeNames: [],
             actionTypeNames: ["begin"],
             functionNames: [],
         })
     );
     expect(result.context).toEqual(ir.context);
+    expect(result.id).toBe("sample.items");
     expect(result.displayName).toBe(ir.displayName);
     expect(result.actionTypes[0]?.returnType).toEqual(ir.actionTypes[0]?.returnType);
     expect(new Set(result.types.map((type) => type.name))).toEqual(new Set(["Identity", "Return", "Leaf"]));
@@ -162,7 +164,7 @@ test("native pull rejects incomplete metadata and missing descriptors as typed e
         () => Effect.succeed({ rows: [], complete: true }),
     ]) {
         const result = await Effect.runPromise(
-            pull(makeOntologyBackend({ ...backend, ir: metaOntology, query: undefined, loadSubset }), {
+            pull(makeOntologyBackend({ ...backend, ir: metaOntology, scan: loadSubset }), {
                 objectTypeNames: [],
                 actionTypeNames: [],
                 functionNames: [],
@@ -178,9 +180,9 @@ test("pull validates after an app transform and rejects invalid transformed defi
         types: [],
         actionTypes: [],
         context: {
-            type: o.struct({
+            type: Type.struct({
                 fields: [
-                    { name: "user", displayName: "User", type: o.objectReference({ objectType: "User" }) },
+                    { name: "user", displayName: "User", type: Type.objectReference({ objectType: "User" }) },
                 ],
             }),
         },
@@ -215,11 +217,11 @@ test("pull omits definitions the IR cannot represent and reports them, instead o
                 pluralDisplayName: "Facilities",
                 primaryKey: "id",
                 properties: [
-                    { name: "id", displayName: "ID", type: o.string({}) },
+                    { name: "id", displayName: "ID", type: Type.string({}) },
                     {
                         name: "coordinates",
                         displayName: "Coordinates",
-                        type: o.optional({ type: o.geopoint({}) }),
+                        type: Type.optional({ type: Type.geopoint({}) }),
                     },
                 ],
             },
@@ -232,15 +234,15 @@ test("pull omits definitions the IR cannot represent and reports them, instead o
                     {
                         name: "facility",
                         displayName: "Facility",
-                        type: o.objectReference({ objectType: "Facility" }),
+                        type: Type.objectReference({ objectType: "Facility" }),
                     },
                     {
                         name: "coordinates",
                         displayName: "Coordinates",
-                        type: o.string({}),
-                        defaultValue: o.Expression.getAt({
-                            source: o.Expression.lookup({
-                                reference: o.Expression.inputReference({ name: "facility" }),
+                        type: Type.string({}),
+                        defaultValue: Expression.getAt({
+                            source: Expression.lookup({
+                                reference: Expression.inputReference({ name: "facility" }),
                             }),
                             path: ["coordinates"],
                         }),
@@ -256,7 +258,7 @@ test("pull omits definitions the IR cannot represent and reports them, instead o
     expect(result.ontology.actionTypes[0]?.parameters[1]).toEqual({
         name: "coordinates",
         displayName: "Coordinates",
-        type: o.string({}),
+        type: Type.string({}),
     });
     expect(result.omitted).toMatchObject([
         { kind: "defaultValue", section: "actionTypes", name: "editFacility", parameter: "coordinates" },
@@ -268,12 +270,12 @@ test("pull omits definitions the IR cannot represent and reports them, instead o
         actionTypes: withPrefill.actionTypes.map((action) => ({
             ...action,
             logic: [
-                o.ActionLogicStep.updateObject({
+                ActionLogicStep.updateObject({
                     object: { name: "facility" },
                     values: [
                         {
                             property: ["coordinates"],
-                            value: o.Expression.inputReference({ name: "coordinates" }),
+                            value: Expression.inputReference({ name: "coordinates" }),
                         },
                     ],
                 }),
@@ -299,7 +301,7 @@ test("a metadata backend reports a replaced definition to its watches", async ()
             Effect.gen(function* () {
                 const replaced = yield* Queue.unbounded<void>();
                 const backend = makeMetadataBackend(named, { replaced: Stream.fromQueue(replaced) });
-                const watch = yield* backend.watchSubset!(objectSubset("ObjectType"))!;
+                const watch = yield* backend.watch!(objectDocument(objectSubset("ObjectType")))!;
                 const events = yield* Queue.unbounded<unknown>();
                 yield* watch.pipe(
                     Stream.runForEach((event) => Queue.offer(events, event)),
@@ -307,7 +309,7 @@ test("a metadata backend reports a replaced definition to its watches", async ()
                 );
                 yield* Queue.offer(replaced, undefined);
                 expect(yield* Queue.take(events)).toBe("reset");
-                expect(makeMetadataBackend(named).watchSubset).toBeUndefined();
+                expect(makeMetadataBackend(named).watch).toBeUndefined();
             })
         )
     );
@@ -330,7 +332,7 @@ test("a definition read back from its metadata has the same hash", async () => {
                         {
                             name: "submitted",
                             displayName: "Submitted",
-                            type: o.date({}),
+                            type: Type.date({}),
                             defaultValue: {
                                 kind: "literal",
                                 value: { value: Temporal.PlainDate.from("2025-11-20") },

@@ -16,4 +16,3 @@ export const ObjectSubsetSchema = Schema.declare<ObjectSubset>(
             ],
         })
 );
-export const ObjectSelectionSchema = Schema.Struct({ subsets: Schema.Array(ObjectSubsetSchema) });

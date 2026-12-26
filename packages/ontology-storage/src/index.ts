@@ -1,3 +1,12 @@
+export { checkRetention, type StoreWrites, type Expiration, type WriteTarget } from "./ontology/batches.js";
+export type {
+    CapturePosition,
+    CaptureTag,
+    CapturedChange,
+    CapturedCommit,
+    NativeCapture,
+    StoreCapture,
+} from "./ontology/capture.js";
 export { makeStorageModel } from "./ontology/model.js";
 export type { StorageModel, ObjectStore, ObjectCodecs } from "./ontology/model.js";
 export { OntologyStorage, makeOntologyStorage } from "./ontology/storage.js";
@@ -61,7 +70,7 @@ export {
 } from "./query/filter.js";
 export type { FilterOperand, ComparisonKind } from "./query/filter.js";
 export { QuerySchema } from "./query/codec.js";
-export { indexesForQuery } from "./query/indexes.js";
+export { indexesForQuery, indexesForModule } from "./query/indexes.js";
 export {
     OntologyStorageError,
     OntologyStorageErrorReason,
@@ -81,9 +90,15 @@ export { applyQuery as evaluateQuery } from "./query/evaluate.js";
 
 export {
     ontologyDefinitionSignature,
+    ontologyDefinitionSignatures,
     ontologyDefinitionContractSignature,
     ontologyDefinitionHash,
     ontologyDefinitionContractHash,
 } from "./definition.js";
 
+export {
+    collectReferences,
+    containsOntologyReference,
+    containsEgressReference,
+} from "./ontology/references.js";
 export { withObjectSources } from "./ontology/sources.js";

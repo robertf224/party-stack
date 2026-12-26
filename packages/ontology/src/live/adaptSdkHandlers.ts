@@ -1,8 +1,7 @@
 import { BackendError } from "@party-stack/ontology-backend";
 import { CurrentExecutionContext } from "@party-stack/ontology-backend/policy";
 import { Effect } from "effect";
-import { executeTransactionMutator, withTransactionCollections } from "../runtime/transactions.js";
-import { createReadTx } from "./mutators/createReadTx.js";
+import { executeTransactionMutator, withTransactionReads } from "../runtime/transactions.js";
 import type { OntologyMutatorRegistry, OntologyFunctionRegistry } from "./mutators/types.js";
 import type { OwnedBackendOptions } from "@party-stack/ontology-backend/owned";
 export interface SdkHandlers {
@@ -56,10 +55,10 @@ export function adaptSdkHandlers(
                 name,
                 (tx, parameters) =>
                     Effect.flatMap(CurrentExecutionContext, (context) =>
-                        withTransactionCollections(options.ir, tx, (objects, ensureLoaded) =>
+                        withTransactionReads(options.ir, tx, context ?? {}, (read) =>
                             promise(async () =>
                                 handler({
-                                    tx: createReadTx(objects, ensureLoaded),
+                                    tx: read,
                                     args: parameters,
                                     context: context ?? {},
                                 })

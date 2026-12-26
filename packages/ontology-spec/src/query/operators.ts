@@ -1,6 +1,8 @@
 import { Temporal } from "temporal-polyfill";
 import { certain, uncertain } from "../utils/uncertain.js";
+import { castScalar } from "./conversions.js";
 import { likeTokens } from "./like.js";
+import type { Expression } from "../ir/generated/types.js";
 import type { Uncertain } from "../utils/uncertain.js";
 
 const temporalTag = (value: unknown): string | undefined =>
@@ -83,7 +85,11 @@ export function booleanValue(value: unknown): boolean {
     if (typeof value !== "boolean") throw new TypeError("A condition must evaluate to a boolean.");
     return value;
 }
-export function evaluateOperator(kind: string, args: readonly Uncertain<unknown>[]): Uncertain<unknown> {
+export function evaluateOperator(
+    operator: string | Expression,
+    args: readonly Uncertain<unknown>[]
+): Uncertain<unknown> {
+    const kind = typeof operator === "string" ? operator : operator.kind;
     if (kind === "and" || kind === "or") {
         const terminal = kind === "or";
         if (args.some((v) => v.certain && booleanValue(v.value) === terminal)) return certain(terminal);
@@ -100,6 +106,9 @@ export function evaluateOperator(kind: string, args: readonly Uncertain<unknown>
     const values = args.map((v) => (v.certain ? v.value : undefined)),
         a = values[0],
         b = values[1];
+    if (typeof operator !== "string") {
+        if (operator.kind === "cast") return certain(castScalar(a, operator.value.target));
+    }
     if (kind === "not") return certain(!booleanValue(a));
     // A missing list or string has no elements, as in TanStack DB.
     if (kind === "length") {

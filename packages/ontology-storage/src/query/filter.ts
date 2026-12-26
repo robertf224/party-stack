@@ -1,5 +1,5 @@
 import { fieldExpression, rowBinding } from "../model.js";
-import type { Field, Filter } from "../model.js";
+import type { Field, Filter, Key } from "../model.js";
 import type { Expression } from "@party-stack/ontology-spec";
 
 /** One operand of a validated storage filter comparison. */
@@ -93,6 +93,34 @@ export function fieldValues(
     return undefined;
 }
 
+/** A small candidate set for a key lookup or a join probe. Intersecting
+ * conjuncts can only shrink the set. Never lift a restriction through OR
+ * or NOT. Callers still apply the original predicate to candidates. */
+export function candidateKeys(
+    where: Filter | undefined,
+    name: string,
+    maxKeys = 256
+): readonly Key[] | undefined {
+    if (where?.kind === "and") {
+        let best: readonly Key[] | undefined;
+        for (const term of where.value.expressions) {
+            const keys = candidateKeys(term, name, maxKeys);
+            if (keys && (!best || keys.length < best.length)) best = keys;
+        }
+        return best;
+    }
+    const values = fieldValues(where, [name]);
+    if (!values || values.length > maxKeys) return;
+    return [
+        ...new Set(
+            values.filter(
+                (value): value is Key =>
+                    typeof value === "string" || (typeof value === "number" && Number.isFinite(value))
+            )
+        ),
+    ];
+}
+
 export const isComparison = (expression: Expression): expression is FilterComparison =>
     ["eq", "ne", "lt", "lte", "gt", "gte"].includes(expression.kind);
 
@@ -108,8 +136,12 @@ function rewrite(expression: Expression, replace: (e: Expression) => Expression 
             case "or":
                 return { kind: e.kind, value: { expressions: e.value.expressions.map(visit) } };
             case "not":
+            case "cast":
             case "length":
-                return { kind: e.kind, value: { expression: visit(e.value.expression) } } as Expression;
+                return {
+                    kind: e.kind,
+                    value: { ...e.value, expression: visit(e.value.expression) },
+                } as Expression;
             case "eq":
             case "ne":
             case "lt":

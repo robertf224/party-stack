@@ -1,18 +1,21 @@
+import { queryHandler } from "@party-stack/ontology-backend";
 import { makeOntologyBackend } from "@party-stack/ontology-backend";
 import { makeMetadataBackend } from "@party-stack/ontology-backend/meta";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
-import { makeOntologyServer } from "@party-stack/ontology-server";
-import { o } from "@party-stack/ontology-spec";
+import { makeReplicaHost } from "@party-stack/ontology-host";
+import { replicaResolver, makeOntologyServer } from "@party-stack/ontology-server";
+import { Type } from "@party-stack/ontology-spec";
+import { queryBuilder } from "@party-stack/ontology-spec/query";
 import { evaluateQuery } from "@party-stack/ontology-storage";
-import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
-import { queryOnce } from "@tanstack/db";
+import { MemoryRuntime, Platform } from "@party-stack/runtime";
 import { Effect, Exit, Layer, PubSub, Scope, Stream } from "effect";
 import { expect, test } from "vite-plus/test";
-import { createOntologyClient } from "./client.js";
-import { createLiveOntology } from "./live/LiveOntology.js";
+import { createOntologyServerClient } from "./client.js";
+import { createOntologyReplica } from "./live/OntologyReplica.js";
 import { localClient } from "./local.js";
-import type { LiveOntology } from "./live/LiveOntology.js";
+import type { OntologyReplica } from "./live/OntologyReplica.js";
 import type { OntologyBackendService } from "@party-stack/ontology-backend";
+import type { OntologyDefinition } from "@party-stack/ontology-spec";
 import type { OntologyIR } from "@party-stack/ontology-spec";
 
 const item = (extra: OntologyIR["objectTypes"][number]["properties"] = []) => ({
@@ -20,7 +23,7 @@ const item = (extra: OntologyIR["objectTypes"][number]["properties"] = []) => ({
     displayName: "Item",
     pluralDisplayName: "Items",
     primaryKey: "id",
-    properties: [{ name: "id", displayName: "ID", type: o.string({}) }, ...extra],
+    properties: [{ name: "id", displayName: "ID", type: Type.string({}) }, ...extra],
 });
 const v1: OntologyIR = {
     types: [],
@@ -31,7 +34,7 @@ const v1: OntologyIR = {
 };
 const v2: OntologyIR = {
     ...v1,
-    objectTypes: [item([{ name: "label", displayName: "Label", type: o.string({}) }])],
+    objectTypes: [item([{ name: "label", displayName: "Label", type: Type.string({}) }])],
 };
 
 const labelled = (ir: OntologyIR) =>
@@ -44,10 +47,13 @@ const editableMetadata = (initial: OntologyIR) =>
         const edits = yield* PubSub.unbounded<void>();
         const backend: OntologyBackendService = {
             ...makeMetadataBackend(initial),
-            loadSubset: (subset) => Effect.suspend(() => makeMetadataBackend(current).loadSubset(subset)),
-            query: (document, settings) =>
-                Effect.suspend(() => makeMetadataBackend(current).query(document, settings)),
-            watchSubset: () =>
+            query: queryHandler(
+                (document, settings) =>
+                    Effect.suspend(() => makeMetadataBackend(current).query(document, settings)),
+                (subset) => Effect.suspend(() => makeMetadataBackend(current).query(subset))
+            ),
+
+            watch: () =>
                 Effect.map(PubSub.subscribe(edits), (subscription) =>
                     Stream.fromSubscription(subscription).pipe(Stream.as("reset" as const))
                 ),
@@ -60,7 +66,7 @@ const editableMetadata = (initial: OntologyIR) =>
         return { backend, edit };
     });
 
-const stale = (live: LiveOntology) =>
+const stale = (live: OntologyReplica) =>
     new Promise<void>((resolve, reject) => {
         const timeout = setTimeout(() => reject(new Error("The view never became stale.")), 10_000);
         const check = () => {
@@ -80,13 +86,10 @@ test("an idle view over a replica that follows its definition becomes stale, and
             Scope.provide(
                 Effect.gen(function* () {
                     const metadata = yield* editableMetadata(v1);
-                    const platform = yield* Layer.build(Runtimes.layer(MemoryRuntime.layer));
-                    const server = yield* makeOntologyServer({
-                        enableRealtime: true,
-                        replicas: {},
-                        routes: {
+                    const platform = yield* Layer.build(Platform.layer(MemoryRuntime.layer));
+                    const localReplicas = yield* makeReplicaHost({
+                        resolve: {
                             items: {
-                                kind: "replica",
                                 definition: { kind: "dynamic", meta: metadata.backend },
                                 onDefinitionChange: "reset",
                                 backend: (ir) =>
@@ -97,7 +100,7 @@ test("an idle view over a replica that follows its definition becomes stale, and
                                             sourceId: "items",
                                             supportsIdempotency: true,
                                             executeFunction: () => Effect.void,
-                                            loadSubset: (request) =>
+                                            scan: (request) =>
                                                 Effect.map(compileObjectSubset(ir, request), (subset) => ({
                                                     complete: true,
                                                     rows: evaluateQuery(
@@ -119,22 +122,27 @@ test("an idle view over a replica that follows its definition becomes stale, and
                                                 }),
                                         })
                                     ),
-                                dangerouslyAllowInternalAccess: true,
                             },
                         },
                     }).pipe(Effect.provideContext(platform));
+                    const server = yield* makeOntologyServer({
+                        enableRealtime: true,
+                        resolve: replicaResolver(localReplicas, { dangerouslyAllowInternalAccess: true }),
+                    });
                     return { server, metadata };
                 }),
                 owner
             )
         );
-        const client = await createOntologyClient(localClient(server, { ontology: "items" }));
+        const client = await createOntologyServerClient(localClient(server, { ontology: "items" }));
         try {
-            const live = await createLiveOntology({ client });
+            const live = await createOntologyReplica({ client });
             try {
-                expect(await queryOnce((q) => q.from({ item: live.objects.Item! }))).toMatchObject([
-                    { id: "a" },
-                ]);
+                expect(
+                    await live.query(queryBuilder<OntologyDefinition>().from({ item: "Item" }), {
+                        readFrom: "replica",
+                    })
+                ).toMatchObject([{ id: "a" }]);
                 expect(live.definition.get()).toEqual({ status: "current" });
 
                 // No live query is mounted and no request fails: the view learns of the change by
@@ -148,16 +156,18 @@ test("an idle view over a replica that follows its definition becomes stale, and
             } finally {
                 await live.cleanup();
             }
-            const reopened = await createLiveOntology({ client });
+            const reopened = await createOntologyReplica({ client });
             try {
                 expect(reopened.ir.objectTypes[0]!.properties.map((property) => property.name)).toEqual([
                     "id",
                     "label",
                 ]);
                 expect(reopened.definition.get()).toEqual({ status: "current" });
-                expect(await queryOnce((q) => q.from({ item: reopened.objects.Item! }))).toMatchObject([
-                    { id: "a", label: "x" },
-                ]);
+                expect(
+                    await reopened.query(queryBuilder<OntologyDefinition>().from({ item: "Item" }), {
+                        readFrom: "replica",
+                    })
+                ).toMatchObject([{ id: "a", label: "x" }]);
             } finally {
                 await reopened.cleanup();
             }

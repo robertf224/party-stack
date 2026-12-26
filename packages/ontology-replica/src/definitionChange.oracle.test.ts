@@ -1,14 +1,19 @@
 import { it } from "@effect/vitest";
 import { BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
+import { executeAction } from "@party-stack/ontology-backend/actions";
 import { compileObjectSubset, objectSubset } from "@party-stack/ontology-backend/subset";
-import { o, type OntologyIR, type QueryDocument } from "@party-stack/ontology-spec";
+import { Type as IRType, type OntologyIR, type QueryDocument } from "@party-stack/ontology-spec";
 import * as q from "@party-stack/ontology-spec/query/ir";
 import { eq, evaluateQuery, field } from "@party-stack/ontology-storage";
+import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Table } from "@party-stack/ontology-storage/tables";
-import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
+import { notesUpgradeFixture } from "@party-stack/ontology-storage/testing";
+import { MemoryRuntime, Platform } from "@party-stack/runtime";
 import { Cause, Deferred, Effect, Exit, Fiber, Schema, Scope } from "effect";
 import { TestClock } from "effect/testing";
+import { expect } from "vite-plus/test";
 import { makeReplicaPartitionCatalog } from "./registry.js";
+import { makeReplica } from "./testing.js";
 import type { OntologyDescription } from "@party-stack/ontology-backend/description";
 import type { OwnedTransaction } from "@party-stack/ontology-backend/owned";
 import type { ObjectSubset } from "@party-stack/ontology-spec/query/ir";
@@ -43,15 +48,21 @@ const definition = (shape: Shape): OntologyIR => ({
             pluralDisplayName: "Items",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "ID", type: o.string({}) },
-                { name: "value", displayName: "Value", type: o.integer({}) },
+                { name: "id", displayName: "ID", type: IRType.string({}) },
+                { name: "value", displayName: "Value", type: IRType.integer({}) },
                 {
                     name: "label",
                     displayName: "Label",
-                    type: shape.label === "string" ? o.string({}) : o.integer({}),
+                    type: shape.label === "string" ? IRType.string({}) : IRType.integer({}),
                 },
                 ...(shape.note
-                    ? [{ name: "note", displayName: "Note", type: o.optional({ type: o.string({}) }) }]
+                    ? [
+                          {
+                              name: "note",
+                              displayName: "Note",
+                              type: IRType.optional({ type: IRType.string({}) }),
+                          },
+                      ]
                     : []),
             ],
         },
@@ -63,8 +74,8 @@ const definition = (shape: Shape): OntologyIR => ({
                       pluralDisplayName: "Tags",
                       primaryKey: "id",
                       properties: [
-                          { name: "id", displayName: "ID", type: o.string({}) },
-                          { name: "name", displayName: "Name", type: o.string({}) },
+                          { name: "id", displayName: "ID", type: IRType.string({}) },
+                          { name: "name", displayName: "Name", type: IRType.string({}) },
                       ],
                   },
               ]
@@ -74,7 +85,7 @@ const definition = (shape: Shape): OntologyIR => ({
         {
             name: "increment",
             displayName: "Increment",
-            parameters: [{ name: "id", displayName: "ID", type: o.string({}) }],
+            parameters: [{ name: "id", displayName: "ID", type: IRType.string({}) }],
             logic: [],
         },
     ],
@@ -146,6 +157,7 @@ const Operation = Schema.Union([
     // A restart that adopts the source's definition, as a server does after an upstream
     // schema mismatch. Kept as its own operation so recorded scenarios still decode.
     Schema.Struct({ kind: Schema.Literal("rebuild") }),
+    Schema.Struct({ kind: Schema.Literal("reauthorize") }),
 ]);
 const Scenario = Schema.Struct({
     downloads: Schema.Boolean,
@@ -184,7 +196,7 @@ const changed = (shape: Shape, to: typeof Change.Type): Shape => ({
 });
 const description = (shape: Shape): OntologyDescription => ({
     version: 1,
-    replication: "committed",
+
     sourceId: "definition-oracle",
     definitionHash: JSON.stringify(shape),
     context: {},
@@ -225,7 +237,7 @@ const run = (scenario: typeof Scenario.Type) =>
                     sourceId: "definition-oracle",
                     supportsIdempotency: true,
                     executeFunction: () => Effect.void,
-                    loadSubset: (request) =>
+                    scan: (request) =>
                         Effect.gen(function* () {
                             // The source answers with its own definition, whatever the replica runs.
                             const subset = yield* compileObjectSubset(definition(sourceShape), request);
@@ -265,12 +277,13 @@ const run = (scenario: typeof Scenario.Type) =>
             });
             // Hold the partition's storage for the whole run, as a device keeps its database
             // across restarts; a memory runtime nobody holds is discarded.
-            const storage = yield* (yield* Runtimes).acquire({
+            const storage = yield* (yield* Platform).acquire({
                 owner: "anonymous",
                 namespace: "definition-oracle",
             });
             const catalog = yield* makeReplicaPartitionCatalog();
             let replicaShape = initial;
+            let claims = 0;
             const open = Effect.gen(function* () {
                 const scope = yield* Scope.make();
                 const exit = yield* Effect.exit(
@@ -278,6 +291,7 @@ const run = (scenario: typeof Scenario.Type) =>
                         .open("definition-oracle", {
                             definition: { kind: "static", ir: definition(replicaShape) },
                             backend: backendFor(replicaShape),
+                            accessRevision: String(claims),
                             bootstrap: description(replicaShape),
                             onDefinitionChange: "reset",
                             mutators: { increment },
@@ -307,7 +321,7 @@ const run = (scenario: typeof Scenario.Type) =>
                     }
                     const exit = yield* Fiber.join(fiber);
                     if (Exit.isFailure(exit) && Exit.hasDies(exit))
-                        fail(`${label} died: ${Cause.pretty(exit.cause).split("\n")[0]}`);
+                        fail(label + " died: " + Cause.pretty(exit.cause));
                     return exit;
                 });
             const progress = Effect.gen(function* () {
@@ -409,7 +423,7 @@ const run = (scenario: typeof Scenario.Type) =>
                         Effect.map((rows) => JSON.stringify(rows.map((row) => String(row.key)).sort())),
                         Effect.orDie
                     );
-            const restart = (how: "reopen" | "adopt" | "rebuild") =>
+            const restart = (how: "reopen" | "adopt" | "rebuild", reauthorize = false) =>
                 Effect.gen(function* () {
                     for (const fiber of [...passes, ...reads]) yield* Fiber.interrupt(fiber);
                     passes.length = 0;
@@ -424,10 +438,15 @@ const run = (scenario: typeof Scenario.Type) =>
                     const previous = replicaShape;
                     const cachedBefore = { Item: yield* cachedKeys("Item"), Tag: yield* cachedKeys("Tag") };
                     if (how !== "reopen") replicaShape = sourceShape;
+                    if (reauthorize) claims++;
                     opened = yield* open;
                     // A reset when opening clears only types whose own definition changed: every
                     // other type keeps exactly the rows it had cached.
-                    if (opened && how !== "reopen") {
+                    if (opened && reauthorize) {
+                        for (const type of ["Item", "Tag"])
+                            if ((yield* cachedKeys(type)) !== "[]")
+                                fail(type + " retained past a claim change");
+                    } else if (opened && how !== "reopen") {
                         const kept = {
                             Item:
                                 previous.label === replicaShape.label && previous.note === replicaShape.note,
@@ -467,6 +486,7 @@ const run = (scenario: typeof Scenario.Type) =>
                     epoch++;
                     sourceShape = changed(sourceShape, operation.to);
                 } else if (operation.kind === "rebuild") yield* restart("rebuild");
+                else if (operation.kind === "reauthorize") yield* restart("adopt", true);
                 else yield* reopen(operation.adopt);
                 yield* progress;
                 if (violation) return yield* Effect.fail(new Error(violation));
@@ -490,7 +510,9 @@ const run = (scenario: typeof Scenario.Type) =>
                         scenario.resetBy === "rebuild" || via === "rebuild" || (via === "mixed" && index % 2)
                             ? "rebuild"
                             : "adopt";
-                    yield* restart(how);
+                    // Interleave claim changes with upgrades. Queued work and
+                    // reads must still progress across repeated invalidations.
+                    yield* restart(how, index % 2 === 1);
                     if (!opened) return yield* Effect.fail(new Error(violation));
                     const id = `increment-${sequence++}`;
                     const queued = yield* Effect.exit(
@@ -570,7 +592,24 @@ const run = (scenario: typeof Scenario.Type) =>
             if (violation) return yield* Effect.fail(new Error(violation));
             return true;
         })
-    ).pipe(Effect.provide(Runtimes.layer(MemoryRuntime.layer)));
+    ).pipe(Effect.provide(Platform.layer(MemoryRuntime.layer)));
+
+it.effect(
+    "read and scheduled sync during a type change report schema errors without losing a queued edit",
+    () =>
+        run({
+            downloads: true,
+            resetBy: "open",
+            operations: [
+                { kind: "release" },
+                { kind: "change", to: "labelString" },
+                { kind: "increment", id: "i0" },
+                { kind: "pass" },
+                { kind: "read", subset: "items" },
+                { kind: "hold" },
+            ],
+        })
+);
 
 it.effect.prop(
     "definition changes reset the cache without failing to open, serving old-shape rows or losing actions",
@@ -583,4 +622,165 @@ it.effect.prop(
     [ChurnScenario],
     ([scenario]) => run(scenario as typeof Scenario.Type),
     { arbitrary: { runs: 100, size: 24, seed: "definition-churn-v1" }, timeout: 120_000 }
+);
+
+// An independent model for explicit migrations. The source, confirmed cache
+// and offline queue store text, never a field name. Each app release gives the
+// same field and action input a fresh name or swaps back to an earlier spelling.
+const Releases = Schema.Array(
+    Schema.Struct({
+        flush: Schema.Boolean,
+        repeat: Schema.Boolean,
+        edit: Schema.Boolean,
+        value: Schema.Literals(["", "0", "later", "é", "👩🏽‍💻"]),
+    })
+).check(Schema.isMinLength(2), Schema.isMaxLength(6));
+const upgrades = (releases: typeof Releases.Type, scheduling?: "serial", timed = false) =>
+    Effect.scoped(
+        Effect.gen(function* () {
+            const tables = yield* Memory.make();
+            let source = "start";
+            let confirmed = source;
+            const pending = new Map<string, string>();
+            const submitted: string[] = [];
+            let prior = notesUpgradeFixture.notes("v0", "text");
+            for (let i = 0; i <= releases.length; i++) {
+                const release = i === 0 ? undefined : releases[i - 1]!;
+                const field = release && !release.repeat ? `name${i}` : "text";
+                const module = release
+                    ? {
+                          ...notesUpgradeFixture.notes(`v${i}`, field),
+                          migrations: [{ id: `move-${i}`, from: prior }],
+                      }
+                    : prior;
+                prior = module;
+                const ir = module.ontology;
+                const project = (value: string) => ({ id: "a", pinned: false, [field]: value });
+                if (release?.edit) source = `source-${i}`;
+                const backend = makeOntologyBackend({
+                    ir,
+                    name: "revision-oracle",
+                    sourceId: "revision-oracle",
+                    supportsIdempotency: true,
+                    executeFunction: () => Effect.void,
+                    scan: (req) =>
+                        Effect.gen(function* () {
+                            const subset = yield* compileObjectSubset(ir, req);
+                            const current = project(source);
+                            if (timed && i > 0) yield* Effect.sleep(25);
+                            return {
+                                complete: true,
+                                rows: evaluateQuery([{ key: "a", value: current }], subset.query ?? {}),
+                            };
+                        }),
+                    applyAction: (req) =>
+                        Effect.gen(function* () {
+                            if (timed) yield* Effect.sleep(50);
+                            expect(req.parameters).toEqual({ note: "a", [field]: pending.get(req.id) });
+                            expect(submitted).not.toContain(req.id);
+                            submitted.push(req.id);
+                            source = String(req.parameters[field]);
+                            return {
+                                operationId: req.id,
+                                outcome: "committed" as const,
+                                affected: [{ objectType: "Note", keys: ["a"] }],
+                            };
+                        }),
+                });
+                yield* Effect.scoped(
+                    Effect.gen(function* () {
+                        const local = yield* makeReplica({
+                            ir,
+                            namespace: "releases",
+                            tables,
+                            backend,
+                            scheduling,
+                            startSync: false,
+                            onDefinitionChange: { migrate: module },
+                            execute: (tx, request) =>
+                                executeAction({ tx, request, ir }).pipe(Effect.map((r) => r.parameters)),
+                        });
+                        const demand = { objectType: "Note" };
+                        if (release) {
+                            // No remote reads yet: an upgrade must neither discard the offline
+                            // graph nor turn a prediction into a confirmed row.
+                            expect(yield* local.confirmed.get("Note", "a")).toEqual(project(confirmed));
+                            expect(yield* local.loadSubset("Note")).toEqual([
+                                { key: "a", value: project([...pending.values()].at(-1) ?? confirmed) },
+                            ]);
+                            expect(
+                                (yield* local.pending).map((e) => [
+                                    e.invocation.id,
+                                    e.invocation.parameters,
+                                    e.state,
+                                ])
+                            ).toEqual(
+                                [...pending].map(([id, value]) => [
+                                    id,
+                                    { note: "a", [field]: value },
+                                    "queued",
+                                ])
+                            );
+                        }
+                        yield* local.demand(demand);
+                        if (!release) {
+                            yield* local.syncSubset(demand);
+                            yield* local.pin("Note", "a", true);
+                        } else if (timed || release.flush || i === releases.length) {
+                            const settle = local.syncOnce.pipe(Effect.andThen(local.syncSubset(demand)));
+                            if (timed) {
+                                const checkpoint = yield* Effect.forkScoped(settle);
+                                // Fresh reads and unrelated invalidations keep arriving even
+                                // while a migrated edit is being sent or read back.
+                                const read = yield* Effect.forkScoped(local.syncSubset(demand));
+                                for (let tick = 0; tick < 20; tick++) {
+                                    yield* TestClock.adjust(25);
+                                    if (checkpoint.pollUnsafe() && read.pollUnsafe()) break;
+                                    if (tick % 3 === 0) yield* local.invalidate(["Note"]);
+                                }
+                                expect(
+                                    checkpoint.pollUnsafe(),
+                                    "checkpoint starved before next release"
+                                ).toBeDefined();
+                                expect(
+                                    read.pollUnsafe(),
+                                    "foreground read starved before next release"
+                                ).toBeDefined();
+                                yield* Fiber.join(checkpoint);
+                                yield* Fiber.join(read);
+                            } else yield* settle;
+                            expect(yield* local.pending).toEqual([]);
+                            expect(yield* local.confirmed.get("Note", "a")).toEqual(project(source));
+                            pending.clear();
+                            confirmed = source;
+                        }
+                        if (i < releases.length) {
+                            const id = `request-${i}`,
+                                value = releases[i]!.value;
+                            pending.set(id, value);
+                            yield* local.enqueue({
+                                id,
+                                name: "edit",
+                                parameters: { note: "a", [field]: value },
+                            });
+                        }
+                    })
+                );
+            }
+            expect(submitted).toEqual(releases.map((_, i) => `request-${i}`));
+            return true;
+        })
+    );
+for (const scheduling of ["serial", undefined] as const)
+    it.effect.prop(
+        `migrated edits preserve confirmed and predicted state across releases (${scheduling ?? "concurrent"})`,
+        [Releases],
+        ([releases]) => upgrades(releases, scheduling),
+        { arbitrary: { runs: 36, size: 12, seed: "upgrade-safety" }, timeout: 60000 }
+    );
+it.effect.prop(
+    "reads and migrated submissions settle before the next release despite ongoing invalidation",
+    [Releases],
+    ([releases]) => upgrades(releases, undefined, true),
+    { arbitrary: { runs: 24, size: 12, seed: "upgrade-progress" }, timeout: 60000 }
 );

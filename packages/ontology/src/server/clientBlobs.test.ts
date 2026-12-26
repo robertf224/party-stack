@@ -1,4 +1,4 @@
-import { adaptSdkHandlers, o, type OntologyIR, type OntologyMutatorRegistry } from "@party-stack/ontology";
+import { adaptSdkHandlers, Type, type OntologyIR, type OntologyMutatorRegistry } from "@party-stack/ontology";
 import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ontologyServerHandlers } from "@party-stack/ontology-server";
@@ -8,14 +8,14 @@ import {
     OntologyRpcs,
 } from "@party-stack/ontology-server/rpc";
 import { byteSource, collectByteBlob, makeBlobStorage } from "@party-stack/ontology-storage/blobs";
-import { MemoryBlobBytesStore, Runtime, Runtimes } from "@party-stack/runtime";
+import { MemoryBlobBytesStore, Runtime, Platform } from "@party-stack/runtime";
 import { makeTestRuntime } from "@party-stack/runtime/testing";
 import { Deferred, Effect, Fiber, Stream } from "effect";
 import { RpcTest } from "effect/rpc";
 import { expect, test, vi } from "vite-plus/test";
 import { replicaController } from "../../../ontology-replica/lib/internal.js";
-import { makeLiveOntology } from "../live/LiveOntology.js";
-import { makeReplicaLiveOntology } from "../runtime/live.js";
+import { makeOntologyView } from "../live/OntologyReplica.js";
+import { makeHostedReplicaView } from "../runtime/live.js";
 import type { BackendError } from "@party-stack/ontology-backend";
 
 const ir: OntologyIR = {
@@ -29,8 +29,8 @@ const ir: OntologyIR = {
             pluralDisplayName: "Items",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "ID", type: o.string({}) },
-                { name: "file", displayName: "File", type: o.attachment({}) },
+                { name: "id", displayName: "ID", type: Type.string({}) },
+                { name: "file", displayName: "File", type: Type.attachment({}) },
             ],
         },
     ],
@@ -40,8 +40,8 @@ const ir: OntologyIR = {
             displayName: "Save",
             logic: [],
             parameters: [
-                { name: "id", displayName: "ID", type: o.string({}) },
-                { name: "file", displayName: "File", type: o.attachment({}) },
+                { name: "id", displayName: "ID", type: Type.string({}) },
+                { name: "file", displayName: "File", type: Type.attachment({}) },
             ],
         },
     ],
@@ -79,27 +79,27 @@ test("an owned RPC parent accepts locally staged child attachments through its c
                     )
                 );
                 const client = yield* makeOntologyProtocolClient(rpc);
-                expect(client.replication.kind).toBe("committed");
+                expect(client.description.speculative).toBeUndefined();
                 const childRuntime = yield* makeTestRuntime({
                     owner: "user",
                     namespace: "committed-child",
                     blobBytes: new MemoryBlobBytesStore(),
                 });
-                const child = yield* makeLiveOntology({
+                const child = yield* makeOntologyView({
                     ir,
                     client: Effect.succeed(client),
                     writes: { defaultVisibility: "optimistic", mutators },
                 }).pipe(
                     Effect.provideService(
-                        Runtimes,
-                        Runtimes.of({ acquire: () => Effect.succeed(childRuntime) })
+                        Platform,
+                        Platform.of({ acquire: () => Effect.succeed(childRuntime) })
                     )
                 );
                 const { attachment } = yield* Effect.promise(() =>
                     child.attachments.create(new Blob(["committed bytes"]))
                 );
                 yield* Effect.promise(() => child.actions.save!({ id: "one", file: attachment }));
-                expect((yield* backend.loadSubset(objectSubset("Item"))).rows[0]?.value.file).toMatchObject({
+                expect((yield* backend.query(objectSubset("Item"))).rows[0]?.value.file).toMatchObject({
                     id: attachment.id,
                 });
                 const content = yield* backend
@@ -181,7 +181,7 @@ test("a speculative client stages locally, transfers before acceptance, and stre
                     namespace: "parent",
                     blobBytes: parentBytes,
                 });
-                const parent = yield* makeReplicaLiveOntology({
+                const parent = yield* makeHostedReplicaView({
                     ir,
 
                     context: {},
@@ -206,14 +206,14 @@ test("a speculative client stages locally, transfers before acceptance, and stre
                     namespace: "child",
                     blobBytes: childBytes,
                 });
-                const child = yield* makeLiveOntology({
+                const child = yield* makeOntologyView({
                     ir,
                     client: Effect.succeed(client),
                     writes: { defaultVisibility: "optimistic", mutators },
                 }).pipe(
                     Effect.provideService(
-                        Runtimes,
-                        Runtimes.of({ acquire: () => Effect.succeed(childRuntime) })
+                        Platform,
+                        Platform.of({ acquire: () => Effect.succeed(childRuntime) })
                     )
                 );
                 expect(
@@ -240,7 +240,7 @@ test("a speculative client stages locally, transfers before acceptance, and stre
                 expect(childBytes.blobs.size).toBe(1);
                 expect(parentBytes.blobs.size).toBe(0);
                 yield* Effect.promise(() => child.actions.save!({ id: "one", file: created.attachment }));
-                expect((yield* owned.loadSubset(objectSubset("Item"))).rows[0]?.value.file).toMatchObject({
+                expect((yield* owned.query(objectSubset("Item"))).rows[0]?.value.file).toMatchObject({
                     id: created.attachment.id,
                 });
                 expect(parentBytes.blobs.size).toBe(1);
@@ -259,7 +259,7 @@ test("a speculative client stages locally, transfers before acceptance, and stre
                 expect(yield* parentBlobs.collectGarbage({ olderThanMs: 0, orphanGraceMs: 0 })).toBe(2);
                 expect(childBytes.blobs.size).toBe(0);
                 expect(parentBytes.blobs.size).toBe(0);
-                const source = yield* Effect.promise(() => child.attachments.source(created.attachment));
+                const source = yield* Effect.promise(() => child.attachments.open(created.attachment));
                 const consuming = yield* collectByteBlob({
                     ...source,
                     stream: source.stream.pipe(Stream.tap(() => Deferred.succeed(first, undefined))),
@@ -304,7 +304,7 @@ test("a speculative child sends staged bytes with its first submit instead of af
                     ...adaptSdkHandlers({ ir, mutators }),
                 }).pipe(Effect.provideService(Runtime, authorityRuntime));
                 const parentBytes = new MemoryBlobBytesStore();
-                const parent = yield* makeReplicaLiveOntology({
+                const parent = yield* makeHostedReplicaView({
                     ir,
                     context: {},
                     backend,
@@ -332,27 +332,22 @@ test("a speculative child sends staged bytes with its first submit instead of af
                     )
                 );
                 const protocol = yield* makeOntologyProtocolClient(rpc);
-                const replication = protocol.replication;
-                if (replication.kind !== "speculative") throw new Error("Expected a speculative parent.");
+                const source = protocol.backend.speculative;
+                if (!source) throw new Error("Expected a speculative parent.");
                 // Record every submission the parent turns away.
                 const rejected: string[] = [];
                 const record = <A, R>(effect: Effect.Effect<A, BackendError, R>) =>
                     effect.pipe(
                         Effect.tapError((error) => Effect.sync(() => rejected.push(error.operation)))
                     );
-                const source = replication.source;
                 const client = {
                     ...protocol,
-                    replication: {
-                        kind: "speculative" as const,
-                        source: {
+                    backend: {
+                        ...protocol.backend,
+                        speculative: {
                             ...source,
                             submit: (request: Parameters<typeof source.submit>[0]) =>
                                 record(source.submit(request)),
-                            ...(source.accept && {
-                                accept: (request: Parameters<NonNullable<typeof source.accept>>[0]) =>
-                                    record(source.accept!(request)),
-                            }),
                         },
                     },
                 };
@@ -361,14 +356,14 @@ test("a speculative child sends staged bytes with its first submit instead of af
                     namespace: "first-submit-child",
                     blobBytes: new MemoryBlobBytesStore(),
                 });
-                const child = yield* makeLiveOntology({
+                const child = yield* makeOntologyView({
                     ir,
                     client: Effect.succeed(client),
                     writes: { defaultVisibility: "optimistic", mutators },
                 }).pipe(
                     Effect.provideService(
-                        Runtimes,
-                        Runtimes.of({ acquire: () => Effect.succeed(childRuntime) })
+                        Platform,
+                        Platform.of({ acquire: () => Effect.succeed(childRuntime) })
                     )
                 );
                 const { attachment } = yield* Effect.promise(() =>

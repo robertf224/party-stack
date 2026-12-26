@@ -2,9 +2,38 @@ import { Table } from "@party-stack/ontology-storage/tables";
 import { Schema } from "effect";
 import { expect, test } from "vitest";
 import { DeliveryFrameCodec } from "./delivery.js";
+import { OntologyDescriptionCodec } from "./description.js";
 import { ClientStateCodec, ClientViewCodec, PendingActionSchema, protocolValueCodec } from "./protocol.js";
 import type { DeliveryFrame } from "./delivery.js";
 import type { ClientState } from "./protocol.js";
+
+test("offline bindings normalize old capabilities and keep them across another save", () => {
+    const decode = Schema.decodeUnknownSync(OntologyDescriptionCodec);
+    const saved = decode({
+        version: 2,
+        sourceId: "cached",
+        supportsIdempotency: true,
+        replication: "speculative",
+        stateDelivery: true,
+        delivery: true,
+        changes: true,
+        changeTypes: ["Task"],
+        watchChanges: true,
+        queries: true,
+        actionParameterResolution: true,
+    });
+    expect(saved).toMatchObject({
+        delivery: true,
+        speculative: { delivery: true, updateView: true },
+        changes: { mode: "journal", objectTypes: ["Task"], watch: true },
+        resolveActionParameters: true,
+    });
+    expect(saved).not.toHaveProperty("replication");
+    expect(saved).not.toHaveProperty("query");
+    expect(decode(JSON.parse(JSON.stringify(Schema.encodeSync(OntologyDescriptionCodec)(saved))))).toEqual(
+        saved
+    );
+});
 
 test("protocol codecs preserve storage values through an actual JSON round trip", () => {
     const value = {
@@ -60,12 +89,9 @@ test("protocol decoding rejects invalid counters and unsupported query operators
     const encode = (input: unknown) => Table.make({ name: "wire" }).encode(input);
     const view = {
         generation: 1,
-        selection: {
-            subsets: [{ objectType: "Item", query: { where: { op: "rawSql", text: "DROP TABLE items" } } }],
-            actionIds: [],
-        },
+        query: { select: [{ kind: "rawSql", text: "DROP TABLE items" }] },
     };
-    expect(() => Schema.decodeUnknownSync(ClientViewCodec)(encode(view))).toThrow(/portable storage query/);
+    expect(() => Schema.decodeUnknownSync(ClientViewCodec)(encode(view))).toThrow();
     expect(() => Schema.decodeUnknownSync(ClientViewCodec)(encode({ ...view, generation: -1 }))).toThrow(/./);
     expect(() => Schema.decodeUnknownSync(ClientViewCodec)("not an encoded value")).toThrow(
         /Invalid ontology protocol encoding/

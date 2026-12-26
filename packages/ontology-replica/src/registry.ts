@@ -1,20 +1,18 @@
 import { classifyBackendFailure, BackendError } from "@party-stack/ontology-backend";
 import { OntologyDescriptionCodec } from "@party-stack/ontology-backend/description";
-import { pullContext } from "@party-stack/ontology-backend/meta";
 import { protocolValueCodec } from "@party-stack/ontology-backend/protocol";
 import { OntologyIRSchema } from "@party-stack/ontology-spec/effect";
-import { contextPartition } from "@party-stack/ontology-spec/utils";
+import { replicaOwner } from "@party-stack/ontology-spec/utils";
 import { Table } from "@party-stack/ontology-storage/tables";
-import { Runtime, Runtimes } from "@party-stack/runtime";
+import { Runtime, Platform } from "@party-stack/runtime";
 import { makeTraceCapture } from "@party-stack/runtime/tracing";
-import { Context, Effect, Exit, Layer, LayerMap, Scope, Schema, Semaphore, Tracer } from "effect";
+import { Effect, Exit, Scope, Schema, Semaphore, Tracer } from "effect";
 import { replicaBackend } from "./internal.js";
 import { makeReplica } from "./make.js";
 import type { ReplicaBackendFactory } from "./make.js";
 import type { ReplicaConfiguration, ReplicaDefinition, ReplicaService } from "./service.js";
 import type { OntologyBackendService } from "@party-stack/ontology-backend";
 import type { OntologyDescription } from "@party-stack/ontology-backend/description";
-import type { OntologySource } from "@party-stack/ontology-backend/protocol";
 import type { OntologyIR } from "@party-stack/ontology-spec";
 import type { RuntimePartition, RuntimeService } from "@party-stack/runtime";
 import type { TraceStore } from "@party-stack/runtime/tracing";
@@ -24,7 +22,9 @@ export interface ReplicaRegistrationCommon extends Omit<ReplicaConfiguration, "i
     readonly namespace?: string;
 }
 export type ReplicaRegistration = ReplicaRegistrationCommon & {
-    readonly source?: OntologySource;
+    /** Identifies a retained grant path and local account when the remote source
+     * alone is insufficient to distinguish two views of the same instance. */
+    readonly referenceKey?: { readonly instance: string; readonly route: string };
     /** Accepted protocol binding for the first definition, retained for an offline restart. */
     readonly bootstrap?: OntologyDescription;
     /**
@@ -43,6 +43,7 @@ export interface RegisteredReplica {
     readonly traces?: TraceStore;
 }
 export interface StoredReplicaPartition {
+    readonly referenceKey?: { readonly instance: string; readonly route: string };
     readonly ontology: string;
     readonly partition: RuntimePartition["Service"];
     /** The context the partition was opened for. Reopening with the same context reuses the
@@ -64,11 +65,11 @@ export const makeReplicaPartitionCatalog = Effect.fn("ReplicaPartitions.make")(f
             retryable: false,
             message: "Replica scope must be nonempty when provided.",
         });
-    const runtimes = yield* Runtimes;
+    const platform = yield* Platform;
     const protect = <A, E, R>(work: Effect.Effect<A, E, R>, operation = "replica-registry") =>
         work.pipe(Effect.mapError((error) => classifyBackendFailure(operation, error)));
     const metadata = yield* protect(
-        runtimes.acquire({
+        platform.acquire({
             owner: "replica-registry",
             namespace: scope === undefined ? "default" : JSON.stringify(["replica-scope", scope]),
         })
@@ -79,6 +80,9 @@ export const makeReplicaPartitionCatalog = Effect.fn("ReplicaPartitions.make")(f
         ontology: Schema.NonEmptyString,
         partition: Schema.Struct({ owner: Schema.String, namespace: Schema.NonEmptyString }),
         context: Schema.optional(protocolValueCodec(Schema.Record(Schema.String, Schema.Unknown))),
+        referenceKey: Schema.optional(
+            Schema.Struct({ instance: Schema.NonEmptyString, route: Schema.NonEmptyString })
+        ),
         bootstrap: Schema.optional(OntologyDescriptionCodec),
         definition: Schema.optional(
             Schema.Struct({
@@ -131,9 +135,18 @@ export const makeReplicaPartitionCatalog = Effect.fn("ReplicaPartitions.make")(f
     /** A bootstrap must describe the same upstream source, for the account the partition holds. */
     const checkBootstrap = (
         description: OntologyDescription,
-        stored?: Pick<StoredReplicaPartition, "bootstrap" | "context">
-    ) =>
-        stored?.context !== undefined && !sameContext(description.context ?? {}, stored.context)
+        stored?: Pick<StoredReplicaPartition, "bootstrap" | "context">,
+        reopening = false
+    ) => {
+        const previous = stored?.bootstrap?.replicaIdentity;
+        const claimsChanged =
+            reopening &&
+            !!previous &&
+            previous.key === description.replicaIdentity?.key &&
+            previous.access !== description.replicaIdentity.access;
+        return !claimsChanged &&
+            stored?.context !== undefined &&
+            !sameContext(description.context ?? {}, stored.context)
             ? Effect.fail(
                   new BackendError({
                       operation: "replica.bootstrap",
@@ -144,7 +157,8 @@ export const makeReplicaPartitionCatalog = Effect.fn("ReplicaPartitions.make")(f
               )
             : stored?.bootstrap &&
                 (stored.bootstrap.sourceId !== description.sourceId ||
-                    stored.bootstrap.replication !== description.replication)
+                    (!claimsChanged && !sameContext(previous ?? {}, description.replicaIdentity ?? {})) ||
+                    Boolean(stored.bootstrap.speculative) !== Boolean(description.speculative))
               ? Effect.fail(
                     new BackendError({
                         operation: "replica.bootstrap",
@@ -154,6 +168,7 @@ export const makeReplicaPartitionCatalog = Effect.fn("ReplicaPartitions.make")(f
                     })
                 )
               : Effect.void;
+    };
     const open = Effect.fn("ReplicaPartitions.open")(function* (
         ontology: string,
         configuration: ReplicaRegistration
@@ -179,10 +194,14 @@ export const makeReplicaPartitionCatalog = Effect.fn("ReplicaPartitions.make")(f
                 const definition = configuration.definition;
                 const context = configuration.context ?? {};
                 const stored = yield* protect(metadata.tables.get(table, ontology));
+                if (stored && stored.referenceKey?.instance !== configuration.referenceKey?.instance)
+                    return yield* new BackendError({
+                        operation: "replica.bootstrap",
+                        kind: "SourceMismatch",
+                        retryable: false,
+                        message: "This download belongs to a different account or ontology reference.",
+                    });
                 const namespace = partitionNamespace(configuration.namespace ?? ontology);
-                // The partition this context was opened in before. A dynamic replica reopens in
-                // it without reading its definition: its metadata replica, stored there, has it,
-                // so it starts without the network.
                 const storedContext = stored?.context ?? stored?.definition?.context;
                 const known =
                     stored?.partition.namespace === namespace &&
@@ -190,28 +209,40 @@ export const makeReplicaPartitionCatalog = Effect.fn("ReplicaPartitions.make")(f
                     sameContext(storedContext, context)
                         ? stored
                         : undefined;
-                // The storage partition depends on the definition's context, so a first open
-                // reads that context before the replica can open. Only the context: the replica
-                // reads the definition itself through its metadata replica, which caches it.
-                const ir: Pick<OntologyIR, "context"> | undefined =
-                    definition.kind === "static"
-                        ? definition.ir
-                        : (known?.definition?.ir ??
-                          (known ? undefined : yield* pullContext(definition.meta)));
-                if (!ir && !known)
-                    return yield* new BackendError({
-                        operation: "replica.definition",
-                        kind: "Unavailable",
-                        retryable: true,
-                        message: "The replica's definition could not be read.",
-                    });
-                const partition =
-                    known && definition.kind !== "static"
-                        ? known.partition
-                        : yield* Effect.try({
-                              try: () => ({ owner: contextPartition(ir!, context), namespace }),
-                              catch: (cause) => classifyBackendFailure("replica-registry.partition", cause),
-                          });
+                // Account identity precedes schema discovery. This also lets the
+                // metadata replica itself reopen without a preliminary network read.
+                const binding = configuration.bootstrap?.replicaIdentity;
+                const owner = yield* Effect.try({
+                    try: () => (binding ? "hosted:" + binding.key : replicaOwner(context)),
+                    catch: (cause) => classifyBackendFailure("replica-registry.account", cause),
+                });
+                let partition = { owner, namespace };
+                if (
+                    stored?.partition.namespace === namespace &&
+                    stored.partition.owner.startsWith("context:")
+                ) {
+                    // Only an exact, single-account legacy selector proves ownership.
+                    // In particular, a tenant-only record may have someone else's outbox.
+                    const legacy = stored.partition.owner;
+                    const user = context.user;
+                    const matches =
+                        !binding &&
+                        user !== undefined &&
+                        ["user", "userId"].some(
+                            (field) =>
+                                (storedContext?.user ?? storedContext?.[field]) === user &&
+                                legacy === "context:" + JSON.stringify([[[field], typeof user, user]])
+                        );
+                    if (!matches)
+                        return yield* new BackendError({
+                            operation: "replica.open",
+                            kind: "SourceMismatch",
+                            retryable: false,
+                            message:
+                                "Cannot prove ownership of this legacy partition. Drain or explicitly migrate it with the previous client.",
+                        });
+                    partition = stored.partition;
+                }
                 const partitionKey = JSON.stringify([partition.owner, partition.namespace]);
                 const previous = partitionOwners.get(partitionKey);
                 if (previous && previous !== ontology)
@@ -230,7 +261,11 @@ export const makeReplicaPartitionCatalog = Effect.fn("ReplicaPartitions.make")(f
                     })
                 );
                 if (configuration.bootstrap) {
-                    yield* checkBootstrap(configuration.bootstrap, known);
+                    yield* checkBootstrap(
+                        configuration.bootstrap,
+                        configuration.referenceKey ? stored : known,
+                        true
+                    );
                     if (
                         typeof configuration.backend !== "function" &&
                         configuration.bootstrap.sourceId !== configuration.backend.sourceId
@@ -242,10 +277,11 @@ export const makeReplicaPartitionCatalog = Effect.fn("ReplicaPartitions.make")(f
                             message: "The bootstrap does not describe the selected backend.",
                         });
                 }
-                const runtime = yield* protect(runtimes.acquire(partition));
+                const runtime = yield* protect(platform.acquire(partition));
                 const traces = yield* makeTraceCapture();
                 const work = makeReplica({
                     ...configuration,
+                    accessRevision: binding?.access ?? configuration.accessRevision,
                     // Only a definition an older version recorded: a first open waits for the
                     // replica's metadata replica, so the metadata is cached before it returns.
                     ...(definition.kind !== "static" && known?.definition
@@ -265,6 +301,7 @@ export const makeReplicaPartitionCatalog = Effect.fn("ReplicaPartitions.make")(f
                     stored.partition.owner === partition.owner &&
                     stored.partition.namespace === partition.namespace &&
                     sameContext(stored.context, context) &&
+                    stored.referenceKey?.route === configuration.referenceKey?.route &&
                     stored.bootstrap === configuration.bootstrap;
                 if (!unchanged)
                     yield* protect(
@@ -272,6 +309,7 @@ export const makeReplicaPartitionCatalog = Effect.fn("ReplicaPartitions.make")(f
                             ontology,
                             partition,
                             context,
+                            ...(configuration.referenceKey && { referenceKey: configuration.referenceKey }),
                             ...(configuration.bootstrap ? { bootstrap: configuration.bootstrap } : {}),
                         })
                     );
@@ -347,7 +385,7 @@ export const makeReplicaPartitionCatalog = Effect.fn("ReplicaPartitions.make")(f
                     if (!shared) {
                         const scope = yield* Scope.make();
                         const runtime = yield* Scope.provide(
-                            protect(runtimes.acquire(stored.partition), "replica.forget.open"),
+                            protect(platform.acquire(stored.partition), "replica.forget.open"),
                             scope
                         ).pipe(
                             Effect.onExit((exit) =>
@@ -360,48 +398,5 @@ export const makeReplicaPartitionCatalog = Effect.fn("ReplicaPartitions.make")(f
                     yield* protect(metadata.tables.delete(table, ontology), "replica.forget.remove");
                 })
             ),
-    };
-});
-
-/** Standalone native sharing; transport servers use the same catalog beneath their route ownership. */
-export const makeReplicaRegistry = Effect.fn("ReplicaRegistry.make")(function* (options: {
-    /** Optional storage isolation for registries sharing the same runtime platform. */
-    readonly scope?: string;
-    readonly idleRetentionMs?: number;
-    readonly resolve: (ontology: string) => Effect.Effect<ReplicaRegistration, BackendError, Scope.Scope>;
-}) {
-    if (
-        (options.scope !== undefined && !Schema.is(Schema.NonEmptyString)(options.scope)) ||
-        (options.idleRetentionMs !== undefined &&
-            (!Number.isFinite(options.idleRetentionMs) || options.idleRetentionMs < 0))
-    )
-        return yield* new BackendError({
-            operation: "replica-registry.configure",
-            kind: "InvalidConfiguration",
-            retryable: false,
-            message:
-                "Registry scope must be nonempty when provided and idle retention must be finite and nonnegative.",
-        });
-    const catalog = yield* makeReplicaPartitionCatalog(options.scope);
-    class Opened extends Context.Service<Opened, RegisteredReplica>()("ReplicaRegistry/Opened") {}
-    const replicas = yield* LayerMap.make(
-        (ontology: string) =>
-            Layer.effect(
-                Opened,
-                Effect.flatMap(options.resolve(ontology), (configuration) =>
-                    catalog.open(ontology, configuration)
-                )
-            ),
-        { idleTimeToLive: options.idleRetentionMs ?? 60_000 }
-    );
-    const gate = yield* Semaphore.make(1);
-    return {
-        acquire: (ontology: string) =>
-            gate.withPermit(
-                Effect.map(replicas.contextEffect(ontology), (context) => Context.get(context, Opened))
-            ),
-        partitions: catalog.partitions,
-        forget: (ontology: string) =>
-            gate.withPermit(replicas.invalidate(ontology).pipe(Effect.andThen(catalog.forget(ontology)))),
     };
 });

@@ -32,7 +32,7 @@ function convertFoundryObjectProperty(
     required: boolean
 ): MetaObjectProperty {
     const valueType = property.valueTypeApiName
-        ? { kind: "ref" as const, value: { name: property.valueTypeApiName } }
+        ? { kind: "reference" as const, value: { name: property.valueTypeApiName } }
         : convertFoundryObjectPropertyType(property.dataType);
     const type =
         property.dataType.type === "cipherText" && property.valueTypeApiName

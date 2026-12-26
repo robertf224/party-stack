@@ -91,11 +91,15 @@ function formatterFor(filePath: string): Promise<Formatter | undefined> {
 export async function formatGeneratedFile(
     filePath: string,
     content: string,
-    { formatter }: { readonly formatter?: Formatter | false } = {}
+    {
+        formatter,
+        editable = false,
+    }: { readonly formatter?: Formatter | false; readonly editable?: boolean } = {}
 ): Promise<string> {
+    const prefix = editable ? "" : header;
     const format = formatter === false ? undefined : (formatter ?? (await formatterFor(filePath)));
-    if (format === undefined) return `${header}${content}`;
-    const result = await format(filePath, `${header}${content}`, options);
+    if (format === undefined) return `${prefix}${content}`;
+    const result = await format(filePath, `${prefix}${content}`, options);
     if (result.errors.length > 0) {
         throw new Error(
             `Could not format generated file "${filePath}": ${result.errors.map((error) => error.message).join("; ")}`

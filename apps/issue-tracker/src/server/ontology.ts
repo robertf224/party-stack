@@ -1,4 +1,4 @@
-import { o, type OntologyIR, type TypeDef } from "@party-stack/ontology";
+import { Type, projectFields, type OntologyIR, type TypeDef } from "@party-stack/ontology";
 import {
     context,
     eq,
@@ -12,10 +12,10 @@ import {
 import ontology from "../ontology/ontology";
 import type { AuthModelView } from "@party-stack/better-auth/storage";
 
-const string = o.string({});
-const instant = o.timestamp({});
-const optional = (type: TypeDef) => o.optional({ type });
-const person = o.objectReference({ objectType: "User" });
+const string = Type.string({});
+const instant = Type.timestamp({});
+const optional = (type: TypeDef) => Type.optional({ type });
+const person = Type.objectReference({ objectType: "User" });
 const object = (name: string, fields: Record<string, TypeDef>, primaryKey = "id") => ({
     name,
     displayName: name,
@@ -39,7 +39,7 @@ export const serverOntology: OntologyIR = {
                                   selectCase({
                                       branches: [
                                           {
-                                              condition: eq(field("User", "id"), context("userId")),
+                                              condition: eq(field("User", "id"), context("user")),
                                               select: [selectField(p.name, field(type.name, p.name))],
                                           },
                                       ],
@@ -54,7 +54,7 @@ export const serverOntology: OntologyIR = {
             actionType: action.name,
             check: exists({
                 from: { source: { objectType: "User" }, binding: "principal" },
-                where: eq(field("principal", "id"), context("userId")),
+                where: eq(field("principal", "id"), context("user")),
                 select: [selectField("id", field("principal", "id"))],
             }),
         })),
@@ -71,7 +71,7 @@ export const serverOntology: OntologyIR = {
                 ...ontology.objectTypes.find((object) => object.name === "User")!.properties,
                 ...Object.entries({
                     displayName: string,
-                    emailVerified: o.boolean({}),
+                    emailVerified: Type.boolean({}),
                     avatarUrl: optional(string),
                     createdAt: instant,
                     updatedAt: instant,
@@ -117,38 +117,49 @@ export const serverOntology: OntologyIR = {
 export const authModels: Record<string, AuthModelView> = {
     user: {
         objectType: "User",
-        lens: {
-            operations: [
-                o.LensOp.move({ from: ["displayName"], to: ["name"] }),
-                o.LensOp.move({ from: ["avatarUrl"], to: ["image"] }),
-                o.LensOp.select({
-                    properties: [
-                        "id",
-                        "name",
-                        "email",
-                        "emailVerified",
-                        "image",
-                        "givenName",
-                        "familyName",
-                        "createdAt",
-                        "updatedAt",
-                    ],
-                }),
-            ],
-        },
+        lens: projectFields(
+            "id",
+            { name: "displayName" },
+            "email",
+            "emailVerified",
+            { image: "avatarUrl" },
+            "givenName",
+            "familyName",
+            "createdAt",
+            "updatedAt"
+        ),
     },
     session: {
         objectType: "Session",
-        lens: { operations: [o.LensOp.move({ from: ["person"], to: ["userId"] })] },
+        lens: projectFields(
+            "id",
+            { userId: "person" },
+            "token",
+            "expiresAt",
+            "createdAt",
+            "updatedAt",
+            "ipAddress",
+            "userAgent"
+        ),
     },
     account: {
         objectType: "LoginMethod",
-        lens: {
-            operations: [
-                o.LensOp.move({ from: ["person"], to: ["userId"] }),
-                o.LensOp.move({ from: ["passwordHash"], to: ["password"] }),
-            ],
-        },
+        lens: projectFields(
+            "id",
+            { userId: "person" },
+            "issuer",
+            "accountId",
+            "providerId",
+            "accessToken",
+            "refreshToken",
+            "idToken",
+            "accessTokenExpiresAt",
+            "refreshTokenExpiresAt",
+            "scope",
+            { password: "passwordHash" },
+            "createdAt",
+            "updatedAt"
+        ),
     },
-    verification: { objectType: "Verification", lens: { operations: [] } },
+    verification: { objectType: "Verification" },
 };

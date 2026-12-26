@@ -1,8 +1,7 @@
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
-import { o, type OntologyIR } from "@party-stack/ontology-spec";
+import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
-import { eq } from "@tanstack/db";
 import { Effect } from "effect";
 import { expect, test } from "vite-plus/test";
 import { executeTransactionMutator } from "./transactions.js";
@@ -19,25 +18,25 @@ const ir: OntologyIR = {
             pluralDisplayName: "Tasks",
             primaryKey: "Id",
             properties: [
-                { name: "Id", displayName: "Id", type: o.string({}) },
+                { name: "Id", displayName: "Id", type: Type.string({}) },
                 {
                     name: "settings",
                     displayName: "Settings",
-                    type: o.optional({
-                        type: o.struct({
+                    type: Type.optional({
+                        type: Type.struct({
                             fields: [
                                 {
                                     name: "flag",
                                     displayName: "Flag",
-                                    type: o.optional({ type: o.boolean({}) }),
+                                    type: Type.optional({ type: Type.boolean({}) }),
                                 },
                                 {
                                     name: "nested",
                                     displayName: "Nested",
-                                    type: o.optional({
-                                        type: o.struct({
+                                    type: Type.optional({
+                                        type: Type.struct({
                                             fields: [
-                                                { name: "flag", displayName: "Flag", type: o.boolean({}) },
+                                                { name: "flag", displayName: "Flag", type: Type.boolean({}) },
                                             ],
                                         }),
                                     }),
@@ -49,9 +48,9 @@ const ir: OntologyIR = {
                 {
                     name: "labels",
                     displayName: "Labels",
-                    type: o.list({
-                        elementType: o.struct({
-                            fields: [{ name: "name", displayName: "Name", type: o.string({}) }],
+                    type: Type.list({
+                        elementType: Type.struct({
+                            fields: [{ name: "name", displayName: "Name", type: Type.string({}) }],
                         }),
                     }),
                 },
@@ -89,24 +88,16 @@ test.each([
             Effect.scoped(
                 Effect.gen(function* () {
                     const backend = yield* setup(async ({ tx }) => {
-                        const before = await tx.query<Record<string, unknown>>((q, objects) =>
-                            q
-                                .from({ task: objects.Task! })
-                                .where(({ task }) => eq(task.Id, "one"))
-                                .findOne()
-                        );
-                        expect(before.settings).toBeUndefined();
+                        const before = await tx.get("Task", "one");
+                        expect(before).toBeDefined();
+                        expect(before?.settings).toBeUndefined();
                         await tx.mutate.Task!.update("one", [{ path, value }]);
-                        const after = await tx.query<Record<string, unknown>>((q, objects) =>
-                            q
-                                .from({ task: objects.Task! })
-                                .where(({ task }) => eq(task.Id, "one"))
-                                .findOne()
-                        );
-                        expect(after.settings).toEqual(expected);
+                        const after = await tx.get("Task", "one");
+                        expect(after).toBeDefined();
+                        expect(after?.settings).toEqual(expected);
                     });
                     yield* backend.applyAction({ id: "edit", name: "edit", parameters: {} });
-                    expect((yield* backend.loadSubset(objectSubset("Task"))).rows[0]?.value.settings).toEqual(
+                    expect((yield* backend.query(objectSubset("Task"))).rows[0]?.value.settings).toEqual(
                         expected
                     );
                 })
@@ -126,9 +117,7 @@ test("invalid structural paths fail without publishing partial writes", async ()
                     (yield* Effect.result(backend.applyAction({ id: "edit", name: "edit", parameters: {} })))
                         ._tag
                 ).toBe("Failure");
-                expect(
-                    (yield* backend.loadSubset(objectSubset("Task"))).rows[0]?.value.settings
-                ).toBeUndefined();
+                expect((yield* backend.query(objectSubset("Task"))).rows[0]?.value.settings).toBeUndefined();
             })
         )
     );
@@ -146,9 +135,7 @@ test("concurrent Promise creates serialize their existence check and roll back a
                 expect(
                     yield* Effect.result(backend.applyAction({ id: "edit", name: "edit", parameters: {} }))
                 ).toMatchObject({ _tag: "Failure", failure: { kind: "Conflict" } });
-                expect((yield* backend.loadSubset(objectSubset("Task"))).rows.map((r) => r.key)).toEqual([
-                    "one",
-                ]);
+                expect((yield* backend.query(objectSubset("Task"))).rows.map((r) => r.key)).toEqual(["one"]);
             })
         )
     );

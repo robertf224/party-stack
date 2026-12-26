@@ -1,0 +1,60 @@
+export { compileUpgradePlan, type UpgradePlan, type UpgradeStep, type ObjectUpgrade } from "./plan.js";
+export type { ActionUpgrade } from "./actions.js";
+export type { FieldPlan } from "./fields.js";
+export {
+    installModule,
+    installModuleIn,
+    readModuleState,
+    retireLayouts,
+    type ModuleInstallationOptions,
+} from "./install.js";
+export { columnLayouts, type ColumnLayout } from "./columns.js";
+export { moduleIdentity, moduleLineage, revisionGuard } from "./layout.js";
+export type { Installation, ModuleRequest, ModuleState, RevisionGuard } from "./layout.js";
+export {
+    prepareOnlineUpgrade,
+    readUpgradeProgress,
+    readPendingUpgrade,
+    type UpgradeCapture,
+    type UpgradeCommit,
+    type OnlineUpgradeOptions,
+    type OnlineUpgrade,
+    type UpgradeProgress,
+    type UpgradeRequest,
+} from "./online.js";
+export {
+    planStorageChange,
+    type StorageChange,
+    type ManagedPlan,
+    type ManagedChange,
+    type ManagedRequest,
+    type ManagedProgress,
+    type ManagedObservation,
+} from "./managed.js";
+export { generateMigration, previewMigration, revisionOf, type MigrationOptions } from "./migration.js";
+export {
+    buildModule,
+    verifyRelease,
+    satisfiesModuleVersion,
+    encodeRelease,
+    decodeRelease,
+} from "./release.js";
+
+export { suggestMigration } from "./suggest.js";
+export {
+    build,
+    verifyGraph,
+    encodeGraph,
+    decodeGraph,
+    decodeDeployment,
+    nodeOntology,
+    nodeContract,
+    compositionPlan,
+    contractId,
+    lockfile,
+    type ModuleLock,
+    type ReleaseGraph,
+    type ReleaseNode,
+} from "./graph.js";
+
+export type { CompositionPlan } from "./composition.js";

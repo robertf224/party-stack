@@ -38,10 +38,6 @@
             "types": "./lib/testing/sqliteBackend.d.ts",
             "default": "./lib/testing/sqliteBackend.js"
         },
-        "./tanstack": {
-            "types": "./lib/tanstack/index.d.ts",
-            "default": "./lib/tanstack/index.js"
-        },
         "./query": {
             "types": "./lib/query.d.ts",
             "default": "./lib/query.js"
@@ -54,6 +50,14 @@
             "types": "./lib/http.d.ts",
             "default": "./lib/http.js"
         },
+        "./module": {
+            "types": "./lib/module.d.ts",
+            "default": "./lib/module.js"
+        },
+        "./module/node": {
+            "types": "./lib/module-node.d.ts",
+            "default": "./lib/module-node.js"
+        },
         "./local": {
             "types": "./lib/local.d.ts",
             "default": "./lib/local.js"
@@ -65,6 +69,22 @@
         "./authentication": {
             "types": "./lib/authentication.d.ts",
             "default": "./lib/authentication.js"
+        },
+        "./schema": {
+            "types": "./lib/schema.d.ts",
+            "default": "./lib/schema.js"
+        },
+        "./ir": {
+            "types": "./lib/ir.d.ts",
+            "default": "./lib/ir.js"
+        },
+        "./program": {
+            "types": "./lib/program.d.ts",
+            "default": "./lib/program.js"
+        },
+        "./expression": {
+            "types": "./lib/expression.d.ts",
+            "default": "./lib/expression.js"
         }
     },
     "scripts": {
@@ -80,6 +100,7 @@
         "@party-stack/connect": "workspace:*",
         "@party-stack/node-runtime": "workspace:*",
         "@party-stack/ontology-backend": "workspace:*",
+        "@party-stack/ontology-host": "workspace:*",
         "@party-stack/ontology-replica": "workspace:*",
         "@party-stack/ontology-server": "workspace:*",
         "@party-stack/ontology-spec": "workspace:*",
@@ -88,21 +109,20 @@
         "@party-stack/sql-ontology-storage": "workspace:*",
         "change-case": "^5.4.4",
         "effect": "^4.1.7",
+        "esbuild": "^0.28.1",
         "jiti": "^2.6.1",
         "temporal-polyfill": "^0.3.0",
+        "ts-morph": "^27.0.2",
         "zod": "^4.4.3"
     },
     "devDependencies": {
         "@effect/vitest": "^4.1.7",
         "@party-stack/build-config": "workspace:*",
-        "@tanstack/db": "1.0.0-rc.1.8",
+        "@party-stack/ontology-seed": "workspace:*",
         "@types/node": "^24.10.1",
         "better-sqlite3": "^12.9.0",
         "typescript": "~7.0.2",
         "vite": "catalog:",
         "vite-plus": "catalog:"
-    },
-    "peerDependencies": {
-        "@tanstack/db": "1.0.0-rc.1.8"
     }
 }

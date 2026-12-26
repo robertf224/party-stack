@@ -73,7 +73,7 @@ function load(objectTypeName: string, query: Query = {}) {
     const requested = objectSubset(objectTypeName, query);
     return Effect.runPromise(
         Effect.gen(function* () {
-            const raw = yield* makeFoundryMetadataBackend({ client }).loadSubset(requested);
+            const raw = yield* makeFoundryMetadataBackend({ client }).query(requested);
             const resolved = yield* resolveSubsetSnapshot(metaOntology, requested, raw);
             return { ...resolved, raw, requested };
         })
@@ -413,7 +413,7 @@ describe("native selective Foundry metadata", () => {
         vi.mocked(ObjectTypesV2.getFullMetadataBatch).mockRejectedValue({ statusCode: 404 });
         const result = await Effect.runPromise(
             Effect.result(
-                makeFoundryMetadataBackend({ client }).loadSubset(
+                makeFoundryMetadataBackend({ client }).query(
                     objectSubset("LinkType", { where: eq(field("source", "objectType"), "Post") })
                 )
             )
@@ -491,11 +491,11 @@ describe("native selective Foundry metadata", () => {
                 ]),
             ],
         });
-        expect((await Effect.runPromise(backend.loadSubset(requested))).rows).toHaveLength(1);
+        expect((await Effect.runPromise(backend.query(requested))).rows).toHaveLength(1);
         vi.mocked(ObjectTypesV2.getFullMetadataBatch).mockResolvedValue({
             data: [objectMetadata("Employee")],
         });
-        expect((await Effect.runPromise(backend.loadSubset(requested))).rows).toEqual([]);
+        expect((await Effect.runPromise(backend.query(requested))).rows).toEqual([]);
         expect(ObjectTypesV2.getFullMetadataBatch).toHaveBeenCalledTimes(2);
     });
 
@@ -510,9 +510,7 @@ describe("native selective Foundry metadata", () => {
             ["LinkType", eq(field("source", "objectType"), "Post")],
         ] satisfies [string, Filter][]) {
             const result = await Effect.runPromise(
-                Effect.result(
-                    makeFoundryMetadataBackend({ client }).loadSubset(objectSubset(type, { where }))
-                )
+                Effect.result(makeFoundryMetadataBackend({ client }).query(objectSubset(type, { where })))
             );
             expect(result).toMatchObject({ _tag: "Failure", failure: { kind, retryable } });
         }
@@ -522,7 +520,7 @@ describe("native selective Foundry metadata", () => {
         vi.mocked(ObjectTypesV2.getFullMetadataBatch).mockRejectedValue({ statusCode: 404 });
         const result = await Effect.runPromise(
             Effect.result(
-                makeFoundryMetadataBackend({ client }).loadSubset(
+                makeFoundryMetadataBackend({ client }).query(
                     objectSubset("ObjectType", { where: eq(field("name"), "Missing") })
                 )
             )

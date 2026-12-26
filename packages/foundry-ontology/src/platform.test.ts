@@ -53,7 +53,7 @@ test("platform inventory uses authenticated SDK egress and ordinary residual ord
                 expect(fetch).toHaveBeenCalledTimes(1);
 
                 const subset = objectSubset("Ontology", { where: eq(storageField("id"), "c") });
-                const snapshot = yield* backend.loadSubset(subset);
+                const snapshot = yield* backend.query(subset);
                 expect(snapshot.fulfilledSubset).toEqual(objectSubset("Ontology"));
                 expect(snapshot.fetchedRows).toBe(3);
                 const resolved = yield* resolveSubsetSnapshot(foundryPlatformOntology, subset, snapshot);
@@ -80,7 +80,7 @@ test.each([
                         Effect.succeed(Response.json({ message: "private provider detail" }, { status }))
                     ),
                 });
-                const result = yield* Effect.result(backend.loadSubset(objectSubset("Ontology")));
+                const result = yield* Effect.result(backend.query(objectSubset("Ontology")));
                 expect(result).toMatchObject({ _tag: "Failure", failure: { kind } });
                 if (result._tag === "Failure")
                     expect(result.failure.message).not.toContain("private provider detail");
@@ -100,11 +100,11 @@ test("platform rejects malformed inventory and unsupported operations without in
                     baseUrl: "https://foundry.example",
                     egress: egress(fetch),
                 });
-                expect(yield* Effect.result(backend.loadSubset(objectSubset("Ontology")))).toMatchObject({
+                expect(yield* Effect.result(backend.query(objectSubset("Ontology")))).toMatchObject({
                     _tag: "Failure",
                     failure: { kind: "InvalidResponse", operation: "foundry.platform.decode" },
                 });
-                expect(yield* Effect.result(backend.loadSubset(objectSubset("ObjectType")))).toMatchObject({
+                expect(yield* Effect.result(backend.query(objectSubset("ObjectType")))).toMatchObject({
                     _tag: "Failure",
                     failure: { kind: "InvalidRequest" },
                 });
@@ -142,7 +142,7 @@ test("interrupting an inventory read cancels its authenticated egress work", asy
                         )
                     ),
                 });
-                const request = yield* backend.loadSubset(objectSubset("Ontology")).pipe(Effect.forkScoped);
+                const request = yield* backend.query(objectSubset("Ontology")).pipe(Effect.forkScoped);
                 yield* Deferred.await(started);
                 expect(active).toBe(1);
                 yield* Fiber.interrupt(request);

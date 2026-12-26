@@ -1,9 +1,7 @@
 import { Dialog } from "@base-ui/react/dialog";
 import { Input } from "@base-ui/react/input";
 import { createOntologyDevtoolsPlugin, ontologyDevtoolsTrigger } from "@party-stack/ontology-devtools";
-import { useOntology } from "@party-stack/ontology-react";
-import { Query } from "@tanstack/db";
-import { useLiveSuspenseQuery } from "@tanstack/react-db";
+import { useOntology, useLiveSuspenseQuery } from "@party-stack/ontology-react";
 import { TanStackDevtools } from "@tanstack/react-devtools";
 import { Link, Outlet, useNavigate, useParams, useMatchRoute } from "@tanstack/react-router";
 import {
@@ -32,7 +30,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { defaultNotebookId } from "../ontology/folders";
-import { objects } from "../ontology/generated/collections";
+import { query } from "../ontology/generated/query";
 import { BootContext } from "./bootContext";
 import { FolderDownload } from "./FolderDownload";
 import { folderLinkFragment } from "./FolderLink";
@@ -60,14 +58,14 @@ import { Workspace } from "./workspaceContext";
 import type { NotesOntology, Note } from "../ontology/generated/types";
 
 export function sidebarQuery() {
-    return new Query()
-        .from({ folder: objects.Notebook })
+    return query
+        .from({ folder: "Notebook" })
         .orderBy(({ folder }) => folder.name, "asc")
         .select(({ folder }) => ({
             id: folder.id,
-            link: folderLinkFragment.include(folder),
-            heading: folderTitleFragment.include(folder),
-            menu: folderMenuFragment.include(folder),
+            link: folderLinkFragment(folder),
+            heading: folderTitleFragment(folder),
+            menu: folderMenuFragment(folder),
         }));
 }
 export function NotesLayout() {
@@ -79,7 +77,7 @@ export function NotesLayout() {
         });
     }, []);
     const ontology = useOntology<NotesOntology>();
-    const { data: folders } = useLiveSuspenseQuery(sidebarQuery);
+    const { data: folders } = useLiveSuspenseQuery(sidebarQuery());
     const [error, reportError] = useState<string>();
     const panels = usePanels(reportError);
     const compact = useCompactLayout();
@@ -222,7 +220,7 @@ export function NotesLayout() {
             requestEditorFocus(id);
             const notebookId = view.startsWith("folder:")
                 ? view.slice(7)
-                : defaultNotebookId(ontology.context.userId);
+                : defaultNotebookId(ontology.context.user);
             void ontology.actions
                 .createNote({
                     id,
@@ -411,12 +409,12 @@ export function NotesLayout() {
                         folderId={
                             displayedView.startsWith("folder:")
                                 ? displayedView.slice(7)
-                                : defaultNotebookId(ontology.context.userId)
+                                : defaultNotebookId(ontology.context.user)
                         }
                     />
                 )}
                 {displayedView.startsWith("folder:") &&
-                    displayedView.slice(7) !== defaultNotebookId(ontology.context.userId) &&
+                    displayedView.slice(7) !== defaultNotebookId(ontology.context.user) &&
                     folders
                         .filter((folder) => folder.id === displayedView.slice(7))
                         .map((folder) => (
@@ -502,6 +500,7 @@ export function NotesLayout() {
                                 >
                                     <Suspense fallback={<ListLoading />}>
                                         <NotesListQuery
+                                            folders={folders}
                                             key={displayedView}
                                             view={displayedView}
                                             search={deferredSearch}

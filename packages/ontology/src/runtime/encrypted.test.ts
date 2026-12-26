@@ -2,22 +2,23 @@ import { makeOntologyBackend } from "@party-stack/ontology-backend";
 import { BackendError } from "@party-stack/ontology-backend";
 import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
-import { o, type OntologyIR } from "@party-stack/ontology-spec";
+import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import { TemporalTimestamp } from "@party-stack/ontology-spec/effect";
+import { queryBuilder } from "@party-stack/ontology-spec/query";
 import { makeEncryptedValues } from "@party-stack/ontology-storage/encrypted";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Table } from "@party-stack/ontology-storage/tables";
 import { Runtime } from "@party-stack/runtime";
 import { makeTestRuntime } from "@party-stack/runtime/testing";
 import { memoryRuntimeFixture } from "@party-stack/runtime/testing";
-import { queryOnce } from "@tanstack/db";
 import { Deferred, Effect, Fiber, Schema } from "effect";
 import { Temporal } from "temporal-polyfill";
 import { expect, test, vi } from "vite-plus/test";
 import { makeReplicaDecryption } from "../../../ontology-replica/lib/decrypt.js";
 import { replicaController } from "../../../ontology-replica/lib/internal.js";
 import { makeReplica } from "../../../ontology-replica/lib/service.js";
-import { createLiveOntology } from "../live/LiveOntology.js";
+import { createOntologyReplica } from "../live/OntologyReplica.js";
+import type { OntologyDefinition } from "@party-stack/ontology-spec";
 import type { Encrypted } from "@party-stack/ontology-spec/values";
 const ir: OntologyIR = {
     types: [],
@@ -31,15 +32,15 @@ const ir: OntologyIR = {
             pluralDisplayName: "People",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "ID", type: o.string({}) },
+                { name: "id", displayName: "ID", type: Type.string({}) },
                 {
                     name: "secret",
                     displayName: "Secret",
-                    type: o.encrypted({
-                        type: o.struct({
+                    type: Type.encrypted({
+                        type: Type.struct({
                             fields: [
-                                { name: "token", displayName: "Token", type: o.string({}) },
-                                { name: "at", displayName: "At", type: o.timestamp({}) },
+                                { name: "token", displayName: "Token", type: Type.string({}) },
+                                { name: "at", displayName: "At", type: Type.timestamp({}) },
                             ],
                         }),
                     }),
@@ -76,7 +77,7 @@ const fixture = Effect.fnUntraced(function* (settings?: { keys?: boolean; owner?
         name: "test",
         sourceId: "authority",
         supportsIdempotency: false,
-        loadSubset: () =>
+        scan: () =>
             Effect.succeed({ rows: [{ key: "1", value: { id: "1", secret: handle } }], complete: true }),
         applyAction: () => Effect.die("unused"),
         executeFunction: () => Effect.die("unused"),
@@ -289,9 +290,9 @@ test("interrupting remote decryption cannot cache a value", async () => {
     );
 });
 
-test("LiveOntology decorates encrypted sources and only decrypts explicitly", async () => {
+test("OntologyReplica decorates encrypted sources and only decrypts explicitly", async () => {
     const call = vi.fn(() => Effect.succeed({ value: wire, ciphertext: handle.ciphertext }));
-    const live = await createLiveOntology({
+    const live = await createOntologyReplica({
         ir,
         backend: Effect.succeed(
             makeOntologyBackend({
@@ -299,7 +300,7 @@ test("LiveOntology decorates encrypted sources and only decrypts explicitly", as
                 name: "test",
                 sourceId: "authority",
                 supportsIdempotency: false,
-                loadSubset: () =>
+                scan: () =>
                     Effect.succeed({
                         rows: [
                             {
@@ -316,7 +317,9 @@ test("LiveOntology decorates encrypted sources and only decrypts explicitly", as
         ),
     });
     try {
-        const rows = await queryOnce((q) => q.from({ person: live.objects.Person! }));
+        const rows = await live.query(queryBuilder<OntologyDefinition>().from({ person: "Person" }), {
+            readFrom: "replica",
+        });
         expect(call).not.toHaveBeenCalled();
         expect(rows[0]!.secret).toEqual(handle);
         expect(await live.decrypt(rows[0]!.secret as typeof handle)).toEqual(decoded);
@@ -369,7 +372,7 @@ test("journal refresh preserves the device copy only while the authoritative cip
                             ...ir.objectTypes[0]!,
                             properties: [
                                 ...ir.objectTypes[0]!.properties,
-                                { name: "title", displayName: "Title", type: o.string({}) },
+                                { name: "title", displayName: "Title", type: Type.string({}) },
                             ],
                         },
                     ],

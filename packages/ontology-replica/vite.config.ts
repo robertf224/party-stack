@@ -10,6 +10,7 @@ export default defineLibraryConfig(
                 "!src/**/*.bench.{ts,tsx}",
                 // The stale-coverage oracle's shared scenarios and runner are test-only.
                 "!src/staleCoverage/**",
+                "!src/queryOracle.ts",
             ],
         },
     })

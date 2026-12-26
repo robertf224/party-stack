@@ -10,7 +10,7 @@
  * - Optional properties and timestamps
  */
 
-import { o } from "../ir/index.js";
+import { Type, StringConstraint, Expression, ActionLogicStep } from "../ir/index.js";
 import type { OntologyIR } from "../ir/index.js";
 
 export default {
@@ -18,17 +18,17 @@ export default {
         {
             name: "Address",
             description: "A mailing address.",
-            type: o.struct({
+            type: Type.struct({
                 fields: [
-                    { name: "line1", displayName: "Line 1", type: o.string({}) },
+                    { name: "line1", displayName: "Line 1", type: Type.string({}) },
                     {
                         name: "line2",
                         displayName: "Line 2",
-                        type: o.optional({ type: o.string({}) }),
+                        type: Type.optional({ type: Type.string({}) }),
                     },
-                    { name: "city", displayName: "City", type: o.string({}) },
-                    { name: "state", displayName: "State", type: o.string({}) },
-                    { name: "zip", displayName: "ZIP", type: o.string({}) },
+                    { name: "city", displayName: "City", type: Type.string({}) },
+                    { name: "state", displayName: "State", type: Type.string({}) },
+                    { name: "zip", displayName: "ZIP", type: Type.string({}) },
                 ],
             }),
         },
@@ -45,38 +45,38 @@ export default {
                 {
                     name: "authorId",
                     displayName: "Author ID",
-                    type: o.string({}),
+                    type: Type.string({}),
                 },
                 {
                     name: "name",
                     displayName: "Name",
-                    type: o.string({}),
+                    type: Type.string({}),
                 },
                 {
                     name: "email",
                     displayName: "Email",
-                    type: o.string({}),
+                    type: Type.string({}),
                 },
                 {
                     name: "bio",
                     displayName: "Bio",
-                    type: o.optional({ type: o.string({}) }),
+                    type: Type.optional({ type: Type.string({}) }),
                 },
                 {
                     name: "avatar",
                     displayName: "Avatar",
                     description: "The author's profile picture.",
-                    type: o.optional({ type: o.attachment({}) }),
+                    type: Type.optional({ type: Type.attachment({}) }),
                 },
                 {
                     name: "address",
                     displayName: "Address",
-                    type: o.optional({ type: o.ref({ name: "Address" }) }),
+                    type: Type.optional({ type: Type.reference({ name: "Address" }) }),
                 },
                 {
                     name: "createdAt",
                     displayName: "Created At",
-                    type: o.timestamp({}),
+                    type: Type.timestamp({}),
                 },
             ],
         },
@@ -90,28 +90,28 @@ export default {
                 {
                     name: "postId",
                     displayName: "Post ID",
-                    type: o.string({}),
+                    type: Type.string({}),
                 },
                 {
                     name: "title",
                     displayName: "Title",
-                    type: o.string({}),
+                    type: Type.string({}),
                 },
                 {
                     name: "body",
                     displayName: "Body",
-                    type: o.string({}),
+                    type: Type.string({}),
                 },
                 {
                     name: "authorId",
                     displayName: "Author ID",
-                    type: o.string({}),
+                    type: Type.string({}),
                 },
                 {
                     name: "status",
                     displayName: "Status",
-                    type: o.string({
-                        constraint: o.StringConstraint.enum({
+                    type: Type.string({
+                        constraint: StringConstraint.enum({
                             options: [
                                 { value: "draft", label: "Draft" },
                                 { value: "published", label: "Published" },
@@ -123,22 +123,22 @@ export default {
                 {
                     name: "coverImage",
                     displayName: "Cover Image",
-                    type: o.optional({ type: o.attachment({}) }),
+                    type: Type.optional({ type: Type.attachment({}) }),
                 },
                 {
                     name: "tags",
                     displayName: "Tags",
-                    type: o.list({ elementType: o.string({}) }),
+                    type: Type.list({ elementType: Type.string({}) }),
                 },
                 {
                     name: "createdAt",
                     displayName: "Created At",
-                    type: o.timestamp({}),
+                    type: Type.timestamp({}),
                 },
                 {
                     name: "publishedAt",
                     displayName: "Published At",
-                    type: o.optional({ type: o.timestamp({}) }),
+                    type: Type.optional({ type: Type.timestamp({}) }),
                 },
             ],
         },
@@ -152,27 +152,27 @@ export default {
                 {
                     name: "commentId",
                     displayName: "Comment ID",
-                    type: o.string({}),
+                    type: Type.string({}),
                 },
                 {
                     name: "body",
                     displayName: "Body",
-                    type: o.string({}),
+                    type: Type.string({}),
                 },
                 {
                     name: "postId",
                     displayName: "Post ID",
-                    type: o.string({}),
+                    type: Type.string({}),
                 },
                 {
                     name: "authorId",
                     displayName: "Author ID",
-                    type: o.string({}),
+                    type: Type.string({}),
                 },
                 {
                     name: "createdAt",
                     displayName: "Created At",
-                    type: o.timestamp({}),
+                    type: Type.timestamp({}),
                 },
             ],
         },
@@ -234,29 +234,29 @@ export default {
                 {
                     name: "postId",
                     displayName: "Post ID",
-                    type: o.string({}),
-                    defaultValue: o.Expression.uuid({}),
+                    type: Type.string({}),
+                    defaultValue: Expression.uuid({}),
                 },
                 {
                     name: "author",
                     displayName: "Author",
-                    type: o.objectReference({ objectType: "Author" }),
+                    type: Type.objectReference({ objectType: "Author" }),
                 },
                 {
                     name: "title",
                     displayName: "Title",
-                    type: o.string({}),
+                    type: Type.string({}),
                 },
                 {
                     name: "body",
                     displayName: "Body",
-                    type: o.string({}),
+                    type: Type.string({}),
                 },
                 {
                     name: "status",
                     displayName: "Status",
-                    type: o.string({
-                        constraint: o.StringConstraint.enum({
+                    type: Type.string({
+                        constraint: StringConstraint.enum({
                             options: [
                                 { value: "draft", label: "Draft" },
                                 { value: "published", label: "Published" },
@@ -268,36 +268,36 @@ export default {
                 {
                     name: "tags",
                     displayName: "Tags",
-                    type: o.list({ elementType: o.string({}) }),
+                    type: Type.list({ elementType: Type.string({}) }),
                 },
                 {
                     name: "createdAt",
                     displayName: "Created At",
-                    type: o.timestamp({}),
-                    defaultValue: o.Expression.now({}),
+                    type: Type.timestamp({}),
+                    defaultValue: Expression.now({}),
                 },
             ],
             logic: [
-                o.ActionLogicStep.createObject({
+                ActionLogicStep.createObject({
                     objectType: "Post",
                     values: [
                         {
                             property: ["postId"],
-                            value: o.Expression.inputReference({ name: "postId" }),
+                            value: Expression.inputReference({ name: "postId" }),
                         },
                         {
                             property: ["title"],
-                            value: o.Expression.inputReference({ name: "title" }),
+                            value: Expression.inputReference({ name: "title" }),
                         },
                         {
                             property: ["body"],
-                            value: o.Expression.inputReference({ name: "body" }),
+                            value: Expression.inputReference({ name: "body" }),
                         },
                         {
                             property: ["authorId"],
-                            value: o.Expression.getAt({
-                                source: o.Expression.lookup({
-                                    reference: o.Expression.inputReference({
+                            value: Expression.getAt({
+                                source: Expression.lookup({
+                                    reference: Expression.inputReference({
                                         name: "author",
                                     }),
                                 }),
@@ -306,15 +306,15 @@ export default {
                         },
                         {
                             property: ["status"],
-                            value: o.Expression.inputReference({ name: "status" }),
+                            value: Expression.inputReference({ name: "status" }),
                         },
                         {
                             property: ["tags"],
-                            value: o.Expression.inputReference({ name: "tags" }),
+                            value: Expression.inputReference({ name: "tags" }),
                         },
                         {
                             property: ["createdAt"],
-                            value: o.Expression.inputReference({ name: "createdAt" }),
+                            value: Expression.inputReference({ name: "createdAt" }),
                         },
                     ],
                 }),
@@ -330,15 +330,15 @@ export default {
                 {
                     name: "query",
                     displayName: "Query",
-                    type: o.string({}),
+                    type: Type.string({}),
                 },
                 {
                     name: "limit",
                     displayName: "Limit",
-                    type: o.optional({ type: o.integer({}) }),
+                    type: Type.optional({ type: Type.integer({}) }),
                 },
             ],
-            returnType: o.list({ elementType: o.objectReference({ objectType: "Post" }) }),
+            returnType: Type.list({ elementType: Type.objectReference({ objectType: "Post" }) }),
         },
     ],
 } satisfies OntologyIR;

@@ -1,17 +1,13 @@
-import { BackendError, classifyBackendFailure } from "@party-stack/ontology-backend";
+import { classifyBackendFailure } from "@party-stack/ontology-backend";
+import { defineModule } from "@party-stack/ontology-spec";
 import { Table } from "@party-stack/ontology-storage/tables";
-import { Effect, Schema } from "effect";
+import { Effect } from "effect";
 import { joinNoteMarkdown } from "./noteContent";
+import { notesOntology } from "./ontology";
 import type { OwnedStorageService } from "@party-stack/ontology-backend/owned";
 import type { TablesService } from "@party-stack/ontology-storage/tables";
 
 const migrations = Table.make<boolean>({ name: "notes:app-migrations" });
-const modelIdentity = Schema.fromJsonString(
-    Schema.Struct({
-        objects: Schema.Array(Schema.Struct({ name: Schema.String })),
-    })
-);
-
 export const migrateNoteDocuments = Effect.fn("Notes.migrateDocuments")(
     function* (storage: OwnedStorageService, tables: TablesService) {
         // Table operations join the owned transaction, so the marker, documents
@@ -37,38 +33,27 @@ export const migrateNoteDocuments = Effect.fn("Notes.migrateDocuments")(
     Effect.mapError((cause) => classifyBackendFailure("notes.migrate", cause))
 );
 
-// This app migration adds Preferences; existing object representations are unchanged.
-// Reopen the model stamp once, preserving all object tables, bytes and journal rows.
-export const migrateNotesStorage = Effect.fn("Notes.migrateStorage")(
-    function* (tables: TablesService, namespace: string) {
-        yield* tables.transaction((tx) =>
-            Effect.gen(function* () {
-                if (yield* tx.get(migrations, "preferences-in-notes")) return;
-                const model = Table.make<{ signature: string }>({
-                    name: JSON.stringify(["ontology", namespace, "model"]),
-                });
-                const stamp = yield* tx.get(model, "definition");
-                if (stamp) {
-                    const identity = yield* Schema.decodeUnknownEffect(modelIdentity)(stamp.signature);
-                    const names = identity.objects
-                        .map(({ name }) => name)
-                        .sort()
-                        .join(",");
-                    if (names === "Note,NoteAttachment,Notebook") yield* tx.delete(model, "definition");
-                    else if (names !== "Note,NoteAttachment,Notebook,Preferences")
-                        return yield* new BackendError({
-                            operation: "notes.migrate",
-                            kind: "SchemaMismatch",
-                            retryable: false,
-                            message: "Unexpected Notes storage definition.",
-                        });
-                }
-                yield* tx.put(migrations, "preferences-in-notes", true);
-            })
-        );
-    },
-    Effect.mapError((cause) => classifyBackendFailure("notes.migrate", cause))
-);
-
-// Upgrade only the known previous definitions. Keep sequence numbers, cursors,
-// cached objects, offline pins and every pending outbox entry in their namespace.
+// The unversioned stamp identifies the physical row format only. We don't
+// serve old actions based on that stamp. Only the server binds handlers.
+export const notesModule = defineModule({
+    revision: "preferences",
+    ontology: notesOntology,
+    migrations: [
+        {
+            id: "addPreferences",
+            from: {
+                revision: "before-preferences",
+                ontology: {
+                    ...notesOntology,
+                    policy: undefined,
+                    objectTypes: notesOntology.objectTypes.filter(({ name }) => name !== "Preferences"),
+                    actionTypes: notesOntology.actionTypes.filter(({ name }) => name !== "setPanelWidths"),
+                },
+            },
+        },
+    ],
+});
+export const notesInstallation = {
+    module: notesModule,
+    adopt: ["before-preferences", "preferences"],
+} as const;

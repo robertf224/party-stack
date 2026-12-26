@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { o } from "./generated/builders.js";
+import {
+    TypeDef as IRType,
+    AttachmentContentConstraint,
+    Expression as IRExpression,
+    ActionLogicStep,
+} from "./generated/builders.js";
 import { omitInvalid } from "./omitInvalid.js";
 import { validate, ValidationResult } from "./validate.js";
 import type { OntologyIR, TypeDef } from "./generated/types.js";
@@ -33,8 +38,8 @@ const minimalObjectType = (overrides?: Partial<OntologyIR["objectTypes"][number]
     pluralDisplayName: "Employees",
     primaryKey: "employeeId",
     properties: [
-        { name: "employeeId", displayName: "Employee ID", type: o.string({}) },
-        { name: "name", displayName: "Name", type: o.string({}) },
+        { name: "employeeId", displayName: "Employee ID", type: IRType.string({}) },
+        { name: "name", displayName: "Name", type: IRType.string({}) },
     ],
     ...overrides,
 });
@@ -112,8 +117,8 @@ describe("Ontology Validation", () => {
             const ontology: OntologyIR = {
                 ...emptyOntology,
                 types: [
-                    { name: "Address", type: o.struct({ fields: [] }) },
-                    { name: "Address", type: o.struct({ fields: [] }) },
+                    { name: "Address", type: IRType.struct({ fields: [] }) },
+                    { name: "Address", type: IRType.struct({ fields: [] }) },
                 ],
             };
 
@@ -185,8 +190,8 @@ describe("Ontology Validation", () => {
                         pluralDisplayName: "Employees",
                         primaryKey: "id",
                         properties: [
-                            { name: "id", displayName: "ID", type: o.string({}) },
-                            { name: "id", displayName: "ID Duplicate", type: o.string({}) },
+                            { name: "id", displayName: "ID", type: IRType.string({}) },
+                            { name: "id", displayName: "ID Duplicate", type: IRType.string({}) },
                         ],
                     },
                 ],
@@ -205,16 +210,16 @@ describe("Ontology Validation", () => {
                         name: "search",
                         displayName: "Search",
                         parameters: [
-                            { name: "query", displayName: "Query", type: o.string({}) },
-                            { name: "query", displayName: "Query duplicate", type: o.string({}) },
+                            { name: "query", displayName: "Query", type: IRType.string({}) },
+                            { name: "query", displayName: "Query duplicate", type: IRType.string({}) },
                         ],
-                        returnType: o.list({ elementType: o.string({}) }),
+                        returnType: IRType.list({ elementType: IRType.string({}) }),
                     },
                     {
                         name: "search",
                         displayName: "Search duplicate",
                         parameters: [],
-                        returnType: o.string({}),
+                        returnType: IRType.string({}),
                     },
                 ],
             };
@@ -296,12 +301,12 @@ describe("Ontology Validation", () => {
                             {
                                 name: "employeeId",
                                 displayName: "Employee ID",
-                                type: o.string({}),
+                                type: IRType.string({}),
                             },
                             {
                                 name: "projectId",
                                 displayName: "Project ID",
-                                type: o.string({}),
+                                type: IRType.string({}),
                             },
                         ],
                     }),
@@ -370,11 +375,11 @@ describe("Ontology Validation", () => {
                         pluralDisplayName: "Employees",
                         primaryKey: "id",
                         properties: [
-                            { name: "id", displayName: "ID", type: o.string({}) },
+                            { name: "id", displayName: "ID", type: IRType.string({}) },
                             {
                                 name: "address",
                                 displayName: "Address",
-                                type: o.ref({ name: "UnknownType" }),
+                                type: IRType.reference({ name: "UnknownType" }),
                             },
                         ],
                     },
@@ -397,10 +402,10 @@ describe("Ontology Validation", () => {
                             {
                                 name: "filter",
                                 displayName: "Filter",
-                                type: o.ref({ name: "MissingFilter" }),
+                                type: IRType.reference({ name: "MissingFilter" }),
                             },
                         ],
-                        returnType: o.ref({ name: "MissingResult" }),
+                        returnType: IRType.reference({ name: "MissingResult" }),
                     },
                 ],
             };
@@ -417,8 +422,8 @@ describe("Ontology Validation", () => {
                 types: [
                     {
                         name: "Address",
-                        type: o.struct({
-                            fields: [{ name: "city", displayName: "City", type: o.string({}) }],
+                        type: IRType.struct({
+                            fields: [{ name: "city", displayName: "City", type: IRType.string({}) }],
                         }),
                     },
                 ],
@@ -429,11 +434,11 @@ describe("Ontology Validation", () => {
                         pluralDisplayName: "Employees",
                         primaryKey: "id",
                         properties: [
-                            { name: "id", displayName: "ID", type: o.string({}) },
+                            { name: "id", displayName: "ID", type: IRType.string({}) },
                             {
                                 name: "address",
                                 displayName: "Address",
-                                type: o.ref({ name: "Address" }),
+                                type: IRType.reference({ name: "Address" }),
                             },
                         ],
                     },
@@ -453,11 +458,11 @@ describe("Ontology Validation", () => {
                         pluralDisplayName: "Employees",
                         primaryKey: "id",
                         properties: [
-                            { name: "id", displayName: "ID", type: o.string({}) },
+                            { name: "id", displayName: "ID", type: IRType.string({}) },
                             {
                                 name: "managerId",
                                 displayName: "Manager ID",
-                                type: o.objectReference({ objectType: "Manager" }),
+                                type: IRType.objectReference({ objectType: "Manager" }),
                             },
                         ],
                     },
@@ -478,7 +483,7 @@ describe("Ontology Validation", () => {
                         displayName: "Manager",
                         pluralDisplayName: "Managers",
                         primaryKey: "id",
-                        properties: [{ name: "id", displayName: "ID", type: o.string({}) }],
+                        properties: [{ name: "id", displayName: "ID", type: IRType.string({}) }],
                     },
                     {
                         name: "Employee",
@@ -486,11 +491,11 @@ describe("Ontology Validation", () => {
                         pluralDisplayName: "Employees",
                         primaryKey: "id",
                         properties: [
-                            { name: "id", displayName: "ID", type: o.string({}) },
+                            { name: "id", displayName: "ID", type: IRType.string({}) },
                             {
                                 name: "managerId",
                                 displayName: "Manager ID",
-                                type: o.objectReference({ objectType: "Manager" }),
+                                type: IRType.objectReference({ objectType: "Manager" }),
                             },
                         ],
                     },
@@ -512,12 +517,12 @@ describe("Ontology Validation", () => {
                         pluralDisplayName: "Documents",
                         primaryKey: "docId",
                         properties: [
-                            { name: "docId", displayName: "Doc ID", type: o.string({}) },
-                            { name: "file", displayName: "File", type: o.attachment({}) },
+                            { name: "docId", displayName: "Doc ID", type: IRType.string({}) },
+                            { name: "file", displayName: "File", type: IRType.attachment({}) },
                             {
                                 name: "thumbnail",
                                 displayName: "Thumbnail",
-                                type: o.optional({ type: o.attachment({}) }),
+                                type: IRType.optional({ type: IRType.attachment({}) }),
                             },
                         ],
                     },
@@ -533,10 +538,10 @@ describe("Ontology Validation", () => {
                 types: [
                     {
                         name: "Image",
-                        type: o.attachment({
+                        type: IRType.attachment({
                             constraint: {
                                 size: { min: 1, max: 10_000_000 },
-                                content: o.AttachmentContentConstraint.image({
+                                content: AttachmentContentConstraint.image({
                                     mediaTypes: ["image/png", "image/jpeg"],
                                     dimensions: {
                                         width: { min: 320, max: 4096 },
@@ -555,10 +560,10 @@ describe("Ontology Validation", () => {
                 types: [
                     {
                         name: "Image",
-                        type: o.attachment({
+                        type: IRType.attachment({
                             constraint: {
                                 size: { min: 10, max: 1 },
-                                content: o.AttachmentContentConstraint.image({
+                                content: AttachmentContentConstraint.image({
                                     mediaTypes: ["image/avif" as never],
                                     dimensions: {
                                         width: { min: -1 },
@@ -587,9 +592,9 @@ describe("Ontology Validation", () => {
                         pluralDisplayName: "Tasks",
                         primaryKey: "taskId",
                         properties: [
-                            { name: "taskId", displayName: "Task ID", type: o.string({}) },
-                            { name: "title", displayName: "Title", type: o.string({}) },
-                            { name: "updatedAt", displayName: "Updated At", type: o.timestamp({}) },
+                            { name: "taskId", displayName: "Task ID", type: IRType.string({}) },
+                            { name: "title", displayName: "Title", type: IRType.string({}) },
+                            { name: "updatedAt", displayName: "Updated At", type: IRType.timestamp({}) },
                         ],
                     },
                 ],
@@ -601,40 +606,40 @@ describe("Ontology Validation", () => {
                             {
                                 name: "title",
                                 displayName: "Title",
-                                type: o.string({}),
+                                type: IRType.string({}),
                             },
                             {
                                 name: "__taskId",
                                 displayName: "Task ID",
-                                type: o.optional({ type: o.string({}) }),
-                                defaultValue: o.Expression.uuid({}),
+                                type: IRType.optional({ type: IRType.string({}) }),
+                                defaultValue: IRExpression.uuid({}),
                             },
                             {
                                 name: "__now",
                                 displayName: "Now",
-                                type: o.optional({ type: o.timestamp({}) }),
-                                defaultValue: o.Expression.now({}),
+                                type: IRType.optional({ type: IRType.timestamp({}) }),
+                                defaultValue: IRExpression.now({}),
                             },
                         ],
                         logic: [
-                            o.ActionLogicStep.createObject({
+                            ActionLogicStep.createObject({
                                 objectType: "Task",
                                 values: [
                                     {
                                         property: ["taskId"],
-                                        value: o.Expression.inputReference({
+                                        value: IRExpression.inputReference({
                                             name: "__taskId",
                                         }),
                                     },
                                     {
                                         property: ["title"],
-                                        value: o.Expression.inputReference({
+                                        value: IRExpression.inputReference({
                                             name: "title",
                                         }),
                                     },
                                     {
                                         property: ["updatedAt"],
-                                        value: o.Expression.inputReference({
+                                        value: IRExpression.inputReference({
                                             name: "__now",
                                         }),
                                     },
@@ -660,15 +665,15 @@ describe("Ontology Validation", () => {
                             {
                                 name: "employee",
                                 displayName: "Employee",
-                                type: o.objectReference({ objectType: "Employee" }),
+                                type: IRType.objectReference({ objectType: "Employee" }),
                             },
                             {
                                 name: "name",
                                 displayName: "Name",
-                                type: o.string({}),
-                                defaultValue: o.Expression.getAt({
-                                    source: o.Expression.lookup({
-                                        reference: o.Expression.inputReference({
+                                type: IRType.string({}),
+                                defaultValue: IRExpression.getAt({
+                                    source: IRExpression.lookup({
+                                        reference: IRExpression.inputReference({
                                             name: "employee",
                                         }),
                                     }),
@@ -696,15 +701,15 @@ describe("Ontology Validation", () => {
                             {
                                 name: "employee",
                                 displayName: "Employee",
-                                type: o.objectReference({ objectType: "Employee" }),
+                                type: IRType.objectReference({ objectType: "Employee" }),
                             },
                             {
                                 name: "count",
                                 displayName: "Count",
-                                type: o.integer({}),
-                                defaultValue: o.Expression.getAt({
-                                    source: o.Expression.lookup({
-                                        reference: o.Expression.inputReference({
+                                type: IRType.integer({}),
+                                defaultValue: IRExpression.getAt({
+                                    source: IRExpression.lookup({
+                                        reference: IRExpression.inputReference({
                                             name: "employee",
                                         }),
                                     }),
@@ -734,15 +739,15 @@ describe("Ontology Validation", () => {
                             {
                                 name: "employee",
                                 displayName: "Employee",
-                                type: o.objectReference({ objectType: "Employee" }),
+                                type: IRType.objectReference({ objectType: "Employee" }),
                             },
                             {
                                 name: "count",
                                 displayName: "Count",
-                                type: o.integer({}),
-                                defaultValue: o.Expression.getAt({
-                                    source: o.Expression.lookup({
-                                        reference: o.Expression.inputReference({ name: "employee" }),
+                                type: IRType.integer({}),
+                                defaultValue: IRExpression.getAt({
+                                    source: IRExpression.lookup({
+                                        reference: IRExpression.inputReference({ name: "employee" }),
                                     }),
                                     path: ["name"],
                                 }),
@@ -770,7 +775,7 @@ describe("Ontology Validation", () => {
             expect(repaired.ontology.actionTypes[0]!.parameters[1]).toEqual({
                 name: "count",
                 displayName: "Count",
-                type: o.integer({}),
+                type: IRType.integer({}),
             });
             expectOk(validate(repaired.ontology));
             expect(omitInvalid(repaired.ontology).ontology).toBe(repaired.ontology);
@@ -779,9 +784,17 @@ describe("Ontology Validation", () => {
         const facility = (coordinates: TypeDef) => ({
             ...minimalObjectType({ name: "Facility", primaryKey: "id" }),
             properties: [
-                { name: "id", displayName: "ID", type: o.string({}) },
-                { name: "coordinates", displayName: "Coordinates", type: o.optional({ type: coordinates }) },
-                { name: "employee", displayName: "Employee", type: o.optional({ type: o.string({}) }) },
+                { name: "id", displayName: "ID", type: IRType.string({}) },
+                {
+                    name: "coordinates",
+                    displayName: "Coordinates",
+                    type: IRType.optional({ type: coordinates }),
+                },
+                {
+                    name: "employee",
+                    displayName: "Employee",
+                    type: IRType.optional({ type: IRType.string({}) }),
+                },
             ],
         });
         const editFacility = (
@@ -794,14 +807,14 @@ describe("Ontology Validation", () => {
                 {
                     name: "facility",
                     displayName: "Facility",
-                    type: o.objectReference({ objectType: "Facility" }),
+                    type: IRType.objectReference({ objectType: "Facility" }),
                 },
                 { name: "value", displayName: "Value", type: parameter },
             ],
             logic: [
-                o.ActionLogicStep.updateObject({
+                ActionLogicStep.updateObject({
                     object: { name: "facility" },
-                    values: [{ property: [property], value: o.Expression.inputReference({ name: "value" }) }],
+                    values: [{ property: [property], value: IRExpression.inputReference({ name: "value" }) }],
                 }),
             ],
         });
@@ -809,8 +822,8 @@ describe("Ontology Validation", () => {
         it("should reject action logic that writes a value of the wrong type", () => {
             const result = validate({
                 ...emptyOntology,
-                objectTypes: [facility(o.geopoint({}))],
-                actionTypes: [editFacility(o.string({}))],
+                objectTypes: [facility(IRType.geopoint({}))],
+                actionTypes: [editFacility(IRType.string({}))],
             });
 
             expect(result.kind === "err" && result.value).toEqual([
@@ -827,15 +840,17 @@ describe("Ontology Validation", () => {
             expectOk(
                 validate({
                     ...emptyOntology,
-                    objectTypes: [facility(o.double({}))],
-                    actionTypes: [editFacility(o.optional({ type: o.integer({}) }))],
+                    objectTypes: [facility(IRType.double({}))],
+                    actionTypes: [editFacility(IRType.optional({ type: IRType.integer({}) }))],
                 })
             );
             expectOk(
                 validate({
                     ...emptyOntology,
-                    objectTypes: [minimalObjectType(), facility(o.geopoint({}))],
-                    actionTypes: [editFacility(o.objectReference({ objectType: "Employee" }), "employee")],
+                    objectTypes: [minimalObjectType(), facility(IRType.geopoint({}))],
+                    actionTypes: [
+                        editFacility(IRType.objectReference({ objectType: "Employee" }), "employee"),
+                    ],
                 })
             );
         });
@@ -843,10 +858,10 @@ describe("Ontology Validation", () => {
         it("should omit an action that writes a value of the wrong type, and nothing else", () => {
             const ontology: OntologyIR = {
                 ...emptyOntology,
-                objectTypes: [facility(o.geopoint({}))],
+                objectTypes: [facility(IRType.geopoint({}))],
                 actionTypes: [
-                    editFacility(o.string({})),
-                    { ...editFacility(o.geopoint({})), name: "moveFacility" },
+                    editFacility(IRType.string({})),
+                    { ...editFacility(IRType.geopoint({})), name: "moveFacility" },
                 ],
             };
 
@@ -888,10 +903,10 @@ describe("Ontology Validation", () => {
                             {
                                 name: "broken",
                                 displayName: "Broken",
-                                type: o.objectReference({ objectType: "Broken" }),
+                                type: IRType.objectReference({ objectType: "Broken" }),
                             },
                         ],
-                        logic: [o.ActionLogicStep.deleteObject({ object: { name: "broken" } })],
+                        logic: [ActionLogicStep.deleteObject({ object: { name: "broken" } })],
                     },
                 ],
             };
@@ -920,10 +935,12 @@ describe("Ontology Validation", () => {
                             {
                                 name: "employees",
                                 displayName: "Employees",
-                                type: o.list({ elementType: o.objectReference({ objectType: "Employee" }) }),
+                                type: IRType.list({
+                                    elementType: IRType.objectReference({ objectType: "Employee" }),
+                                }),
                             },
                         ],
-                        logic: [o.ActionLogicStep.deleteObject({ object: { name: "employees" } })],
+                        logic: [ActionLogicStep.deleteObject({ object: { name: "employees" } })],
                     },
                 ],
             };
@@ -943,10 +960,10 @@ describe("Ontology Validation", () => {
                             {
                                 name: "ids",
                                 displayName: "IDs",
-                                type: o.list({ elementType: o.string({}) }),
+                                type: IRType.list({ elementType: IRType.string({}) }),
                             },
                         ],
-                        logic: [o.ActionLogicStep.deleteObject({ object: { name: "ids" } })],
+                        logic: [ActionLogicStep.deleteObject({ object: { name: "ids" } })],
                     },
                 ],
             };
@@ -968,11 +985,11 @@ describe("Ontology Validation", () => {
                             {
                                 name: "employee",
                                 displayName: "Employee",
-                                type: o.objectReference({ objectType: "Employee" }),
+                                type: IRType.objectReference({ objectType: "Employee" }),
                             },
                         ],
                         logic: [
-                            o.ActionLogicStep.updateObject({
+                            ActionLogicStep.updateObject({
                                 object: {
                                     name: "missing",
                                 },
@@ -989,12 +1006,12 @@ describe("Ontology Validation", () => {
         });
 
         it("validates map expressions with scoped element references", () => {
-            const entryType = o.struct({
+            const entryType = IRType.struct({
                 fields: [
                     {
                         name: "code",
                         displayName: "Code",
-                        type: o.string({}),
+                        type: IRType.string({}),
                     },
                 ],
             });
@@ -1010,18 +1027,18 @@ describe("Ontology Validation", () => {
                             {
                                 name: "id",
                                 displayName: "ID",
-                                type: o.string({}),
+                                type: IRType.string({}),
                             },
                             {
                                 name: "entries",
                                 displayName: "Entries",
-                                type: o.list({
-                                    elementType: o.struct({
+                                type: IRType.list({
+                                    elementType: IRType.struct({
                                         fields: [
                                             {
                                                 name: "renamedCode",
                                                 displayName: "Renamed code",
-                                                type: o.string({}),
+                                                type: IRType.string({}),
                                             },
                                         ],
                                     }),
@@ -1038,28 +1055,28 @@ describe("Ontology Validation", () => {
                             {
                                 name: "entries",
                                 displayName: "Entries",
-                                type: o.list({
+                                type: IRType.list({
                                     elementType: entryType,
                                 }),
                             },
                         ],
                         logic: [
-                            o.ActionLogicStep.createObject({
+                            ActionLogicStep.createObject({
                                 objectType: "Record",
                                 values: [
                                     {
                                         property: ["entries"],
-                                        value: o.Expression.map({
-                                            source: o.Expression.inputReference({
+                                        value: IRExpression.map({
+                                            source: IRExpression.inputReference({
                                                 name: "entries",
                                             }),
                                             binding: "entry",
-                                            body: o.Expression.struct({
+                                            body: IRExpression.struct({
                                                 fields: [
                                                     {
                                                         name: "renamedCode",
-                                                        value: o.Expression.getAt({
-                                                            source: o.Expression.localReference({
+                                                        value: IRExpression.getAt({
+                                                            source: IRExpression.localReference({
                                                                 name: "entry",
                                                             }),
                                                             path: ["code"],
@@ -1092,7 +1109,7 @@ describe("Ontology Validation", () => {
                             {
                                 name: "id",
                                 displayName: "ID",
-                                type: o.string({}),
+                                type: IRType.string({}),
                             },
                         ],
                     },
@@ -1105,21 +1122,21 @@ describe("Ontology Validation", () => {
                             {
                                 name: "title",
                                 displayName: "Title",
-                                type: o.string({}),
+                                type: IRType.string({}),
                             },
                         ],
                         logic: [
-                            o.ActionLogicStep.createObject({
+                            ActionLogicStep.createObject({
                                 objectType: "Record",
                                 values: [
                                     {
                                         property: ["id"],
-                                        value: o.Expression.map({
-                                            source: o.Expression.inputReference({
+                                        value: IRExpression.map({
+                                            source: IRExpression.inputReference({
                                                 name: "title",
                                             }),
                                             binding: "entry",
-                                            body: o.Expression.localReference({
+                                            body: IRExpression.localReference({
                                                 name: "missing",
                                             }),
                                         }),
@@ -1148,8 +1165,8 @@ describe("Ontology Validation", () => {
                         pluralDisplayName: "Tasks",
                         primaryKey: "taskId",
                         properties: [
-                            { name: "taskId", displayName: "Task ID", type: o.string({}) },
-                            { name: "status", displayName: "Status", type: o.string({}) },
+                            { name: "taskId", displayName: "Task ID", type: IRType.string({}) },
+                            { name: "status", displayName: "Status", type: IRType.string({}) },
                         ],
                     },
                 ],
@@ -1161,27 +1178,27 @@ describe("Ontology Validation", () => {
                             {
                                 name: "taskId",
                                 displayName: "Task ID",
-                                type: o.string({}),
-                                defaultValue: o.Expression.uuid({}),
+                                type: IRType.string({}),
+                                defaultValue: IRExpression.uuid({}),
                             },
                             {
                                 name: "status",
                                 displayName: "Status",
-                                type: o.string({}),
-                                defaultValue: o.Expression.literal({ value: "open" }),
+                                type: IRType.string({}),
+                                defaultValue: IRExpression.literal({ value: "open" }),
                             },
                         ],
                         logic: [
-                            o.ActionLogicStep.createObject({
+                            ActionLogicStep.createObject({
                                 objectType: "Task",
                                 values: [
                                     {
                                         property: ["taskId"],
-                                        value: o.Expression.inputReference({ name: "taskId" }),
+                                        value: IRExpression.inputReference({ name: "taskId" }),
                                     },
                                     {
                                         property: ["status"],
-                                        value: o.Expression.inputReference({ name: "status" }),
+                                        value: IRExpression.inputReference({ name: "status" }),
                                     },
                                 ],
                             }),
@@ -1203,8 +1220,8 @@ describe("Ontology Validation", () => {
                         pluralDisplayName: "Tasks",
                         primaryKey: "taskId",
                         properties: [
-                            { name: "taskId", displayName: "Task ID", type: o.string({}) },
-                            { name: "status", displayName: "Status", type: o.string({}) },
+                            { name: "taskId", displayName: "Task ID", type: IRType.string({}) },
+                            { name: "status", displayName: "Status", type: IRType.string({}) },
                         ],
                     },
                 ],
@@ -1216,20 +1233,20 @@ describe("Ontology Validation", () => {
                             {
                                 name: "taskId",
                                 displayName: "Task ID",
-                                type: o.string({}),
+                                type: IRType.string({}),
                             },
                         ],
                         logic: [
-                            o.ActionLogicStep.createObject({
+                            ActionLogicStep.createObject({
                                 objectType: "Task",
                                 values: [
                                     {
                                         property: ["taskId"],
-                                        value: o.Expression.inputReference({ name: "taskId" }),
+                                        value: IRExpression.inputReference({ name: "taskId" }),
                                     },
                                     {
                                         property: ["status"],
-                                        value: o.Expression.literal({ value: "open" }),
+                                        value: IRExpression.literal({ value: "open" }),
                                     },
                                 ],
                             }),
@@ -1248,19 +1265,19 @@ describe("Ontology Validation", () => {
             displayName: "User",
             pluralDisplayName: "Users",
             primaryKey: "id",
-            properties: [{ name: "id", displayName: "ID", type: o.string({}) }],
+            properties: [{ name: "id", displayName: "ID", type: IRType.string({}) }],
         };
 
         it("validates context.user references in action logic", () => {
             const ontology: OntologyIR = {
                 ...emptyOntology,
                 context: {
-                    type: o.struct({
+                    type: IRType.struct({
                         fields: [
                             {
                                 name: "user",
                                 displayName: "User",
-                                type: o.objectReference({ objectType: "User" }),
+                                type: IRType.objectReference({ objectType: "User" }),
                             },
                         ],
                     }),
@@ -1273,11 +1290,11 @@ describe("Ontology Validation", () => {
                         pluralDisplayName: "Tasks",
                         primaryKey: "id",
                         properties: [
-                            { name: "id", displayName: "ID", type: o.string({}) },
+                            { name: "id", displayName: "ID", type: IRType.string({}) },
                             {
                                 name: "createdBy",
                                 displayName: "Created by",
-                                type: o.objectReference({ objectType: "User" }),
+                                type: IRType.objectReference({ objectType: "User" }),
                             },
                         ],
                     },
@@ -1288,18 +1305,18 @@ describe("Ontology Validation", () => {
                         displayName: "Create task",
                         parameters: [],
                         logic: [
-                            o.ActionLogicStep.createObject({
+                            ActionLogicStep.createObject({
                                 objectType: "Task",
                                 values: [
                                     {
                                         property: ["id"],
-                                        value: o.Expression.literal({
+                                        value: IRExpression.literal({
                                             value: "task-1",
                                         }),
                                     },
                                     {
                                         property: ["createdBy"],
-                                        value: o.Expression.contextReference({
+                                        value: IRExpression.contextReference({
                                             name: "user",
                                         }),
                                     },
@@ -1327,19 +1344,19 @@ describe("Ontology Validation", () => {
                                 {
                                     name: "id",
                                     displayName: "ID",
-                                    type: o.string({}),
+                                    type: IRType.string({}),
                                 },
                             ],
                         },
                     ],
                     context: {
-                        type: o.struct({
+                        type: IRType.struct({
                             fields: [
                                 {
                                     name: "user",
                                     displayName: "User",
-                                    type: o.optional({
-                                        type: o.objectReference({
+                                    type: IRType.optional({
+                                        type: IRType.objectReference({
                                             objectType: "Membership",
                                         }),
                                     }),
@@ -1355,12 +1372,12 @@ describe("Ontology Validation", () => {
             const result = validate({
                 ...emptyOntology,
                 context: {
-                    type: o.struct({
+                    type: IRType.struct({
                         fields: [
                             {
                                 name: "user",
                                 displayName: "User",
-                                type: o.string({}),
+                                type: IRType.string({}),
                             },
                         ],
                     }),
@@ -1407,7 +1424,7 @@ describe("Ontology Validation", () => {
 });
 
 it("accepts primary-key defaults for object references without coercing keys or interchanging named references", () => {
-    const key = { name: "id", displayName: "ID", type: o.string({}) };
+    const key = { name: "id", displayName: "ID", type: IRType.string({}) };
     const objects = ["Project", "Person"].map((name) => ({
         name,
         displayName: name,
@@ -1428,14 +1445,14 @@ it("accepts primary-key defaults for object references without coercing keys or 
                     {
                         name: "project",
                         displayName: "Project",
-                        type: o.optional({ type: o.objectReference({ objectType: "Project" }) }),
-                        defaultValue: o.Expression.inputReference({ name: "stored" }),
+                        type: IRType.optional({ type: IRType.objectReference({ objectType: "Project" }) }),
+                        defaultValue: IRExpression.inputReference({ name: "stored" }),
                     },
                 ],
             },
         ],
     });
-    expectOk(validate(definition(o.string({}))));
-    expectErr(validate(definition(o.integer({}))));
-    expectErr(validate(definition(o.objectReference({ objectType: "Person" }))));
+    expectOk(validate(definition(IRType.string({}))));
+    expectErr(validate(definition(IRType.integer({}))));
+    expectErr(validate(definition(IRType.objectReference({ objectType: "Person" }))));
 });

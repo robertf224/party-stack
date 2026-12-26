@@ -1,7 +1,7 @@
 import { it } from "@effect/vitest";
 import { makeOntologyBackend } from "@party-stack/ontology-backend";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
-import { o, type OntologyIR } from "@party-stack/ontology-spec";
+import { Type, Expression, type OntologyIR } from "@party-stack/ontology-spec";
 import { eq, evaluateQuery, field } from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { makeNetworkConnectivity } from "@party-stack/runtime";
@@ -25,9 +25,9 @@ const ir: OntologyIR = {
             pluralDisplayName: "Tasks",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "Id", type: o.string({}) },
-                { name: "group", displayName: "Group", type: o.string({}) },
-                ...fields.map((name) => ({ name, displayName: name, type: o.string({}) })),
+                { name: "id", displayName: "Id", type: Type.string({}) },
+                { name: "group", displayName: "Group", type: Type.string({}) },
+                ...fields.map((name) => ({ name, displayName: name, type: Type.string({}) })),
             ],
         },
     ],
@@ -37,14 +37,14 @@ const ir: OntologyIR = {
             displayName: "Edit task",
             logic: [],
             parameters: [
-                { name: "task", displayName: "Task", type: o.objectReference({ objectType: "Task" }) },
+                { name: "task", displayName: "Task", type: Type.objectReference({ objectType: "Task" }) },
                 ...fields.map((name) => ({
                     name,
                     displayName: name,
-                    type: o.string({}),
-                    defaultValue: o.Expression.getAt({
-                        source: o.Expression.lookup({
-                            reference: o.Expression.inputReference({ name: "task" }),
+                    type: Type.string({}),
+                    defaultValue: Expression.getAt({
+                        source: Expression.lookup({
+                            reference: Expression.inputReference({ name: "task" }),
                         }),
                         path: [name],
                     }),
@@ -83,7 +83,7 @@ const fixture = Effect.fnUntraced(function* (settings: {
             supportsIdempotency: false,
             executeFunction: () => Effect.die("No function"),
             applyAction: () => Effect.die("Resolving defaults cannot submit"),
-            loadSubset: (request) =>
+            scan: (request) =>
                 Effect.map(compileObjectSubset(ir, request), (subset) => {
                     loads.push(subset);
                     return {
@@ -96,7 +96,7 @@ const fixture = Effect.fnUntraced(function* (settings: {
                 }),
             ...(settings.watch
                 ? {
-                      watchSubset: () =>
+                      watch: () =>
                           Effect.sync(() => {
                               watches++;
                               return Stream.never;

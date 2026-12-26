@@ -1,6 +1,6 @@
 import { makeOntologyBackend } from "@party-stack/ontology-backend";
 import { BackendError, type OntologyBackendService } from "@party-stack/ontology-backend";
-import { o, type OntologyIR } from "@party-stack/ontology-spec";
+import { Type, AttachmentContentConstraint, type OntologyIR } from "@party-stack/ontology-spec";
 import { byteChunks, collectByteBlob } from "@party-stack/ontology-storage/blobs";
 import { Deferred, Effect, Fiber, Stream } from "effect";
 import { FetchHttpClient } from "effect/http";
@@ -19,16 +19,16 @@ const ir: OntologyIR = {
                 {
                     name: "files",
                     displayName: "Files",
-                    type: o.list({
-                        elementType: o.attachment({
+                    type: Type.list({
+                        elementType: Type.attachment({
                             constraint: {
-                                content: o.AttachmentContentConstraint.image({ mediaTypes: ["image/png"] }),
+                                content: AttachmentContentConstraint.image({ mediaTypes: ["image/png"] }),
                             },
                         }),
                     }),
                 },
             ],
-            returnType: o.string({}),
+            returnType: Type.string({}),
         },
     ],
     actionTypes: [
@@ -37,7 +37,11 @@ const ir: OntologyIR = {
             displayName: "Save",
             logic: [],
             parameters: [
-                { name: "files", displayName: "Files", type: o.list({ elementType: o.attachment({}) }) },
+                {
+                    name: "files",
+                    displayName: "Files",
+                    type: Type.list({ elementType: Type.attachment({}) }),
+                },
             ],
         },
     ],
@@ -78,7 +82,7 @@ const setup = Effect.fnUntraced(function* (reject?: BackendError) {
         name: "provider",
         sourceId: "provider",
         supportsIdempotency: false,
-        loadSubset: () => Effect.succeed({ rows: [], complete: true }),
+        scan: () => Effect.succeed({ rows: [], complete: true }),
         executeFunction: (_name, parameters, uploads) =>
             Effect.gen(function* () {
                 if (parameters.ignore) return yield* Effect.as(Effect.sleep(10), "ignored");

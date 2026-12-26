@@ -1,17 +1,17 @@
 import { objectSubset, resolveSubsetSnapshot } from "@party-stack/ontology-backend/subset";
+import { projectFields, type Lens } from "@party-stack/ontology-spec";
 import { and, eq, field, ilike, inArray, or } from "@party-stack/ontology-storage";
 import { Effect } from "effect";
 import { beforeEach, expect, test, vi } from "vite-plus/test";
-import { createFoundryUserObjectType } from "./foundryUser.js";
+import { createFoundryUserObjectType, foundryUserObjectType } from "./foundryUser.js";
 import { loadUserSubset as fetchUserSubset } from "./loadUserSubset.js";
 import type { Client } from "@party-stack/foundry-client";
-import type { Lens } from "@party-stack/ontology-spec";
 import type { Query } from "@party-stack/ontology-storage";
 
 const mocks = vi.hoisted(() => ({ list: vi.fn(), search: vi.fn(), getBatch: vi.fn() }));
 vi.mock("@osdk/foundry.admin", () => ({ Users: mocks }));
 const client = { fetch: vi.fn() } as unknown as Client;
-const identity: Lens = { operations: [] };
+const identity: Lens = projectFields(...foundryUserObjectType.properties.map((p) => p.name));
 const signal = () => new AbortController().signal;
 const user = (id: string, givenName = id) => ({ id, username: id, givenName });
 beforeEach(() => vi.resetAllMocks());
@@ -31,6 +31,35 @@ test("unfiltered users use the real list endpoint and follow every page", async 
     expect(mocks.search).not.toHaveBeenCalled();
     expect(JSON.parse(result.pushdown!.native!.text)).toEqual({ operation: "Users.list" });
 });
+
+test("an oversized user page reports all fetched rows and stops without returning a partial result", async () => {
+    for (const query of [{}, { where: ilike(field("givenName"), "a%") }]) {
+        const endpoint = query.where ? mocks.search : mocks.list;
+        endpoint
+            .mockResolvedValueOnce({ data: [user("a")], nextPageToken: "second" })
+            .mockResolvedValueOnce({ data: [user("b"), user("c"), user("d")], nextPageToken: "unused" });
+        const result = await fetchUserSubset(client, "User", identity, query, signal(), 2);
+        expect(endpoint.mock.calls.map((call) => call[1].pageSize)).toEqual([3, 2]);
+        expect(result).toMatchObject({ rows: [], complete: false, fetchedRows: 4 });
+    }
+});
+
+test.each([0.5, -1, NaN])(
+    "rejects an invalid user row budget of %s before starting a batch",
+    async (maxRows) => {
+        await expect(
+            fetchUserSubset(
+                client,
+                "User",
+                identity,
+                { where: inArray(field("id"), ["a", "b"]) },
+                signal(),
+                maxRows
+            )
+        ).rejects.toMatchObject({ kind: "InvalidRequest", retryable: false });
+        expect(mocks.getBatch).not.toHaveBeenCalled();
+    }
+);
 
 test("ID batches deduplicate, respect the 500-ID API limit, and finish sorting/pagination locally", async () => {
     const ids = Array.from({ length: 501 }, (_, index) => `id-${String(index).padStart(3, "0")}`);
@@ -108,7 +137,9 @@ test("an AND can narrow by ID while retaining all remaining conditions", async (
 });
 
 test("ID lookup follows a renamed ID lens and preserves the projected key", async () => {
-    const lens: Lens = { operations: [{ kind: "move", value: { from: ["id"], to: ["userId"] } }] };
+    const lens = projectFields(
+        ...foundryUserObjectType.properties.map((p) => (p.name === "id" ? { userId: "id" } : p.name))
+    );
     mocks.getBatch.mockResolvedValue({ data: { a: user("a") } });
     const result = await loadUserSubset(client, lens, { where: eq(field("userId"), "a") }, signal());
     expect(result.rows).toMatchObject([{ key: "a", value: { userId: "a" } }]);

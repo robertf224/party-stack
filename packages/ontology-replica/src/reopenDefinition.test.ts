@@ -1,10 +1,11 @@
+import { queryHandler } from "@party-stack/ontology-backend";
 import { BackendError } from "@party-stack/ontology-backend";
 import { makeMetadataBackend } from "@party-stack/ontology-backend/meta";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
-import { o } from "@party-stack/ontology-spec";
+import { Type } from "@party-stack/ontology-spec";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Table } from "@party-stack/ontology-storage/tables";
-import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
+import { MemoryRuntime, Platform } from "@party-stack/runtime";
 import { Effect, Exit, Scope } from "effect";
 import { expect, test } from "vite-plus/test";
 import { makeReplicaPartitionCatalog } from "./registry.js";
@@ -25,8 +26,8 @@ const ir: OntologyIR = {
             pluralDisplayName: "Items",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "Id", type: o.string({}) },
-                { name: "count", displayName: "Count", type: o.integer({}) },
+                { name: "id", displayName: "Id", type: Type.string({}) },
+                { name: "count", displayName: "Count", type: Type.integer({}) },
             ],
         },
     ],
@@ -37,8 +38,8 @@ const next: OntologyIR = {
         {
             ...ir.objectTypes[0]!,
             properties: [
-                { name: "id", displayName: "Id", type: o.string({}) },
-                { name: "count", displayName: "Count", type: o.string({}) },
+                { name: "id", displayName: "Id", type: Type.string({}) },
+                { name: "count", displayName: "Count", type: Type.string({}) },
             ],
         },
     ],
@@ -56,7 +57,7 @@ const pending: PendingAction = {
 };
 
 const setup = Effect.gen(function* () {
-    const runtime = yield* (yield* Runtimes).acquire({ owner: "anonymous", namespace: "issues" });
+    const runtime = yield* (yield* Platform).acquire({ owner: "anonymous", namespace: "issues" });
     const backend = yield* ownedFixture({
         ir,
         namespace: "source",
@@ -65,7 +66,7 @@ const setup = Effect.gen(function* () {
     });
     const bootstrap: OntologyDescription = {
         version: 1,
-        replication: "committed",
+
         sourceId: backend.sourceId,
         context: {},
         supportsIdempotency: true,
@@ -127,7 +128,7 @@ test("reopening under a new definition drops changed types' rows and keeps outco
                 });
                 for (const part of outcomes)
                     expect(yield* runtime.tables.get(table(part), "retained")).toEqual(outcome);
-            }).pipe(Effect.provide(Runtimes.layer(MemoryRuntime.layer)))
+            }).pipe(Effect.provide(Platform.layer(MemoryRuntime.layer)))
         )
     );
 });
@@ -145,7 +146,7 @@ test("reopening under a new definition keeps own pending intent and accepted par
                     expect(
                         (yield* runtime.tables.get(table<PendingAction>(part), "pending"))?.invocation
                     ).toEqual(pending.invocation);
-                }).pipe(Effect.provide(Runtimes.layer(MemoryRuntime.layer)))
+                }).pipe(Effect.provide(Platform.layer(MemoryRuntime.layer)))
             )
         );
 });
@@ -165,35 +166,37 @@ test("a dynamic replica reopens its partition offline, without reading its metad
                 const metadata = makeMetadataBackend(ir);
                 const meta: OntologyBackendService = {
                     ...metadata,
-                    loadSubset: (subset) =>
-                        Effect.suspend(() => {
-                            reads++;
-                            return offline
+                    query: queryHandler(
+                        (document, settings) =>
+                            offline
                                 ? Effect.fail(
                                       new BackendError({
-                                          operation: "loadSubset",
+                                          operation: "query",
                                           kind: "Unavailable",
                                           retryable: true,
                                           message: "Offline.",
                                       })
                                   )
-                                : metadata.loadSubset(subset);
-                        }),
-                    query: (document, settings) =>
-                        offline
-                            ? Effect.fail(
-                                  new BackendError({
-                                      operation: "query",
-                                      kind: "Unavailable",
-                                      retryable: true,
-                                      message: "Offline.",
-                                  })
-                              )
-                            : metadata.query(document, settings),
+                                : metadata.query(document, settings),
+                        (subset) =>
+                            Effect.suspend(() => {
+                                reads++;
+                                return offline
+                                    ? Effect.fail(
+                                          new BackendError({
+                                              operation: "loadSubset",
+                                              kind: "Unavailable",
+                                              retryable: true,
+                                              message: "Offline.",
+                                          })
+                                      )
+                                    : metadata.query(subset);
+                            })
+                    ),
                 };
                 const catalog = yield* makeReplicaPartitionCatalog();
                 // The partition's storage outlives each owner, as on a device.
-                yield* (yield* Runtimes).acquire({ owner: "anonymous", namespace: "issues" });
+                yield* (yield* Platform).acquire({ owner: "anonymous", namespace: "issues" });
                 const open = catalog.open("issues", {
                     definition: { kind: "dynamic", meta },
                     backend,
@@ -209,12 +212,12 @@ test("a dynamic replica reopens its partition offline, without reading its metad
                 const restarted = yield* Effect.scoped(Effect.map(open, (opened) => opened.replica.ir));
                 expect(restarted).toEqual(first);
                 expect(reads).toBe(before);
-            }).pipe(Effect.provide(Runtimes.layer(MemoryRuntime.layer)))
+            }).pipe(Effect.provide(Platform.layer(MemoryRuntime.layer)))
         )
     );
 });
 
-test("a dynamic replica's first open reads only the descriptor before its metadata replica reads the definition", async () => {
+test("a dynamic replica opens directly through its metadata replica without a descriptor preflight", async () => {
     await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
@@ -228,16 +231,21 @@ test("a dynamic replica's first open reads only the descriptor before its metada
                 const queried: string[][] = [];
                 const meta: OntologyBackendService = {
                     ...metadata,
-                    query: (document, settings) =>
-                        Effect.suspend(() => {
-                            queried.push(
-                                document.select.map((item) => ("name" in item.value ? item.value.name : ""))
-                            );
-                            return metadata.query(document, settings);
-                        }),
+                    query: queryHandler(
+                        (document, settings) =>
+                            Effect.suspend(() => {
+                                queried.push(
+                                    document.select.map((item) =>
+                                        "name" in item.value ? item.value.name : ""
+                                    )
+                                );
+                                return metadata.query(document, settings);
+                            }),
+                        metadata.query
+                    ),
                 };
                 const catalog = yield* makeReplicaPartitionCatalog();
-                yield* (yield* Runtimes).acquire({ owner: "anonymous", namespace: "issues" });
+                yield* (yield* Platform).acquire({ owner: "anonymous", namespace: "issues" });
                 const opened = yield* Effect.scoped(
                     Effect.map(
                         catalog.open("issues", { definition: { kind: "dynamic", meta }, backend }),
@@ -245,10 +253,10 @@ test("a dynamic replica's first open reads only the descriptor before its metada
                     )
                 );
                 expect(opened.objectTypes.map((type) => type.name)).toEqual(["Item"]);
-                // One descriptor read picks the partition; the definition itself is read once,
-                // through the metadata replica, which caches it.
-                expect(queried).toEqual([["descriptors"]]);
-            }).pipe(Effect.provide(Runtimes.layer(MemoryRuntime.layer)))
+                // Metadata is cached by the normal replica. No separate descriptor query
+                // is needed to choose an account.
+                expect(queried).toEqual([]);
+            }).pipe(Effect.provide(Platform.layer(MemoryRuntime.layer)))
         )
     );
 });

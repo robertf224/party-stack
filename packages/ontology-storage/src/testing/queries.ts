@@ -1,4 +1,10 @@
-import { o, type OntologyIR, type QueryDocument, type TypeDef } from "@party-stack/ontology-spec";
+import {
+    Type,
+    Expression,
+    type OntologyIR,
+    type QueryDocument,
+    type TypeDef,
+} from "@party-stack/ontology-spec";
 import * as q from "@party-stack/ontology-spec/query/ir";
 import { Effect, Result } from "effect";
 import { Table } from "../model.js";
@@ -11,13 +17,13 @@ import type { TablesService } from "../tables.js";
 const assert = (value: unknown, message: string): void => {
     if (!value) throw new Error(message);
 };
-const property = (name: string, type: TypeDef = o.string({})) => ({ name, displayName: name, type });
+const property = (name: string, type: TypeDef = Type.string({})) => ({ name, displayName: name, type });
 const ir: OntologyIR = {
     types: [],
     actionTypes: [],
     functions: [],
     linkTypes: [],
-    context: { type: o.struct({ fields: [property("viewer")] }) },
+    context: { type: Type.struct({ fields: [property("viewer")] }) },
     objectTypes: [
         {
             name: "User",
@@ -31,7 +37,7 @@ const ir: OntologyIR = {
             displayName: "Task",
             pluralDisplayName: "Tasks",
             primaryKey: "id",
-            properties: [property("id"), property("owner"), property("rank", o.integer({}))],
+            properties: [property("id"), property("owner"), property("rank", Type.integer({}))],
         },
     ],
 };
@@ -49,7 +55,7 @@ const taskQuery = {
     ],
 };
 const document: QueryDocument = {
-    inputs: [property("floor", o.integer({}))],
+    inputs: [property("floor", Type.integer({}))],
     select: [
         q.selectField("viewer", q.context("viewer")),
         q.sub("users", {
@@ -202,9 +208,7 @@ export const runQueryContract = Effect.fnUntraced(function* (tables: TablesServi
         select: [
             q.sub("users", {
                 from: { source: { objectType: "User" }, binding: "u" },
-                select: [
-                    q.selectField("tasks", o.Expression.related({ source: q.local("u"), link: "tasks" })),
-                ],
+                select: [q.selectField("tasks", Expression.related({ source: q.local("u"), link: "tasks" }))],
             }),
         ],
     };

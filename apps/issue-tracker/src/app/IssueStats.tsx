@@ -1,7 +1,7 @@
 import { count, eq, ne, timeBucket, type QueryResult } from "@party-stack/ontology/query";
 import { useEffect, useState } from "react";
 import { query } from "../ontology/generated/query";
-import type { LiveOntology } from "@party-stack/ontology";
+import type { OntologyReplica } from "@party-stack/ontology";
 
 /** One-shot aggregate queries: counts by status, overall totals, and completions per UTC week. */
 const statsQuery = (projectId: string | undefined) => {
@@ -35,7 +35,7 @@ export function IssueStats({
     projectId,
     version,
 }: {
-    ontology: Pick<LiveOntology, "query">;
+    ontology: Pick<OntologyReplica, "query">;
     projectId?: string;
     version: unknown;
 }) {

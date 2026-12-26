@@ -18,10 +18,10 @@ export const checkUniqueBulkPipeline = () =>
                 value: { email: `${key}@example.test`, name: `Name ${key}`, tags: ["shared", String(key)] },
             }));
             const nativeGet = IDBObjectStore.prototype.get;
-            const nativeGetAll = IDBObjectStore.prototype.getAll;
+            const nativeGetAll = IDBIndex.prototype.getAllKeys;
             const nativePut = IDBObjectStore.prototype.put;
             const gets = vi.spyOn(IDBObjectStore.prototype, "get");
-            const probes = vi.spyOn(IDBObjectStore.prototype, "getAll");
+            const probes = vi.spyOn(IDBIndex.prototype, "getAllKeys");
             const puts = vi.spyOn(IDBObjectStore.prototype, "put");
             let rowReads = 0,
                 uniqueReads = 0,
@@ -33,11 +33,11 @@ export const checkUniqueBulkPipeline = () =>
                 if (this.name === "rows" && Array.isArray(args[0]) && args[0][0] === table.name) rowReads++;
                 return Reflect.apply(nativeGet, this, args);
             });
-            probes.mockImplementation(function (this: IDBObjectStore, ...args) {
+            probes.mockImplementation(function (this: IDBIndex, ...args) {
                 const request = Reflect.apply(nativeGetAll, this, args);
                 const range = args[0] as IDBKeyRange | undefined;
                 if (
-                    this.name === "entries" &&
+                    this.name === "projections" &&
                     Array.isArray(range?.lower) &&
                     range.lower[0] === table.name &&
                     ["email", "name"].includes(range.lower[1])
@@ -68,7 +68,7 @@ export const checkUniqueBulkPipeline = () =>
                 yield* tables.transaction((tx) =>
                     Effect.gen(function* () {
                         yield* tx.putMany(table, rows);
-                        expect(rowReads).toBe(rows.length);
+                        expect(rowReads).toBe(0);
                         expect(uniqueReads).toBe(rows.length * 2);
                         expect(peakReads).toBeGreaterThan(1);
                         expect(peakReads).toBeLessThanOrEqual(128);

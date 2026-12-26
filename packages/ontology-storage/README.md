@@ -89,13 +89,13 @@ Use the same helper-built documents for multiple roots, correlated subqueries,
 computed fields, conditional selections and pagination:
 
 ```ts
-import { o } from "@party-stack/ontology-spec";
+import { Type } from "@party-stack/ontology-spec";
 import { eq, field, input, selectField, sub } from "@party-stack/ontology-spec/query/ir";
 import { OntologyStorage } from "@party-stack/ontology-storage";
 import { Effect } from "effect";
 
 const document = {
-    inputs: [{ name: "projectId", displayName: "Project", type: o.string({}) }],
+    inputs: [{ name: "projectId", displayName: "Project", type: Type.string({}) }],
     select: [
         sub("tasks", {
             from: { source: { objectType: "Task" }, binding: "task" },
@@ -147,11 +147,10 @@ finite execution; the reference strategy remains available for oracle tests.
 
 Index creation streams existing rows within one transaction. IndexedDB and SQL
 use 128-row batches; memory iterates its stored rows in bounded chunks. This
-avoids a second table-sized row/entry array. SQL still prepares portable projection
-values before native index creation; native object columns remain deferred with
-schema/data migrations. An index is published only after success, and caught
-failed builds remove partial entries/projections before a retry. The transaction
-still lasts for the full build; this is not an online or resumable migration.
+avoids a second table-sized row/entry array. On SQL, module releases can install [physical columns and compound indexes](../sql-ontology-storage/COLUMNS.md).
+Ad hoc indexes on generic Tables still prepare portable projections. A failed
+build cleans up unpublished entries before a retry. Use `installModule` for
+atomic installation where one transaction can cover the entire change.
 
 ## Transactions and schema identity
 
@@ -179,7 +178,8 @@ export const saveAssignment = Effect.fn("App.saveAssignment")(function* (
 
 Both callback transactions and `effect.pipe(storage.withTransaction)` share the
 native transaction with service calls. Object and raw Tables service calls can
-join in either direction; explicit nested boundaries still reject. Read transactions reject writes; failures,
+join in either direction. `storage.read` also joins an existing snapshot. Use
+`withReadTransaction` for an explicit read boundary. Read transactions reject writes. Failures,
 defects, and interruption roll back. Keys, object values, index entries, and the
 namespace definition stamp commit together. A failed object mutation makes the transaction rollback-only, even when its failure is caught inside the callback. Catch outside `storage.transaction(...)` to inspect the error after rollback. Complete object mutations are serialized within a transaction, including attachment-root updates. Handles expire at commit/abort;
 nested transaction boundaries are rejected. Keep network and blob I/O outside
@@ -192,6 +192,12 @@ Presentation metadata and definition ordering do not change the storage identity
 Migration execution is a future checkpoint. A model copies/freezes its definitions,
 and tokens from another model are rejected.
 
+Storage validates the namespace definition on open and reuses a validated
+signature while its [Tables change token](./TABLES.md#validating-a-cached-read)
+stays the same. Drivers without tracking read the signature each time.
+Upgrade all writers before changing a shared definition. Write the migration
+through Tables so existing services detect it even across connections.
+
 When supplying generated codecs, the IR and codecs must come from the same generation. Model setup checks
 object names and primary keys; it does not prove an arbitrary hand-authored Effect
 codec is equivalent to the entire ontology. Existing rows are validated on reads
@@ -199,6 +205,99 @@ and new rows on writes. Codec and query failures remain typed storage errors. At
 failures preserve a `BlobStorageError` reason (`NotFound`, `Busy`, `Conflict`,
 `InvalidValue`, `Bytes`) or pass existing storage failures through unchanged;
 they are not serialization failures.
+
+## Planning a module upgrade
+
+A revision names one ontology definition. A module also records supported migrations,
+desired indexes and function sources. `buildModule` derives a release. All storage APIs
+accept the portable `release.manifest` and never require JavaScript source bytes.
+
+```ts
+import { defineModule, inputPath, recordExpression } from "@party-stack/ontology-spec";
+import { buildModule, compileUpgradePlan, previewMigration } from "@party-stack/ontology-storage/module";
+import { notesUpgradeFixture } from "@party-stack/ontology-storage/testing";
+
+const { v1, v2 } = notesUpgradeFixture;
+const notes = buildModule(
+    defineModule({
+        ...v2,
+        migrations: [
+            {
+                id: "content-and-pins",
+                from: v1,
+                objects: {
+                    Note: recordExpression({
+                        id: inputPath("id"),
+                        content: inputPath("body"),
+                        pinned: { kind: "literal", value: { value: false } },
+                    }),
+                },
+            },
+        ],
+        indexes: [
+            {
+                name: "pinned",
+                kind: "ordered",
+                objectType: "Note",
+                expressions: [inputPath("pinned"), inputPath("id")],
+            },
+        ],
+    })
+);
+const plan = compileUpgradePlan(notes.manifest, v1);
+const document = previewMigration(plan.steps[0]!, "Note", { limit: 10 });
+const edit = plan.migrateAction("edit", { note: "a", body: "revised" });
+```
+
+The example shows the stored expressions. For typed authoring use
+[`generateMigration` with a query fragment](../ontology-backend/MODULES.md#author-a-contract).
+The preview is a query document for the earlier definition. Installation uses the same
+expressions and validates all rows. For example, a checked integer conversion rejects
+a fractional value even if the provider's native cast would round it.
+
+`compileUpgradePlan` does no I/O. Each migration targets the next source in the list, ending
+at the module's definition. Keep the same property or parameter `id` across a rename.
+Without an explicit projection the compiler matches by stable ID, defaulting to the
+name. Explicit projections produce a complete replacement record. Dropping a field
+requires omitting it from that output. Use `objects: { OldNote: false }` to retire a type.
+
+The plan checks action replay separately. The edit parameter in this example follows
+its stable ID from `body` to `content`. The compiler can prove simple assignments with
+stable effects. A custom `actions` projection asserts semantic compatibility and must
+still validate. Use `actions: { edit: false }` to block old invocations for review.
+Rekeying requires a separate strategy for references and collisions.
+
+A compatibility read requires recoverable fields. For example, a rename can preserve
+the old comparison order. Converting decimal text to an integer changes the sort order
+and prevents translating an old cursor through the conversion.
+
+### Pinning code
+
+An authored function uses `{ javascript: source, export: "run" }` or
+`{ external: "contacts.lookup", version: "3" }`. The release pins each JavaScript export by
+its file's digest and function signature. Hosts resolve versioned requirements and verify
+artifacts before installation. Storage records the implementation with the generation and
+rejects different bindings under an existing implementation ID. A code rollback with a
+compatible schema preserves intervening writes. See [building a release](../ontology-backend/MODULES.md#build-a-release).
+
+### Installing and retiring layouts
+
+`installModule({ tables, namespace, module, expected, blobs })` checks the current
+revision and generation in the transaction that publishes the target. It copies
+rewritten types in key order, preserving primary keys and attachment roots.
+Unchanged tables are reused. Use `installModuleIn(tx, options)` when an existing
+transaction must record the change with other local data. Its caller must propagate
+any error to abort that transaction. No provider I/O belongs in an activation callback.
+
+Use `readModuleState(tables, namespace)` to inspect the active release. An
+unversioned stamp alone cannot establish a revision. List known source revisions
+in `adopt`. Exactly one must match the stored layout. A superseded table keeps its
+own blob roots until explicit cleanup with `retireLayouts({ tables, namespace,
+throughGeneration, blobs })`. The current generation cannot be retired.
+
+For [online deployment](MIGRATIONS.md), use `prepareOwnedUpgrade` at the authority.
+A pure field rename can reuse its encoding. The portable copy path stages changed
+tables separately, then replays changed keys before switching the active layout.
 
 ## Attachments and retention
 
@@ -210,10 +309,33 @@ permits recoverable byte eviction independently of retained identities. Staging,
 byte caching, alias mappings and GC use durable metadata and write/delete intents
 so external byte IO does not hold a row transaction open.
 
+For a page of attachments, call `blobs.in(tx).retainMany(changes)` in the
+transaction that writes the rows. Supply one entry per owner with its complete
+`ids` list. An empty list releases that owner. Use `bytes: false` to retain only
+the identity of a downloadable attachment. Other owners can keep its bytes
+pinned. A `group` lets the transaction release all matching roots together.
+
 `delete` explicitly deletes the local object. It does not infer a remote deletion
 or schedule row eviction. The backend/replica owns journaling, demand, row
 retention and GC scheduling; the blob service provides its own collection
 operation for that lifecycle to call.
+
+## Key-ordered reads
+
+For rows whose decoded top-level ID always equals the storage key, declare
+`Table.make({ name: "Task", keyField: "id" })`. The field must match on every
+existing row and every writer must preserve it. Writes check the decoded
+value. Changing that invariant for existing data requires a migration.
+The planner can use the ascending row key that already breaks ties for
+`ORDER BY title, id`. A descending ID or a cursor that supplies a different
+ID keeps its original ordering semantics. A unique index alone cannot prove
+that its field equals the row key.
+
+A key equality or a small positive `in` inside a conjunction can use a
+batched row lookup. The executor rechecks the whole predicate, order,
+cursor and limit on the candidates. This avoids eagerly creating a second
+unique index per type. Range scans and descending order can still use a
+secondary index when needed.
 
 ## Engine entry points
 

@@ -1,9 +1,27 @@
-import { BackendError } from "@party-stack/ontology-backend";
+import { BackendError, liveQueryHandler } from "@party-stack/ontology-backend";
 import { Clock, Effect, Queue, Random, Ref, Stream } from "effect";
 import { deliveryRecovery } from "./recovery.js";
-import { superviseWatch } from "./watch.js";
 import type { ReplicaService } from "./engine.js";
-import type { OntologySource } from "@party-stack/ontology-backend/protocol";
+import type { OntologyBackendService, SpeculativeReplication } from "@party-stack/ontology-backend";
+
+/** The kernel needs only the bound session operations while forwarding a child write. */
+export type BoundParent = Pick<OntologyBackendService, "sourceId" | "supportsIdempotency"> &
+    SpeculativeReplication;
+
+/** Both an authority and a parent can be a delivery source. A lease only adds
+ * ordered submissions and action interest to the existing live query. */
+export type DeliverySource = Pick<OntologyBackendService, "sourceId" | "liveQuery" | "speculative">;
+export const bindParent = (backend: DeliverySource): BoundParent | undefined => {
+    const { speculative, sourceId } = backend;
+    // Keep dynamic method lookup when a followed definition reopens its engine.
+    return (
+        speculative &&
+        Object.create(speculative, {
+            sourceId: { value: sourceId },
+            supportsIdempotency: { value: true },
+        })
+    );
+};
 
 interface ParentAuthentication {
     readonly awaitActive?: Effect.Effect<void>;
@@ -11,7 +29,7 @@ interface ParentAuthentication {
     readonly awaitActivation: (after: number) => Effect.Effect<void>;
 }
 
-/** Parent forwarding owns action events/deadlines, independently of read heartbeats. */
+/** Parent forwarding owns action events and deadlines independently of row delivery. */
 const runParentActions = Effect.fnUntraced(function* (options: {
     readonly child: ReplicaService;
     readonly queue: Queue.Queue<void>;
@@ -44,39 +62,52 @@ const runParentActions = Effect.fnUntraced(function* (options: {
     }
 });
 
-/** The parent's storage determines whether acceptance survives process exit.
- * A memory parent's acceptance is not a persistent durability guarantee.
- */
-export const replicaStateSource = (parent: ReplicaService): OntologySource => {
-    // A retired engine (a followed replica reopening) ends its streams, so children resubscribe
-    // to the engine that replaces it.
-    const end = <A>(stream: Stream.Stream<A, BackendError>) => Stream.interruptWhen(stream, parent.retired);
+/** Retained delivery uses the same query entry point with or without a
+ * parent lease. Session controls never have an independent data stream. */
+export function bindSession(
+    speculative: SpeculativeReplication,
+    open: ReplicaService["subscribeClient"] | undefined,
+    acknowledge: ReplicaService["acknowledgeDelivery"]
+) {
     return {
-        sourceId: parent.sourceId,
-        outbox: { remove: parent.remove, retry: parent.retry, edit: parent.edit },
-        supportsIdempotency: true,
-        openClient: parent.openClient,
-        read: parent.readClient,
-        subscribe: (session, view, policy, resume) =>
-            Effect.map(parent.subscribeClient(session, view, policy, resume), (subscription) => ({
-                ...subscription,
-                frames: end(subscription.frames),
-            })),
-        accept: parent.acceptClient,
-        acknowledgeDelivery: parent.acknowledgeDelivery,
-        updateView: parent.updateClientView,
-        demand: (subset) =>
-            end(
-                Stream.concat(
-                    Stream.fromEffect(parent.demand(subset).pipe(Effect.andThen(parent.syncSubset(subset)))),
-                    Stream.never
-                ).pipe(Stream.scoped)
-            ),
-        subscribeChanges: Effect.map(parent.subscribeChanges, end),
-        submit: parent.submitClient,
-        acknowledge: parent.acknowledgeClient,
+        speculative,
+        liveQuery: liveQueryHandler(undefined, (query, { delivery: { client, policy, resume } }) =>
+            client && open
+                ? open(client.session, { query, generation: client.generation }, policy, resume)
+                : Effect.fail(
+                      new BackendError({
+                          operation: "liveQuery",
+                          kind: "NotImplemented",
+                          message: "Client delivery requires a live parent session.",
+                          retryable: false,
+                      })
+                  )
+        ),
+        acknowledgeDelivery: { speculative: open && acknowledge },
     };
-};
+}
+
+export const sessionControls = (parent: ReplicaService): SpeculativeReplication => ({
+    outbox: { remove: parent.remove, retry: parent.retry, edit: parent.edit },
+    openClient: parent.openClient,
+    read: parent.readClient,
+    updateView: parent.updateClientView,
+    submit: parent.submitClient,
+    acknowledge: parent.acknowledgeClient,
+});
+
+// A followed definition can replace a running engine. Stop its old
+// readers so that clients resume against the new engine and contract.
+export const sessionDelivery =
+    (parent: ReplicaService): ReplicaService["subscribeClient"] =>
+    (...args) =>
+        Effect.map(parent.subscribeClient(...args), (opened) => ({
+            ...opened,
+            frames: Stream.interruptWhen(opened.frames, parent.retired),
+        }));
+
+export const kernelSessions = (parent: ReplicaService) =>
+    bindSession(sessionControls(parent), sessionDelivery(parent), parent.acknowledgeDelivery);
 
 /** Selected delivery has one installer. Local selection changes reacquire its
  * scoped producer; installed row witnesses survive action-only interest changes.
@@ -85,7 +116,7 @@ export const replicaStateSource = (parent: ReplicaService): OntologySource => {
  */
 export const connectReplicaDelivery = Effect.fn("Replica.connectDelivery")(function* (
     child: ReplicaService,
-    source?: OntologySource,
+    backend: DeliverySource,
     options?: {
         /** Upper bound on the wait before reconnecting; each wait is jittered between half of it
          * and all of it. Default one second. */
@@ -93,6 +124,7 @@ export const connectReplicaDelivery = Effect.fn("Replica.connectDelivery")(funct
         readonly authentication?: ParentAuthentication;
     }
 ) {
+    const source = bindParent(backend);
     const retry = options?.retryIntervalMs ?? 1_000;
     const error = yield* Ref.make<BackendError | undefined>(undefined);
     const selectionWake = yield* Queue.sliding<void>(1);
@@ -110,7 +142,7 @@ export const connectReplicaDelivery = Effect.fn("Replica.connectDelivery")(funct
                 const result = yield* Effect.result(
                     Effect.scoped(
                         Effect.gen(function* () {
-                            const opened = yield* child.openParentDelivery(source);
+                            const opened = yield* child.openParentDelivery(backend);
                             span.event("replica.subscribed", yield* Clock.currentTimeNanos, {
                                 diagnostic: true,
                                 generation: opened.generation,
@@ -213,6 +245,18 @@ export const connectReplicaDelivery = Effect.fn("Replica.connectDelivery")(funct
                             });
                             yield* Effect.raceFirst(consume, changed);
                         })
+                    ).pipe(
+                        Effect.catchDefect((cause) =>
+                            Effect.fail(
+                                new BackendError({
+                                    operation: "delivery",
+                                    kind: "Internal",
+                                    retryable: false,
+                                    message: "The delivery subscription failed unexpectedly.",
+                                    cause,
+                                })
+                            )
+                        )
                     )
                 );
                 if (result._tag === "Failure") {
@@ -250,14 +294,19 @@ export const connectReplicaDelivery = Effect.fn("Replica.connectDelivery")(funct
                 }
                 // Jittered within the interval: children of one parent that lost their streams
                 // together (a restart, or a reopen under a new definition) spread their reconnects.
-                yield* Effect.sleep(Math.max(1, Math.round(retry * (yield* Random.nextBetween(0.5, 1)))));
+                yield* Effect.sleep(
+                    Math.max(
+                        1,
+                        result._tag === "Failure" ? (result.failure.retryAfterMs ?? 0) : 0,
+                        Math.round(retry * (yield* Random.nextBetween(0.5, 1)))
+                    )
+                );
             }
         }).pipe(
             Effect.withSpan("Replica.delivery", { root: true, attributes: { activity: "subscription" } })
         ),
         { startImmediately: true }
     );
-    const syncOnce = source ? child.syncParent(source) : child.syncOnce;
     if (source)
         yield* Effect.forkScoped(
             runParentActions({
@@ -269,151 +318,9 @@ export const connectReplicaDelivery = Effect.fn("Replica.connectDelivery")(funct
             }),
             { startImmediately: true }
         );
-    return { syncOnce, lastError: Ref.get(error) } satisfies ParentConnection;
+    return { lastError: Ref.get(error) } satisfies ParentConnection;
 });
 
 export interface ParentConnection {
-    readonly syncOnce: Effect.Effect<void, BackendError>;
     readonly lastError: Effect.Effect<BackendError | undefined>;
 }
-
-/** One scoped connection, not another Replica engine. Subscriptions are acquired
- * before the initial snapshot. Closing the scope stops transfer without removing
- * work already accepted by the parent or locally retained for a later retry.
- */
-export const connectReplicaParent = Effect.fn("Replica.connectParent")(function* (
-    child: ReplicaService,
-    source: OntologySource,
-    options?: {
-        readonly retryIntervalMs?: number;
-        readonly heartbeatIntervalMs?: number;
-        readonly authentication?: ParentAuthentication;
-    }
-) {
-    const retryIntervalMs = options?.retryIntervalMs ?? 1_000;
-    const heartbeatIntervalMs = options?.heartbeatIntervalMs ?? 60_000;
-    if (
-        !Number.isFinite(retryIntervalMs) ||
-        retryIntervalMs < 1 ||
-        !Number.isFinite(heartbeatIntervalMs) ||
-        heartbeatIntervalMs < 1
-    )
-        return yield* new BackendError({
-            operation: "replica.connectParent",
-            kind: "InvalidConfiguration",
-            message: "Parent retry and heartbeat intervals must be positive numbers.",
-            retryable: false,
-        });
-    const error = yield* Ref.make<BackendError | undefined>(undefined);
-    const childChanges = yield* child.subscribeChanges;
-    const queue = yield* Queue.sliding<void>(1);
-    let closed = false;
-    yield* Effect.addFinalizer(() =>
-        Effect.sync(() => {
-            closed = true;
-        }).pipe(Effect.andThen(Queue.shutdown(queue)))
-    );
-    const wake = Queue.offer(queue, undefined).pipe(Effect.asVoid);
-    const syncOnce = Effect.suspend(() =>
-        closed
-            ? Effect.fail(
-                  new BackendError({
-                      operation: "replica.connectParent",
-                      kind: "Unavailable",
-                      retryable: false,
-                      message: "Parent connection is closed.",
-                  })
-              )
-            : child.syncParent(source)
-    ).pipe(
-        Effect.tap(() =>
-            Effect.gen(function* () {
-                if (!(yield* child.pending)[0]?.failure) yield* Ref.set(error, undefined);
-            })
-        ),
-        Effect.tapError((failure) => Ref.set(error, failure))
-    );
-    yield* Effect.forkScoped(
-        Effect.gen(function* () {
-            const span = yield* Effect.currentSpan;
-            yield* superviseWatch({
-                authentication: options?.authentication,
-                retryDelayMs: retryIntervalMs,
-                acquire: () =>
-                    Effect.succeed(
-                        Stream.unwrap(
-                            Effect.gen(function* () {
-                                yield* options?.authentication?.awaitActive ?? Effect.void;
-                                const changes = yield* source.subscribeChanges;
-                                span.event("replica.subscribed", yield* Clock.currentTimeNanos, {
-                                    diagnostic: true,
-                                });
-                                // Refresh after every acquisition: events during a gap are not replayable hints.
-                                yield* wake;
-                                return changes;
-                            })
-                        )
-                    ),
-                onValue: () =>
-                    Effect.gen(function* () {
-                        span.event("replica.invalidation", yield* Clock.currentTimeNanos, {
-                            diagnostic: true,
-                        });
-                        yield* wake;
-                    }),
-                onError: (failure) =>
-                    Effect.gen(function* () {
-                        if (failure) {
-                            span.event("replica.disconnected", yield* Clock.currentTimeNanos, {
-                                diagnostic: true,
-                                kind: failure.kind,
-                            });
-                            yield* Ref.set(error, failure);
-                        }
-                        yield* child.reportWatchFailure(failure);
-                    }),
-            });
-        }).pipe(
-            Effect.withSpan("Replica.watchParent", { root: true, attributes: { activity: "subscription" } })
-        ),
-        { startImmediately: true }
-    );
-    yield* Effect.forkScoped(
-        Stream.runForEach(childChanges, () => wake),
-        { startImmediately: true }
-    );
-    yield* Effect.forkScoped(
-        Effect.gen(function* () {
-            for (;;) {
-                yield* Effect.raceFirst(Queue.take(queue), Effect.sleep(heartbeatIntervalMs));
-                const result = yield* Effect.result(child.refreshParent(source));
-                if (result._tag === "Failure") {
-                    yield* Ref.set(error, result.failure);
-                    if (result.failure.retryable) {
-                        yield* Effect.sleep(retryIntervalMs);
-                        yield* wake;
-                    }
-                }
-            }
-        }),
-        { startImmediately: true }
-    );
-    yield* Effect.forkScoped(
-        runParentActions({
-            child,
-            queue: child.outboxWakeups,
-            run: child.forwardParentActions(source).pipe(
-                Effect.tap(() =>
-                    Effect.gen(function* () {
-                        if (!(yield* child.pending)[0]?.failure) yield* Ref.set(error, undefined);
-                    })
-                )
-            ),
-            onError: (failure) => Ref.set(error, failure),
-            retryIntervalMs,
-        }),
-        { startImmediately: true }
-    );
-    yield* wake;
-    return { syncOnce, lastError: Ref.get(error) } satisfies ParentConnection;
-});

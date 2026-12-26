@@ -4,7 +4,7 @@ import type { ReplicaService as PublicReplica } from "./service.js";
 export const kernel = Symbol("Replica.kernel");
 /** The backend the replica's current engine syncs with. */
 export const upstream = Symbol("Replica.upstream");
-export interface ReplicaHandle {
+interface ReplicaHandle {
     readonly [kernel]: ReplicaService;
 }
 

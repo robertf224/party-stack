@@ -1,9 +1,10 @@
 import { it } from "@effect/vitest";
-import { o } from "@party-stack/ontology-spec";
+import { Type, Expression } from "@party-stack/ontology-spec";
 import {
     contains,
     context,
     eq,
+    exists,
     field,
     literal,
     selectCase,
@@ -19,29 +20,32 @@ import {
     lt,
     not,
 } from "@party-stack/ontology-storage";
-import { Effect, Schema } from "effect";
+import * as Memory from "@party-stack/ontology-storage/memory/tables";
+import { Effect, Schema, Stream } from "effect";
 import { describe, expect } from "vitest";
 import { policyProperties } from "./policy.js";
+import { projectionCheckpoints } from "./policy/changes.js";
 import { policyIndexes } from "./policy/indexes.js";
+import { grantImpact, grantKeyLimit } from "./policy/planner.js";
 import { evaluatePolicyView } from "./policy/view.js";
 import type { QueryReader } from "./query.js";
-import type { OntologyIR, QuerySelection, TypeDef } from "@party-stack/ontology-spec";
-import type { Query as Scan } from "@party-stack/ontology-storage";
+import type { OntologyIR, Query as QueryIR, QuerySelection, TypeDef } from "@party-stack/ontology-spec";
+import type { Key, Query as Scan } from "@party-stack/ontology-storage";
 
-const property = (name: string, type: TypeDef = o.string({})) => ({ name, displayName: name, type });
+const property = (name: string, type: TypeDef = Type.string({})) => ({ name, displayName: name, type });
 const definition = (): OntologyIR => ({
     types: [],
     linkTypes: [],
     actionTypes: [],
     functions: [],
-    context: { type: o.struct({ fields: [property("user")] }) },
+    context: { type: Type.struct({ fields: [property("user")] }) },
     objectTypes: [
         {
             name: "Project",
             displayName: "Project",
             pluralDisplayName: "Projects",
             primaryKey: "id",
-            properties: [property("id"), property("admins", o.list({ elementType: o.string({}) }))],
+            properties: [property("id"), property("admins", Type.list({ elementType: Type.string({}) }))],
         },
         {
             name: "Issue",
@@ -52,7 +56,7 @@ const definition = (): OntologyIR => ({
                 property("id"),
                 property("title"),
                 property("projectId"),
-                property("rank", o.integer({})),
+                property("rank", Type.integer({})),
                 property("secret"),
             ],
         },
@@ -84,6 +88,33 @@ function reader(ir: OntologyIR, data: Record<string, Record<string, unknown>[]>)
     };
     return { source, calls };
 }
+
+function projectGrants() {
+    const ir = definition();
+    ir.policy = {
+        objects: {
+            select: [
+                sub("projects", {
+                    from: { source: { objectType: "Project" }, binding: "p" },
+                    where: contains(field("p", "admins"), context("user")),
+                    select: [
+                        selectField("id", field("p", "id")),
+                        sub("issues", {
+                            from: { source: { objectType: "Issue" }, binding: "i" },
+                            where: eq(field("i", "projectId"), field("p", "id")),
+                            select: [
+                                selectField("id", field("i", "id")),
+                                selectField("title", field("i", "title")),
+                            ],
+                        }),
+                    ],
+                }),
+            ],
+        },
+    };
+    return ir;
+}
+
 const strategies = ["rewrite", "eager"] as const;
 
 describe("authorization planning", () => {
@@ -301,6 +332,230 @@ describe("authorization planning", () => {
         { arbitrary: { runs: 120 } }
     );
 
+    it.effect("pages root issues through selective projects or a small ordered issue prefix", () =>
+        Effect.gen(function* () {
+            const ir = projectGrants();
+            // Denied issues sort before every allowed one in the sparse case.
+            // In the dense case the first ordered page already has enough.
+            for (const sparse of [true, false])
+                for (const sort of [true, false]) {
+                    const data = {
+                        Project: Array.from({ length: 500 }, (_, i) => ({
+                            id: "p" + i,
+                            admins: !sparse || i === 499 ? ["alice"] : [],
+                        })),
+                        Issue: Array.from({ length: 5000 }, (_, i) => {
+                            const id = String(i).padStart(5, "0");
+                            return { id, title: id, projectId: "p" + Math.floor(i / 10), secret: "hidden" };
+                        }),
+                    };
+                    const query: Scan = {
+                        orderBy: sort ? [{ field: scanField("title"), direction: "asc" }] : undefined,
+                        limit: 4,
+                        offset: 2,
+                    };
+                    const { source, calls } = reader(ir, data);
+                    const view = evaluatePolicyView(source, { user: "alice" });
+                    const result = yield* view.tx.loadSubset("Issue", query);
+                    const start = sparse ? 4992 : 2;
+                    expect(result.map((row) => row.value)).toEqual(
+                        data.Issue.slice(start, start + 4).map(({ id, title }) => ({ id, title }))
+                    );
+                    const seen = (objectType: string) =>
+                        calls.filter((c) => c.objectType === objectType).reduce((n, c) => n + c.returned, 0);
+                    expect(seen("Project")).toBeLessThan(40);
+                    expect(seen("Issue")).toBeLessThan(40);
+                    if (sparse)
+                        expect(calls.map((c) => [c.objectType, c.query?.limit, c.returned])).toContainEqual([
+                            "Issue",
+                            6,
+                            6,
+                        ]);
+                }
+        })
+    );
+    it("tests a keyed child against its one project without reading the other grants", async () => {
+        const ir = projectGrants();
+        const data = {
+            Project: Array.from({ length: 1000 }, (_, i) => ({
+                id: "p" + i,
+                admins: i === 500 ? [] : ["alice"],
+            })),
+            Issue: [
+                { id: "mine", projectId: "p123", title: "Allowed", secret: "private" },
+                { id: "theirs", projectId: "p500", title: "Hidden", secret: "private" },
+            ],
+        };
+        for (const key of ["mine", "theirs", "missing"]) {
+            const { source, calls } = reader(ir, data);
+            const read = (r: QueryReader, strategy: "rewrite" | "eager") =>
+                Effect.runPromise(
+                    evaluatePolicyView(r, { user: "alice" }, undefined, strategy).tx.get("Issue", key)
+                );
+            const rows = await read(source, "rewrite");
+            const reference = reader(ir, data);
+            expect(rows).toEqual(await read(reference.source, "eager"));
+            expect(rows).toEqual(key === "mine" ? { id: "mine", title: "Allowed" } : undefined);
+            expect(calls[0]?.objectType).toBe("Issue");
+            expect(calls.reduce((total, call) => total + call.returned, 0)).toBeLessThanOrEqual(2);
+            expect(reference.calls.reduce((total, call) => total + call.returned, 0)).toBeGreaterThanOrEqual(
+                999
+            );
+        }
+    });
+    it.effect("a parent grant reads only affected keys and rechecks moved, deleted and hidden children", () =>
+        Effect.gen(function* () {
+            const ir = projectGrants();
+            const project = (id: string) => ({ id, admins: ["alice"] });
+            const issue = (id: string, projectId: string) => ({
+                id,
+                title: id,
+                projectId,
+                secret: "private",
+            });
+            const data = {
+                Project: [
+                    project("one"),
+                    project("two"),
+                    ...Array.from({ length: 100 }, (_, i) => project(String(i))),
+                ],
+                Issue: [
+                    issue("stay", "one"),
+                    issue("gone", "one"),
+                    issue("move", "one"),
+                    issue("sibling", "one"),
+                    issue("outside", "two"),
+                    ...Array.from({ length: 100 }, (_, i) => issue("other" + i, String(i))),
+                ],
+            };
+            const { source, calls } = reader(ir, data);
+            let version = 0;
+            const dirty = new Map<string, Set<Key>>();
+            const views = projectionCheckpoints({
+                namespace: "test",
+                tables: yield* Memory.make(),
+                current: Effect.sync(() => version),
+                dirty: () => Effect.succeed(dirty),
+                wakes: Effect.succeed(Stream.empty),
+            });
+            yield* views.ensureIndexes;
+            const bind = () => views.bind("alice", source, ir, { user: "alice" });
+            const first = yield* bind().pull({});
+            expect(first.commits[0]?.changes).toHaveLength(207);
+            const edit = Effect.fnUntraced(function* (cursor: string) {
+                calls.length = 0;
+                version++;
+                const page = yield* bind().pull({ cursor });
+                expect(calls.length).toBeLessThan(7);
+                expect(calls.reduce((n, call) => n + call.returned, 0)).toBeLessThan(16);
+                return page;
+            });
+            // The FK is not a readable property. A moved row has to be checked
+            // independently even when it no longer matches the changed parent.
+            dirty.set("Project", new Set(["one"]));
+            dirty.set("Issue", new Set(["move", "gone", "outside"]));
+            data.Project[0]!.admins = [];
+            data.Issue[2] = { ...issue("move", "two"), title: "new" };
+            data.Issue.splice(1, 1);
+            data.Issue[3] = issue("outside", "one");
+            const second = yield* edit(first.cursor);
+            const changes = second.commits.flatMap((c) => c.changes);
+            expect(
+                changes
+                    .filter((c) => c.kind === "delete")
+                    .map((c) => c.key)
+                    .sort()
+            ).toEqual(["gone", "one", "outside", "sibling", "stay"]);
+            expect(changes.filter((c) => c.kind === "put")).toEqual([
+                { kind: "put", objectType: "Issue", key: "move", value: { id: "move", title: "new" } },
+            ]);
+            dirty.delete("Issue");
+            data.Project[0]!.admins = ["bob"];
+            expect((yield* edit(second.cursor)).commits).toEqual([]);
+            data.Project[0]!.admins = ["alice"];
+            const grant = yield* edit(second.cursor);
+            expect(grant.commits.flatMap((c) => c.changes.map((r) => r.key)).sort()).toEqual([
+                "one",
+                "outside",
+                "sibling",
+                "stay",
+            ]);
+        })
+    );
+
+    it.effect("a bounded probe revokes and restores all children, including matches beyond the probe", () =>
+        Effect.gen(function* () {
+            const ir = projectGrants();
+            const parent = { id: "one", admins: ["alice"] };
+            const data = {
+                Project: [parent],
+                Issue: Array.from({ length: grantKeyLimit + 5 }, (_, i) => ({
+                    id: String(i),
+                    projectId: "one",
+                    title: "ok",
+                })),
+            };
+            const { source, calls } = reader(ir, data);
+            let revision = 0;
+            const view = projectionCheckpoints({
+                namespace: "large",
+                tables: yield* Memory.make(),
+                current: Effect.sync(() => revision),
+                dirty: () => Effect.succeed(new Map<string, Set<Key>>([["Project", new Set(["one"])]])),
+                wakes: Effect.succeed(Stream.empty),
+            });
+            yield* view.ensureIndexes;
+            const feed = view.bind("alice", source, ir, { user: "alice" });
+            const all = yield* feed.pull({});
+            expect(all.commits[0]?.changes).toHaveLength(data.Issue.length + 1);
+            parent.admins = [];
+            revision++;
+            calls.length = 0;
+            const none = yield* feed.pull({ cursor: all.cursor });
+            expect(none.commits[0]?.changes).toHaveLength(data.Issue.length + 1);
+            expect(none.commits[0]?.changes.every((c) => c.kind === "delete")).toBe(true);
+            expect(calls.filter((c) => c.objectType === "Issue")).toHaveLength(1);
+            // The previous view now has no children. The probe uses the
+            // smaller bound and must discard its partial result entirely.
+            revision++;
+            parent.admins = ["alice"];
+            calls.length = 0;
+            const restored = yield* feed.pull({ cursor: none.cursor });
+            expect(calls.some((c) => c.returned === grantKeyLimit + 1)).toBe(true);
+            expect(restored.commits[0]?.changes).toEqual(all.commits[0]?.changes);
+        })
+    );
+
+    it("does not narrow a grant with a competing path, second parent read or window", () => {
+        const ir = projectGrants();
+        const select = ir.policy!.objects.select;
+        const root = select[0]!;
+        if (root.kind !== "sub") throw new Error("Expected a project grant");
+        const parent = root.value.query;
+        expect(grantImpact(ir, "Issue").via).toEqual({
+            parent: "Project",
+            primaryKey: "id",
+            field: "projectId",
+        });
+        parent.page = { limit: 1 };
+        expect(grantImpact(ir, "Issue").via).toBeUndefined();
+        delete parent.page;
+        select.push(
+            sub("other", {
+                from: { source: { objectType: "Issue" }, binding: "i" },
+                select: [selectField("id", field("i", "id"))],
+            })
+        );
+        expect(grantImpact(ir, "Issue").via).toBeUndefined();
+        select.pop();
+        parent.where = exists({
+            from: { source: { objectType: "Project" }, binding: "witness" },
+            where: contains(field("witness", "admins"), context("user")),
+            select: [],
+        });
+        expect(grantImpact(ir, "Issue").via).toBeUndefined();
+    });
+
     it("rewrites a keyed request into policy scans instead of acquiring all authorized rows", async () => {
         const ir = definition();
         ir.policy = {
@@ -415,7 +670,7 @@ it("narrows a token's Post Approval/Bid grant while preserving the final caller 
         linkTypes: [],
         actionTypes: [],
         functions: [],
-        context: { type: o.struct({ fields: [property("approvalId")] }) },
+        context: { type: Type.struct({ fields: [property("approvalId")] }) },
         objectTypes: [
             {
                 name: "PostApproval",
@@ -433,7 +688,7 @@ it("narrows a token's Post Approval/Bid grant while preserving the final caller 
                     property("id"),
                     property("approvalId"),
                     property("status"),
-                    property("rank", o.integer({})),
+                    property("rank", Type.integer({})),
                 ],
             },
             {
@@ -499,15 +754,20 @@ it("narrows a token's Post Approval/Bid grant while preserving the final caller 
     expect(planned).toEqual(oracle);
     expect(planned.map((row) => row.key)).toEqual(["bid-b"]);
     expect(calls.map((call) => call.objectType)).toEqual(["PostApproval", "Bid"]);
-    expect(calls[0]!.query?.where).toEqual(scanEq(scanField("id"), "approval-42"));
-    expect(calls[1]!.returned).toBe(2);
-    expect(calls[1]!.query?.limit).toBeUndefined();
+    expect(
+        evaluateQuery(
+            data.PostApproval.map((value) => ({ key: value.id, value })),
+            calls[0]!.query
+        ).map((row) => row.key)
+    ).toEqual(["approval-42"]);
+    expect(calls[1]!.returned).toBe(1);
+    expect(calls[1]!.query?.limit).toBe(1);
     expect(
         evaluateQuery(
             data.Bid.map((value) => ({ key: value.id, value })),
             calls[1]!.query
         ).map((row) => row.key)
-    ).toEqual(["bid-a", "bid-b"]);
+    ).toEqual(["bid-b"]);
 });
 
 it("reads only the ordered authorized prefix, then masks fields and applies the caller's offset", async () => {
@@ -538,6 +798,199 @@ it("reads only the ordered authorized prefix, then masks fields and applies the 
     expect(calls[0]?.returned).toBe(2);
     expect(calls[0]?.query?.orderBy?.[0]?.field).toEqual(scanField("title"));
 });
+
+it("reads only the authorized rows a cursor page can return, masked as before", async () => {
+    const ir = definition();
+    ir.policy = {
+        objects: {
+            select: [
+                sub("issues", {
+                    from: { source: { objectType: "Issue" }, binding: "i" },
+                    where: eq(field("i", "projectId"), literal("visible")),
+                    select: [selectField("title", field("i", "title"))],
+                }),
+            ],
+        },
+    };
+    const issues = [
+        ...["a", "b", "c", "d", "e"].map((id) => ({
+            id,
+            title: "T",
+            projectId: "visible",
+            secret: "masked",
+        })),
+        // Denied rows between and after the authorized ones never fill the page.
+        { id: "b2", title: "T", projectId: "denied", secret: "private" },
+        { id: "c2", title: "T", projectId: "denied", secret: "private" },
+        { id: "f", title: "U", projectId: "visible", secret: "masked" },
+    ];
+    const orderBy = [{ field: scanField("title") }];
+    const after = { values: ["T"], key: "b" };
+    for (const [scan, keys, pushed] of [
+        [{ orderBy, after, limit: 2 }, ["c", "d"], 2],
+        [{ orderBy, after, offset: 1, limit: 2 }, ["d", "e"], 3],
+        [{ orderBy, after }, ["c", "d", "e", "f"], undefined],
+        [{ orderBy, after, limit: 0 }, [], 0],
+    ] as const) {
+        const { source, calls } = reader(ir, { Issue: issues });
+        const rows = await Effect.runPromise(evaluatePolicyView(source, {}).tx.loadSubset("Issue", scan));
+        expect(rows).toEqual(keys.map((id) => ({ key: id, value: { id, title: id === "f" ? "U" : "T" } })));
+        expect(calls).toHaveLength(1);
+        expect(calls[0]!.query).toMatchObject({ after, orderBy: [{ field: scanField("title") }] });
+        expect(calls[0]!.query?.limit).toBe(pushed);
+        expect(calls[0]!.returned).toBe(pushed ?? keys.length);
+    }
+    // A cursor compares its order's values, so it needs the same access as ordering by them.
+    const { source, calls } = reader(ir, { Issue: issues });
+    await expect(
+        Effect.runPromise(
+            evaluatePolicyView(source, {}).tx.loadSubset("Issue", {
+                orderBy: [{ field: scanField("secret") }],
+                after: { values: ["masked"], key: "a" },
+                limit: 1,
+            })
+        )
+    ).rejects.toMatchObject({ kind: "Forbidden" });
+    expect(calls).toHaveLength(0);
+});
+
+const scalar = Schema.Literals(["A", "B", "C"]);
+const rank = Schema.optional(Schema.NullOr(Schema.Literals([0, 1, 2])));
+const keys = Schema.Literals(["a", "b", "c", "d", "e", "f", "g"]);
+it.effect.prop(
+    "a cursor page has the same rows and masks as evaluating every grant in full",
+    [
+        Schema.Array(
+            Schema.Struct({
+                id: keys,
+                title: scalar,
+                rank,
+                projectId: Schema.Literals(["p1", "p1", "p1", "p2", "denied"]),
+            })
+        ).check(Schema.isMinLength(4), Schema.isMaxLength(16)),
+        Schema.Struct({
+            grants: Schema.Literals([
+                "flat",
+                "residual",
+                "windowed",
+                "limited",
+                "conditional",
+                "nested",
+                "siblings",
+                "additional",
+            ]),
+            first: Schema.Literals(["title", "rank"]),
+            terms: Schema.Literals([1, 2]),
+            direction: Schema.Literals(["asc", "desc"]),
+            nulls: Schema.optional(Schema.Literals(["first", "last"])),
+            after: Schema.optional(Schema.Struct({ title: scalar, rank, key: keys })),
+            limit: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 4 }))),
+            offset: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 2 }))),
+            where: Schema.optional(Schema.Literals(["title", "rank"])),
+        }),
+    ],
+    ([generated, request]) =>
+        Effect.gen(function* () {
+            const ir = definition();
+            ir.objectTypes[1]!.properties.find((p) => p.name === "rank")!.type = Type.optional({
+                type: Type.integer({}),
+            });
+            const grant = (name: string, project: string, change: Partial<QueryIR> = {}) =>
+                sub(name, {
+                    from: { source: { objectType: "Issue" }, binding: name },
+                    where: eq(field(name, "projectId"), literal(project)),
+                    ...change,
+                    select: [
+                        selectField("title", field(name, "title")),
+                        selectField("rank", field(name, "rank")),
+                        ...(change.select ?? []),
+                    ],
+                });
+            const flat = grant("i", "p1");
+            const shapes: Record<typeof request.grants, readonly QuerySelection[]> = {
+                flat: [flat],
+                additional: [flat],
+                // A filter storage cannot apply, so the executor must window what it accepts.
+                residual: [
+                    grant("i", "p1", {
+                        where: eq(
+                            Expression.coalesce({
+                                expressions: [field("i", "projectId"), literal("none")],
+                            }),
+                            literal("p1")
+                        ),
+                    }),
+                ],
+                windowed: [
+                    grant("i", "p1", {
+                        orderBy: [{ expression: field("i", "title"), direction: "desc" }],
+                        page: { limit: 2 },
+                    }),
+                ],
+                limited: [grant("i", "p1", { page: { limit: 2 } })],
+                conditional: [
+                    grant("i", "p1", {
+                        select: [
+                            selectCase({
+                                branches: [
+                                    {
+                                        condition: eq(field("i", "title"), literal("A")),
+                                        select: [selectField("secret", field("i", "secret"))],
+                                    },
+                                ],
+                            }),
+                        ],
+                    }),
+                ],
+                nested: [
+                    grant("i", "p1", {
+                        select: [grant("j", "p2", { where: eq(field("j", "title"), field("i", "title")) })],
+                    }),
+                ],
+                siblings: [flat, grant("j", "p2", { select: [selectField("secret", field("j", "secret"))] })],
+            };
+            ir.policy = { objects: { select: [...shapes[request.grants]] } };
+            const options =
+                request.grants === "additional"
+                    ? { additionalObjects: { select: [grant("j", "p2")] } }
+                    : undefined;
+            const data = {
+                Issue: [...new Map(generated.map((row) => [row.id, { ...row, secret: "s" }])).values()],
+            };
+            const names = (
+                request.first === "title" ? (["title", "rank"] as const) : (["rank", "title"] as const)
+            ).slice(0, request.terms);
+            const { direction, nulls, after, limit, offset, where } = request;
+            const scan: Scan = {
+                orderBy: names.map((name) => ({ field: scanField(name), direction, nulls })),
+                limit,
+                offset,
+                ...(after ? { after: { values: names.map((name) => after[name]), key: after.key } } : {}),
+                ...(where
+                    ? {
+                          where:
+                              where === "title" ? scanEq(scanField("title"), "A") : lt(scanField("rank"), 2),
+                      }
+                    : {}),
+            };
+            const planned = reader(ir, data);
+            const load = (source: QueryReader, strategy: (typeof strategies)[number]) =>
+                evaluatePolicyView(source, {}, options, strategy).tx.loadSubset("Issue", scan);
+            const rows = yield* load(planned.source, "rewrite");
+            expect(rows).toEqual(yield* load(reader(ir, data).source, "eager"));
+            const pages = planned.calls.filter(({ query }) => query?.after || query?.limit !== undefined);
+            if (request.grants !== "flat" || where === "rank") {
+                // Only a grant's own page may reach storage: the caller's would drop rows
+                // another grant, an inexact filter or the mask still decides about.
+                if (request.grants !== "windowed" && request.grants !== "limited") expect(pages).toEqual([]);
+            } else if (after || limit !== undefined) {
+                expect(planned.calls).toEqual(pages);
+                if (limit !== undefined)
+                    expect(pages[0]!.returned).toBeLessThanOrEqual(limit + (offset ?? 0));
+            }
+        }),
+    { arbitrary: { runs: 1000, seed: "policy-cursor-v1" } }
+);
 
 it("leaves the caller's window outside multiple grants and an inexact caller filter", async () => {
     const ir = definition();

@@ -1,10 +1,11 @@
 import { expect, it } from "@effect/vitest";
-import { o, type OntologyIR } from "@party-stack/ontology-spec";
-import { Effect, Deferred, Fiber, Exit, Result, Scope, Stream } from "effect";
+import { Type as IRType, type OntologyIR } from "@party-stack/ontology-spec";
+import { Arbitrary, Schema, Effect, Deferred, Fiber, Exit, Result, Scope, Stream } from "effect";
 import { TestClock } from "effect/testing";
 import * as Memory from "../memory/tables.js";
 import { Table } from "../model.js";
 import { byteSource } from "./bytes.js";
+import { blobSpans } from "./ranges.js";
 import {
     makeBlobStorage,
     collectActionAttachments,
@@ -35,42 +36,238 @@ function memoryBytes() {
     return { values, bytes };
 }
 
-it("owner batches reflect roots added and released in this transaction across pages", async () => {
-    await Effect.runPromise(
-        Effect.scoped(
-            Effect.gen(function* () {
-                const tables = yield* Memory.make();
-                const blobs = yield* makeBlobStorage({
-                    namespace: "owners",
-                    tables,
-                    bytes: memoryBytes().bytes,
-                });
-                yield* tables.transaction((tx) => blobs.in(tx).retain("before", ["one", "two"]));
-                const owners = [
-                    "before",
-                    ...Array.from({ length: 260 }, (_, i) => "absent-" + i),
-                    "after",
-                    "before",
-                ];
-                yield* tables.transaction((tx) =>
-                    Effect.gen(function* () {
-                        const batch = blobs.in(tx);
-                        const read = batch.ownersWithRoots!;
-                        expect(yield* read([])).toEqual(new Set());
-                        expect(yield* read(owners)).toEqual(new Set(["before"]));
-                        yield* batch.retain("after", ["one"], { bytes: false, group: "test" });
-                        yield* batch.retain("unrelated", ["one"]);
-                        expect(yield* read(owners)).toEqual(new Set(["before", "after"]));
-                        yield* batch.release("before");
-                        expect(yield* read(owners)).toEqual(new Set(["after"]));
-                        yield* batch.releaseGroup("test");
-                        expect(yield* read(owners)).toEqual(new Set());
-                    })
+it.effect("native and streamed slices agree with Blob.slice and never replace full coverage", () =>
+    Effect.gen(function* () {
+        const content = new Blob(["abcdef"], { type: "text/plain" });
+        for (const native of [false, true]) {
+            const { values, bytes } = memoryBytes();
+            const ranges: unknown[] = [];
+            const blobs = yield* makeBlobStorage({
+                namespace: "ranges",
+                tables: yield* Memory.make(),
+                bytes: native
+                    ? {
+                          ...bytes,
+                          readRange: (key, range) =>
+                              Effect.sync(() => {
+                                  ranges.push(range);
+                                  return byteSource(
+                                      values.get(key)!.slice(range.offset, range.offset + range.length)
+                                  );
+                              }),
+                      }
+                    : bytes,
+            });
+            yield* blobs.stage("a", content);
+            for (const range of [
+                { offset: 1, length: 3 },
+                { offset: 4 },
+                { offset: 5, length: 100 },
+                { offset: 6 },
+                { offset: 30 },
+                { offset: 1, length: 0 },
+                { offset: 0 },
+            ]) {
+                const source = yield* blobs.readScoped("a", range);
+                const expected = content.slice(
+                    range.offset,
+                    range.length === undefined ? undefined : range.offset + range.length
                 );
+                expect(source!.size).toBe(expected.size);
+                expect(source!.type).toBe(content.type);
+                const actual = yield* collectByteBlob(source!);
+                expect(yield* Effect.promise(() => actual.text())).toBe(
+                    yield* Effect.promise(() => expected.text())
+                );
+            }
+            expect(ranges).toEqual(
+                native
+                    ? [
+                          { offset: 1, length: 3 },
+                          { offset: 4, length: 2 },
+                          { offset: 5, length: 1 },
+                      ]
+                    : []
+            );
+            expect(Result.isFailure(yield* Effect.result(blobs.readScoped("a", { offset: -1 })))).toBe(true);
+            expect((yield* blobs.metadata("a"))?.size).toBe(6);
+        }
+    })
+);
+const ownerBatch = Schema.Array(
+    Schema.Struct({
+        owner: Schema.Literals(["one", "two", "three", "four"]),
+        bytes: Schema.Boolean,
+        group: Schema.Literals(["a", "b"]),
+        ids: Schema.Array(Schema.Literals(["x", "y", "z", "shared"])),
+    })
+);
+it.effect.prop(
+    "retention flags match the remaining owner graph after replacement, group release and abort",
+    [
+        Arbitrary.schema(
+            Schema.Array(
+                Schema.Struct({
+                    changes: ownerBatch,
+                    rollback: Schema.Boolean,
+                    release: Schema.Literals(["a", "b", "skip"]),
+                })
+            )
+        ),
+    ],
+    ([steps]) =>
+        Effect.gen(function* () {
+            const tables = yield* Memory.make();
+            const storage = yield* makeBlobStorage({
+                namespace: "graph",
+                tables,
+                bytes: memoryBytes().bytes,
+            });
+            const graph = new Map<string, (typeof ownerBatch.Type)[number]>();
+            const seen = new Set<string>();
+            for (const { changes, rollback, release } of steps) {
+                const updates = new Map(changes.map((change) => [change.owner, change]));
+                const result = yield* Effect.result(
+                    tables.transaction((tx) =>
+                        Effect.gen(function* () {
+                            const roots = storage.in(tx);
+                            yield* roots.retainMany([...updates.values()]);
+                            if (release !== "skip") yield* roots.releaseGroup(release);
+                            if (rollback) return yield* Effect.fail("rollback");
+                        })
+                    )
+                );
+                if (rollback) expect(result).toEqual(Result.fail("rollback"));
+                else {
+                    expect(Result.isSuccess(result)).toBe(true);
+                    for (const [owner, change] of updates) {
+                        graph.set(owner, change);
+                        for (const id of change.ids) seen.add(id);
+                    }
+                    for (const [owner, s] of graph) if (s.group === release) graph.delete(owner);
+                }
+                const records = yield* storage.records();
+                expect(new Set(records.map(({ value }) => value.id))).toEqual(seen);
+                for (const { value } of records) {
+                    const referencing = [...graph.values()].filter((s) =>
+                        s.ids.some((id) => id === value.id)
+                    );
+                    expect(value.bytesRetained).toBe(referencing.some((s) => s.bytes));
+                    expect(value.unreferencedAt === undefined).toBe(referencing.length > 0);
+                }
+            }
+        }),
+    { arbitrary: { runs: 150, size: 8, seed: "retention-graph-v1" } }
+);
+
+it.effect("one batch resolves aliases once and reconciles owners across pages and other pins", () =>
+    Effect.gen(function* () {
+        const tables = yield* Memory.make();
+        const blobs = yield* makeBlobStorage({ namespace: "owners", tables, bytes: memoryBytes().bytes });
+        yield* blobs.stage("local", new Blob(["bytes"]));
+        yield* blobs.bindRemoteId("local", "remote");
+        const owners = Array.from({ length: 263 }, (_, i) => ({
+            owner: "owner-" + i,
+            ids: ["remote", "local", "remote", "id-" + i],
+            bytes: false,
+            group: "rows",
+        }));
+        let reads = 0,
+            writes = 0;
+        const initial = yield* tables.transaction((tx) =>
+            Effect.gen(function* () {
+                const batch = blobs.in({
+                    ...tx,
+                    get: (table, key) => {
+                        reads++;
+                        return tx.get(table, key);
+                    },
+                    getMany: (table, keys) => {
+                        reads++;
+                        return tx.getMany(table, keys);
+                    },
+                    query: ((...args: Parameters<typeof tx.query>) => {
+                        reads++;
+                        return tx.query(...args);
+                    }) as typeof tx.query,
+                    put: (table, key, value) => {
+                        writes++;
+                        return tx.put(table, key, value);
+                    },
+                    putMany: (table, rows) => {
+                        writes++;
+                        return tx.putMany(table, rows);
+                    },
+                });
+                yield* batch.retainMany(owners);
+                const counts = { reads, writes };
+                writes = 0;
+                yield* batch.retainMany(owners.slice().reverse());
+                expect(writes).toBe(0);
+                yield* batch.retain("offline", ["remote"]);
+                return counts;
             })
-        )
-    );
-});
+        );
+        expect(initial.reads).toBeLessThanOrEqual(8);
+        expect(initial.writes).toBe(2);
+        expect(yield* blobs.metadata("local")).toMatchObject({
+            bytesRetained: true,
+            unreferencedAt: undefined,
+        });
+        expect((yield* blobs.records()).length).toBe(264);
+        yield* tables.transaction((tx) =>
+            blobs.in(tx).retainMany(owners.map(({ owner }) => ({ owner, ids: [] })))
+        );
+        expect(yield* blobs.metadata("remote")).toMatchObject({
+            bytesRetained: true,
+            unreferencedAt: undefined,
+        });
+        expect((yield* blobs.metadata("id-259"))?.unreferencedAt).toBeDefined();
+        yield* tables.transaction((tx) => blobs.in(tx).release("offline"));
+        expect((yield* blobs.metadata("remote"))?.unreferencedAt).toBeDefined();
+    })
+);
+it.effect(
+    "caught invalid batches have no partial roots and an aborted replacement leaves the graph intact",
+    () =>
+        Effect.gen(function* () {
+            const tables = yield* Memory.make();
+            const blobs = yield* makeBlobStorage({
+                namespace: "atomic-roots",
+                tables,
+                bytes: memoryBytes().bytes,
+            });
+            yield* tables.transaction((tx) =>
+                Effect.gen(function* () {
+                    const roots = blobs.in(tx);
+                    yield* roots.retain("old", ["kept"]);
+                    for (const invalid of [
+                        { owner: "bad", ids: [""] },
+                        { owner: "old", ids: ["duplicate"] },
+                    ]) {
+                        const result = yield* Effect.result(
+                            roots.retainMany([{ owner: "old", ids: ["new"] }, invalid])
+                        );
+                        expect(Result.isFailure(result)).toBe(true);
+                    }
+                })
+            );
+            const rolledBack = yield* Effect.result(
+                tables.transaction((tx) =>
+                    blobs
+                        .in(tx)
+                        .retainMany([{ owner: "old", ids: ["new"] }])
+                        .pipe(Effect.andThen(Effect.fail("abort")))
+                )
+            );
+            expect(Result.isFailure(rolledBack)).toBe(true);
+            expect(yield* blobs.metadata("new")).toBeUndefined();
+            expect(yield* blobs.metadata("kept")).toMatchObject({
+                bytesRetained: true,
+                unreferencedAt: undefined,
+            });
+        })
+);
 
 it("durable outbox roots compose atomically, survive reopen and preserve aliases after byte eviction", async () => {
     await Effect.runPromise(
@@ -120,6 +317,10 @@ it.effect("retaining an unchanged graph through aliases avoids rewrites and pres
                         put: (table, key, value) => {
                             writes++;
                             return tx.put(table, key, value);
+                        },
+                        putMany: (table, rows) => {
+                            writes += rows.length;
+                            return tx.putMany(table, rows);
                         },
                         delete: (table, key) => {
                             writes++;
@@ -402,16 +603,16 @@ it("attachment dependencies follow nested ontology unions, results, maps and lis
                     {
                         name: "payload",
                         displayName: "Payload",
-                        type: o.union({
+                        type: IRType.union({
                             variants: [
                                 {
                                     name: "files",
-                                    type: o.result({
-                                        okType: o.map({
-                                            keyType: o.string({}),
-                                            valueType: o.list({ elementType: o.attachment({}) }),
+                                    type: IRType.result({
+                                        okType: IRType.map({
+                                            keyType: IRType.string({}),
+                                            valueType: IRType.list({ elementType: IRType.attachment({}) }),
                                         }),
-                                        errType: o.string({}),
+                                        errType: IRType.string({}),
                                     }),
                                 },
                             ],
@@ -660,5 +861,102 @@ it.effect("attachment eviction ranks age times size while excluding byte-retaine
         expect((yield* blobs.metadata("new-large"))?.byteKey).toBeUndefined();
         expect((yield* blobs.metadata("old-small"))?.byteKey).toBeDefined();
         expect((yield* blobs.metadata("pinned"))?.byteKey).toBeDefined();
+    })
+);
+
+it("splits every interval into exactly the covered bytes and missing bytes", () => {
+    for (let mask = 0; mask < 64; mask++) {
+        const parts = Array.from({ length: 6 }, (_, offset) => ({
+            offset,
+            length: 1,
+            byteKey: String(offset),
+        })).filter((p) => mask & (1 << p.offset));
+        for (let offset = 0; offset <= 7; offset++)
+            for (let length = 0; length <= 7; length++) {
+                const spans = blobSpans({ parts, size: 6 }, { offset, length });
+                const actual = spans.flatMap((span) =>
+                    Array.from({ length: span.length! }, (_, i) => [span.offset + i, span.part?.byteKey])
+                );
+                const expected = Array.from({ length: 6 }, (_, i) => i)
+                    .slice(offset, offset + length)
+                    .map((i) => [i, mask & (1 << i) ? String(i) : undefined]);
+                expect(actual).toEqual(expected);
+            }
+    }
+});
+
+it.effect(
+    "eviction splits immutable files, preserves disjoint ranges across reopen and releases exact bytes",
+    () =>
+        Effect.gen(function* () {
+            const { bytes, values } = memoryBytes();
+            const tables = yield* Memory.make();
+            const open = makeBlobStorage({ namespace: "trim", bytes, tables });
+            const blobs = yield* open;
+            yield* blobs.cache("x", new Blob(["abcdefghij"]));
+            const pin = (ranges: { offset: number; length?: number }[]) =>
+                tables.transaction((tx) =>
+                    blobs.in(tx).retain(
+                        "pin",
+                        ranges.map((range) => ({ id: "x", range }))
+                    )
+                );
+            yield* pin([{ offset: 7 }, { offset: 1, length: 2 }, { offset: 2, length: 2 }]);
+            const evict = blobs.collectGarbage({ olderThanMs: 0, maxBytes: 0 });
+            const contents = () =>
+                Effect.promise(() => Promise.all([...values.values()].map((file) => file.text())));
+            const reader = yield* Scope.fork(yield* Effect.scope);
+            yield* Scope.provide(blobs.readScoped("x"), reader);
+            expect(yield* evict).toBe(0);
+            yield* Scope.close(reader, Exit.void);
+            expect(yield* evict).toBe(1);
+            expect(yield* contents()).toEqual(["bcd", "hij"]);
+            const reopened = yield* open;
+            yield* pin([{ offset: 2, length: 2 }]);
+            expect(yield* reopened.collectGarbage({ olderThanMs: 0, maxBytes: 0 })).toBe(1);
+            expect(yield* contents()).toEqual(["cd"]);
+            expect(yield* reopened.usage).toBe(2);
+            yield* blobs.cacheRange("x", { offset: 0, length: 2 }, new Blob(["ab"]));
+            expect(yield* evict).toBe(1);
+            expect(yield* contents()).toEqual(["cd"]);
+            yield* pin([]);
+            expect(yield* evict).toBe(1);
+            expect(values.size).toBe(0);
+        })
+);
+
+it.effect("a new claim during a native cache cut keeps the original generation and discards the copy", () =>
+    Effect.gen(function* () {
+        const { bytes, values } = memoryBytes();
+        const tables = yield* Memory.make();
+        const entered = yield* Deferred.make<void>();
+        const resume = yield* Deferred.make<void>();
+        const blobs = yield* makeBlobStorage({
+            namespace: "race",
+            tables,
+            bytes: {
+                ...bytes,
+                readRange: (key, { offset, length }) =>
+                    Effect.gen(function* () {
+                        yield* Deferred.succeed(entered, undefined);
+                        yield* Deferred.await(resume);
+                        return byteSource(values.get(key)!.slice(offset, offset + length));
+                    }),
+            },
+        });
+        yield* blobs.cache("x", new Blob(["abcdefgh"]));
+        yield* blobs.hold("x", { length: 2 });
+        const evict = blobs.collectGarbage({ olderThanMs: 0, maxBytes: 0 });
+        const running = yield* Effect.forkScoped(evict);
+        yield* Deferred.await(entered);
+        yield* tables.transaction((tx) => blobs.in(tx).retain("new", ["x"]));
+        yield* Deferred.succeed(resume, undefined);
+        expect(yield* Fiber.join(running)).toBe(0);
+        expect(values.size).toBe(1);
+        expect(yield* blobs.usage).toBe(8);
+        yield* tables.transaction((tx) => blobs.in(tx).release("new"));
+        expect(yield* evict).toBe(1);
+        expect(values.size).toBe(1);
+        expect(yield* blobs.usage).toBe(2);
     })
 );

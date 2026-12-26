@@ -1,3 +1,4 @@
+import { queryHandler } from "@party-stack/ontology-backend";
 import { BackendError } from "@party-stack/ontology-backend";
 import { ontologyDefinitionContractHash, ontologyDefinitionSignature } from "@party-stack/ontology-storage";
 import {
@@ -62,11 +63,11 @@ export const revalidateOnMismatch = (
             );
     return {
         ...backend,
-        loadSubset: (subset) => check(subsetType(subset))(backend.loadSubset(subset)),
-        query: (document, settings) => check([])(backend.query(document, settings)),
-        ...(backend.aggregateSubset && {
-            aggregateSubset: (subset) => check(subsetType(subset))(backend.aggregateSubset!(subset)),
-        }),
+        query: queryHandler(
+            (document, settings) => check([])(backend.query(document, settings)),
+            (subset, settings) => check(subsetType(subset))(backend.query(subset, settings))
+        ),
+
         // An action the source rejected before committing it, because it was sent under a
         // definition the source no longer serves, stays queued: it is sent again once the
         // replica reopens under the definition the source has now.
@@ -364,20 +365,23 @@ export const followReplicaDefinition = Effect.fnUntraced(function* (options: {
                     // Forked from the engine's scope so its release runs before the engine closes.
                     const held = yield* Scope.fork(generation.scope);
                     yield* Scope.addFinalizer(caller, Scope.close(held, Exit.void));
-                    yield* Scope.provide(generation.service.demand.acquire(subset, demand), held).pipe(
+                    return yield* Scope.provide(generation.service.demand.acquire(subset, demand), held).pipe(
                         Effect.onError((cause) => Scope.close(held, Exit.failCause(cause)))
                     );
                 });
-            let held: Generation | undefined;
+            type Held = { generation: Generation; receipt: { readonly revision: number } };
+            let held: Held | undefined;
             while (!held) {
                 const generation = yield* ready;
                 const result = yield* Effect.raceFirst(
-                    Effect.as(holdOn(generation, settings), Option.some(generation)),
-                    Effect.as(Deferred.await(generation.closing), Option.none<Generation>())
+                    Effect.map(holdOn(generation, settings), (receipt) =>
+                        Option.some({ generation, receipt })
+                    ),
+                    Effect.as(Deferred.await(generation.closing), Option.none<Held>())
                 );
                 held = Option.getOrUndefined(result);
             }
-            const initial = held;
+            const initial = held.generation;
             // Later engines: hold the same demand again, without waiting for it to complete.
             yield* SubscriptionRef.changes(state).pipe(
                 Stream.filterMap((value) =>
@@ -386,7 +390,10 @@ export const followReplicaDefinition = Effect.fnUntraced(function* (options: {
                         : Result.fail(undefined)
                 ),
                 Stream.runForEach((generation) =>
-                    holdOn(generation, settings?.localOnly ? settings : { resultType: "cached" }).pipe(
+                    holdOn(
+                        generation,
+                        settings?.localOnly ? settings : { ...settings, resultType: "cached" }
+                    ).pipe(
                         Effect.catch((error) =>
                             Effect.logWarning("Demand could not be held under the new definition", error)
                         )
@@ -394,6 +401,7 @@ export const followReplicaDefinition = Effect.fnUntraced(function* (options: {
                 ),
                 Effect.forkIn(caller)
             );
+            return held.receipt;
         });
 
     const handle: ReplicaService = {
@@ -433,7 +441,7 @@ export const followReplicaDefinition = Effect.fnUntraced(function* (options: {
         decrypt: (value, settings) => read((service) => service.decrypt(value, settings)),
         attachments: {
             create: (input, settings) => write((service) => service.attachments.create(input, settings)),
-            source: (value, settings) => read((service) => service.attachments.source(value, settings)),
+            open: (value, settings) => read((service) => service.attachments.open(value, settings)),
             blob: (value) => read((service) => service.attachments.blob(value)),
             metadata: (value, settings) => read((service) => service.attachments.metadata(value, settings)),
         },
@@ -458,8 +466,11 @@ export const followReplicaDefinition = Effect.fnUntraced(function* (options: {
                 return receipt;
             }),
         },
-        observeSubset: (subset) => follow((service) => service.observeSubset(subset)),
+        liveQuery: (document, settings) => follow((service) => service.liveQuery(document, settings)),
         demand: {
+            get readLimits() {
+                return latest!.service.demand.readLimits;
+            },
             acquire,
             pins: {
                 backend: read((service) => service.demand.pins.backend),
@@ -473,8 +484,10 @@ export const followReplicaDefinition = Effect.fnUntraced(function* (options: {
         },
         outbox: {
             enqueue: (request, settings) => write((service) => service.outbox.enqueue(request, settings)),
+            ir: latest!.service.outbox.ir,
+            liveQuery: (document, settings) =>
+                follow((service) => service.outbox.liveQuery(document, settings)),
             entries: read((service) => service.outbox.entries),
-            observe: (ids) => follow((service) => service.outbox.observe(ids)),
             get: (id) => read((service) => service.outbox.get(id)),
             wait: (id, settings) => read((service) => service.outbox.wait(id, settings)),
             edit: (id, request) => write((service) => service.outbox.edit(id, request)),

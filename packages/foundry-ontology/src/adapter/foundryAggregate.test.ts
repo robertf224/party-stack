@@ -1,4 +1,4 @@
-import { o } from "@party-stack/ontology-spec";
+import { Type } from "@party-stack/ontology-spec";
 import * as q from "@party-stack/ontology-spec/query/ir";
 import { Temporal } from "temporal-polyfill";
 import { beforeEach, expect, test, vi } from "vite-plus/test";
@@ -24,31 +24,35 @@ const ir: OntologyIR = {
             pluralDisplayName: "Visits",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "ID", type: o.string({}) },
-                { name: "outcome", displayName: "Outcome", type: o.optional({ type: o.string({}) }) },
-                { name: "sessionId", displayName: "Session", type: o.string({}) },
-                { name: "durationMs", displayName: "Duration", type: o.optional({ type: o.double({}) }) },
-                { name: "endTime", displayName: "End", type: o.timestamp({}) },
+                { name: "id", displayName: "ID", type: Type.string({}) },
+                { name: "outcome", displayName: "Outcome", type: Type.optional({ type: Type.string({}) }) },
+                { name: "sessionId", displayName: "Session", type: Type.string({}) },
+                {
+                    name: "durationMs",
+                    displayName: "Duration",
+                    type: Type.optional({ type: Type.double({}) }),
+                },
+                { name: "endTime", displayName: "End", type: Type.timestamp({}) },
                 {
                     name: "details",
                     displayName: "Details",
-                    type: o.optional({
-                        type: o.struct({
+                    type: Type.optional({
+                        type: Type.struct({
                             fields: [
                                 {
                                     name: "step",
                                     displayName: "Step",
-                                    type: o.optional({ type: o.string({}) }),
+                                    type: Type.optional({ type: Type.string({}) }),
                                 },
                                 {
                                     name: "lastSeen",
                                     displayName: "Last seen",
-                                    type: o.optional({ type: o.timestamp({}) }),
+                                    type: Type.optional({ type: Type.timestamp({}) }),
                                 },
                                 {
                                     name: "activeMs",
                                     displayName: "Active",
-                                    type: o.optional({ type: o.integer({}) }),
+                                    type: Type.optional({ type: Type.integer({}) }),
                                 },
                             ],
                         }),

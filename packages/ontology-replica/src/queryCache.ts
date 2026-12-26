@@ -1,0 +1,188 @@
+import { cursorOf, evaluateQuery, type Key, type Query, type Row } from "@party-stack/ontology-storage";
+import { digestBytesSync } from "@party-stack/ontology-storage/blobs";
+import { getVisibleMany, loadVisible, type Overlay } from "@party-stack/ontology-storage/overlay";
+import { afterCursor, compileFilter, windowChanges } from "@party-stack/ontology-storage/query";
+import {
+    Table,
+    type ReadTransaction,
+    type TablesService,
+    type Transaction,
+} from "@party-stack/ontology-storage/tables";
+import { Effect } from "effect";
+import type { ReplicaRowsBatch, VisibleCommit } from "./visible.js";
+
+type Value = Record<string, unknown>;
+export interface ReplicaHead {
+    readonly sourceId: string;
+    readonly revision: number;
+    readonly visibleRevision?: number;
+    /** Stop writing history after the last recoverable view has expired. */
+    readonly trackThrough?: number;
+}
+
+interface Checkpoint {
+    readonly binding: string;
+    readonly revision: number;
+    readonly keys: readonly Key[];
+}
+interface Input {
+    readonly revision: number;
+    readonly touched: readonly (readonly [string, Key])[];
+}
+
+// Both tables are bounded rings. A collision or an oversized input loses a
+// cache hit, never a row. No slot is an identity. Always compare the binding.
+const retained = 128;
+const slots = 64;
+const maxKeys = 4096;
+const codec = Table.make<unknown>({ name: "query-binding" });
+const encoder = new TextEncoder();
+const fingerprint = (value: unknown) => digestBytesSync(encoder.encode(codec.encode(value)));
+
+export function queryCache(tables: TablesService, name: (part: string) => string, head: Table<ReplicaHead>) {
+    const checkpoints = Table.make<Checkpoint>({ name: name("query-membership-v1") });
+    const history = Table.make<Input>({ name: name("query-input-v1") });
+
+    /** Run INSIDE the transaction that advances visibleRevision. Recording only
+     * identities means replay never reintroduces revoked values, secret inputs,
+     * or stale attachment data. Several changes to one key may be coalesced. */
+    const record = Effect.fnUntraced(function* (
+        tx: Transaction,
+        previous: ReplicaHead | undefined,
+        revision: number,
+        delta: Pick<VisibleCommit, "changes" | "reset">
+    ) {
+        const until = previous?.trackThrough;
+        if (until === undefined || revision === previous?.visibleRevision) return until;
+        const input: Input = {
+            revision,
+            touched: delta.changes.map(({ objectType, key }) => [objectType, key]),
+        };
+        if (delta.reset || revision > until || encoder.encode(history.encode(input)).length > 32 * 1024) {
+            yield* tx.clear(history);
+            yield* tx.clear(checkpoints);
+            return undefined;
+        }
+        yield* tx.put(history, revision % retained, input);
+        return until;
+    });
+
+    /** A binding is local to the storage owner, source, definition, context,
+     * compiled predicate and order. Projections can share this input. */
+    const open = (identity: string, objectType: string, query: Query = {}, sourceId: string) => {
+        const binding = fingerprint([identity, objectType, query]);
+        const slot = parseInt(binding.slice(0, 8), 16) % slots;
+        let lastSaved: number | undefined;
+        let keys: Set<Key> | undefined;
+        const restore = Effect.fnUntraced(function* (
+            tx: ReadTransaction,
+            view: Overlay<Value>,
+            revision: number
+        ) {
+            const saved = yield* tx.get(checkpoints, slot);
+            if (
+                !saved ||
+                saved.binding !== binding ||
+                saved.revision > revision ||
+                revision - saved.revision > retained
+            )
+                return;
+            const changed = new Set<Key>();
+            if (revision !== saved.revision) {
+                const positions = Array.from(
+                    { length: revision - saved.revision },
+                    (_, i) => saved.revision + i + 1
+                );
+                const inputs = yield* tx.getMany(
+                    history,
+                    positions.map((n) => n % retained)
+                );
+                const found = new Map(inputs.map((entry) => [entry.value.revision, entry.value]));
+                for (const position of positions) {
+                    const input = found.get(position);
+                    if (!input) return;
+                    for (const [type, key] of input.touched) if (type === objectType) changed.add(key);
+                    if (changed.size > maxKeys) return;
+                }
+            }
+            const untouched = saved.keys.filter((key) => !changed.has(key));
+            const values = yield* getVisibleMany(tx, view, [...untouched, ...changed]);
+            const stable: Row<Value>[] = [];
+            for (const key of untouched) {
+                const value = values.get(key);
+                if (!value) return; // an eviction or storage reset requires fresh membership
+                stable.push({ key, value });
+            }
+            const edited = [...changed].map((key) => ({ key, value: values.get(key) }));
+            const order = { orderBy: query.orderBy };
+            let rows: Row<Value>[];
+            if (query.limit !== undefined && saved.keys.length === query.limit && edited.length) {
+                // Everything through the *last unchanged* member was observed.
+                // That remains true when the old last row moved or was deleted.
+                // New rows can fill holes. Seek just the remaining deficit.
+                if (!stable.length) return;
+                const sorted = evaluateQuery(stable, order);
+                const window = windowChanges<Value>(query);
+                window.start(sorted);
+                const step = window.update(edited, cursorOf(sorted.at(-1)!, query));
+                const extra = step.refill ? yield* loadVisible(tx, view, step.refill) : [];
+                const delta = step.finish(extra);
+                const removed = new Set(delta.removed);
+                rows = evaluateQuery(
+                    [...stable.filter((row) => !removed.has(row.key)), ...delta.rows],
+                    order
+                );
+            } else {
+                // The previous view held all matches. Re-evaluate only touched
+                // keys. Re-read stable members by identity for this consumer.
+                const matches = compileFilter(query.where);
+                for (const { key, value } of edited)
+                    if (value !== undefined && matches(value) && afterCursor({ key, value }, query))
+                        stable.push({ key, value });
+                rows = evaluateQuery(stable, { ...order, limit: query.limit });
+            }
+            lastSaved = saved.revision;
+            return rows;
+        });
+
+        // Save membership and the exact input position together. While a view
+        // is hot, the short log covers changes between periodic checkpoints.
+        // A delayed writer cannot overwrite a newer checkpoint or bind the
+        // rows from a retired source to its successor.
+        const advance = Effect.fnUntraced(function* (batch: ReplicaRowsBatch) {
+            if (batch.reset)
+                keys = batch.rows.length > maxKeys ? undefined : new Set(batch.rows.map((row) => row.key));
+            else if (keys) {
+                for (const key of batch.removed) keys.delete(key);
+                for (const row of batch.rows) keys.add(row.key);
+                if (keys.size > maxKeys) keys = undefined;
+            }
+            if (!keys || (lastSaved !== undefined && batch.revision - lastSaved < retained / 2)) return;
+            const next: Checkpoint = { revision: batch.revision, binding, keys: [...keys] };
+            if (encoder.encode(checkpoints.encode(next)).length > 64 * 1024) {
+                keys = undefined;
+                return;
+            }
+            const saved = yield* tables.transaction((tx) =>
+                Effect.gen(function* () {
+                    const current = yield* tx.get(head, "head");
+                    if (
+                        !current ||
+                        current.sourceId !== sourceId ||
+                        (current.visibleRevision ?? 0) !== batch.revision
+                    )
+                        return false;
+                    yield* tx.put(checkpoints, slot, next);
+                    const trackThrough = batch.revision + retained;
+                    if ((current.trackThrough ?? 0) < trackThrough)
+                        yield* tx.put(head, "head", { ...current, trackThrough });
+                    return true;
+                })
+            );
+            if (saved) lastSaved = batch.revision;
+        });
+        return { restore, advance };
+    };
+    return { record, open };
+}
+export const queryBinding = (identity: unknown) => fingerprint(identity);

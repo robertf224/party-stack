@@ -9,19 +9,19 @@ objects, action receipts, and attachment storage.
 ## Install
 
 ```sh
-pnpm add @party-stack/ontology-spec @party-stack/ontology-backend @party-stack/ontology-server @party-stack/runtime @party-stack/sql-ontology-storage @effect/sql-sqlite-node effect
+pnpm add @party-stack/ontology-spec @party-stack/ontology-backend @party-stack/ontology-host @party-stack/ontology-server @party-stack/runtime @party-stack/sql-ontology-storage @effect/sql-sqlite-node effect
 ```
 
 ## Define objects and an action
 
 ```ts title="src/server/ontology.ts"
-import { defineOntology, o } from "@party-stack/ontology-spec";
+import { defineOntology, Type, ActionLogicStep, Expression } from "@party-stack/ontology-spec";
 
 export const ir = defineOntology({
     types: [],
     context: {
-        type: o.struct({
-            fields: [{ name: "userId", displayName: "User ID", type: o.string({}) }],
+        type: Type.struct({
+            fields: [{ name: "userId", displayName: "User ID", type: Type.string({}) }],
         }),
         partition: [["userId"]],
     },
@@ -33,8 +33,8 @@ export const ir = defineOntology({
             primaryKey: "id",
             title: "title",
             properties: [
-                { name: "id", displayName: "ID", type: o.string({}) },
-                { name: "title", displayName: "Title", type: o.string({}) },
+                { name: "id", displayName: "ID", type: Type.string({}) },
+                { name: "title", displayName: "Title", type: Type.string({}) },
             ],
         },
     ],
@@ -44,15 +44,15 @@ export const ir = defineOntology({
             name: "createIssue",
             displayName: "Create issue",
             parameters: [
-                { name: "id", displayName: "ID", type: o.string({}), defaultValue: o.Expression.uuid({}) },
-                { name: "title", displayName: "Title", type: o.string({}) },
+                { name: "id", displayName: "ID", type: Type.string({}), defaultValue: Expression.uuid({}) },
+                { name: "title", displayName: "Title", type: Type.string({}) },
             ],
             logic: [
-                o.ActionLogicStep.createObject({
+                ActionLogicStep.createObject({
                     objectType: "Issue",
                     values: [
-                        { property: ["id"], value: o.Expression.inputReference({ name: "id" }) },
-                        { property: ["title"], value: o.Expression.inputReference({ name: "title" }) },
+                        { property: ["id"], value: Expression.inputReference({ name: "id" }) },
+                        { property: ["title"], value: Expression.inputReference({ name: "title" }) },
                     ],
                 }),
             ],
@@ -229,9 +229,34 @@ rejects direct synchronization calls too. It does not stop the backend's own ups
 sync or maintenance, nor grant any access that its policy denies.
 
 A plain proxy can expose the synchronization capabilities its backend implements.
-A policy-bound proxy currently exposes only invalidation watches; raw change feeds
-and selected-delivery sessions remain unavailable. Privileged diagnostic streams are
-separate and still require explicit internal access.
+A policy-bound provider can invalidate reads. An owned binding can also deliver
+[authorized rows and coalesced changes](/docs/authorization-boundaries).
+Privileged diagnostic streams still require explicit internal access.
+
+## Serve one hosted ontology
+
+If a host already supplies the backend, expose a binding directly. The server
+accepts the caller from your session verifier on each request. The host resolves
+the document, checks permissions and owns the runtime. Only a service that
+deploys code needs the host itself.
+
+```ts
+import { makeOntologyServer } from "@party-stack/ontology-server";
+import { Effect } from "effect";
+import type { BackendError } from "@party-stack/ontology-backend";
+import type { OntologyBinding } from "@party-stack/ontology-host";
+
+type Verify = (request?: Request) => Effect.Effect<Record<string, unknown>, BackendError>;
+
+export const serve = (binding: OntologyBinding, verify: Verify) =>
+    makeOntologyServer({
+        bind: (request) => Effect.flatMap(verify(request), (caller) => binding.get(caller)),
+    });
+```
+
+The client uses `client.ontology()`. For a parameterized binding, a route such as
+`"documents/:id"` can call `editor.get(caller, { document: id })`. Keep verification
+and key selection separate. A document ID conveys no access rights.
 
 ## Serve several ontologies
 
@@ -249,7 +274,7 @@ import type { OntologyIR } from "@party-stack/ontology-spec";
 import type { Scope } from "effect";
 
 export const openServer = Effect.fn("App.openServer")(function* (options: {
-    readonly backend: OntologyBackendService;
+    readonly backend: import("@party-stack/ontology-backend/owned").OwnedBackendService;
     readonly authenticate: OntologyAuthenticate;
     readonly formIR: OntologyIR;
     readonly openFormBackend: (
@@ -275,15 +300,13 @@ export const openServer = Effect.fn("App.openServer")(function* (options: {
                     }),
             },
         },
-        idleRetentionMs: 60_000,
     });
 });
 ```
 
-Here `openFormBackend` is your application's scoped backend acquisition. A route
-can return a backend directly or acquire it with an Effect. The server retains
-that acquisition through active requests and streams, then closes it after the
-idle interval. Unknown names fail with `NotFound`.
+Each call to `openFormBackend` acquires a scoped backend. The request or stream
+keeps that scope alive. If startup is expensive, put an instance pool in the
+host and call `pool.get(formId)` here. Unknown names fail with `NotFound`.
 
 HTTP and worker bindings serve this same server. Clients share one transport and
 select targets with `client.ontology("issues")` or `client.ontology("forms/123")`.
@@ -300,54 +323,57 @@ is an address, not an authorization token.
 The React [environment provider](/docs/tanstack-start#select-among-several-ontologies)
 owns that shared client for UI views.
 
-For managed local replicas, return a `kind: "replica"` configuration from the
-route. The server automatically handles sharing and partition inventory;
-you do not construct a separate replica registry. The [Foundry guide](/docs/foundry)
-shows Connect and persistent data replicas in one server.
-
-When several servers share one runtime platform, `replicas: { scope: "my-server" }`
-isolates both their partition inventories and data namespaces. Omit the scope
-when the application already owns its storage platform; the configured replica
-namespace then stays unchanged. An omitted `replicas` field and `replicas: {}`
-behave identically. The route determines whether the server requires `Runtimes`.
+The [Foundry guide](/docs/foundry) combines a static Connect route with
+persistent replicas managed by a host.
 
 ## Reopen downloaded ontologies
 
-A managed route can acquire its parent through an existing ontology client:
+The replica host can run without any transport. To expose its downloads and
+outbox on a **private device port**, use `replicaResolver`.
 
 ```ts
-import { makeOntologyServer } from "@party-stack/ontology-server";
+import { makeReplicaHost } from "@party-stack/ontology-host";
+import { makeOntologyServer, replicaResolver } from "@party-stack/ontology-server";
 import { Effect } from "effect";
-import type { ReplicaUpstream } from "@party-stack/ontology-server";
+import type { OntologyServerClient } from "@party-stack/ontology-server/rpc";
 
 export const openDeviceServer = Effect.fn("App.openDeviceServer")(function* (
-    upstreamClient: ReplicaUpstream["client"],
+    client: OntologyServerClient,
     userId: string
 ) {
-    return yield* makeOntologyServer({
-        enableRealtime: true,
-        routes: {
-            "workspaces/:workspaceId": {
-                dangerouslyAllowInternalAccess: true,
-                open: ({ workspaceId }) =>
-                    Effect.succeed({
-                        kind: "replica" as const,
-                        upstream: {
-                            client: upstreamClient,
-                            ontology: `workspaces/${workspaceId}`,
-                        },
-                        context: { userId },
-                        onDefinitionChange: "reset" as const,
-                    }),
-            },
+    const replicas = yield* makeReplicaHost({
+        resolve: {
+            "workspaces/:workspaceId": ({ workspaceId }) =>
+                Effect.succeed({
+                    upstream: { client, ontology: "workspaces/" + encodeURIComponent(workspaceId) },
+                    context: { userId },
+                    onDefinitionChange: "reset" as const,
+                }),
         },
     });
+    const server = yield* makeOntologyServer({
+        enableRealtime: true,
+        resolve: replicaResolver(replicas, { dangerouslyAllowInternalAccess: true }),
+    });
+    return { replicas, server };
 });
 ```
 
-Here `upstreamClient` is an acquired HTTP, worker, or local client, and `userId`
-comes from the selected account. Provide persistent `Runtimes` to this device
-server, as in the [Expo guide](/docs/expo). Keep its internal-access endpoint private.
+Provide persistent `Platform` to `makeReplicaHost`. Keep this handle alongside
+the server. Pull to refresh can call `replicas.syncOnce(name, { revalidate: true })`.
+A headless task can list `replicas.partitions` and call `replicas.syncOnce(name)`.
+Use `replicas.invalidate(name)` to release an owner and `replicas.forget(name)`
+to delete its local data even after credentials expire. Keep the same trusted
+account scope for the host's lifetime.
+
+When upgrading, move the old `replicas.scope` to `makeReplicaHost({ scope, resolve })`
+and keep partition names unchanged. Move `idleRetentionMs` to the host. Remove
+`kind: "replica"` and access flags from managed declarations. A trusted
+transport opts into internal commands explicitly in `replicaResolver`.
+
+The `client` argument is an acquired HTTP, worker or local client. The user ID
+comes from the selected account. See the [Expo guide](/docs/expo) for a
+complete device example.
 
 The first open obtains the parent's description. The partition catalog then saves the
 context, source identity and protocol capabilities with the partition address, and the
@@ -374,14 +400,13 @@ a prediction that no longer applies is dropped (the action is still sent), and s
 failures follow the outbox's `failureStrategy`. Completed receipts, submission
 identities, keys, and every pin's desired query survive; pins reacquire their data
 afterward. A bundled `ir` remains a fixed contract and is never silently replaced.
-A `LiveOntology` view keeps the definition it opened with. `live.definition.get()` reports
+A `OntologyReplica` view keeps the definition it opened with. `live.definition.get()` reports
 `"stale"` once the server's definition changes (and `live.definition.subscribe` notifies);
 `OntologyProvider` closes an owned view and opens it again under the new definition. The
 reopened view clears only the changed types, and the server resends only those.
 
-The route itself stays open through the reset. The server replaces the replica behind
-it: requests that bind the route while the replacement opens wait for it rather than
-failing, and the route is not reopened. Streams served by the old replica end, and their
+The host keeps the replica handle stable across a reset. The next request
+waits for the replacement to open. Streams served by the old replica end, and their
 clients subscribe again on the same connection. Delivery frames carry the definition's
 hash, so a child replica learns of the change from the next frame it receives.
 
@@ -401,8 +426,7 @@ meta ontology (`@party-stack/ontology-spec/meta`), and follows it as it changes.
 definition when the adapter compiles the IR:
 
 ```ts
-const route = {
-    kind: "replica" as const,
+const registration = {
     definition: {
         kind: "dynamic" as const,
         meta: metadataBackend,
@@ -411,7 +435,6 @@ const route = {
     backend: (ir: OntologyIR) => makeProviderBackend({ ...connection, ir }),
     context,
     onDefinitionChange: "reset" as const,
-    dangerouslyAllowInternalAccess: true as const,
 };
 ```
 
@@ -438,7 +461,7 @@ The replica keeps serving the previous definition until one opens, which clears 
 A managed replica reopens its account's partition without reading the definition first: its
 metadata replica, stored there, has it. Only the first open for an account reads the
 definition from the metadata backend, because the partition depends on the definition's
-context. The catalog stores the partition, context and (for `upstream` routes) the parent's
+context. The catalog stores the partition, context and (for `upstream` registrations) the parent's
 description; it no longer stores definitions.
 
 ### Definition metadata

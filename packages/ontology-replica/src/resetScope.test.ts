@@ -1,6 +1,7 @@
+import { watchObjects } from "@party-stack/ontology-backend";
 import { BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
 import { compileObjectSubset, objectSubset } from "@party-stack/ontology-backend/subset";
-import { o, type OntologyIR } from "@party-stack/ontology-spec";
+import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import { evaluateQuery, field, eq, gte, lte } from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Deferred, Effect, Fiber, Queue, Stream } from "effect";
@@ -21,8 +22,8 @@ const ir: OntologyIR = {
             pluralDisplayName: "Items",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "ID", type: o.string({}) },
-                { name: "rank", displayName: "Rank", type: o.integer({}) },
+                { name: "id", displayName: "ID", type: Type.string({}) },
+                { name: "rank", displayName: "Rank", type: Type.integer({}) },
             ],
         },
     ],
@@ -116,7 +117,7 @@ const fixture = Effect.fnUntraced(function* (pollWhole = false) {
             applyAction: () => Effect.die("Unexpected action"),
             executeFunction: () => Effect.void,
             refresh: () => ({ pollIntervalMs: 60_000 }),
-            watchSubset: (request) =>
+            watch: watchObjects((request) =>
                 pollWhole && !request.where
                     ? undefined
                     : Effect.gen(function* () {
@@ -134,8 +135,9 @@ const fixture = Effect.fnUntraced(function* (pollWhole = false) {
                                         )
                               )
                           );
-                      }),
-            loadSubset: (request) =>
+                      })
+            ),
+            scan: (request) =>
                 Effect.gen(function* () {
                     const subset = yield* compileObjectSubset(ir, request);
                     loads.push(subset);

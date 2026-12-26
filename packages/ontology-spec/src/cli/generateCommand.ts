@@ -6,7 +6,7 @@ import { CliError, Command, Flag } from "effect/cli";
 import { generateFiles } from "./generate.js";
 import type { GenerateFilesOpts } from "./generate.js";
 
-function packageNamespace(cwd: string): string {
+export function packageNamespace(cwd: string): string {
     const path = resolve(cwd, "package.json");
     if (existsSync(path)) {
         try {
@@ -20,7 +20,9 @@ function packageNamespace(cwd: string): string {
 }
 
 /** Shared flags/handler for the standalone spec CLI and the SDK CLI. */
-export function makeGenerateCommand(defaults: Pick<GenerateFilesOpts, "valuesImportPath"> = {}) {
+export function makeGenerateCommand(
+    defaults: Pick<GenerateFilesOpts, "valuesImportPath" | "liveFiles"> = {}
+) {
     const cwd = process.cwd();
     return Command.make(
         "generate",

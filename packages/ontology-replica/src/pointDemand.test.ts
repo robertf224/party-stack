@@ -1,7 +1,7 @@
 import { it } from "@effect/vitest";
 import { BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
-import { o, type OntologyIR } from "@party-stack/ontology-spec";
+import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import { eq, evaluateQuery, field } from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Deferred, Effect, Fiber, Scope, Stream } from "effect";
@@ -26,8 +26,8 @@ const ir: OntologyIR = {
             pluralDisplayName: "Tasks",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "Id", type: o.string({}) },
-                { name: "title", displayName: "Title", type: o.string({}) },
+                { name: "id", displayName: "Id", type: Type.string({}) },
+                { name: "title", displayName: "Title", type: Type.string({}) },
             ],
         },
     ],
@@ -59,7 +59,7 @@ const fixture = Effect.fnUntraced(function* (settings: { readonly watch: boolean
             executeFunction: () => Effect.void,
             applyAction: () => Effect.die("No actions"),
             refresh: () => ({ pollIntervalMs: false }),
-            loadSubset: (request) =>
+            scan: (request) =>
                 Effect.gen(function* () {
                     const subset = yield* compileObjectSubset(ir, request);
                     loads.push(subset);
@@ -79,7 +79,7 @@ const fixture = Effect.fnUntraced(function* (settings: { readonly watch: boolean
                         ),
                     };
                 }),
-            ...(settings.watch ? { watchSubset: () => Effect.succeed(Stream.never) } : {}),
+            ...(settings.watch ? { watch: () => Effect.succeed(Stream.never) } : {}),
         }),
     });
     /** Let forked work run without moving the clock. */

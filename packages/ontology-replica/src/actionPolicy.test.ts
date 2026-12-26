@@ -1,13 +1,14 @@
 import { it } from "@effect/vitest";
 import { makeOntologyBackend } from "@party-stack/ontology-backend";
 import { BackendError, type OntologyBackendService } from "@party-stack/ontology-backend";
-import { o, type OntologyIR } from "@party-stack/ontology-spec";
+import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Table } from "@party-stack/ontology-storage/tables";
 import { Deferred, Effect, Exit, Fiber, Scope, Stream } from "effect";
 import { TestClock } from "effect/testing";
 import { expect, test } from "vitest";
 import { makeReplica as makePublicReplica } from "./service.js";
+import { testSessions } from "./testing.js";
 import { makeReplica, replicaStateSource } from "./testing.js";
 
 const ir: OntologyIR = {
@@ -20,7 +21,7 @@ const ir: OntologyIR = {
             name: "write",
             displayName: "Write",
             logic: [],
-            parameters: [{ name: "value", displayName: "Value", type: o.string({}) }],
+            parameters: [{ name: "value", displayName: "Value", type: Type.string({}) }],
         },
     ],
 };
@@ -42,7 +43,7 @@ const backend = (
         sourceId: "test",
         supportsIdempotency: idempotent,
         applyAction,
-        loadSubset: () => Effect.succeed({ rows: [], complete: true }),
+        scan: () => Effect.succeed({ rows: [], complete: true }),
         executeFunction: () => Effect.void,
     });
 
@@ -530,7 +531,7 @@ test.each(["snapshot", "delivery"] as const)(
                     yield* Effect.result(parent.syncOnce);
                     if (mode === "snapshot") yield* child.refreshParent(source);
                     else {
-                        const opened = yield* child.openParentDelivery(source);
+                        const opened = yield* child.openParentDelivery(testSessions(source));
                         yield* opened.subscription.frames.pipe(
                             Stream.takeUntil((frame) => frame.end),
                             Stream.runForEach((frame) => child.receiveDelivery(frame, opened.generation))

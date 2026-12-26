@@ -1,4 +1,4 @@
-import { o } from "@party-stack/ontology-spec";
+import { Type } from "@party-stack/ontology-spec";
 import { Effect } from "effect";
 import { expect, test } from "vitest";
 import * as Memory from "../memory/tables.js";
@@ -10,6 +10,7 @@ import {
     field,
     gt,
     gte,
+    inArray,
     isNull,
     isUndefined,
     length,
@@ -29,7 +30,7 @@ import type { ObjectTypeDef, OntologyIR } from "@party-stack/ontology-spec";
 const property = (name: string, type: ObjectTypeDef["properties"][number]["type"]) => ({
     name,
     displayName: name,
-    type: o.optional({ type }),
+    type: Type.optional({ type }),
 });
 const object: ObjectTypeDef = {
     name: "Row",
@@ -37,16 +38,16 @@ const object: ObjectTypeDef = {
     pluralDisplayName: "Rows",
     primaryKey: "id",
     properties: [
-        { name: "id", displayName: "id", type: o.string({}) },
-        property("point", o.ref({ name: "Position" })),
-        property("rank", o.integer({})),
-        property("title", o.string({})),
-        property("tags", o.list({ elementType: o.string({}) })),
-        property("meta", o.struct({ fields: [{ name: "a", displayName: "a", type: o.integer({}) }] })),
+        { name: "id", displayName: "id", type: Type.string({}) },
+        property("point", Type.reference({ name: "Position" })),
+        property("rank", Type.integer({})),
+        property("title", Type.string({})),
+        property("tags", Type.list({ elementType: Type.string({}) })),
+        property("meta", Type.struct({ fields: [{ name: "a", displayName: "a", type: Type.integer({}) }] })),
     ],
 };
 const ir: OntologyIR = {
-    types: [{ name: "Position", type: o.geopoint({}) }],
+    types: [{ name: "Position", type: Type.geopoint({}) }],
     linkTypes: [],
     actionTypes: [],
     functions: [],
@@ -122,6 +123,25 @@ test("geopoint presence uses one index and distinguishes absent, null and presen
     expect(names(eq(length(point), 0))).toEqual([]);
     expect(names(isUndefined(field("point", "lat")))).toEqual([]);
     expect(indexesForQuery({ orderBy: [{ field: point }] }, ir, object)).toEqual([]);
+});
+
+test("use native keys for points and final ascending order, keep lazy indexes for ranges and large sets", () => {
+    const id = field("id");
+    const pk = { name: "primaryKey", field: id, unique: true };
+    expect(names(and(eq(id, "a"), eq(field("rank"), 2)))).toEqual(['query:scalar:["rank"]']);
+    expect(names(inArray(id, ["a", "b"]))).toEqual([]);
+    expect(indexesForQuery({ orderBy: [{ field: id }] }, ir, object)).toEqual([]);
+    expect(indexesForQuery({ orderBy: [{ field: id, direction: "desc" }] }, ir, object)).toEqual([pk]);
+    expect(indexesForQuery({ where: gt(id, "a") }, ir, object)).toEqual([pk]);
+    expect(
+        names(
+            inArray(
+                id,
+                Array.from({ length: 1000 }, (_, i) => String(i))
+            )
+        )
+    ).toEqual(["primaryKey"]);
+    expect(names(or(eq(id, "a"), eq(id, "b")))).toEqual(["primaryKey"]);
 });
 
 test("missing-value checks on a list build their lazy indexes over list rows and answer exactly", async () => {

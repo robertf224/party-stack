@@ -1,6 +1,6 @@
 import { makeConnectManager, acquireConfiguredConnection } from "@party-stack/connect";
 import { classifyBackendFailure } from "@party-stack/ontology-backend";
-import { Runtimes, Runtime } from "@party-stack/runtime";
+import { Platform, Runtime } from "@party-stack/runtime";
 import { Effect } from "effect";
 import { makeSalesforceMetadataBackend } from "../connect.js";
 import { makeSalesforceServiceConnector } from "../serviceConnector.js";
@@ -136,8 +136,8 @@ export const makeSalesforcePullBackend = Effect.fn("Salesforce.makePullBackend")
 ) {
     const oauth = options.connection.oauth;
     const identity = `salesforce:${options.instanceUrl}:${oauth?.clientId ?? "api-key"}:${[...(oauth?.scopes ?? ["api", "refresh_token", "openid"])].sort().join(",")}`;
-    const runtimes = yield* Runtimes;
-    const runtime = yield* runtimes
+    const platform = yield* Platform;
+    const runtime = yield* platform
         .acquire({ owner: "connect", namespace: identity })
         .pipe(Effect.mapError((cause) => classifyBackendFailure("pull.runtime", cause)));
     const manager = yield* makeConnectManager({
@@ -178,12 +178,12 @@ export const makeSalesforcePullBackend = Effect.fn("Salesforce.makePullBackend")
         userId: options.connection.userId,
         apiKey: options.connection.token,
         oauth: oauth ? { applicationId: oauth.clientId, redirectUrl: oauth.redirectUrl } : undefined,
-        browserAuthentication: runtimes.browserAuthentication ?? runtime.browserAuthentication,
+        browserAuthentication: platform.browserAuthentication ?? runtime.browserAuthentication,
     });
     return yield* makeSalesforceMetadataBackend({ ...options, egress: access.egress });
 });
 
-export type SalesforceOntologyPullConfig = OntologyPullConfig<Runtimes>;
+export type SalesforceOntologyPullConfig = OntologyPullConfig<Platform>;
 
 export interface CreateSalesforceOntologyPullConfigOptions extends SalesforcePullBackendOptions {
     flowActionTypeNames: string[];

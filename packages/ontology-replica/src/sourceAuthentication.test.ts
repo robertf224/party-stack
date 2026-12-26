@@ -1,14 +1,14 @@
 import { it } from "@effect/vitest";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
-import { o } from "@party-stack/ontology-spec";
+import { Type } from "@party-stack/ontology-spec";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Clock, Deferred, Effect, Exit, Fiber, PubSub, Scope, Stream } from "effect";
 import { TestClock } from "effect/testing";
 import { expect } from "vitest";
 import { makeReplica, replicaStateSource } from "./testing.js";
+import type { TestParent as BoundParent } from "./testing.js";
 import type { ConnectionState } from "@party-stack/connect";
 import type { OwnedTransaction } from "@party-stack/ontology-backend/owned";
-import type { OntologySource } from "@party-stack/ontology-backend/protocol";
 import type { OntologyIR } from "@party-stack/ontology-spec";
 
 const ir: OntologyIR = {
@@ -22,8 +22,8 @@ const ir: OntologyIR = {
             pluralDisplayName: "Items",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "ID", type: o.string({}) },
-                { name: "count", displayName: "Count", type: o.integer({}) },
+                { name: "id", displayName: "ID", type: Type.string({}) },
+                { name: "count", displayName: "Count", type: Type.integer({}) },
             ],
         },
     ],
@@ -57,25 +57,24 @@ for (const mode of ["delivery", "snapshot"] as const)
                 yield* parent.syncOnce;
                 const original = replicaStateSource(parent);
                 const accepted = yield* Deferred.make<void>();
-                const calls = { open: 0, subscribe: 0, changes: 0, demand: 0, read: 0, accept: 0, submit: 0 };
+                const calls = { open: 0, openDelivery: 0, read: 0, submit: 0 };
                 const count = <A, E, R>(key: keyof typeof calls, effect: Effect.Effect<A, E, R>) =>
                     Effect.sync(() => {
                         calls[key]++;
                     }).pipe(Effect.andThen(effect));
-                const source: OntologySource = {
+                const source: BoundParent = {
                     ...original,
                     openClient: (...args) => count("open", original.openClient(...args)),
                     read: (...args) => count("read", original.read(...args)),
-                    subscribe:
-                        mode === "delivery"
-                            ? (...args) => count("subscribe", original.subscribe!(...args))
-                            : undefined,
-                    subscribeChanges: count("changes", original.subscribeChanges),
-                    demand: (request) =>
-                        Stream.unwrap(count("demand", Effect.succeed(original.demand(request)))),
-                    accept: (request) =>
-                        count("accept", original.accept!(request)).pipe(
-                            Effect.tap(() => Deferred.succeed(accepted, undefined))
+                    openDelivery: (session, view, policy, resume) =>
+                        count(
+                            "openDelivery",
+                            original.openDelivery!(
+                                session,
+                                view,
+                                { ...policy, snapshotOnly: mode === "snapshot" },
+                                resume
+                            )
                         ),
                     submit: (request) =>
                         count("submit", original.submit(request)).pipe(
@@ -135,11 +134,8 @@ for (const mode of ["delivery", "snapshot"] as const)
                 yield* TestClock.adjust(60_000);
                 expect(calls).toEqual({
                     open: 0,
-                    subscribe: 0,
-                    changes: 0,
-                    demand: 0,
+                    openDelivery: 0,
                     read: 0,
-                    accept: 0,
                     submit: 0,
                 });
                 expect(yield* child.pending).toMatchObject([{ state: "queued", attempts: 0 }]);
@@ -154,8 +150,8 @@ for (const mode of ["delivery", "snapshot"] as const)
                     true
                 );
                 expect(calls.open).toBeGreaterThan(0);
-                expect(mode === "delivery" ? calls.subscribe : calls.changes).toBeGreaterThan(0);
-                expect(calls.accept + calls.submit).toBeGreaterThan(0);
+                expect(calls.openDelivery).toBeGreaterThan(0);
+                expect(calls.submit).toBeGreaterThan(0);
             })
         )
     );

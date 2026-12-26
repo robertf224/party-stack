@@ -1,16 +1,19 @@
 import { createRequire } from "node:module";
 import {
-    createLiveOntology,
-    o,
+    createOntologyReplica,
+    Type,
+    ActionLogicStep,
+    Expression,
     type OntologyIR,
     type OntologyMutatorRegistry,
     type OntologyFunctionRegistry,
 } from "@party-stack/ontology";
+import { eq, contains, queryBuilder } from "@party-stack/ontology-spec/query";
 import { collectByteBlob } from "@party-stack/ontology-storage/blobs";
-import { eq, inArray, queryOnce, type Collection } from "@tanstack/db";
 import { Effect } from "effect";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 import { makeSQLiteTestBackend } from "../testing/sqliteBackend.js";
+import type { OntologyReplica } from "./OntologyReplica.js";
 
 interface TestDatabase {
     close: () => void;
@@ -32,10 +35,10 @@ const ir: OntologyIR = {
         {
             name: "NoteMeta",
             description: "Note metadata",
-            type: o.struct({
+            type: Type.struct({
                 fields: [
-                    { name: "priority", displayName: "Priority", type: o.integer({}) },
-                    { name: "source", displayName: "Source", type: o.string({}) },
+                    { name: "priority", displayName: "Priority", type: Type.integer({}) },
+                    { name: "source", displayName: "Source", type: Type.string({}) },
                 ],
             }),
         },
@@ -47,8 +50,8 @@ const ir: OntologyIR = {
             pluralDisplayName: "Authors",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "ID", type: o.string({}) },
-                { name: "email", displayName: "Email", type: o.string({}) },
+                { name: "id", displayName: "ID", type: Type.string({}) },
+                { name: "email", displayName: "Email", type: Type.string({}) },
             ],
         },
         {
@@ -57,21 +60,21 @@ const ir: OntologyIR = {
             pluralDisplayName: "Notes",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "ID", type: o.string({}) },
-                { name: "title", displayName: "Title", type: o.string({}) },
-                { name: "ownerEmail", displayName: "Owner email", type: o.string({}) },
-                { name: "authorId", displayName: "Author ID", type: o.string({}) },
+                { name: "id", displayName: "ID", type: Type.string({}) },
+                { name: "title", displayName: "Title", type: Type.string({}) },
+                { name: "ownerEmail", displayName: "Owner email", type: Type.string({}) },
+                { name: "authorId", displayName: "Author ID", type: Type.string({}) },
                 {
                     name: "tags",
                     displayName: "Tags",
-                    type: o.list({ elementType: o.string({}) }),
+                    type: Type.list({ elementType: Type.string({}) }),
                 },
                 {
                     name: "meta",
                     displayName: "Meta",
-                    type: o.ref({ name: "NoteMeta" }),
+                    type: Type.reference({ name: "NoteMeta" }),
                 },
-                { name: "updatedAt", displayName: "Updated at", type: o.timestamp({}) },
+                { name: "updatedAt", displayName: "Updated at", type: Type.timestamp({}) },
             ],
         },
         {
@@ -80,9 +83,9 @@ const ir: OntologyIR = {
             pluralDisplayName: "Note attachments",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "ID", type: o.string({}) },
-                { name: "noteId", displayName: "Note ID", type: o.string({}) },
-                { name: "attachment", displayName: "Attachment", type: o.attachment({}) },
+                { name: "id", displayName: "ID", type: Type.string({}) },
+                { name: "noteId", displayName: "Note ID", type: Type.string({}) },
+                { name: "attachment", displayName: "Attachment", type: Type.attachment({}) },
             ],
         },
     ],
@@ -100,20 +103,20 @@ const ir: OntologyIR = {
             name: "createAuthor",
             displayName: "Create author",
             parameters: [
-                { name: "id", displayName: "ID", type: o.string({}) },
-                { name: "email", displayName: "Email", type: o.string({}) },
+                { name: "id", displayName: "ID", type: Type.string({}) },
+                { name: "email", displayName: "Email", type: Type.string({}) },
             ],
             logic: [
-                o.ActionLogicStep.createObject({
+                ActionLogicStep.createObject({
                     objectType: "Author",
                     values: [
                         {
                             property: ["id"],
-                            value: o.Expression.inputReference({ name: "id" }),
+                            value: Expression.inputReference({ name: "id" }),
                         },
                         {
                             property: ["email"],
-                            value: o.Expression.inputReference({ name: "email" }),
+                            value: Expression.inputReference({ name: "email" }),
                         },
                     ],
                 }),
@@ -123,64 +126,64 @@ const ir: OntologyIR = {
             name: "createNote",
             displayName: "Create note",
             parameters: [
-                { name: "id", displayName: "ID", type: o.string({}) },
-                { name: "title", displayName: "Title", type: o.string({}) },
+                { name: "id", displayName: "ID", type: Type.string({}) },
+                { name: "title", displayName: "Title", type: Type.string({}) },
                 {
                     name: "ownerEmail",
                     displayName: "Owner email",
-                    type: o.string({}),
-                    defaultValue: o.Expression.getAt({
-                        source: o.Expression.contextReference({ name: "user" }),
+                    type: Type.string({}),
+                    defaultValue: Expression.getAt({
+                        source: Expression.contextReference({ name: "profile" }),
                         path: ["email"],
                     }),
                 },
                 {
                     name: "author",
                     displayName: "Author",
-                    type: o.objectReference({ objectType: "Author" }),
+                    type: Type.objectReference({ objectType: "Author" }),
                 },
                 {
                     name: "tags",
                     displayName: "Tags",
-                    type: o.list({ elementType: o.string({}) }),
+                    type: Type.list({ elementType: Type.string({}) }),
                 },
                 {
                     name: "meta",
                     displayName: "Meta",
-                    type: o.ref({ name: "NoteMeta" }),
+                    type: Type.reference({ name: "NoteMeta" }),
                 },
             ],
             logic: [
-                o.ActionLogicStep.createObject({
+                ActionLogicStep.createObject({
                     objectType: "Note",
                     values: [
                         {
                             property: ["id"],
-                            value: o.Expression.inputReference({ name: "id" }),
+                            value: Expression.inputReference({ name: "id" }),
                         },
                         {
                             property: ["title"],
-                            value: o.Expression.inputReference({ name: "title" }),
+                            value: Expression.inputReference({ name: "title" }),
                         },
                         {
                             property: ["ownerEmail"],
-                            value: o.Expression.inputReference({ name: "ownerEmail" }),
+                            value: Expression.inputReference({ name: "ownerEmail" }),
                         },
                         {
                             property: ["authorId"],
-                            value: o.Expression.inputReference({ name: "author" }),
+                            value: Expression.inputReference({ name: "author" }),
                         },
                         {
                             property: ["tags"],
-                            value: o.Expression.inputReference({ name: "tags" }),
+                            value: Expression.inputReference({ name: "tags" }),
                         },
                         {
                             property: ["meta"],
-                            value: o.Expression.inputReference({ name: "meta" }),
+                            value: Expression.inputReference({ name: "meta" }),
                         },
                         {
                             property: ["updatedAt"],
-                            value: o.Expression.now({}),
+                            value: Expression.now({}),
                         },
                     ],
                 }),
@@ -190,42 +193,42 @@ const ir: OntologyIR = {
             name: "createNoteAttachment",
             displayName: "Create note attachment",
             parameters: [
-                { name: "id", displayName: "ID", type: o.string({}) },
+                { name: "id", displayName: "ID", type: Type.string({}) },
                 {
                     name: "note",
                     displayName: "Note",
-                    type: o.objectReference({ objectType: "Note" }),
+                    type: Type.objectReference({ objectType: "Note" }),
                 },
                 {
                     name: "attachment",
                     displayName: "Attachment",
-                    type: o.attachment({}),
+                    type: Type.attachment({}),
                 },
             ],
             logic: [
-                o.ActionLogicStep.createObject({
+                ActionLogicStep.createObject({
                     objectType: "NoteAttachment",
                     values: [
                         {
                             property: ["id"],
-                            value: o.Expression.inputReference({ name: "id" }),
+                            value: Expression.inputReference({ name: "id" }),
                         },
                         {
                             property: ["noteId"],
-                            value: o.Expression.inputReference({ name: "note" }),
+                            value: Expression.inputReference({ name: "note" }),
                         },
                         {
                             property: ["attachment"],
-                            value: o.Expression.inputReference({ name: "attachment" }),
+                            value: Expression.inputReference({ name: "attachment" }),
                         },
                     ],
                 }),
-                o.ActionLogicStep.updateObject({
+                ActionLogicStep.updateObject({
                     object: { name: "note" },
                     values: [
                         {
                             property: ["updatedAt"],
-                            value: o.Expression.now({}),
+                            value: Expression.now({}),
                         },
                     ],
                 }),
@@ -238,14 +241,14 @@ const ir: OntologyIR = {
                 {
                     name: "note",
                     displayName: "Note",
-                    type: o.objectReference({
+                    type: Type.objectReference({
                         objectType: "Note",
                     }),
                 },
                 {
                     name: "title",
                     displayName: "Title",
-                    type: o.string({}),
+                    type: Type.string({}),
                 },
             ],
             logic: [],
@@ -259,17 +262,17 @@ const ir: OntologyIR = {
                 {
                     name: "note",
                     displayName: "Note",
-                    type: o.objectReference({
+                    type: Type.objectReference({
                         objectType: "Note",
                     }),
                 },
             ],
-            returnType: o.string({}),
+            returnType: Type.string({}),
         },
     ],
 };
 
-describe("SQLite LiveOntology MVP acceptance", () => {
+describe("SQLite OntologyReplica MVP acceptance", () => {
     const databases: TestDatabase[] = [];
     const ontologies: Array<{ cleanup: () => Promise<void> }> = [];
 
@@ -296,7 +299,7 @@ describe("SQLite LiveOntology MVP acceptance", () => {
             name: opts?.name ?? "test",
             context: opts?.context,
         });
-        const ontology = await createLiveOntology({
+        const ontology = await createOntologyReplica({
             ir,
             backend: backendAdapter,
             context: opts?.context,
@@ -305,23 +308,30 @@ describe("SQLite LiveOntology MVP acceptance", () => {
         return { database, ontology };
     }
 
+    const query = queryBuilder<{
+        objectTypes: {
+            Note: { primaryKey: "id"; properties: { id: string; tags: string[] } };
+            Author: { primaryKey: "id"; properties: { id: string } };
+            NoteAttachment: { primaryKey: "id"; properties: { id: string } };
+        };
+        actionTypes: {};
+        functions: {};
+    }>();
     async function readObjectById(
-        collection: Collection<Record<string, unknown>>,
-        primaryKey: string,
+        ontology: OntologyReplica,
+        type: "Note" | "Author" | "NoteAttachment",
         id: string
-    ): Promise<unknown> {
-        const rows = await queryOnce((q) =>
-            q
-                .from({ object: collection })
-                .where(({ object }) => eq((object as Record<string, unknown>)[primaryKey], id))
-                .select(({ object }) => object)
+    ) {
+        const rows = await ontology.query(
+            query.from({ row: type }).where(({ row }) => eq(row.id, id)),
+            { readFrom: "replica" }
         );
-        return rows[0];
+        return rows[0] as Record<string, unknown> | undefined;
     }
 
     it("supports primitive, struct, list, object-reference, and defaultValue parameters", async () => {
         const { ontology } = await createOntology({
-            context: { user: { email: "alice@example.com" } },
+            context: { profile: { email: "alice@example.com" } },
         });
 
         await ontology.actions.createAuthor!({
@@ -336,10 +346,7 @@ describe("SQLite LiveOntology MVP acceptance", () => {
             meta: { priority: 2, source: "demo" },
         });
 
-        const note = (await readObjectById(ontology.objects.Note!, "id", "note-1")) as Record<
-            string,
-            unknown
-        >;
+        const note = (await readObjectById(ontology, "Note", "note-1")) as Record<string, unknown>;
         expect(note).toMatchObject({
             id: "note-1",
             title: "Hello",
@@ -349,9 +356,9 @@ describe("SQLite LiveOntology MVP acceptance", () => {
             meta: { priority: 2, source: "demo" },
         });
         expect(note.updatedAt).toHaveProperty("epochMilliseconds");
-        expect(
-            ((await readObjectById(ontology.objects.Author!, "id", "author-1")) as { email: string }).email
-        ).toBe("author@example.com");
+        expect(((await readObjectById(ontology, "Author", "author-1")) as { email: string }).email).toBe(
+            "author@example.com"
+        );
         expect(ir.linkTypes[0]).toMatchObject({
             foreignKey: "authorId",
             cardinality: "many",
@@ -360,7 +367,7 @@ describe("SQLite LiveOntology MVP acceptance", () => {
 
     it("filters list properties with reverse inArray expressions", async () => {
         const { ontology } = await createOntology({
-            context: { user: { email: "alice@example.com" } },
+            context: { profile: { email: "alice@example.com" } },
         });
 
         await ontology.actions.createAuthor!({
@@ -382,8 +389,9 @@ describe("SQLite LiveOntology MVP acceptance", () => {
             meta: { priority: 1, source: "test" },
         });
 
-        const notes = await queryOnce((q) =>
-            q.from({ note: ontology.objects.Note! }).where(({ note }) => inArray("sqlite", note.tags))
+        const notes = await ontology.query(
+            query.from({ note: "Note" }).where(({ note }) => contains(note.tags, "sqlite")),
+            { readFrom: "replica" }
         );
 
         expect(notes.map((note) => note.id)).toEqual(["note-1"]);
@@ -391,7 +399,7 @@ describe("SQLite LiveOntology MVP acceptance", () => {
 
     it("persists action mutations and hydrates Temporal values on reload", async () => {
         const { database, ontology } = await createOntology({
-            context: { user: { email: "alice@example.com" } },
+            context: { profile: { email: "alice@example.com" } },
         });
 
         await ontology.actions.createAuthor!({
@@ -408,22 +416,19 @@ describe("SQLite LiveOntology MVP acceptance", () => {
         await ontology.cleanup();
         ontologies.splice(ontologies.indexOf(ontology), 1);
 
-        const reloadedOntology = await createLiveOntology({
+        const reloadedOntology = await createOntologyReplica({
             ir,
             backend: makeSQLiteTestBackend({
                 ir: ir,
                 database,
                 name: "test",
-                context: { user: { email: "alice@example.com" } },
+                context: { profile: { email: "alice@example.com" } },
             }),
-            context: { user: { email: "alice@example.com" } },
+            context: { profile: { email: "alice@example.com" } },
         });
         ontologies.push(reloadedOntology);
 
-        const note = (await readObjectById(reloadedOntology.objects.Note!, "id", "note-1")) as Record<
-            string,
-            unknown
-        >;
+        const note = (await readObjectById(reloadedOntology, "Note", "note-1")) as Record<string, unknown>;
         expect(note?.title).toBe("Hello");
         expect(note?.tags).toEqual(["reload"]);
         expect(note?.meta).toEqual({ priority: 1, source: "persist" });
@@ -441,26 +446,11 @@ describe("SQLite LiveOntology MVP acceptance", () => {
         } satisfies OntologyMutatorRegistry;
         const functions = {
             noteTitle: async ({ tx, args }) => {
-                const note = await tx.query<
-                    | {
-                          title: unknown;
-                      }
-                    | undefined
-                >((query, objects) =>
-                    query
-                        .from({
-                            note: objects.Note!,
-                        })
-                        .where(({ note }) => eq(note.id, args.note))
-                        .select(({ note }) => ({
-                            title: note.title,
-                        }))
-                        .findOne()
-                );
+                const note = await tx.get("Note", args.note as string);
                 return note?.title;
             },
         } satisfies OntologyFunctionRegistry;
-        const ontology = await createLiveOntology({
+        const ontology = await createOntologyReplica({
             ir,
             backend: makeSQLiteTestBackend({
                 ir,
@@ -490,15 +480,15 @@ describe("SQLite LiveOntology MVP acceptance", () => {
                 note: "note-1",
             })
         ).resolves.toBe("After");
-        expect(
-            ((await readObjectById(ontology.objects.Note!, "id", "note-1")) as Record<string, unknown>)?.title
-        ).toBe("After");
+        expect(((await readObjectById(ontology, "Note", "note-1")) as Record<string, unknown>)?.title).toBe(
+            "After"
+        );
         await ontology.cleanup();
     });
 
     it("rejects non-declarative actions without a mutator", async () => {
         const database = createDatabase();
-        const ontology = await createLiveOntology({
+        const ontology = await createOntologyReplica({
             ir,
             backend: makeSQLiteTestBackend({
                 ir,
@@ -518,7 +508,7 @@ describe("SQLite LiveOntology MVP acceptance", () => {
 
     it("stores action attachment uploads in SQLite", async () => {
         const { ontology } = await createOntology({
-            context: { user: { email: "alice@example.com" } },
+            context: { profile: { email: "alice@example.com" } },
         });
 
         await ontology.actions.createAuthor!({
@@ -561,7 +551,7 @@ describe("SQLite LiveOntology MVP acceptance", () => {
         expect(await blob.text()).toBe("hello attachment");
         expect(
             (
-                (await readObjectById(ontology.objects.NoteAttachment!, "id", "attachment-object-1")) as {
+                (await readObjectById(ontology, "NoteAttachment", "attachment-object-1")) as {
                     noteId: string;
                 }
             ).noteId
@@ -605,7 +595,7 @@ describe("SQLite LiveOntology MVP acceptance", () => {
 
     it("supports safe initialization and idempotent cleanup", async () => {
         const { ontology } = await createOntology({
-            context: { user: { email: "alice@example.com" } },
+            context: { profile: { email: "alice@example.com" } },
         });
 
         await ontology.cleanup();

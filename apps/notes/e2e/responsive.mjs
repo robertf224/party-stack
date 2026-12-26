@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
-import { createLiveOntology } from "@party-stack/ontology";
+import { createOntologyReplica } from "@party-stack/ontology";
 import { httpClient } from "@party-stack/ontology/http";
 import { chromium } from "playwright";
 import { setFolderDownload } from "./downloads.mjs";
 
 const base = process.argv[2];
-const sdk = await createLiveOntology({ client: httpClient("http://127.0.0.1:5173/api/ontology/rpc") });
+const sdk = await createOntologyReplica({ client: httpClient("http://localhost:5173/api/ontology/rpc") });
 const id = crypto.randomUUID();
 const testFolder = { id: crypto.randomUUID(), name: `Responsive ${Date.now()}`, color: "#829bbc" };
 let folderCreated = false;
@@ -186,17 +186,15 @@ try {
     await menu();
     await page.getByRole("link", { name: "Recently deleted", exact: true }).click();
     await page.waitForURL((url) => url.pathname === "/trash");
-    await page.getByRole("heading", { name: "Recently deleted", exact: true }).waitFor();
+    // Opening the modal sidebar makes the background heading inaccessible.
+    const titleColor = await page
+        .getByRole("heading", { name: "Recently deleted", exact: true })
+        .locator("svg")
+        .evaluate((el) => getComputedStyle(el).color);
     await menu();
     const deleted = page.getByRole("link", { name: "Recently deleted", exact: true });
     assert.equal(await deleted.getAttribute("aria-current"), "page");
-    assert.equal(
-        await page
-            .getByRole("heading", { name: "Recently deleted", exact: true })
-            .locator("svg")
-            .evaluate((el) => getComputedStyle(el).color),
-        await deleted.locator("svg").evaluate((el) => getComputedStyle(el).color)
-    );
+    assert.equal(titleColor, await deleted.locator("svg").evaluate((el) => getComputedStyle(el).color));
     await page.getByRole("link", { name: testFolder.name, exact: true }).click();
     await page.waitForURL((url) => url.pathname === `/folders/${testFolder.id}`);
     await menu();

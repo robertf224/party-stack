@@ -1,7 +1,7 @@
 import { DuckDBInstance } from "@duckdb/node-api";
 import { it } from "@effect/vitest";
 import { BackendError } from "@party-stack/ontology-backend";
-import { o } from "@party-stack/ontology-spec";
+import { Type } from "@party-stack/ontology-spec";
 import * as q from "@party-stack/ontology-spec/query/ir";
 import { evaluateQuery } from "@party-stack/ontology-storage";
 import { executeQuery } from "@party-stack/ontology-storage/query";
@@ -24,12 +24,12 @@ const ir: OntologyIR = {
             pluralDisplayName: "Events",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "ID", type: o.string({}) },
-                { name: "kind", displayName: "Kind", type: o.optional({ type: o.string({}) }) },
-                { name: "service", displayName: "Service", type: o.string({}) },
-                { name: "duration", displayName: "Duration", type: o.optional({ type: o.double({}) }) },
-                { name: "at", displayName: "At", type: o.timestamp({}) },
-                { name: "day", displayName: "Day", type: o.date({}) },
+                { name: "id", displayName: "ID", type: Type.string({}) },
+                { name: "kind", displayName: "Kind", type: Type.optional({ type: Type.string({}) }) },
+                { name: "service", displayName: "Service", type: Type.string({}) },
+                { name: "duration", displayName: "Duration", type: Type.optional({ type: Type.double({}) }) },
+                { name: "at", displayName: "At", type: Type.timestamp({}) },
+                { name: "day", displayName: "Day", type: Type.date({}) },
             ],
         },
     ],

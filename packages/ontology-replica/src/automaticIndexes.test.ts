@@ -1,8 +1,14 @@
+import { it } from "@effect/vitest";
+import { objectDocument } from "@party-stack/ontology-backend/query";
+import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
-import { o, type OntologyIR } from "@party-stack/ontology-spec";
-import { eq, field } from "@party-stack/ontology-storage";
+import { inputPath, Type, type OntologyIR } from "@party-stack/ontology-spec";
+import { eq, field, gt } from "@party-stack/ontology-storage";
+import { compiledModel } from "@party-stack/ontology-storage/driver";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
-import { Effect, Option, Stream } from "effect";
+import { Table } from "@party-stack/ontology-storage/tables";
+import { Effect, Exit, Option, Scope, Stream } from "effect";
+import { TestClock } from "effect/testing";
 import { expect, test } from "vitest";
 import { makeReplica } from "./testing.js";
 import type { Index, Query } from "@party-stack/ontology-storage";
@@ -20,14 +26,14 @@ const ir: OntologyIR = {
             pluralDisplayName: "Items",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "ID", type: o.string({}) },
-                { name: "rank", displayName: "Rank", type: o.integer({}) },
+                { name: "id", displayName: "ID", type: Type.string({}) },
+                { name: "rank", displayName: "Rank", type: Type.integer({}) },
             ],
         },
     ],
 };
 
-test("automatic PK queries reuse the initialized unique index, without changing explicit index installation", async () => {
+test("point lookups use the row key, secondary PK indexes install on demand and explicit indexes still work", async () => {
     await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
@@ -37,22 +43,22 @@ test("automatic PK queries reuse the initialized unique index, without changing 
                 let decoded = 0;
                 const track = (tx: Transaction): Transaction => ({
                     ...tx,
-                    ensureIndex: (table, index) =>
+                    ensureIndex: (table, index, settings) =>
                         Effect.andThen(
                             Effect.sync(() => {
                                 if (table.name === baseName) installed.push(index);
                             }),
-                            tx.ensureIndex(table, index)
+                            tx.ensureIndex(table, index, settings)
                         ),
                 });
                 const tables: TablesService = {
                     ...memory,
-                    ensureIndex: (table, index) =>
+                    ensureIndex: (table, index, settings) =>
                         Effect.andThen(
                             Effect.sync(() => {
                                 if (table.name === baseName) installed.push(index);
                             }),
-                            memory.ensureIndex(table, index)
+                            memory.ensureIndex(table, index, settings)
                         ),
                     transaction: (body) => memory.transaction((tx) => body(track(tx))),
                     read: (body) =>
@@ -111,15 +117,14 @@ test("automatic PK queries reuse the initialized unique index, without changing 
                         limit: 1,
                     },
                 });
-                expect(installed).toEqual([
-                    { name: "primaryKey", field: field("id"), unique: true },
-                    { name: 'query:scalar:["rank"]', field: field("rank") },
-                ]);
+                expect(installed).toEqual([{ name: 'query:scalar:["rank"]', field: field("rank") }]);
                 decoded = 0;
                 expect(
                     yield* replica.loadSubset("Item", { where: eq(field("id"), "item-201") })
                 ).toMatchObject([{ key: "item-201", value: { id: "item-201", rank: 201 } }]);
-                expect(decoded).toBe(1); // Existing PK index, not a full resident-row scan.
+                expect(decoded).toBe(1);
+                yield* replica.demand({ objectType: "Item", query: { where: gt(field("id"), "item-219") } });
+                expect(installed.at(-1)).toEqual({ name: "primaryKey", field: field("id"), unique: true });
                 const explicit = { name: "custom-id-index", field: field("id") };
                 yield* replica.ensureIndex("Item", explicit);
                 expect(installed.at(-1)).toEqual(explicit);
@@ -137,7 +142,7 @@ test.each(["committed", "speculative"] as const)(
                     const memory = yield* Memory.make();
                     const namespace = `capture-pk-${kind}`;
                     const baseName = JSON.stringify(["replica", namespace, "base:Item"]);
-                    const orderedReads: Query[] = [];
+                    const orderedReads: number[] = [];
                     const tables: TablesService = {
                         ...memory,
                         transaction: (body) =>
@@ -152,8 +157,21 @@ test.each(["committed", "speculative"] as const)(
                                                 !("select" in request) &&
                                                 request.name === baseName &&
                                                 query?.orderBy?.length
-                                            )
-                                                orderedReads.push(query);
+                                            ) {
+                                                // Measure what reached the codec. Tables now owns
+                                                // primary-key normalization for every consumer.
+                                                const index = orderedReads.push(0) - 1;
+                                                return Reflect.apply(target, receiver, [
+                                                    {
+                                                        ...request,
+                                                        decode: (value: string) => {
+                                                            orderedReads[index] = orderedReads[index]! + 1;
+                                                            return request.decode(value);
+                                                        },
+                                                    },
+                                                    query,
+                                                ]);
+                                            }
                                             return Reflect.apply(target, receiver, args);
                                         },
                                     }),
@@ -184,32 +202,26 @@ test.each(["committed", "speculative"] as const)(
                     });
                     yield* replica.demand({ objectType: "Item" });
                     yield* replica.syncOnce;
-                    const selection = {
-                        actionIds: [],
-                        subsets: [
-                            {
-                                objectType: "Item",
-                                query: {
-                                    orderBy: [
-                                        {
-                                            field: field("rank"),
-                                            direction: "desc" as const,
-                                            nulls: "first" as const,
-                                        },
-                                        { field: field("id"), nulls: "first" as const },
-                                    ],
-                                    limit: 51,
+                    const query = objectDocument(
+                        objectSubset("Item", {
+                            orderBy: [
+                                {
+                                    field: field("rank"),
+                                    direction: "desc" as const,
+                                    nulls: "first" as const,
                                 },
-                            },
-                        ],
-                    };
+                                { field: field("id"), nulls: "first" as const },
+                            ],
+                            limit: 51,
+                        })
+                    );
                     const client = kind === "speculative" ? yield* replica.openClient() : undefined;
                     const delivery = client
                         ? yield* replica.subscribeClient(
                               { client: client.client, connectionId: client.connectionId },
-                              { generation: 1, selection }
+                              { generation: 1, query }
                           )
-                        : yield* replica.subscribeSelection(selection);
+                        : yield* replica.subscribe(query);
                     const revision = (yield* replica.snapshotState).revision;
                     orderedReads.length = 0;
                     const first = yield* Stream.runHead(delivery.frames);
@@ -231,15 +243,121 @@ test.each(["committed", "speculative"] as const)(
                             .map((row) => row.id)
                     );
                     expect(orderedReads.length).toBeGreaterThan(0);
-                    expect(
-                        orderedReads.every(
-                            (query) =>
-                                query.orderBy?.length === 1 && query.orderBy[0]!.field.path[0] === "rank"
-                        )
-                    ).toBe(true);
+                    for (const decoded of orderedReads) expect(decoded).toBeLessThanOrEqual(52);
+                    expect(orderedReads.some((count) => count === 51)).toBe(true);
                     if (kind === "committed") expect((yield* replica.snapshotState).revision).toBe(revision);
                 })
             ).pipe(Effect.timeout("5 seconds"))
         );
     }
+);
+
+const ranked = { where: gt(field("rank"), 0) };
+const automatic = 'query:scalar:["rank"]';
+
+it.effect("owned reads refresh the idle clock and a collected index can be prepared again", () =>
+    Effect.gen(function* () {
+        const tables = yield* Memory.make();
+        const owner = yield* ownedFixture({
+            namespace: "index-sweep",
+            module: { revision: "1", ontology: ir },
+            tables,
+            maintenance: { indexIdleMs: 1000 },
+        });
+        const model = owner.installation!.model;
+        const table = compiledModel(model).stores.get(model.objects.Item!)!.table;
+        const usage = tables
+            .indexes(table)
+            .pipe(Effect.map((entries) => entries.find((i) => i.name === automatic)?.usage));
+        yield* owner.storage.transaction((tx) => tx.put("Item", { id: "item", rank: 1 }));
+        const read = owner.query(objectSubset("Item", ranked));
+        yield* read;
+        const initial = yield* usage;
+        expect(initial?.reads).toBeGreaterThan(0);
+        yield* TestClock.adjust(750);
+        yield* read;
+        yield* TestClock.adjust(750);
+        yield* owner.collectGarbage();
+        expect((yield* usage)?.id).toBe(initial!.id);
+        yield* TestClock.adjust(251);
+        yield* owner.collectGarbage();
+        expect(yield* usage).toBeUndefined();
+        yield* read;
+        expect((yield* usage)!.id).not.toBe(initial!.id);
+        // A peer can also collect the index. Recheck at the local sweep.
+        yield* tables.maintainIndexes(table, { maxIdleMs: 0 });
+        expect(yield* usage).toBeUndefined();
+        yield* owner.collectGarbage();
+        yield* read;
+        expect(yield* usage).toBeDefined();
+    })
+);
+
+it.effect(
+    "replica maintenance retains active demand and configured module indexes only while requested",
+    () =>
+        Effect.gen(function* () {
+            const tables = yield* Memory.make();
+            const namespace = "index-sweep";
+            const base = Table.make({ name: JSON.stringify(["replica", namespace, "base:Item"]) });
+            const installed = tables
+                .indexes(base)
+                .pipe(Effect.map((entries) => entries.some((i) => i.name === automatic)));
+            const backend = yield* ownedFixture({
+                namespace: "source",
+                ir,
+                tables: yield* Memory.make(),
+                mutators: {},
+            });
+            const open = (pinned = false) =>
+                makeReplica({
+                    namespace,
+                    ir,
+                    tables,
+                    backend,
+                    live: false,
+                    startSync: false,
+                    execute: () => Effect.die("Unexpected action"),
+                    indexCache: {
+                        maxIdleMs: 1000,
+                        pinned: pinned
+                            ? [
+                                  {
+                                      name: "priority",
+                                      objectType: "Item",
+                                      kind: "ordered",
+                                      expressions: [inputPath("rank"), inputPath("id")],
+                                  },
+                              ]
+                            : [],
+                    },
+                });
+            yield* Effect.scoped(
+                Effect.gen(function* () {
+                    const replica = yield* open();
+                    const lease = yield* Scope.make();
+                    yield* Scope.provide(replica.demand({ objectType: "Item", query: ranked }), lease);
+                    yield* replica.syncOnce;
+                    yield* TestClock.adjust(61_000);
+                    yield* replica.syncOnce;
+                    expect(yield* installed).toBe(true);
+                    yield* Scope.close(lease, Exit.void);
+                    yield* TestClock.adjust(61_000);
+                    yield* replica.syncOnce;
+                    expect(yield* installed).toBe(false);
+                })
+            );
+            yield* Effect.scoped(
+                Effect.gen(function* () {
+                    const replica = yield* open(true);
+                    yield* TestClock.adjust(61_000);
+                    yield* replica.syncOnce;
+                    expect(yield* installed).toBe(true);
+                })
+            );
+            const unpinned = yield* open();
+            yield* TestClock.adjust(61_000);
+            yield* unpinned.syncOnce;
+            expect(yield* installed).toBe(false);
+        })
 );

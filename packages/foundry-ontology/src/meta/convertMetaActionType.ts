@@ -19,7 +19,6 @@ import type {
     StructFieldArgument,
 } from "@osdk/foundry.ontologies";
 import type {
-    ActionParameterDef,
     ActionTypeDef,
     Expression,
     PropertyAssignment,
@@ -223,7 +222,7 @@ function convertActionParameterType(
     if (allowedValues?.type === "valueType") {
         return maybeOptional(
             {
-                kind: "ref",
+                kind: "reference",
                 value: { name: allowedValues.apiName },
             },
             required
@@ -449,7 +448,7 @@ function requireObjectReferenceMutationTarget(type: TypeDef, isMutationTarget: b
 }
 
 function createSyntheticParameters(actionType: ActionTypeFullMetadata): {
-    parameters: ActionParameterDef[];
+    parameters: MetaActionType["parameters"];
     uniqueIdentifierParametersByLinkId: Map<string, string>;
     nowParameterName?: string;
 } {
@@ -472,21 +471,23 @@ function createSyntheticParameters(actionType: ActionTypeFullMetadata): {
         }
     }
 
-    const parameters: ActionParameterDef[] = Array.from(uniqueIdentifierParametersByLinkId.values()).map(
-        (name, index): ActionParameterDef => ({
-            name,
-            displayName: `Generated UUID ${index + 1}`,
-            type: { kind: "string", value: {} },
-            defaultValue: {
-                kind: "uuid",
-                value: {},
-            },
-        })
-    );
+    const parameters: MetaActionType["parameters"] = Array.from(
+        uniqueIdentifierParametersByLinkId.values()
+    ).map((name, index): MetaActionType["parameters"][number] => ({
+        name,
+        id: name,
+        displayName: `Generated UUID ${index + 1}`,
+        type: { kind: "string", value: {} },
+        defaultValue: {
+            kind: "uuid",
+            value: {},
+        },
+    }));
 
     if (nowParameterName) {
         parameters.push({
             name: nowParameterName,
+            id: nowParameterName,
             displayName: "Current time",
             type: { kind: "timestamp", value: {} },
             defaultValue: {
@@ -826,18 +827,38 @@ export function convertFoundryMetaActionType(
     actionType: ActionTypeFullMetadata,
     omsMetadata?: ActionTypeOmsMetadata
 ): MetaActionType {
+    // The public API keys parameters by their current name. Enrich them only
+    // from metadata describing this same action and parameter. A missing ID is
+    // safer than translating a queued call through an unrelated parameter.
+    const metadata = omsMetadata?.actionType.metadata;
+    if (
+        metadata &&
+        ((metadata.rid && metadata.rid !== actionType.actionType.rid) ||
+            (metadata.apiName && metadata.apiName !== actionType.actionType.apiName))
+    )
+        throw new Error("Conflicting action identity in supplemental metadata.");
     const syntheticParameters = createSyntheticParameters(actionType);
+    const parameterIds = new Set(syntheticParameters.parameters.map((p) => p.id));
     const mutationTargetParameterNames = collectMutationTargetParameterNames(actionType.fullLogicRules);
     const fullLogicRules = actionType.fullLogicRules
         .map((rule) => convertLogicStep(rule, actionType.actionType.parameters, syntheticParameters))
         .filter((rule): rule is NonNullable<typeof rule> => rule !== null);
     const parameters = Object.entries(actionType.actionType.parameters).map(
-        ([name, parameter]): ActionParameterDef => {
+        ([name, parameter]): MetaActionType["parameters"][number] => {
             const type = requireObjectReferenceMutationTarget(
                 convertActionParameterType(parameter.dataType, parameter.required, parameter.validation),
                 mutationTargetParameterNames.has(name)
             );
+            const identity =
+                metadata?.rid && Object.hasOwn(metadata.parameters ?? {}, name)
+                    ? metadata.parameters[name]
+                    : undefined;
+            const id = identity?.rid ?? name;
+            if ((identity && (identity.id !== name || !identity.rid)) || parameterIds.has(id))
+                throw new Error("Conflicting parameter identity in supplemental metadata.");
+            parameterIds.add(id);
             return {
+                id,
                 name,
                 displayName: parameter.displayName ?? name,
                 type: applyStringSuggestionsFallback(

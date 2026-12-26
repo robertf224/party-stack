@@ -1,15 +1,22 @@
 import { it } from "@effect/vitest";
+import { liveQueryHandler } from "@party-stack/ontology-backend";
+import { queryHandler } from "@party-stack/ontology-backend";
 import { BackendError } from "@party-stack/ontology-backend";
+import { trackActions } from "@party-stack/ontology-backend/protocol";
+import { objectDocument, liveQuery, materializeQuery } from "@party-stack/ontology-backend/query";
+import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
-import { o, type OntologyIR } from "@party-stack/ontology-spec";
+import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import * as q from "@party-stack/ontology-spec/query/ir";
 import { eq, field, fieldExpression, inArray, inValues } from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Effect, Exit, Scope, Stream, Deferred, Fiber, Schema, PubSub } from "effect";
 import { TestClock } from "effect/testing";
 import { expect, test } from "vitest";
-import { replicaStateSource as publicSource } from "./infrastructure.js";
+import { replicaController } from "./internal.js";
 import { makeReplica as makePublicReplica } from "./service.js";
+import { systemOntology } from "./systemOntology.js";
+import { sessionFixture as sessions, testSessions } from "./testing.js";
 import { makeReplica, replicaStateSource } from "./testing.js";
 import type { OwnedTransaction } from "@party-stack/ontology-backend/owned";
 
@@ -24,8 +31,8 @@ const ir: OntologyIR = {
             pluralDisplayName: "Counters",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "ID", type: o.string({}) },
-                { name: "count", displayName: "Count", type: o.integer({}) },
+                { name: "id", displayName: "ID", type: Type.string({}) },
+                { name: "count", displayName: "Count", type: Type.integer({}) },
             ],
         },
     ],
@@ -116,7 +123,7 @@ test("pinned rows request bounded key batches without duplicate per-row selectio
                     startSync: false,
                 });
                 for (let i = 0; i < 130; i++) yield* child.pin("Counter", `pin-${i}`, true);
-                yield* child.openParentDelivery(replicaStateSource(parent));
+                yield* child.openParentDelivery(testSessions(replicaStateSource(parent)));
                 const demands = (yield* parent.status).demands;
                 expect(demands).toHaveLength(2);
                 const batches = demands.map((demand) => {
@@ -131,6 +138,103 @@ test("pinned rows request bounded key batches without duplicate per-row selectio
                 expect(batches.flat().sort((a, b) => String(a).localeCompare(String(b)))).toEqual(
                     Array.from({ length: 130 }, (_, i) => `pin-${i}`).sort((a, b) => a.localeCompare(b))
                 );
+            })
+        )
+    );
+});
+
+test("only a pending-action subscription retains the parent queue and releases it on close", async () => {
+    await Effect.runPromise(
+        Effect.scoped(
+            Effect.gen(function* () {
+                const owned = yield* setup();
+                const parent = yield* makeReplica({
+                    ir,
+                    namespace: "inventory-parent",
+                    tables: yield* Memory.make(),
+                    backend: owned,
+                    execute,
+                    startSync: false,
+                });
+                yield* parent.enqueue(action("inherited"));
+                const child = yield* makePublicReplica({
+                    ir,
+                    namespace: "inventory-child",
+                    tables: yield* Memory.make(),
+                    backend: {
+                        ...owned,
+                        ...testSessions(replicaStateSource(parent)),
+                    },
+                    mutators: { increment: execute, remove: execute },
+                });
+                const controller = replicaController(child);
+                yield* child.demand.acquire(objectSubset("Counter"));
+                const before = yield* controller.parentDeliveryGeneration;
+                const system = yield* child.demand.pins.backend;
+                yield* system.liveQuery!(objectDocument(objectSubset("Replica")), { delivery: {} });
+                expect(yield* controller.parentDeliveryGeneration).toBe(before);
+                expect(yield* child.outbox.entries).toEqual([]);
+                const observed = yield* Effect.scoped(
+                    Effect.gen(function* () {
+                        const inventory = yield* system.liveQuery!(
+                            objectDocument(objectSubset("PendingAction")),
+                            { delivery: {} }
+                        );
+                        const pull = yield* Stream.toPull(inventory.frames);
+                        for (;;) {
+                            const frames = yield* pull;
+                            for (const frame of frames) {
+                                if (frame.end) yield* inventory.acknowledge(frame);
+                                for (const change of frame.changes) {
+                                    if (change.kind !== "put" || change.record.kind !== "base") continue;
+                                    expect(change.record.value).toMatchObject({
+                                        id: "inherited",
+                                        actionType: "increment",
+                                    });
+                                    expect(change.record.value).not.toHaveProperty("invocation");
+                                    return yield* controller.parentDeliveryGeneration;
+                                }
+                            }
+                        }
+                    })
+                ).pipe(Effect.timeout("3 seconds"));
+                expect(observed).toBeGreaterThan(before);
+                expect(yield* controller.parentDeliveryGeneration).toBeGreaterThan(observed);
+
+                // A projected result owns exactly the same interest. Its only
+                // PendingAction read is a correlated child of the status row.
+                const start = yield* controller.parentDeliveryGeneration;
+                const query = {
+                    select: [
+                        q.sub("status", {
+                            from: { source: { objectType: "Replica" }, binding: "r" },
+                            select: [
+                                q.sub("queue", {
+                                    from: { source: { objectType: "PendingAction" }, binding: "p" },
+                                    select: [q.selectField("id", q.field("p", "id"))],
+                                }),
+                            ],
+                        }),
+                    ],
+                };
+                const during = yield* Effect.scoped(
+                    Effect.gen(function* () {
+                        const pull = yield* Stream.toPull(
+                            materializeQuery(liveQuery(system, systemOntology, query))
+                        );
+                        for (;;) {
+                            const values = yield* pull;
+                            for (const value of values) {
+                                expect(yield* controller.parentDeliveryGeneration).toBeGreaterThan(start);
+                                if (Array.isArray(value.status) && value.status[0]?.queue.length) {
+                                    expect(value).toEqual({ status: [{ queue: [{ id: "inherited" }] }] });
+                                    return yield* controller.parentDeliveryGeneration;
+                                }
+                            }
+                        }
+                    })
+                ).pipe(Effect.timeout("3 seconds"));
+                expect(yield* controller.parentDeliveryGeneration).toBeGreaterThan(during);
             })
         )
     );
@@ -153,11 +257,39 @@ test("outbox inspection selects pending actions without unrelated retained outco
                     yield* parent.syncOnce;
                 }
                 yield* parent.enqueue(action("pending-action"));
+                yield* parent.enqueue(action("unrelated-action"));
                 const source = replicaStateSource(parent);
                 const session = yield* source.openClient();
+                expect(
+                    yield* Effect.result(
+                        source.read(session, {
+                            generation: 1,
+                            query: objectDocument([
+                                {
+                                    from: {
+                                        source: { ontology: "system", objectType: "Action" },
+                                        binding: "row",
+                                    },
+                                },
+                            ]),
+                        })
+                    )
+                ).toMatchObject({ _tag: "Failure", failure: { kind: "InvalidRequest" } });
                 const view = {
                     generation: 1,
-                    selection: { subsets: [], actionIds: ["requested-result"], inspectActions: true },
+                    query: trackActions(
+                        objectDocument([
+                            objectSubset("Counter"),
+                            {
+                                from: {
+                                    source: { ontology: "system", objectType: "PendingAction" },
+                                    binding: "row",
+                                },
+                                where: q.eq(q.field("row", "id"), q.literal("pending-action")),
+                            },
+                        ]),
+                        ["requested-result"]
+                    ),
                 };
                 const snapshot = yield* source.read(session, view);
                 expect(snapshot.state.pending.map((entry) => entry.invocation.id)).toEqual([
@@ -166,11 +298,23 @@ test("outbox inspection selects pending actions without unrelated retained outco
                 expect(snapshot.state.completed.map((entry) => entry.invocation.id)).toEqual([
                     "requested-result",
                 ]);
-                const subscription = yield* source.subscribe!(session, view);
+                const subscription = yield* source.openDelivery!(session, view, { frameRecords: 1 });
                 const frames = yield* subscription.frames.pipe(
                     Stream.takeUntil((frame) => frame.end),
                     Stream.runCollect
                 );
+                const puts = frames.flatMap((frame) =>
+                    frame.changes.flatMap((c) => (c.kind === "put" ? [c.record] : []))
+                );
+                expect(puts.flatMap((record) => (record.kind === "pending" ? [record.id] : []))).toEqual([
+                    "pending-action",
+                ]);
+                expect(puts.some((record) => record.kind === "override")).toBe(true);
+                expect(new Set(frames.map((frame) => frame.sequence)).size).toBe(1);
+                expect(frames.length).toBeGreaterThan(1);
+                expect(frames.filter((f) => f.end)).toHaveLength(1);
+                // Opening the subscription itself can advance the owner's revision.
+                expect(frames.at(-1)?.metadata?.revision).toBeGreaterThanOrEqual(snapshot.state.revision);
                 const completed = frames.flatMap((frame) =>
                     frame.changes.flatMap((change) =>
                         change.kind === "put" && change.record.kind === "completed" ? [change.record.id] : []
@@ -358,21 +502,33 @@ test("multipart delivery settles a rejection after cross-client writes", async (
                     ir,
                     mutators: { increment: execute, remove: execute },
                     tables: yield* Memory.make(),
-                    source: publicSource(parent),
+                    backend: {
+                        ...authority,
+                        supportsIdempotency: true,
+                        ...testSessions(sessions(parent)),
+                    },
                 });
                 const other = yield* makePublicReplica({
                     namespace: "other-child",
                     ir,
                     tables: yield* Memory.make(),
-                    source: publicSource(parent),
+                    backend: {
+                        ...authority,
+                        supportsIdempotency: true,
+                        ...testSessions(sessions(parent)),
+                    },
                     mutators: { increment: execute, remove: execute },
                 });
                 const subset = { from: { source: { objectType: "Counter" }, binding: "counter" } };
                 yield* child.demand.acquire(subset);
                 yield* other.demand.acquire(subset);
-                yield* Stream.runDrain(other.outbox.observe()).pipe(
-                    Effect.forkScoped({ startImmediately: true })
-                );
+                const system = yield* other.demand.pins.backend;
+                const inventory = yield* system.liveQuery!(objectDocument(objectSubset("PendingAction")), {
+                    delivery: {},
+                });
+                yield* Stream.runForEach(inventory.frames, (frame) =>
+                    frame.end ? inventory.acknowledge(frame) : Effect.void
+                ).pipe(Effect.forkScoped({ startImmediately: true }));
                 yield* child.outbox.enqueue(action("first-success"));
                 yield* child.outbox.wait("first-success").pipe(Effect.timeout("3 seconds"));
                 yield* other.outbox.enqueue(action("second-success", "remove"));
@@ -410,10 +566,10 @@ test("owned selection delivery propagates inserts, updates and deletes without r
                     execute,
                     backend: {
                         ...owned,
-                        loadSubset: (query) => {
+                        query: queryHandler(owned.query, (query) => {
                             loads++;
-                            return owned.loadSubset(query);
-                        },
+                            return owned.query(query);
+                        }),
                         changes: {
                             ...owned.changes!,
                             pull: (request) => {
@@ -511,7 +667,7 @@ test("status names the path and what an unfinished demand waits for", async () =
                     execute,
                     backend: {
                         ...owned,
-                        subscribeSelection: undefined,
+                        liveQuery: undefined,
                         acknowledgeDelivery: undefined,
                         changes: undefined,
                     },
@@ -547,6 +703,7 @@ test("speculative acceptance and confirmation use the stream without applying a 
                 yield* parent.demand({ objectType: "Counter" });
                 yield* parent.syncOnce;
                 const source = replicaStateSource(parent);
+                let acceptedView: unknown;
                 let accepts = 0;
                 let snapshots = 0;
                 const child = yield* makeReplica({
@@ -557,13 +714,14 @@ test("speculative acceptance and confirmation use the stream without applying a 
                     execute,
                     source: {
                         ...source,
-                        submit: (request) => {
+                        read: (...args) => {
                             snapshots++;
-                            return source.submit(request);
+                            return source.read(...args);
                         },
-                        accept: (request) => {
+                        submit: (request) => {
+                            acceptedView = request.view;
                             accepts++;
-                            return source.accept!(request);
+                            return source.submit(request);
                         },
                     },
                 });
@@ -589,6 +747,10 @@ test("speculative acceptance and confirmation use the stream without applying a 
                 );
                 expect((yield* child.get("Counter", "one"))?.count).toBe(2);
                 expect((yield* child.confirmed.get("Counter", "one"))?.count).toBe(2);
+                expect(acceptedView).not.toHaveProperty("actionIds");
+                expect(acceptedView).toMatchObject({
+                    query: trackActions(objectDocument(objectSubset("Counter")), ["child-increment"]),
+                });
                 expect(accepts).toBe(1);
                 expect(snapshots).toBe(0);
             })
@@ -628,7 +790,7 @@ test("visible batches exclude unchanged rows and repair sorted windows from loca
                 yield* windows;
                 yield* replica.enqueue(action("second"));
                 const window = yield* windows;
-                expect(window[0]?.reset).toBe(true);
+                expect(window[0]?.reset).toBe(false);
                 expect(window[0]?.rows.map((row) => row.value.count)).toEqual([2]);
                 yield* Scope.close(scope, Exit.void);
             })
@@ -693,10 +855,10 @@ test("persisted-only readers preserve cached rows without selecting new upstream
                     tables: yield* Memory.make(),
                     backend: {
                         ...owned,
-                        subscribeSelection: (selection) => {
-                            selected.push(selection.subsets.length);
-                            return owned.subscribeSelection!(selection);
-                        },
+                        liveQuery: liveQueryHandler(undefined, (selection, settings) => {
+                            selected.push(selection.select.length);
+                            return owned.liveQuery!(selection, settings);
+                        }),
                     },
                 });
                 const demandScope = yield* Scope.make();
@@ -821,7 +983,7 @@ it.live.prop(
                     const scope = yield* Scope.fork(owner);
                     yield* Scope.provide(
                         Effect.gen(function* () {
-                            const opened = yield* child.openParentDelivery(source);
+                            const opened = yield* child.openParentDelivery(testSessions(source));
                             yield* Stream.runForEach(opened.subscription.frames, (frame) =>
                                 pause.pipe(
                                     Effect.andThen(child.receiveDelivery(frame, opened.generation)),
@@ -855,11 +1017,18 @@ it.live.prop(
                 const session = yield* source.openClient();
                 const view = {
                     generation: 1,
-                    selection: {
-                        subsets: [{ objectType: "Counter" }],
-                        actionIds,
-                        inspectActions: true,
-                    },
+                    query: trackActions(
+                        objectDocument([
+                            objectSubset("Counter"),
+                            {
+                                from: {
+                                    source: { ontology: "system", objectType: "PendingAction" },
+                                    binding: "row",
+                                },
+                            },
+                        ]),
+                        actionIds
+                    ),
                 };
                 for (const [index, operation] of operations.entries()) {
                     if (operation === "reconnect") {
@@ -950,8 +1119,8 @@ test("invalid replication data stops delivery, exposes a diagnostic and preserve
                     connectivity: { online: Effect.succeed(false), changes: Stream.never },
                     backend: {
                         ...owned,
-                        subscribeSelection: (selection) =>
-                            owned.subscribeSelection!(selection).pipe(
+                        liveQuery: liveQueryHandler(undefined, (selection, settings) =>
+                            owned.liveQuery!(selection, settings).pipe(
                                 Effect.map((subscription) => ({
                                     ...subscription,
                                     frames: subscription.frames.pipe(
@@ -974,7 +1143,8 @@ test("invalid replication data stops delivery, exposes a diagnostic and preserve
                                         }))
                                     ),
                                 }))
-                            ),
+                            )
+                        ),
                     },
                 });
                 yield* replica.demand({ objectType: "Counter" });
@@ -1039,8 +1209,8 @@ test("a readiness transition is delivered even when children capture the earlier
                     backend: {
                         ...authority,
                         changes: undefined,
-                        subscribeSelection: undefined,
-                        watchSubset: () => Effect.succeed(Stream.never),
+                        liveQuery: undefined,
+                        watch: () => Effect.succeed(Stream.never),
                     },
                     execute,
                     // Make the first notification observable before the load completes
@@ -1051,7 +1221,10 @@ test("a readiness transition is delivered even when children capture the earlier
                     namespace: "readiness-child",
                     ir,
                     tables: yield* Memory.make(),
-                    source: replicaStateSource(parent),
+                    backend: {
+                        ...authority,
+                        ...testSessions(replicaStateSource(parent)),
+                    },
                     mutators: { increment: execute },
                 });
                 yield* child.demand
@@ -1079,8 +1252,8 @@ test("idle demand retention preserves upstream watches across child selection re
                     backend: {
                         ...authority,
                         changes: undefined,
-                        subscribeSelection: undefined,
-                        watchSubset: () =>
+                        liveQuery: undefined,
+                        watch: () =>
                             Effect.acquireRelease(
                                 Effect.sync(() => {
                                     starts++;
@@ -1095,9 +1268,9 @@ test("idle demand retention preserves upstream watches across child selection re
                 });
                 const source = replicaStateSource(parent);
                 const client = yield* source.openClient();
-                const selection = { subsets: [{ objectType: "Counter" }], actionIds: [] as string[] };
+                const query = objectDocument(objectSubset("Counter"));
                 const first = yield* Scope.make();
-                yield* Scope.provide(source.subscribe!(client, { generation: 1, selection }), first);
+                yield* Scope.provide(source.openDelivery!(client, { generation: 1, query }), first);
                 expect(starts).toBe(1);
                 // Retention keeps a subset that has loaded; one that had not is cancelled.
                 yield* parent.syncSubset({ objectType: "Counter" });
@@ -1105,9 +1278,9 @@ test("idle demand retention preserves upstream watches across child selection re
                 expect(stops).toBe(0);
                 const second = yield* Scope.make();
                 yield* Scope.provide(
-                    source.subscribe!(client, {
+                    source.openDelivery!(client, {
                         generation: 2,
-                        selection: { ...selection, actionIds: ["observe-result"] },
+                        query: trackActions(query, ["observe-result"]),
                     }),
                     second
                 );
@@ -1220,23 +1393,26 @@ test("covered demand does not wait for an unrelated replacement selection", asyn
                     ir: definition,
                     tables: yield* Memory.make(),
                     // Holds the subscription that replaces the view.
-                    source: {
-                        ...source,
-                        updateView: undefined,
-                        subscribe: (...args) =>
-                            source.subscribe!(...args).pipe(
-                                Effect.map((subscription) => ({
-                                    ...subscription,
-                                    frames: hold
-                                        ? Stream.unwrap(
-                                              Deferred.succeed(held, undefined).pipe(
-                                                  Effect.andThen(Deferred.await(release)),
-                                                  Effect.as(subscription.frames)
+                    backend: {
+                        ...authority,
+                        ...testSessions({
+                            ...source,
+                            updateView: undefined,
+                            openDelivery: (...args) =>
+                                source.openDelivery!(...args).pipe(
+                                    Effect.map((subscription) => ({
+                                        ...subscription,
+                                        frames: hold
+                                            ? Stream.unwrap(
+                                                  Deferred.succeed(held, undefined).pipe(
+                                                      Effect.andThen(Deferred.await(release)),
+                                                      Effect.as(subscription.frames)
+                                                  )
                                               )
-                                          )
-                                        : subscription.frames,
-                                }))
-                            ),
+                                            : subscription.frames,
+                                    }))
+                                ),
+                        }),
                     },
                 });
                 const first = { from: { source: { objectType: "Counter" }, binding: "row" } };
@@ -1279,23 +1455,26 @@ test("a narrower live filter reuses installed region coverage while replacement 
                     ir,
                     tables: yield* Memory.make(),
                     // Holds the subscription that replaces the view.
-                    source: {
-                        ...source,
-                        updateView: undefined,
-                        subscribe: (...args) =>
-                            source.subscribe!(...args).pipe(
-                                Effect.map((subscription) => ({
-                                    ...subscription,
-                                    frames: hold
-                                        ? Stream.unwrap(
-                                              Deferred.succeed(held, undefined).pipe(
-                                                  Effect.andThen(Deferred.await(release)),
-                                                  Effect.as(subscription.frames)
+                    backend: {
+                        ...authority,
+                        ...testSessions({
+                            ...source,
+                            updateView: undefined,
+                            openDelivery: (...args) =>
+                                source.openDelivery!(...args).pipe(
+                                    Effect.map((subscription) => ({
+                                        ...subscription,
+                                        frames: hold
+                                            ? Stream.unwrap(
+                                                  Deferred.succeed(held, undefined).pipe(
+                                                      Effect.andThen(Deferred.await(release)),
+                                                      Effect.as(subscription.frames)
+                                                  )
                                               )
-                                          )
-                                        : subscription.frames,
-                                }))
-                            ),
+                                            : subscription.frames,
+                                    }))
+                                ),
+                        }),
                     },
                 });
                 const broad = {
@@ -1359,8 +1538,8 @@ test("overlapping subset hints invalidate each coverage row once until it is ref
                     backend: {
                         ...authority,
                         changes: undefined,
-                        subscribeSelection: undefined,
-                        watchSubset: () =>
+                        liveQuery: undefined,
+                        watch: () =>
                             Effect.gen(function* () {
                                 const subscription = yield* PubSub.subscribe(hints);
                                 watchers++;
@@ -1402,23 +1581,29 @@ test("an invalidation during snapshot IO prevents publishing that snapshot as co
                     backend: {
                         ...authority,
                         changes: undefined,
-                        subscribeSelection: undefined,
-                        watchSubset: () => PubSub.subscribe(hints).pipe(Effect.map(Stream.fromSubscription)),
-                        loadSubset: Effect.fnUntraced(function* (request) {
-                            const snapshot = yield* authority.loadSubset(request);
-                            if (++loads === 1) {
-                                yield* Deferred.succeed(started, undefined);
-                                yield* Deferred.await(release);
-                            }
-                            return snapshot;
-                        }),
+                        liveQuery: undefined,
+                        watch: () => PubSub.subscribe(hints).pipe(Effect.map(Stream.fromSubscription)),
+                        query: queryHandler(
+                            authority.query,
+                            Effect.fnUntraced(function* (request) {
+                                const snapshot = yield* authority.query(request);
+                                if (++loads === 1) {
+                                    yield* Deferred.succeed(started, undefined);
+                                    yield* Deferred.await(release);
+                                }
+                                return snapshot;
+                            })
+                        ),
                     },
                 });
                 const child = yield* makePublicReplica({
                     namespace: "invalidated-fetch-child",
                     ir,
                     tables: yield* Memory.make(),
-                    source: replicaStateSource(parent),
+                    backend: {
+                        ...authority,
+                        ...testSessions(replicaStateSource(parent)),
+                    },
                 });
                 const waiting = yield* child.demand
                     .acquire({
@@ -1460,8 +1645,8 @@ test.each(["complete", "invalid", "cancel"] as const)(
                         tables: yield* Memory.make(),
                         backend: {
                             ...authority,
-                            subscribeSelection: (...args) =>
-                                authority.subscribeSelection!(...args).pipe(
+                            liveQuery: liveQueryHandler(undefined, (...args) =>
+                                authority.liveQuery!(...args).pipe(
                                     Effect.map((subscription) => ({
                                         ...subscription,
                                         frames: subscription.frames.pipe(
@@ -1484,7 +1669,8 @@ test.each(["complete", "invalid", "cancel"] as const)(
                                             )
                                         ),
                                     }))
-                                ),
+                                )
+                            ),
                         },
                     });
                     const waiting = yield* child.demand
@@ -1535,8 +1721,8 @@ test("retiring a parent ends its delivery streams with an error the child reconn
                 );
                 const source = replicaStateSource(parent);
                 const session = yield* source.openClient();
-                const view = { generation: 1, selection: { subsets: [], actionIds: [] } };
-                const subscription = yield* source.subscribe!(session, view);
+                const view = { generation: 1, query: { select: [] } };
+                const subscription = yield* source.openDelivery!(session, view);
                 const delivered = yield* Deferred.make<void>();
                 const consumer = yield* subscription.frames.pipe(
                     Stream.runForEach((frame) =>

@@ -1,18 +1,19 @@
-import { createLiveOntology, createOntologyClient, definePin } from "@party-stack/ontology";
+import { createOntologyReplica, createOntologyServerClient, definePin } from "@party-stack/ontology";
 import { createAuthenticationClient } from "@party-stack/ontology/authentication";
+import { queryBuilder } from "@party-stack/ontology/query";
 import * as q from "@party-stack/ontology/query/ir";
 import { workerClient } from "@party-stack/ontology/worker";
-import { queryOnce } from "@tanstack/db";
 import { Effect } from "effect";
 import * as WebRuntime from "../src/WebRuntime.js";
-import type { LiveOntology } from "@party-stack/ontology";
+import type { OntologyDefinition } from "@party-stack/ontology";
+import type { OntologyReplica } from "@party-stack/ontology";
 
 // Only the SharedWorker may open persistent storage.
 indexedDB.open = () => {
     throw new Error("A page attempted to open persistent tables.");
 };
 const namespace = new URL(location.href).searchParams.get("scope")!;
-const client = await createOntologyClient(
+const client = await createOntologyServerClient(
     workerClient(
         () =>
             new SharedWorker(new URL("./multi-ontology-owner.worker.ts", import.meta.url), {
@@ -23,7 +24,7 @@ const client = await createOntologyClient(
 );
 const connections = await createAuthenticationClient({
     client,
-    runtime: WebRuntime.webRuntime({ storage: "memory" }),
+    platform: WebRuntime.webPlatform({ storage: "memory" }),
 }).catch((error: unknown) => {
     Reflect.set(window, "serverFailure", error);
     return undefined;
@@ -34,10 +35,10 @@ const selected = async () => {
     return row;
 };
 const open = async (ontologyId: string) =>
-    createLiveOntology({
+    createOntologyReplica({
         client,
         ontology: `counters/${encodeURIComponent((await selected()).id)}/${ontologyId}`,
-        runtime: WebRuntime.webRuntime({ storage: "memory" }),
+        platform: WebRuntime.webPlatform({ storage: "memory" }),
         traceRecording: "buffer",
         writes: { defaultVisibility: "optimistic" },
     });
@@ -50,7 +51,7 @@ const command = (name: string, parameters: Record<string, unknown>) =>
         )
     );
 const traceSubscriptions: (() => void)[] = [];
-const tracingViews = new Map<string, LiveOntology>();
+const tracingViews = new Map<string, OntologyReplica>();
 const counters = definePin("counters", {
     query: {
         select: [
@@ -86,7 +87,9 @@ if (connections)
         pin: async (ontologyId: string) => {
             const live = await open(ontologyId);
             try {
-                const device = await queryOnce((q) => q.from({ pin: live.pins.collection }));
+                const device = await new Promise<import("@party-stack/ontology").PinRecord[]>(
+                    (resolve, reject) => live.pins.entries.subscribe({ onData: resolve, onError: reject })
+                );
                 return {
                     device: device.map((pin) => ({
                         name: pin.name,
@@ -110,7 +113,9 @@ if (connections)
         rows: async (ontologyId: string) => {
             const live = await open(ontologyId);
             try {
-                return await queryOnce((q) => q.from({ counter: live.objects.Counter! }));
+                return await live.query(queryBuilder<OntologyDefinition>().from({ counter: "Counter" }), {
+                    readFrom: "replica",
+                });
             } finally {
                 await live.cleanup();
             }
@@ -165,7 +170,7 @@ if (connections)
                 await live.cleanup();
             }
         },
-        download: async (attachment: Parameters<LiveOntology["attachments"]["blob"]>[0]) => {
+        download: async (attachment: Parameters<OntologyReplica["attachments"]["blob"]>[0]) => {
             const live = await open("first-ontology");
             try {
                 const blob = await live.attachments.blob(attachment);

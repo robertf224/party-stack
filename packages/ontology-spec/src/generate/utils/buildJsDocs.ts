@@ -8,10 +8,11 @@ export function buildJsDocs(opts: {
     const { description, deprecated } = opts;
     if (!description && !deprecated) return undefined;
 
+    const safe = (text: string | undefined) => text?.replaceAll("*/", "*\\/");
     return [
         {
-            description,
-            tags: deprecated ? [{ tagName: "deprecated", text: deprecated.message }] : undefined,
+            description: safe(description),
+            tags: deprecated ? [{ tagName: "deprecated", text: safe(deprecated.message) }] : undefined,
         },
     ];
 }

@@ -170,6 +170,21 @@ function omsTextRegex(regex: string): Record<string, unknown> {
 }
 
 describe("convertFoundryMetaActionType parameter validation", () => {
+    it("checks the action and parameter before taking a stable parameter ID", () => {
+        const action = actionType({ task: objectParameter("Task", true) });
+        const extra = omsIconMetadata("person", "blue");
+        const metadata = extra.actionType.metadata;
+        const rid = "stable-parameter";
+        expect(convertFoundryMetaActionType(action).parameters[0]?.id).toBe("task");
+        Object.assign(metadata, { parameters: { task: { id: "task", rid } } });
+        expect(convertFoundryMetaActionType(action, extra).parameters[0]?.id).toBe("task");
+        Object.assign(metadata, { rid: action.actionType.rid, apiName: action.actionType.apiName });
+        expect(convertFoundryMetaActionType(action, extra).parameters[0]?.id).toBe(rid);
+        Object.assign(metadata, { parameters: { task: { id: "other", rid } } });
+        expect(() => convertFoundryMetaActionType(action, extra)).toThrow("Conflicting parameter identity");
+        Object.assign(metadata, { rid: "unrelated" });
+        expect(() => convertFoundryMetaActionType(action, extra)).toThrow("Conflicting action identity");
+    });
     it("maps the Foundry action type RID to the runtime metadata ID", () => {
         expect(convertFoundryMetaActionType(actionType({}))).toMatchObject({
             id: "ri.actions.main.action-type.example",
@@ -396,12 +411,12 @@ describe("convertFoundryMetaActionType parameter validation", () => {
         );
 
         expect(result.parameters[0]?.type).toEqual({
-            kind: "ref",
+            kind: "reference",
             value: { name: "PostalCode" },
         });
     });
 
-    it("maps Foundry current user arguments to the canonical userId context", () => {
+    it("maps Foundry current user arguments to the canonical user context", () => {
         const metadata = actionType({});
         metadata.fullLogicRules = [
             {
@@ -427,7 +442,7 @@ describe("convertFoundryMetaActionType parameter validation", () => {
                             value: {
                                 kind: "contextReference",
                                 value: {
-                                    name: "userId",
+                                    name: "user",
                                 },
                             },
                         },

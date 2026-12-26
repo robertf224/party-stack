@@ -1,18 +1,5 @@
-import {
-    defineListFragment,
-    useListFragment,
-    useOntology,
-    type ListFragmentRef,
-    type ListFragmentData,
-} from "@party-stack/ontology-react";
-import {
-    eq,
-    ilike,
-    or,
-    type Collection,
-    type LiveQueryCollectionUtils,
-    type NonSingleResult,
-} from "@tanstack/db";
+import { useLiveSuspenseQuery, useOntology } from "@party-stack/ontology-react";
+import { eq, ilike, or } from "@party-stack/ontology/query";
 import { useNavigate } from "@tanstack/react-router";
 import { FileText } from "lucide-react";
 import {
@@ -22,17 +9,19 @@ import {
     useEffect,
     useDeferredValue,
     useLayoutEffect,
+    useMemo,
     useRef,
     useState,
     type ReactNode,
 } from "react";
-import { objects } from "../ontology/generated/collections";
+import { query } from "../ontology/generated/query";
 import { useBootSignal } from "./bootContext";
 import { collectionLocation, noteLocation } from "./navigation";
 import { NoteListScroll } from "./NoteListScroll";
 import { NotePreview, notePreviewFragment } from "./NotePreview";
 import { GlassButton, textError, useMobileLayout, VisibleViewTransition as ViewTransition } from "./ui";
 import { useNoteDates } from "./useNoteDates";
+import { useWindowSize } from "./useWindowSize";
 import { useWorkspace } from "./workspaceContext";
 import type { NotesOntology } from "../ontology/generated/types";
 
@@ -46,46 +35,37 @@ export type NotesListProps = {
     heading: (count: number, view: string, more?: boolean) => ReactNode;
 };
 
-export const noteListFragment = defineListFragment(
-    objects.Note,
-    (notes, { search = "", trashed = false, limit = 50 }) => {
-        let query = notes.where(({ row }) => eq(row.trashed, trashed));
-        if (search.trim())
-            query = query.where(({ row }) =>
-                or(ilike(row.title, `%${search.trim()}%`), ilike(row.bodyMarkdown, `%${search.trim()}%`))
-            );
-        if (!trashed) query = query.orderBy(({ row }) => row.favorite, "desc");
-        return query
-            .orderBy(({ row }) => row.updatedAt, "desc")
-            .orderBy(({ row }) => row.id, "asc")
-            .limit(limit)
-            .select(({ row }) => ({
-                id: row.id,
-                pinned: trashed ? false : row.favorite,
-                updatedAt: row.updatedAt,
-                preview: notePreviewFragment.include(row),
-            }));
-    }
-);
-export type NoteListRootCollection = Collection<
-    ListFragmentData<typeof noteListFragment>,
-    string | number,
-    LiveQueryCollectionUtils
-> &
-    NonSingleResult;
+/** The sidebar owns folder membership. This list owns just the selected
+ * notebook's ordered window, so growing it cannot expand any sibling. */
+export function noteListQuery(notebookId: string | undefined, search: string, limit: number) {
+    const trashed = notebookId === undefined;
+    let notes = query.from({ row: "Note" }).where(({ row }) => eq(row.trashed, trashed));
+    if (notebookId !== undefined) notes = notes.where(({ row }) => eq(row.notebookId, notebookId));
+    const term = search.trim();
+    if (term)
+        notes = notes.where(({ row }) =>
+            or(ilike(row.title, `%${term}%`), ilike(row.bodyMarkdown, `%${term}%`))
+        );
+    const ordered = trashed ? notes : notes.orderBy(({ row }) => row.favorite, "desc");
+    return ordered
+        .orderBy(({ row }) => row.updatedAt, "desc")
+        .orderBy(({ row }) => row.id)
+        .limit(limit)
+        .select(({ row }) => ({
+            id: row.id,
+            pinned: trashed ? false : row.favorite,
+            updatedAt: row.updatedAt,
+            preview: notePreviewFragment(row),
+        }));
+}
 
 export function NoteList({
     view,
     search,
     selectedId,
     heading,
-    notes,
-}: NotesListProps & {
-    notes:
-        | ListFragmentRef<typeof noteListFragment>
-        | NoteListRootCollection
-        | ReturnType<typeof noteListFragment.query>;
-}) {
+    notebookId,
+}: NotesListProps & { notebookId?: string }) {
     const ontology = useOntology<NotesOntology>();
     const dates = useNoteDates();
     const mobile = useMobileLayout();
@@ -97,7 +77,12 @@ export function NoteList({
     const [activeGroup, setActiveGroup] = useState<string>();
     const { reportError, requestEditorFocus, cancelEditorFocus, focusFolders } = useWorkspace();
     const navigate = useNavigate();
-    const { data, hasNextPage: hasMore, isFetchingNextPage: pending, fetchNextPage } = useListFragment(notes);
+    const { limit, pending, grow } = useWindowSize(search, 50);
+    const { data: page } = useLiveSuspenseQuery(noteListQuery(notebookId, search, limit + 1), {
+        fragments: ["preview"],
+    });
+    const hasMore = page.length > limit;
+    const data = useMemo(() => (hasMore ? page.slice(0, limit) : page), [hasMore, page, limit]);
     // Track only the selection's position, not a second copy of query rows.
     // The live list decides where to go when a selected row leaves the view.
     useLayoutEffect(() => {
@@ -326,12 +311,7 @@ export function NoteList({
                     )}
                     {hasMore && (
                         <div className="list-load-more">
-                            <GlassButton
-                                disabled={pending}
-                                onClick={() =>
-                                    void fetchNextPage().catch((cause) => reportError(textError(cause)))
-                                }
-                            >
+                            <GlassButton disabled={pending} onClick={grow}>
                                 {pending ? "Loading…" : "Load more"}
                             </GlassButton>
                         </div>

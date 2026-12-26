@@ -1,15 +1,16 @@
 import { it } from "@effect/vitest";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
-import { o, type OntologyIR } from "@party-stack/ontology-spec";
+import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import { eq, field } from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Deferred, Effect, Stream, Scope, Exit } from "effect";
 import { expect } from "vitest";
+import { testSessions } from "./testing.js";
 import { makeReplica, replicaStateSource } from "./testing.js";
+import type { TestParent as BoundParent } from "./testing.js";
 import type { DeliveryFrame } from "@party-stack/ontology-backend/delivery";
 import type { OwnedTransaction } from "@party-stack/ontology-backend/owned";
-import type { OntologySource } from "@party-stack/ontology-backend/protocol";
 
 const ir: OntologyIR = {
     types: [],
@@ -22,8 +23,8 @@ const ir: OntologyIR = {
             pluralDisplayName: "Counters",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "ID", type: o.string({}) },
-                { name: "n", displayName: "N", type: o.integer({}) },
+                { name: "id", displayName: "ID", type: Type.string({}) },
+                { name: "n", displayName: "N", type: Type.integer({}) },
             ],
         },
     ],
@@ -63,7 +64,7 @@ it.effect("action-only replacement preserves an in-flight receipt and delivers a
             heldFrame: DeliveryFrame | undefined,
             latestGeneration = 0;
         const semanticAcks: { generation: number; current: number }[] = [];
-        const source: OntologySource = {
+        const source: BoundParent = {
             ...actual,
             // This exercises replacing the subscription, which replays a held target.
             updateView: undefined,
@@ -73,10 +74,10 @@ it.effect("action-only replacement preserves an in-flight receipt and delivers a
                     yield* actual.acknowledge(session, revision, through, generation);
                     if (through >= 2) yield* Deferred.succeed(acknowledged, undefined);
                 }),
-            subscribe: (session, view, policy, resume) =>
+            openDelivery: (session, view, policy, resume) =>
                 Effect.gen(function* () {
                     latestGeneration = view.generation;
-                    const subscription = yield* actual.subscribe!(
+                    const subscription = yield* actual.openDelivery!(
                         session,
                         view,
                         { ...policy, frameRecords: 1 },
@@ -140,7 +141,7 @@ it.effect("action-only replacement preserves an in-flight receipt and delivers a
         yield* parent.syncOnce;
         expect((yield* child.awaitAction("new", { until: "confirmed" }))?.operationId).toBe("new");
         expect((yield* child.loadSubset("Counter"))[0]?.value.n).toBe(3);
-        expect((yield* authority.loadSubset(objectSubset("Counter"))).rows[0]?.value.n).toBe(3);
+        expect((yield* authority.query(objectSubset("Counter"))).rows[0]?.value.n).toBe(3);
         yield* Deferred.await(acknowledged);
         expect(semanticAcks.length).toBeGreaterThan(0);
         expect(semanticAcks.every((ack) => ack.generation === ack.current)).toBe(true);
@@ -183,7 +184,7 @@ it.effect.each(["changed row selection", "newer imported state"] as const)(
             });
             const oldScope = yield* Scope.fork(yield* Effect.scope);
             yield* Scope.provide(child.demand({ objectType: "Counter" }), oldScope);
-            const opened = yield* child.openParentDelivery(source);
+            const opened = yield* child.openParentDelivery(testSessions(source));
             const old = yield* opened.subscription.frames.pipe(
                 Stream.takeUntil((frame) => frame.end),
                 Stream.runCollect

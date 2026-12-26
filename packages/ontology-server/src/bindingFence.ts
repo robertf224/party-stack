@@ -2,6 +2,8 @@ import { BackendError, classifyBackendFailure } from "@party-stack/ontology-back
 import { ontologyDefinitionContractHash } from "@party-stack/ontology-storage";
 import { Table } from "@party-stack/ontology-storage/tables";
 import { Effect } from "effect";
+import type { OntologyDescription } from "@party-stack/ontology-backend/description";
+import type { ReplicaService } from "@party-stack/ontology-replica";
 import type { OntologyIR } from "@party-stack/ontology-spec";
 import type { Headers } from "effect/http/Headers";
 
@@ -21,32 +23,52 @@ export const contractHash = (ir: OntologyIR) => {
           );
 };
 const identity = Table.make<unknown>({ name: "ontology-binding-identity" });
-const contextIdentity = (context: Record<string, unknown> | undefined) =>
-    encodeURIComponent(identity.encode(context ?? {}));
+const contextIdentity = (binding: Pick<OntologyDescription, "context" | "replicaIdentity">) =>
+    encodeURIComponent(
+        identity.encode(
+            binding.replicaIdentity
+                ? [binding.replicaIdentity, binding.context ?? {}]
+                : (binding.context ?? {})
+        )
+    );
 
 /** Expectations constrain the already authenticated binding; they never grant authority. */
 export const expectedBindingHeaders = (
-    binding: {
-        readonly sourceId: string;
-        readonly context?: Record<string, unknown>;
-    },
+    binding: Pick<OntologyDescription, "sourceId" | "context" | "replicaIdentity">,
     schemaHash?: string
 ): Record<string, string> => ({
     ...(schemaHash !== undefined ? { [expectedDefinitionHeader]: schemaHash } : {}),
     [expectedSourceHeader]: encodeURIComponent(binding.sourceId),
-    [expectedContextHeader]: contextIdentity(binding.context),
+    [expectedContextHeader]: contextIdentity(binding),
 });
 
-/** The same fence protects RPC and HTTP byte/action sidechannels before provider work. */
-export const withExpectedBinding = <R, Q extends { readonly operation: string }>(options: {
-    readonly source?: { readonly sourceId: string };
+interface Binding {
+    readonly replicaIdentity?: OntologyDescription["replicaIdentity"];
     readonly backend?: { readonly sourceId: string };
-    readonly context?: Record<string, unknown>;
-    /** The definition this endpoint serves. A request bound to another contract is rejected. */
     readonly ir?: OntologyIR;
-    readonly ready?: Effect.Effect<void, BackendError, R>;
-    readonly authorize: (request: Q, headers: Headers) => Effect.Effect<void, BackendError, R>;
-}) =>
+    readonly replica?: ReplicaService;
+    readonly enableRealtime?: boolean;
+    readonly dangerouslyAllowInternalAccess?: true;
+}
+export const privateReplica = (binding: Binding) =>
+    !binding.backend &&
+    binding.enableRealtime === true &&
+    binding.dangerouslyAllowInternalAccess === true &&
+    !binding.ir?.policy &&
+    !binding.replica?.ir.policy
+        ? binding.replica
+        : undefined;
+export const bindingSourceId = (binding: Binding) =>
+    binding.backend?.sourceId ?? privateReplica(binding)?.sourceId ?? "stateless";
+
+/** The same fence protects RPC and HTTP byte/action sidechannels before provider work. */
+export const withExpectedBinding = <R, Q extends { readonly operation: string }>(
+    options: Binding & {
+        readonly context?: Record<string, unknown>;
+        readonly ready?: Effect.Effect<void, BackendError, R>;
+        readonly authorize: (request: Q, headers: Headers) => Effect.Effect<void, BackendError, R>;
+    }
+) =>
     Effect.fnUntraced(function* (request: Q, headers: Headers): Effect.fn.Return<void, BackendError, R> {
         if (
             request.operation !== "Describe" &&
@@ -56,8 +78,9 @@ export const withExpectedBinding = <R, Q extends { readonly operation: string }>
         ) {
             yield* options.ready ?? Effect.void;
             const expected = expectedBindingHeaders({
-                sourceId: options.source?.sourceId ?? options.backend?.sourceId ?? "stateless",
+                sourceId: bindingSourceId(options),
                 context: options.context,
+                replicaIdentity: options.replicaIdentity,
             });
             if (
                 (headers[expectedSourceHeader] !== undefined &&
@@ -70,7 +93,7 @@ export const withExpectedBinding = <R, Q extends { readonly operation: string }>
                     kind: "SourceMismatch",
                     retryable: false,
                     message: "The ontology source or authenticated context changed.",
-                    ...(["ApplyAction", "Submit", "Accept"].includes(request.operation)
+                    ...(["ApplyAction", "Submit"].includes(request.operation)
                         ? { actionOutcome: "not-committed" as const }
                         : {}),
                 });
@@ -83,7 +106,7 @@ export const withExpectedBinding = <R, Q extends { readonly operation: string }>
                     kind: "SchemaMismatch",
                     retryable: false,
                     message: "The ontology definition changed.",
-                    ...(["ApplyAction", "Submit", "Accept"].includes(request.operation)
+                    ...(["ApplyAction", "Submit"].includes(request.operation)
                         ? { actionOutcome: "not-committed" as const }
                         : {}),
                 });

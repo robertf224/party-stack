@@ -2,9 +2,18 @@ import * as PgliteClient from "@effect/sql-pglite/PgliteClient";
 import * as SqliteClient from "@effect/sql-sqlite-node/SqliteClient";
 import { classifyBackendFailure } from "@party-stack/ontology-backend";
 import { policyView } from "@party-stack/ontology-backend/policy";
-import { executeQuery } from "@party-stack/ontology-backend/query";
-import { o, type OntologyIR, type QueryDocument, type TypeDef } from "@party-stack/ontology-spec";
+import { boundedReader, executeQuery } from "@party-stack/ontology-backend/query";
+import { ownedFixture } from "@party-stack/ontology-backend/testing";
+import {
+    inputPath,
+    defineModule,
+    Type,
+    type OntologyIR,
+    type QueryDocument,
+    type TypeDef,
+} from "@party-stack/ontology-spec";
 import * as q from "@party-stack/ontology-spec/query/ir";
+import { compiledModel } from "@party-stack/ontology-storage/driver";
 import { Table, field } from "@party-stack/ontology-storage/tables";
 import { Effect, Schema, Arbitrary, Layer } from "effect";
 import { expect, test } from "vitest";
@@ -17,20 +26,20 @@ import type { SqlError } from "effect/sql/SqlError";
 const dialectLayer = (dialect: string): Layer.Layer<SqlClient, SqlError> =>
     dialect === "sqlite" ? SqliteClient.layer({ filename: ":memory:" }) : PgliteClient.layer();
 
-const property = (name: string, type: TypeDef = o.string({})) => ({ name, displayName: name, type });
+const property = (name: string, type: TypeDef = Type.string({})) => ({ name, displayName: name, type });
 const ir: OntologyIR = {
     types: [],
     linkTypes: [],
     actionTypes: [],
     functions: [],
-    context: { type: o.struct({ fields: [property("allowed", o.boolean({}))] }) },
+    context: { type: Type.struct({ fields: [property("allowed", Type.boolean({}))] }) },
     objectTypes: [
         {
             name: "Project",
             displayName: "Project",
             pluralDisplayName: "Projects",
             primaryKey: "id",
-            properties: [property("id"), property("allowed", o.boolean({}))],
+            properties: [property("id"), property("allowed", Type.boolean({}))],
         },
         {
             name: "Issue",
@@ -41,8 +50,8 @@ const ir: OntologyIR = {
                 property("id"),
                 property("projectId"),
                 property("title"),
-                property("rank", o.optional({ type: o.integer({}) })),
-                property("visible", o.boolean({})),
+                property("rank", Type.optional({ type: Type.integer({}) })),
+                property("visible", Type.boolean({})),
             ],
         },
     ],
@@ -293,4 +302,131 @@ test.each(["sqlite", "pg"] as const)(
         await Effect.runPromise(Effect.scoped(program).pipe(Effect.provide(dialectLayer(dialect))));
     },
     60000
+);
+
+test.each(["sqlite", "pg"] as const)(
+    "%s semijoins apply all filters before paging and never multiply roots",
+    async (dialect) => {
+        const program = Effect.gen(function* () {
+            const tables = yield* make();
+            const module = defineModule({
+                revision: "1",
+                ontology: ir,
+                indexes: [
+                    { name: "rank", kind: "ordered", objectType: "Issue", expressions: [inputPath("rank")] },
+                    {
+                        name: "visible",
+                        kind: "ordered",
+                        objectType: "Issue",
+                        expressions: [inputPath("visible")],
+                    },
+                    {
+                        name: "allowed",
+                        kind: "ordered",
+                        objectType: "Project",
+                        expressions: [inputPath("allowed")],
+                    },
+                ],
+            });
+            const owner = yield* ownedFixture({ namespace: "semijoin", tables, module });
+            const model = owner.installation!.model;
+            const issuesTable = compiledModel(model).stores.get(model.objects.Issue!)!.table;
+            const lazy = { name: 'query:scalar:["projectId"]', field: field("projectId") };
+            yield* tables.ensureIndex(issuesTable, lazy, { automatic: true });
+            const usage = tables
+                .indexes(issuesTable)
+                .pipe(Effect.map((all) => all.find((i) => i.name === lazy.name)!.usage!));
+            const ids = ["p0", "p1", "p2", "p3", "p4", "p\0last"];
+            yield* owner.storage.transaction((tx) =>
+                Effect.gen(function* () {
+                    yield* tx.append(
+                        "Project",
+                        ids.map((id, i) => ({ id, allowed: i !== 0 }))
+                    );
+                    yield* tx.append(
+                        "Issue",
+                        ids.flatMap((projectId, i) =>
+                            Array.from({ length: i + 1 }, (_, j) => ({
+                                id: projectId + ":" + j,
+                                projectId,
+                                visible: i !== 2,
+                                title: "match",
+                                rank: j,
+                            }))
+                        )
+                    );
+                })
+            );
+            const projects = { source: { objectType: "Project" }, binding: "p" };
+            const issues = { source: { objectType: "Issue" }, binding: "i" };
+            const build = (inverse: boolean, page?: { limit: number; offset: number }): QueryDocument => {
+                const root = inverse ? projects : issues,
+                    inner = inverse ? issues : projects;
+                const allowed = q.eq(q.field("p", "allowed"), q.literal(true));
+                const visible = q.eq(q.field("i", "visible"), q.literal(true));
+                const match = q.eq(q.field("i", "projectId"), q.field("p", "id"));
+                return {
+                    select: [
+                        q.sub("items", {
+                            from: root,
+                            where: q.and(
+                                inverse ? allowed : visible,
+                                q.exists({
+                                    from: inner,
+                                    where: q.and(match, inverse ? visible : allowed),
+                                    select: [],
+                                })
+                            ),
+                            orderBy: [{ expression: q.field(root.binding, "id"), direction: "desc" }],
+                            ...(page && { page }),
+                            select: [q.selectField("id", q.field(root.binding, "id"))],
+                        }),
+                    ],
+                };
+            };
+            let scans = 0,
+                joins = 0;
+            const run = (doc: QueryDocument, reference = false, bounded = false) =>
+                owner.storage.read((tx) =>
+                    Effect.gen(function* () {
+                        const reader: QueryReader = {
+                            ir,
+                            loadSubset: (name, scan, select) => {
+                                scans++;
+                                return tx.loadSubset(name, scan, select);
+                            },
+                            semijoin: (...args) =>
+                                tx.semijoin!(...args).pipe(
+                                    Effect.tap((rows) =>
+                                        Effect.sync(() => {
+                                            if (rows !== undefined) joins++;
+                                        })
+                                    )
+                                ),
+                        };
+                        return (yield* executeQuery(doc, {
+                            reader: bounded
+                                ? boundedReader(reader, { maxUnboundedRows: 1, maxOverfetchFactor: 2 })
+                                : reader,
+                            strategy: reference ? "reference" : "planned",
+                        })).value;
+                    })
+                );
+            for (const inverse of [true, false])
+                for (const page of [undefined, { limit: 2, offset: 1 }, { limit: 1, offset: 40 }]) {
+                    const doc = build(inverse, page);
+                    const oracle = yield* run(doc, true);
+                    scans = joins = 0;
+                    const before = yield* usage;
+                    expect(yield* run(doc)).toEqual(oracle);
+                    expect((yield* usage).reads).toBe(before.reads + 1);
+                    expect({ scans, joins }).toEqual({ scans: 0, joins: 1 });
+                    expect(yield* owner.query(doc)).toEqual(oracle);
+                    if (page) expect(yield* run(doc, false, true)).toEqual(oracle);
+                    else expect((yield* Effect.flip(run(doc, false, true))).kind).toEqual("NotImplemented");
+                }
+        });
+        await Effect.runPromise(Effect.scoped(program).pipe(Effect.provide(dialectLayer(dialect))));
+    },
+    30000
 );

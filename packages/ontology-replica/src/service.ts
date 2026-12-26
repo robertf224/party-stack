@@ -1,5 +1,13 @@
-import { BackendError, classifyBackendFailure } from "@party-stack/ontology-backend";
+import {
+    BackendError,
+    classifyBackendFailure,
+    intersectReadLimits,
+    resolveReadLimits,
+    type ReadLimits,
+    queryHandler,
+} from "@party-stack/ontology-backend";
 import { executeAction, resolveReadActionParameters } from "@party-stack/ontology-backend/actions";
+import { referenceKeyHints } from "@party-stack/ontology-backend/query";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
 import { eq, field } from "@party-stack/ontology-storage";
 import { Table } from "@party-stack/ontology-storage/tables";
@@ -10,7 +18,7 @@ import {
     type NetworkConnectivity,
     type ResourceCapacity,
 } from "@party-stack/runtime";
-import { Effect, Stream, Scope } from "effect";
+import { Effect, Stream, Scope, RcMap, Data } from "effect";
 import { makeActionAttachmentInputs } from "./attachments/inputs.js";
 import { makeBlobManagerFromStorage } from "./attachments/manager.js";
 import {
@@ -20,18 +28,19 @@ import {
 } from "./attachments/prepare.js";
 import { makeReplicaAttachments } from "./attachments/service.js";
 import { makeReplicaDecryption } from "./decrypt.js";
-import { makeReplicaKernel } from "./engine.js";
+import { DEFAULT_IDLE_RETENTION_MS, makeReplicaKernel } from "./engine.js";
 import { kernel, upstream } from "./internal.js";
+import { liveQuery, outboxQuery, queryOnce, type LiveQueryOptions } from "./liveQuery.js";
 import { makeQueryPin } from "./pins.js";
 import { makeSystemControl } from "./systemControl.js";
-import { replicaStatusRecord } from "./systemOntology.js";
+import { pendingActionRecord, replicaStatusRecord, outboxOntology } from "./systemOntology.js";
+import type { Request as ContentRequest } from "./attachments/content.js";
 import type { ReplicaAttachments } from "./attachments/service.js";
 import type { DemandPolicy } from "./demandCache.js";
 import type { ReplicaService as KernelService } from "./engine.js";
 import type { ObjectCachePolicy, ObjectCacheSweepOptions } from "./policies.js";
 import type { ReplicaStatus, ReplicaUsage } from "./status.js";
 import type { ReplicaPins } from "./systemControl.js";
-import type { ReplicaRowsBatch } from "./visible.js";
 import type { ConnectionLifecycle, ConnectionMonitor } from "@party-stack/connect";
 import type {
     ActionReceipt,
@@ -43,7 +52,7 @@ import type {
 import type { ActionMutatorRegistry } from "@party-stack/ontology-backend/actions";
 import type { ClientPolicy } from "@party-stack/ontology-backend/clients";
 import type { DefinitionSelection } from "@party-stack/ontology-backend/meta";
-import type { OntologySource, PendingAction, ClientSubmission } from "@party-stack/ontology-backend/protocol";
+import type { PendingAction, ClientSubmission } from "@party-stack/ontology-backend/protocol";
 import type { OntologyIR } from "@party-stack/ontology-spec";
 import type { ObjectSubset } from "@party-stack/ontology-spec/query/ir";
 import type { Encrypted, attachment } from "@party-stack/ontology-spec/values";
@@ -94,13 +103,24 @@ export interface ReplicaConfiguration {
      * longer applies is dropped (the action is still sent), and failures follow the outbox's
      * `failureStrategy`. A cleared type's indexes are dropped and ensured again for the new
      * definition, so a changed primary key also opens.
+     *
+     * `{migrate: module}` requires the target and stored definitions to match the module's history.
+     * At open, switch the read contract, translate pending inputs and compatible pins,
+     * replay predictions and invalidate old coverage together. Unambiguous field
+     * renames and scalar additions can rewrite cached rows in the background.
+     * Other conversions finish before opening. Incompatible inputs remain blocked
+     * for inspection. An unknown source revision fails without altering the cache.
      */
-    readonly onDefinitionChange?: "reset" | "error";
+    readonly onDefinitionChange?: import("./upgrade.js").DefinitionChange;
     readonly context?: Record<string, unknown>;
+    /** Trusted upstream claim revision, including claims omitted by projection. */
+    readonly accessRevision?: string;
     readonly mutators?: ActionMutatorRegistry;
     /** False acquires one-shot demand without background workers or new application outbox submissions. */
     readonly live?: boolean;
     readonly demand?: DemandPolicy;
+    /** Can further constrain the physical reads of this replica's backend. */
+    readonly readLimits?: Partial<ReadLimits>;
     readonly outbox?: {
         readonly retryPolicy?: { readonly maxRetries?: number; readonly retryDelayMs?: number };
         /** How long one attempt to send an action may take, attachment uploads included, in
@@ -121,6 +141,12 @@ export interface ReplicaConfiguration {
     /** Only used when this replica serves speculative children. */
     readonly clientSessions?: ClientPolicy;
     readonly cache?: {
+        /** Lazy by default. Pass selected module indexes to prepare and retain
+         * locally. Ordered indexes use their first key plus a residual sort. */
+        readonly indexes?: {
+            readonly pinned?: readonly import("@party-stack/ontology-spec").ModuleIndex[];
+            readonly maxIdleMs?: number;
+        };
         readonly objects?: ObjectCachePolicy | false;
         readonly attachments?:
             | {
@@ -148,10 +174,8 @@ export type ReplicaOptions = ReplicaConfiguration & {
      * (ConnectionAccess.authentication) so a watch the source rejects can renew its
      * credential; a plain monitor only waits for the connection to change. */
     readonly authentication?: ConnectionMonitor | ConnectionLifecycle;
-} & (
-        | { readonly backend: OntologyBackendService; readonly source?: never }
-        | { readonly source: OntologySource; readonly backend?: OntologyBackendService }
-    );
+    readonly backend: OntologyBackendService;
+};
 export interface ReplicaReads {
     readonly get: (
         objectType: string,
@@ -171,6 +195,13 @@ export interface ReplicaActionStatus {
     readonly parentAcceptance?: { readonly sourceId: string };
 }
 export interface ReplicaOutbox {
+    /** Local PendingAction rows include the private entry. This receiver
+     * carries the same authority as entries, never the public system binding. */
+    readonly ir: OntologyIR;
+    readonly liveQuery: (
+        document: import("@party-stack/ontology-spec").QueryDocument,
+        options?: Pick<LiveQueryOptions, "inputs">
+    ) => Stream.Stream<import("@party-stack/ontology-backend/query").LiveQueryBatch, BackendError>;
     readonly enqueue: (
         request: ActionRequest,
         options?: { readonly optimistic?: boolean }
@@ -179,9 +210,6 @@ export interface ReplicaOutbox {
         readonly (PendingAction & { readonly forwarding: boolean })[],
         BackendError
     >;
-    readonly observe: (
-        ids?: readonly string[]
-    ) => Stream.Stream<readonly (PendingAction & { readonly forwarding: boolean })[], BackendError>;
     readonly get: (id: string) => Effect.Effect<ReplicaActionStatus, BackendError>;
     /** An earlier blocked action rejects the confirmation wait with Conflict. The action stays queued. */
     readonly wait: (
@@ -210,9 +238,17 @@ export interface ReplicaService extends ReplicaReads {
     ) => Effect.Effect<{ readonly value: unknown; readonly ciphertext?: string }, BackendError>;
     readonly attachments: ReplicaAttachments;
     readonly executeFunction: OntologyBackendService["executeFunction"];
-    /** One-shot Query IR against the upstream backend, not the replica's state: nothing is
-     * cached or synced. Grouped queries are aggregated where the source supports it. */
-    readonly query: OntologyBackendService["query"];
+    /** One result. Defaults to a direct source query. Use replica to pull missing rows
+     * into the cache, or local to inspect only resident rows. */
+    readonly query: (
+        document: import("@party-stack/ontology-spec").QueryDocument,
+        settings?: LiveQueryOptions
+    ) => Effect.Effect<Record<string, unknown>, BackendError>;
+    /** A reset followed by keyed atomic changes. Use materializeQuery for whole snapshots. */
+    readonly liveQuery: (
+        document: import("@party-stack/ontology-spec").QueryDocument,
+        settings?: LiveQueryOptions
+    ) => Stream.Stream<import("@party-stack/ontology-backend/query").LiveQueryBatch, BackendError>;
     readonly actions: {
         readonly resolveParameters: (
             name: string,
@@ -230,15 +266,22 @@ export interface ReplicaService extends ReplicaReads {
         ) => Effect.Effect<ActionReceipt, BackendError>;
     };
     readonly confirmed: ReplicaReads;
-    readonly observeSubset: (subset: ObjectSubset) => Stream.Stream<ReplicaRowsBatch, BackendError>;
     readonly demand: {
+        /** Effective source and replica limits for readers that finish filtering or sorting locally. */
+        readonly readLimits?: ReadLimits;
         readonly pins: ReplicaPins;
         /** Live demand defaults to cached availability while freshness repairs
-         * continue. One-shot replicas and explicit complete reads await current coverage. */
+         * continue. One-shot replicas and explicit complete reads await current coverage.
+         * A consumer mirroring local rows has applied the demand once its stream
+         * reaches the returned visible revision. This is local to this replica. */
         readonly acquire: (
             subset: ObjectSubset,
-            options?: { readonly localOnly?: boolean; readonly resultType?: "cached" | "complete" }
-        ) => Effect.Effect<void, BackendError, Scope.Scope>;
+            options?: {
+                readonly localOnly?: boolean;
+                readonly resultType?: "cached" | "complete";
+                readonly readLimits?: ReadLimits;
+            }
+        ) => Effect.Effect<{ readonly revision: number }, BackendError, Scope.Scope>;
     };
     readonly outbox: ReplicaOutbox;
     readonly status: {
@@ -307,7 +350,38 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
             retryable: false,
             message: "Demand polling must be false or at least 100 milliseconds.",
         });
-    const remoteAttachments = options.attachments ?? options.backend?.attachments;
+    const source = options.backend;
+    // Budget candidate rows where they are consumed. An RPC source exposes no
+    // upstream policy. On-device stores and workers need no network allowance.
+    const requested = resolveReadLimits(
+        options.readLimits,
+        source.readLimits ??
+            (source.networks?.length === 0
+                ? { maxOverfetchFactor: Infinity, maxUnboundedRows: Infinity }
+                : undefined)
+    );
+    if (requested instanceof BackendError) return yield* requested;
+    const limits = intersectReadLimits(source.readLimits, requested);
+    const backend: OntologyBackendService =
+        requested.maxOverfetchFactor === Infinity && requested.maxUnboundedRows === Infinity
+            ? source
+            : {
+                  ...source,
+                  readLimits: limits,
+                  query: queryHandler(
+                      (document, settings) =>
+                          source.query(document, {
+                              ...settings,
+                              readLimits: intersectReadLimits(limits, settings?.readLimits),
+                          }),
+                      (selection, settings) =>
+                          source.query(selection, {
+                              readLimits: intersectReadLimits(limits, settings?.readLimits),
+                          })
+                  ),
+              };
+    const { speculative } = backend;
+    const remoteAttachments = options.attachments ?? backend.attachments;
     const manager = options.blobs
         ? yield* makeBlobManagerFromStorage({
               storage: options.blobs,
@@ -323,10 +397,13 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
               remote: {
                   read: (id, settings) =>
                       remoteAttachments
-                          ? remoteAttachments.read({
-                                ...(settings?.meta?.attachment as attachment | undefined),
-                                id,
-                            })
+                          ? remoteAttachments.read(
+                                {
+                                    ...(settings?.meta?.attachment as attachment | undefined),
+                                    id,
+                                },
+                                settings?.range
+                            )
                           : Effect.fail(
                                 new BackendError({
                                     operation: "attachment.read",
@@ -348,6 +425,31 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
               },
           })
         : undefined;
+    const blobs = options.blobs;
+    const contentCache =
+        blobs &&
+        (yield* Effect.gen(function* () {
+            class Demand extends Data.Class<{ id: string; offset: number; length?: number }> {}
+            const holds = yield* RcMap.make({
+                lookup: ({ id, offset, length }: Demand) =>
+                    blobs
+                        .hold(id, { offset, length })
+                        .pipe(
+                            Effect.mapError((cause) => classifyBackendFailure("query.ensureContent", cause))
+                        ),
+                idleTimeToLive:
+                    options.demand?.idleRetentionMs ??
+                    (options.live === false ? 0 : DEFAULT_IDLE_RETENTION_MS),
+            });
+            return {
+                blobs,
+                hold: ({ attachment, range }: ContentRequest) =>
+                    RcMap.get(
+                        holds,
+                        new Demand({ id: attachment.id, offset: range?.offset ?? 0, length: range?.length })
+                    ),
+            };
+        }));
     const attachments = yield* makeReplicaAttachments({
         ir: options.ir,
         manager,
@@ -390,7 +492,7 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
     // the bytes. Only staged uploads are tracked; their IDs never change.
     const handedOff = new Set<string>();
     const transfer =
-        <A>(submit: (request: ClientSubmission) => Effect.Effect<A, BackendError>) =>
+        (submit: (request: ClientSubmission) => Effect.Effect<void, BackendError>) =>
         (request: ClientSubmission) =>
             Effect.gen(function* () {
                 const prepared = yield* prepare(request.invocation);
@@ -420,31 +522,25 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
             }).pipe(Effect.scoped);
     const engine = yield* makeReplicaKernel({
         ...options,
-        ...(options.source
-            ? {
-                  source: {
-                      ...options.source,
-                      submit: transfer(options.source.submit),
-                      accept: options.source.accept ? transfer(options.source.accept) : undefined,
-                  },
-                  backend: undefined,
-              }
-            : {
-                  source: undefined,
-                  backend: {
-                      ...options.backend!,
-                      applyAction: (request: ActionRequest) =>
-                          Effect.gen(function* () {
-                              const prepared = yield* prepare(request);
-                              return yield* options.backend!.applyAction({
-                                  ...request,
-                                  parameters: prepared.parameters,
-                                  attachmentUploads: prepared.attachmentUploads,
-                              });
-                          }).pipe(Effect.scoped),
-                  },
-              }),
+        customActions: new Set(Object.keys(options.mutators ?? {})),
+        backend: {
+            ...backend,
+            speculative: speculative && {
+                ...speculative,
+                submit: transfer(speculative.submit),
+            },
+            applyAction: (request: ActionRequest) =>
+                Effect.gen(function* () {
+                    const prepared = yield* prepare(request);
+                    return yield* backend.applyAction({
+                        ...request,
+                        parameters: prepared.parameters,
+                        attachmentUploads: prepared.attachmentUploads,
+                    });
+                }).pipe(Effect.scoped),
+        },
         startSync: options.live !== false,
+        indexCache: options.cache?.indexes,
         objectCacheGc: options.cache?.objects,
         storeBroaderSubsets:
             options.cache?.objects !== false && options.cache?.objects?.storeBroaderSubsets === true,
@@ -472,6 +568,7 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
                 request,
                 context: options.context,
                 mutators: options.mutators,
+                prediction: true,
                 resolveOnly: settings?.optimistic === false,
             }).pipe(Effect.map((execution) => execution.parameters)),
     });
@@ -481,8 +578,8 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
         keyring: options.encryptionKeyring,
         cache: engine.encryptedCache,
         backend: {
-            sourceId: options.source?.sourceId ?? options.backend!.sourceId,
-            encrypted: options.encrypted ?? options.backend?.encrypted,
+            sourceId: backend.sourceId,
+            encrypted: options.encrypted ?? backend.encrypted,
         },
     });
     // Release a download left by the removed single-pin API (stored as the "head" pin) once:
@@ -502,7 +599,7 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
                     engine,
                     id: "head",
                     live: false,
-                    attachments: remoteAttachments,
+                    attachments,
                 }),
                 (legacy) => legacy.clearPin()
             )
@@ -522,10 +619,12 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
         Scope.provide(
             Effect.flatMap(systemRuntime, (runtime) =>
                 makeSystemControl({
+                    controls: () => service.outbox,
+                    hints: referenceKeyHints(backend.query),
                     ...options,
                     engine,
                     live: options.live !== false,
-                    attachments: remoteAttachments,
+                    attachments,
                     usage: Effect.suspend(() => usage),
                 }).pipe(Effect.provideService(Runtime, runtime))
             ),
@@ -538,13 +637,20 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
             )
         )
     );
-    // Keep the system ontology's `Replica` row current once something reads the system ontology:
+    // Start maintaining status and the redacted queue inventory when first serving the system ontology:
     // reconciling downloads alone does not need it, and each write wakes the reconciler.
     const statusWriter = yield* Effect.cached(
         Effect.flatMap(systemControl, (manager) =>
             Stream.runForEach(engine.statusChanges, () =>
                 engine.status.pipe(
-                    Effect.flatMap((current) => manager.writeStatus(replicaStatusRecord(current))),
+                    Effect.flatMap((current) =>
+                        Effect.flatMap(engine.pendingActions, (pending) =>
+                            manager.writeStatus(
+                                replicaStatusRecord(current),
+                                pending.map(pendingActionRecord)
+                            )
+                        )
+                    ),
                     Effect.catchCause((cause) => Effect.logWarning("Could not save replica status", cause))
                 )
             ).pipe(Effect.forkIn(pinOwner), Effect.asVoid)
@@ -614,7 +720,7 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
             Effect.map((entries) =>
                 entries.some((entry) => entry.invocation.id === id && entry.forwarding)
                     ? engine
-                    : (options.source?.outbox ?? engine)
+                    : (speculative?.outbox ?? engine)
             )
         );
     const resolveLocally = Effect.fn("Replica.resolveParameters")(function* (
@@ -679,7 +785,7 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
         readonly [upstream]?: OntologyBackendService;
     } = {
         [kernel]: engine,
-        [upstream]: options.backend,
+        [upstream]: backend,
         ...reads(false),
         ir: engine.ir,
         definition: {
@@ -688,19 +794,23 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
         },
         context: options.context ?? {},
         sourceId: engine.sourceId,
-        upstreamKind: options.source ? "speculative" : "committed",
+        upstreamKind: speculative ? "speculative" : "committed",
         network: engine.connectivity,
         authentication: engine.connection,
         decrypt: decryption.decrypt,
         attachments,
         actions: {
             resolveParameters: (name, parameters) =>
-                options.backend?.resolveActionParameters
-                    ? options.backend.resolveActionParameters(name, parameters)
+                backend.resolveActionParameters &&
+                (!backend.actionCapabilities ||
+                    backend.actionCapabilities.some((a) => a.name === name && a.resolveParameters))
+                    ? backend.resolveActionParameters(name, parameters)
                     : resolveLocally(name, parameters),
             validate: (name, parameters, settings) =>
-                options.backend?.validateAction
-                    ? options.backend.validateAction(name, parameters, settings)
+                backend.validateAction &&
+                (!backend.actionCapabilities ||
+                    backend.actionCapabilities.some((a) => a.name === name && a.validate))
+                    ? backend.validateAction(name, parameters, settings)
                     : Effect.succeed({ certain: false as const }),
             apply: Effect.fn("Replica.applyAction")(function* (request, settings) {
                 yield* service.outbox.enqueue(request, { optimistic: settings?.optimistic });
@@ -716,61 +826,49 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
                 return receipt;
             }),
         },
-        query: (document, settings) =>
-            options.backend
-                ? options.backend.query(document, settings)
-                : Effect.fail(
-                      new BackendError({
-                          operation: "query",
-                          kind: "NotImplemented",
-                          retryable: false,
-                          message: "This replica has no query backend.",
-                      })
-                  ),
+        query: (document, settings) => queryOnce(service, backend, document, settings, contentCache),
+        liveQuery: (document, settings) => liveQuery(service, backend, document, settings, contentCache),
+        // Staged byte sources stay open while the call reads them.
         executeFunction: (name, parameters, attachmentUploads) =>
-            options.backend
-                ? // Staged byte sources stay open while the call reads them.
-                  Effect.scoped(
-                      Effect.flatMap(
-                          prepareFunctionParameters({
-                              ir: options.ir,
-                              functionName: name,
-                              parameters,
-                              blobManager: manager,
-                              attachmentUploads,
-                          }),
-                          ({ parameters: normalized, attachmentUploads: uploads }) => {
-                              return uploads.length
-                                  ? options.backend!.executeFunction(name, normalized, uploads)
-                                  : options.backend!.executeFunction(name, normalized);
-                          }
-                      )
-                  )
-                : Effect.fail(
-                      new BackendError({
-                          operation: "executeFunction",
-                          kind: "NotImplemented",
-                          retryable: false,
-                          message: "This replica has no function backend.",
-                      })
-                  ),
-        confirmed: reads(true),
-        observeSubset: (subset) =>
-            Stream.unwrap(
-                Effect.map(compile(subset), (scan) => engine.observeRows(scan.objectType, scan.query))
+            Effect.scoped(
+                Effect.flatMap(
+                    prepareFunctionParameters({
+                        ir: options.ir,
+                        functionName: name,
+                        parameters,
+                        blobManager: manager,
+                        attachmentUploads,
+                    }),
+                    ({ parameters: normalized, attachmentUploads: uploads }) =>
+                        uploads.length
+                            ? backend.executeFunction(name, normalized, uploads)
+                            : backend.executeFunction(name, normalized)
+                )
             ),
+        confirmed: reads(true),
         demand: {
+            readLimits: limits,
             pins,
             acquire: Effect.fn("Replica.demand")(function* (
                 subset: ObjectSubset,
-                settings?: { readonly localOnly?: boolean; readonly resultType?: "cached" | "complete" }
+                settings?: {
+                    readonly localOnly?: boolean;
+                    readonly resultType?: "cached" | "complete";
+                    readonly readLimits?: ReadLimits;
+                }
             ) {
                 const scan = yield* compile(subset);
-                if (settings?.localOnly) return yield* engine.retainLocal(scan.objectType, scan.query);
-                yield* engine.demand(scan);
+                if (settings?.localOnly) {
+                    yield* engine.retainLocal(scan.objectType, scan.query);
+                    return { revision: yield* engine.readVisibleRevision };
+                }
+                const bounds = settings?.readLimits && resolveReadLimits(settings.readLimits);
+                if (bounds instanceof BackendError) return yield* bounds;
+                yield* engine.demand(scan, bounds);
                 yield* engine.syncSubset(scan, {
-                    resultType: settings?.resultType ?? (options.live === false ? "complete" : "cached"),
+                    resultType: settings?.resultType ?? engine.defaultResultType,
                 });
+                return { revision: yield* engine.readVisibleRevision };
             }),
         },
         outbox: {
@@ -788,23 +886,9 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
                           )
                     : (request, settings) =>
                           actionInputs(request, (normalized) => engine.enqueue(normalized, settings)),
+            ir: outboxOntology,
+            liveQuery: (document, settings) => outboxQuery(engine, document, settings?.inputs),
             entries: engine.pendingActions,
-            observe: (ids) =>
-                Stream.unwrap(
-                    Effect.gen(function* () {
-                        yield* engine.retainActions(ids);
-                        const changes = yield* engine.subscribeChanges;
-                        const entries = engine.pendingActions.pipe(
-                            Effect.map((rows) =>
-                                ids ? rows.filter((row) => ids.includes(row.invocation.id)) : rows
-                            )
-                        );
-                        return Stream.concat(
-                            Stream.fromEffect(entries),
-                            Stream.mapEffect(changes, () => entries)
-                        );
-                    })
-                ),
             get: engine.actionStatus,
             wait: engine.awaitAction,
             edit: (id, request) =>

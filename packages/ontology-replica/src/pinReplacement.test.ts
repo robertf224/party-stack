@@ -1,7 +1,8 @@
 import { expect, it } from "@effect/vitest";
+import { queryHandler } from "@party-stack/ontology-backend";
 import { makeOntologyBackend } from "@party-stack/ontology-backend";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
-import { o } from "@party-stack/ontology-spec";
+import { Type } from "@party-stack/ontology-spec";
 import * as q from "@party-stack/ontology-spec/query/ir";
 import { evaluateQuery } from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
@@ -37,7 +38,7 @@ const ir: OntologyIR = {
             displayName: "Project",
             pluralDisplayName: "Projects",
             primaryKey: "id",
-            properties: [{ name: "id", displayName: "Id", type: o.string({}) }],
+            properties: [{ name: "id", displayName: "Id", type: Type.string({}) }],
         },
         {
             name: "Issue",
@@ -45,8 +46,8 @@ const ir: OntologyIR = {
             pluralDisplayName: "Issues",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "Id", type: o.string({}) },
-                { name: "project", displayName: "Project", type: o.string({}) },
+                { name: "id", displayName: "Id", type: Type.string({}) },
+                { name: "project", displayName: "Project", type: Type.string({}) },
             ],
         },
     ],
@@ -82,7 +83,7 @@ const fixture = Effect.fnUntraced(function* () {
         supportsIdempotency: false,
         applyAction: () => Effect.die("No actions in this fixture"),
         executeFunction: () => Effect.void,
-        loadSubset: (request) =>
+        scan: (request) =>
             Effect.map(compileObjectSubset(ir, request), (subset) => ({
                 complete: true,
                 rows: evaluateQuery(
@@ -229,15 +230,16 @@ it.effect("replacing a query cancels its pending acquisition and cannot install 
                 objectCacheGc: false,
                 backend: {
                     ...f.backend,
-                    loadSubset: (request) =>
+                    query: queryHandler(f.backend.query, (request) =>
                         Effect.flatMap(compileObjectSubset(ir, request), (subset) =>
                             JSON.stringify(subset.query).includes('"b"')
                                 ? Deferred.succeed(entered, undefined).pipe(
                                       Effect.andThen(Effect.never),
                                       Effect.onInterrupt(() => Deferred.succeed(interrupted, undefined))
                                   )
-                                : f.backend.loadSubset(request)
-                        ),
+                                : f.backend.query(request)
+                        )
+                    ),
                 },
             });
             yield* pin.setPin(document("b"));

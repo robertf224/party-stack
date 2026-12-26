@@ -1,7 +1,7 @@
 import { make as makeSqliteClient } from "@effect/sql-sqlite-wasm/SqliteClient";
 import { RuntimeError, RuntimePartition } from "@party-stack/runtime";
 import { make as makeSqlTables } from "@party-stack/sql-ontology-storage/tables";
-import { webRuntime } from "@party-stack/web-runtime";
+import { webPlatform } from "@party-stack/web-runtime";
 import { Effect, Layer } from "effect";
 import { layer as reactivityLayer } from "effect/reactivity/Reactivity";
 import { SqlClient } from "effect/sql/SqlClient";
@@ -20,7 +20,7 @@ export const sqliteOpfsRuntime = (port: MessagePort) => {
     /** Opt-in benchmark composition; normal Notes persistence remains IndexedDB. */
     return Layer.unwrap(
         Effect.map(SqlClient, (sql) =>
-            webRuntime({
+            webPlatform({
                 persistEncryptionKeys: true,
                 tables: Effect.gen(function* () {
                     const partition = yield* RuntimePartition;

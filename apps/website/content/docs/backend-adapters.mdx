@@ -13,7 +13,7 @@ receipts, a journal, attachments, and declarative action execution.
 
 ## Start with reads
 
-`makeOntologyBackend` adds finite Query IR execution over your `loadSubset`
+`makeOntologyBackend` plans finite Query IR execution over your `scan`
 implementation. This read-only example assumes a small catalogue API returning
 **all** items in one response:
 
@@ -29,7 +29,7 @@ const readItems = Effect.fn("Catalogue.readItems")(function* () {
         try: (signal) => fetch("https://catalogue.example.com/items", { signal }),
         catch: () =>
             new BackendError({
-                operation: "loadSubset",
+                operation: "scan",
                 kind: "Unavailable",
                 retryable: true,
                 message: "Catalogue unavailable.",
@@ -37,7 +37,7 @@ const readItems = Effect.fn("Catalogue.readItems")(function* () {
     });
     if (!response.ok)
         return yield* new BackendError({
-            operation: "loadSubset",
+            operation: "scan",
             kind: "Unavailable",
             retryable: response.status >= 500,
             message: "Catalogue request failed.",
@@ -46,7 +46,7 @@ const readItems = Effect.fn("Catalogue.readItems")(function* () {
         try: () => response.json(),
         catch: () =>
             new BackendError({
-                operation: "loadSubset",
+                operation: "scan",
                 kind: "InvalidResponse",
                 retryable: false,
                 message: "Invalid catalogue response.",
@@ -56,7 +56,7 @@ const readItems = Effect.fn("Catalogue.readItems")(function* () {
         Effect.mapError(
             () =>
                 new BackendError({
-                    operation: "loadSubset",
+                    operation: "scan",
                     kind: "InvalidResponse",
                     retryable: false,
                     message: "Invalid catalogue items.",
@@ -80,9 +80,9 @@ export const backend = makeOntologyBackend({
     name: "Catalogue",
     sourceId: "catalogue:production",
     supportsIdempotency: false,
-    loadSubset: Effect.fn("Catalogue.loadSubset")(function* (subset) {
+    scan: Effect.fn("Catalogue.scan")(function* (subset) {
         if (!("objectType" in subset.from.source) || subset.from.source.objectType !== "Item")
-            return yield* unsupported("loadSubset");
+            return yield* unsupported("scan");
         const items = yield* readItems();
         return {
             rows: items.map((value) => ({ key: value.id, value })),
@@ -106,19 +106,38 @@ Pass `{ ir, backend }` to an `OntologyProvider`, or serve it with
 
 ## Push queries down
 
-`loadSubset` receives a portable `ObjectSubset`: object type, predicates,
-ordering, and an optional window. Translate supported operations into your API.
-Return the requested subset, or explicitly describe a broader fulfilled subset
-so the engine can evaluate the remaining operations.
+The backend exposes one `query` method for documents and object selections.
+An adapter can implement `execute(document, settings)` for native projections,
+`scan(selection, columns, allowance)` for keyed rows, or both. A scan receives
+a portable `ObjectSubset` with predicates, order, cursor and page. Omitting
+`columns` asks for complete objects. A projection includes the primary key
+and inputs needed to recheck the query.
 
-Do not apply a provider limit before a filter that the provider cannot evaluate:
-that can omit valid rows. String and timestamp ordering must match the requested
-semantics. Unsupported computations should fail with `NotImplemented`, rather
-than silently return a different result.
+Use `supports(document)` to say which parts run natively. The planner tries
+the full document, individual roots and then broader scans. Return
+`execute: "exact"` when your result already matches the document. With
+`"inexact"` the provider must supply every candidate and leave residual
+evaluation to the planner. For a paged candidate scan, advertise
+`candidatePaging: "cursor"` and return `scannedThrough` until exhausted.
+The planner can then fill a sparse window across multiple pages. Return
+`"unsupported"` for shapes you cannot serve. The planner can choose a
+different shape for watching than for reading.
+
+A source can set `readLimits: { maxOverfetchFactor: 1.5, maxUnboundedRows: 5000 }`.
+A 20-row window then has a 30-candidate budget. Spare rows fit inside it.
+A read with no limit may fetch up to 5,000 rows, except for an explicit set
+of named keys. A local reader can tighten either limit. RPC clients and servers
+choose budgets independently for the reads they plan.
+
+A scan that issues several requests must share `allowance.maxRows` across
+them and count rows before local filtering, including failed sort attempts.
+Report that count as `fetchedRows`. An adapter may use one extra row to
+detect overflow. Fail with `NotImplemented` if more candidates are needed.
+A native executor must honor `settings.readLimits` for its own reads too.
 
 ## Tell replicas when data changes
 
-`watchSubset(subset)` is optional. It returns a **scoped Effect acquiring a change
+`watch(document)` is optional. Use `watchObjects` to adapt a single-object watch. It returns a **scoped Effect acquiring a change
 stream**. Acquisition must register and buffer notifications before it completes;
 then the replica can read a snapshot without missing a change in between.
 
@@ -132,9 +151,13 @@ changed, emit `{ changes }` instead, and the replica applies it without reloadin
   deleted; the replica reads it back by primary key to find out.
 - `{ kind: "delete", key }`: the object no longer exists.
 
-Report only what is certain; emit a plain hint for anything else. Release subscriptions when the
-Effect Scope closes. If the API has no watch, recommend polling through
-`refresh: () => ({ pollIntervalMs: 30_000 })`; the replica owns scheduling.
+Report only what is certain. Emit a plain hint for anything else. Release subscriptions
+when the Effect scope closes. If an API has a cheap version or ETag, a
+`check(document)` can return `{ intervalMs: 30_000, version: readVersion }`.
+The effect must cover every change to the document. A changed or unknown
+version triggers a fresh read. Return `undefined` from `check` to decline
+that document. Use `refresh: () => ({ pollIntervalMs: 30_000 })` for ordinary
+polling. The replica owns scheduling.
 
 When the source rejects the credential, fail with `Unauthenticated`, including on a
 watch whose stream is already open. The replica asks the connection to renew the

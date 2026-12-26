@@ -1,11 +1,12 @@
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
-import { o, type OntologyIR } from "@party-stack/ontology-spec";
+import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import { eq, field } from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Table } from "@party-stack/ontology-storage/tables";
 import { Effect, Exit, Scope, Stream } from "effect";
 import { expect, test } from "vitest";
-import { makeReplica, replicaStateSource } from "./testing.js";
+import { testSessions } from "./testing.js";
+import { makeReplica, replicaStateSource, type ReplicaService } from "./testing.js";
 import type { ActionRequest } from "@party-stack/ontology-backend";
 import type { DeliveryFrame } from "@party-stack/ontology-backend/delivery";
 import type { OwnedTransaction } from "@party-stack/ontology-backend/owned";
@@ -21,8 +22,8 @@ const ir: OntologyIR = {
             pluralDisplayName: "Rows",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "ID", type: o.string({}) },
-                { name: "title", displayName: "Title", type: o.string({}) },
+                { name: "id", displayName: "ID", type: Type.string({}) },
+                { name: "title", displayName: "Title", type: Type.string({}) },
             ],
         },
     ],
@@ -31,15 +32,15 @@ const ir: OntologyIR = {
             name: "write",
             displayName: "Write",
             parameters: [
-                { name: "id", displayName: "ID", type: o.string({}) },
-                { name: "title", displayName: "Title", type: o.string({}) },
+                { name: "id", displayName: "ID", type: Type.string({}) },
+                { name: "title", displayName: "Title", type: Type.string({}) },
             ],
             logic: [],
         },
         {
             name: "remove",
             displayName: "Remove",
-            parameters: [{ name: "id", displayName: "ID", type: o.string({}) }],
+            parameters: [{ name: "id", displayName: "ID", type: Type.string({}) }],
             logic: [],
         },
     ],
@@ -49,8 +50,50 @@ const execute = (tx: OwnedTransaction, request: ActionRequest) =>
         ? tx.delete("Row", String(request.parameters.id))
         : tx.put("Row", { id: request.parameters.id, title: request.parameters.title });
 
-test.each(["committed", "speculative"] as const)(
-    "%s query-membership patches replace coverage while retaining unrelated cached rows",
+const transferSelection = (
+    child: ReplicaService,
+    source?: ReturnType<typeof replicaStateSource>,
+    selectedOnly = false
+) =>
+    Effect.fnUntraced(function* () {
+        return yield* Effect.scoped(
+            Effect.gen(function* () {
+                const opened = yield* child.openParentDelivery(source && testSessions(source));
+                const pull = yield* Stream.toPull(opened.subscription.frames);
+                let frames: DeliveryFrame[] = [];
+                for (;;) {
+                    for (const frame of yield* pull) {
+                        frames.push(frame);
+                        const installed = yield* child.receiveDelivery(
+                            selectedOnly && frame.metadata
+                                ? { ...frame, metadata: { ...frame.metadata, retention: "selection" } }
+                                : frame,
+                            opened.generation
+                        );
+                        if (!installed) continue;
+                        if (source && installed.metadata.client)
+                            yield* source.acknowledge(
+                                opened.session ?? installed.metadata.client,
+                                installed.metadata.revision,
+                                installed.metadata.client.deliveredThrough,
+                                installed.metadata.generation
+                            );
+                        yield* opened.subscription.acknowledge(installed.position);
+                        // A reconnect can replay its last installed batch before
+                        // capturing newer changes. Install/ACK it as a real client
+                        // does, then inspect the next newly applied batch.
+                        if (installed.duplicate) frames = [];
+                        // A parent sends resident rows immediately. Its catch-up can
+                        // then establish coverage in a second, metadata-only patch.
+                        else if (installed.metadata.coverage.every((proof) => proof.complete)) return frames;
+                    }
+                }
+            })
+        );
+    });
+
+test.each(["committed", "speculative", "restricted"] as const)(
+    "%s membership patches replace coverage and obey the retention policy",
     async (kind) => {
         await Effect.runPromise(
             Effect.scoped(
@@ -94,38 +137,7 @@ test.each(["committed", "speculative"] as const)(
                         startSync: false,
                         objectCacheGc: false,
                     });
-                    const transfer = Effect.fnUntraced(function* () {
-                        return yield* Effect.scoped(
-                            Effect.gen(function* () {
-                                const opened = yield* child.openParentDelivery(source);
-                                const pull = yield* Stream.toPull(opened.subscription.frames);
-                                let frames: DeliveryFrame[] = [];
-                                for (;;) {
-                                    for (const frame of yield* pull) {
-                                        frames.push(frame);
-                                        const installed = yield* child.receiveDelivery(
-                                            frame,
-                                            opened.generation
-                                        );
-                                        if (!installed) continue;
-                                        if (source && installed.metadata.client)
-                                            yield* source.acknowledge(
-                                                opened.session ?? installed.metadata.client,
-                                                installed.metadata.revision,
-                                                installed.metadata.client.deliveredThrough,
-                                                installed.metadata.generation
-                                            );
-                                        yield* opened.subscription.acknowledge(installed.position);
-                                        // A reconnect can replay its last installed batch before
-                                        // capturing newer changes. Install/ACK it as a real client
-                                        // does, then inspect the next newly applied batch.
-                                        if (installed.duplicate) frames = [];
-                                        else return frames;
-                                    }
-                                }
-                            })
-                        );
-                    });
+                    const transfer = transferSelection(child, source, kind === "restricted");
                     const a = { objectType: "Row", query: { where: eq(field("id"), "a") } };
                     const b = { objectType: "Row", query: { where: eq(field("id"), "b") } };
                     const aScope = yield* Scope.fork(yield* Effect.scope);
@@ -158,7 +170,9 @@ test.each(["committed", "speculative"] as const)(
                         expect(first.at(-1)?.metadata?.generation).toBe(1);
                         expect(second.at(-1)?.metadata?.generation).toBe(1);
                     }
-                    expect((yield* child.confirmed.get("Row", "a"))?.title).toBe("a");
+                    expect((yield* child.confirmed.get("Row", "a"))?.title).toBe(
+                        kind === "restricted" ? undefined : "a"
+                    );
                     expect((yield* child.loadSubset("Row", b.query)).map((row) => row.key)).toEqual(["b"]);
                     expect(yield* tables.read((tx) => child.hasCoverage(tx, a))).toBe(false);
                     expect(yield* tables.read((tx) => child.hasCoverage(tx, b))).toBe(true);
@@ -170,7 +184,7 @@ test.each(["committed", "speculative"] as const)(
                     expect(coverage).toHaveLength(1);
                     expect(coverage[0]?.value).toMatchObject({ subset: b, complete: true });
 
-                    // A remains cached but is no longer selected. Its deletion is not
+                    // On unrestricted views A remains cached but is no longer selected. Its deletion is not
                     // part of B's record membership, so B's delta cannot remove it.
                     yield* authority.applyAction({
                         id: "delete-a-outside-view",
@@ -186,7 +200,9 @@ test.each(["committed", "speculative"] as const)(
                         ref: { kind: "base", objectType: "Row", key: "b" },
                     });
                     expect(yield* child.confirmed.get("Row", "b")).toBeUndefined();
-                    expect((yield* child.confirmed.get("Row", "a"))?.title).toBe("a");
+                    expect((yield* child.confirmed.get("Row", "a"))?.title).toBe(
+                        kind === "restricted" ? undefined : "a"
+                    );
                     expect(yield* child.loadSubset("Row", b.query)).toEqual([]);
                     expect(yield* tables.read((tx) => child.hasCoverage(tx, b))).toBe(true);
 
@@ -255,32 +271,7 @@ test.each([
                     startSync: false,
                     objectCacheGc: false,
                 });
-                const transfer = Effect.fnUntraced(function* () {
-                    return yield* Effect.scoped(
-                        Effect.gen(function* () {
-                            const opened = yield* child.openParentDelivery(source);
-                            const pull = yield* Stream.toPull(opened.subscription.frames);
-                            let frames: DeliveryFrame[] = [];
-                            for (;;) {
-                                for (const frame of yield* pull) {
-                                    frames.push(frame);
-                                    const installed = yield* child.receiveDelivery(frame, opened.generation);
-                                    if (!installed) continue;
-                                    if (source && installed.metadata.client)
-                                        yield* source.acknowledge(
-                                            opened.session ?? installed.metadata.client,
-                                            installed.metadata.revision,
-                                            installed.metadata.client.deliveredThrough,
-                                            installed.metadata.generation
-                                        );
-                                    yield* opened.subscription.acknowledge(installed.position);
-                                    if (installed.duplicate) frames = [];
-                                    else return frames;
-                                }
-                            }
-                        })
-                    );
-                });
+                const transfer = transferSelection(child, source);
                 const a = { objectType: "Row", query: { where: eq(field("id"), "a") } };
                 const demand = yield* Scope.fork(yield* Effect.scope);
                 yield* Scope.provide(child.demand(a), demand);
@@ -293,20 +284,21 @@ test.each([
                 const position = Table.make<Record<string, unknown>>({
                     name: JSON.stringify(["replica", namespace, "position"]),
                 });
+                const progressKey = (yield* tables.get(position, "head"))!.progressKey as string;
                 if (invalidation === "gc") {
                     expect(yield* child.collectGarbage({ minUnusedAgeMs: 0, maxCandidates: 10 })).toBe(1);
                     expect(yield* child.confirmed.get("Row", "a")).toBeUndefined();
                     expect(yield* tables.read((tx) => child.hasCoverage(tx, a))).toBe(false);
-                    expect((yield* tables.get(position, "head"))?.deliveryResident).toBe(false);
+                    expect((yield* tables.get(position, progressKey))?.deliveryResident).toBe(false);
                 } else {
                     // Simulate persisted metadata from before installed-membership
                     // tracking existed. Keep its real receiver position and cached row.
                     yield* tables.transaction((tx) =>
                         Effect.gen(function* () {
-                            const head = { ...(yield* tx.get(position, "head"))! };
+                            const head = { ...(yield* tx.get(position, progressKey))! };
                             delete head.deliveryMembershipVersion;
                             delete head.deliveryResident;
-                            yield* tx.put(position, "head", head);
+                            yield* tx.put(position, progressKey, head);
                         })
                     );
                 }
@@ -322,7 +314,7 @@ test.each([
                 });
                 expect((yield* child.confirmed.get("Row", "a"))?.title).toBe("a");
                 expect(yield* tables.read((tx) => child.hasCoverage(tx, a))).toBe(true);
-                expect(yield* tables.get(position, "head")).toMatchObject({
+                expect(yield* tables.get(position, progressKey)).toMatchObject({
                     deliveryMembershipVersion: 1,
                     deliveryResident: true,
                 });

@@ -6,8 +6,14 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
 import { formatGeneratedFile, projectFormatter } from "../cli/format.js";
-import { o } from "../ir/generated/builders.js";
+import {
+    TypeDef as Type,
+    StringConstraint,
+    AttachmentContentConstraint,
+    Expression,
+} from "../ir/generated/builders.js";
 import selfSchema from "../ir/schema.js";
+import { generateOntology } from "./ontology.js";
 import { generateEffectSchemas } from "./schemas.js";
 import { generateTypes } from "./types.js";
 import type { OntologyIR, TypeDef } from "../ir/generated/types.js";
@@ -35,6 +41,9 @@ async function checkGenerated(ir: OntologyIR, script: string) {
     directories.push(cwd);
     for (const [name, source] of Object.entries({
         "types.ts": generateTypes(ir),
+        "definition.ts": generateOntology(ir, {
+            declarations: { path: "./types.js", typeName: "GeneratedOntology" },
+        }),
         "effect.ts": generateEffectSchemas(ir),
         "effect-types.ts": generateTypes(ir, {
             valuesImportPath: "@party-stack/ontology-spec/effect/values",
@@ -85,24 +94,24 @@ describe("Effect schema generation", () => {
             types: [
                 {
                     name: "NestedOutcome",
-                    type: o.result({
-                        okType: o.result({ okType: o.date({}), errType: o.integer({}) }),
-                        errType: o.timestamp({}),
+                    type: Type.result({
+                        okType: Type.result({ okType: Type.date({}), errType: Type.integer({}) }),
+                        errType: Type.timestamp({}),
                     }),
                 },
                 {
                     name: "Node",
-                    type: o.struct({
+                    type: Type.struct({
                         fields: [
-                            field("label", o.string({})),
-                            field("children", o.list({ elementType: o.ref({ name: "Node" }) })),
+                            field("label", Type.string({})),
+                            field("children", Type.list({ elementType: Type.reference({ name: "Node" }) })),
                         ],
                     }),
                 },
                 {
                     name: "Status",
-                    type: o.string({
-                        constraint: o.StringConstraint.enum({
+                    type: Type.string({
+                        constraint: StringConstraint.enum({
                             options: [{ value: "open" }, { value: 'closed"\\\n' }],
                         }),
                     }),
@@ -115,40 +124,43 @@ describe("Effect schema generation", () => {
                     pluralDisplayName: "Entries",
                     primaryKey: "id",
                     properties: [
-                        field("id", o.integer({})),
-                        field("parent", o.objectReference({ objectType: "Entry" })),
-                        field("status", o.ref({ name: "Status" })),
+                        field("id", Type.integer({})),
+                        field("parent", Type.objectReference({ objectType: "Entry" })),
+                        field("status", Type.reference({ name: "Status" })),
                         field(
                             "name",
-                            o.string({ constraint: o.StringConstraint.regex({ regex: "^[a-z]+$" }) })
+                            Type.string({ constraint: StringConstraint.regex({ regex: "^[a-z]+$" }) })
                         ),
-                        field("createdAt", o.timestamp({})),
-                        field("dates", o.map({ keyType: o.string({}), valueType: o.date({}) })),
-                        field("tree", o.ref({ name: "Node" })),
-                        field("result", o.result({ okType: o.timestamp({}), errType: o.string({}) })),
+                        field("createdAt", Type.timestamp({})),
+                        field("dates", Type.map({ keyType: Type.string({}), valueType: Type.date({}) })),
+                        field("tree", Type.reference({ name: "Node" })),
+                        field(
+                            "result",
+                            Type.result({ okType: Type.timestamp({}), errType: Type.string({}) })
+                        ),
                         field(
                             "photo",
-                            o.attachment({
+                            Type.attachment({
                                 constraint: {
-                                    content: o.AttachmentContentConstraint.image({
+                                    content: AttachmentContentConstraint.image({
                                         mediaTypes: ["image/png"],
                                     }),
                                 },
                             })
                         ),
-                        field("note", o.optional({ type: o.string({}) })),
-                        field("position", o.geopoint({})),
-                        field("score", o.float({})),
-                        field("rating", o.double({})),
-                        field("active", o.boolean({})),
-                        field("metadata", o.unknown({})),
+                        field("note", Type.optional({ type: Type.string({}) })),
+                        field("position", Type.geopoint({})),
+                        field("score", Type.float({})),
+                        field("rating", Type.double({})),
+                        field("active", Type.boolean({})),
+                        field("metadata", Type.unknown({})),
                         field(
                             "secret",
-                            o.encrypted({
-                                type: o.result({ okType: o.timestamp({}), errType: o.string({}) }),
+                            Type.encrypted({
+                                type: Type.result({ okType: Type.timestamp({}), errType: Type.string({}) }),
                             })
                         ),
-                        field("__proto__", o.optional({ type: o.string({}) })),
+                        field("__proto__", Type.optional({ type: Type.string({}) })),
                     ],
                 },
             ],
@@ -157,10 +169,10 @@ describe("Effect schema generation", () => {
                     name: "updateEntry",
                     displayName: "Update Entry",
                     logic: [],
-                    returnType: o.timestamp({}),
+                    returnType: Type.timestamp({}),
                     parameters: [
-                        field("at", o.optional({ type: o.timestamp({}) })),
-                        { ...field("id", o.string({})), defaultValue: o.Expression.uuid({}) },
+                        field("at", Type.optional({ type: Type.timestamp({}) })),
+                        { ...field("id", Type.string({})), defaultValue: Expression.uuid({}) },
                     ],
                 },
             ],
@@ -168,8 +180,8 @@ describe("Effect schema generation", () => {
                 {
                     name: "search",
                     displayName: "Search",
-                    parameters: [field("at", o.optional({ type: o.timestamp({}) }))],
-                    returnType: o.list({ elementType: o.ref({ name: "Entry" }) }),
+                    parameters: [field("at", Type.optional({ type: Type.timestamp({}) }))],
+                    returnType: Type.list({ elementType: Type.reference({ name: "Entry" }) }),
                 },
             ],
         };
@@ -273,35 +285,151 @@ describe("Effect schema generation", () => {
         );
     }, 30000);
 
+    it("keeps object, value, action and function names separate in models and codecs", async () => {
+        await checkGenerated(
+            {
+                ...empty,
+                types: [
+                    { name: "ScanParameters", type: Type.string() },
+                    { name: "Record", type: Type.integer() },
+                ],
+                objectTypes: [
+                    {
+                        name: "ScanParameters",
+                        displayName: "Scans",
+                        pluralDisplayName: "Scans",
+                        primaryKey: "id",
+                        properties: [
+                            field("id", Type.reference("Record")),
+                            field("name", Type.reference("ScanParameters")),
+                        ],
+                    },
+                    {
+                        name: "scan-event",
+                        displayName: "Scan",
+                        pluralDisplayName: "Scans",
+                        primaryKey: "id",
+                        properties: [field("id", Type.string())],
+                    },
+                ],
+                actionTypes: [
+                    {
+                        name: "scan",
+                        displayName: "Scan",
+                        parameters: [field("id", Type.string())],
+                        logic: [],
+                        returnType: Type.integer(),
+                    },
+                ],
+                functions: [
+                    {
+                        name: "scan",
+                        displayName: "Scan",
+                        parameters: [field("id", Type.integer())],
+                        returnType: Type.string(),
+                    },
+                ],
+            },
+            `
+            import assert from "node:assert/strict";
+            import * as Schema from "effect/Schema";
+            import * as s from "./effect.js";
+            import type {GeneratedOntology as O} from "./types.js";
+            const object: O["objectTypes"]["ScanParameters"]["properties"] = {id:1, name:"test"};
+            assert.deepEqual(Schema.decodeUnknownSync(s.objectSchemas.ScanParameters)(object), object);
+            assert.equal(Schema.decodeUnknownSync(s.namedSchemas.ScanParameters)("test"),"test");
+            const action: O["actionTypes"]["scan"]["parameters"] = {id:"test"};
+            const fn: O["functions"]["scan"]["parameters"] = {id:1};
+            assert.deepEqual(Schema.decodeUnknownSync(s.actionParameterSchemas.scan)(action),action);
+            assert.deepEqual(Schema.decodeUnknownSync(s.functionParameterSchemas.scan)(fn),fn);
+            assert.throws(() => Schema.decodeUnknownSync(s.functionParameterSchemas.scan)(action));
+            assert.deepEqual(Schema.decodeUnknownSync(s.objectSchemas["scan-event"])({id:"ok"}),{id:"ok"});
+        `
+        );
+    });
     it("rejects unresolved references, invalid names, bad regexes, and generated name collisions", () => {
         expect(() =>
-            generateEffectSchemas({ ...empty, types: [{ name: "Missing", type: o.ref({ name: "Nope" }) }] })
+            generateEffectSchemas({
+                ...empty,
+                types: [{ name: "Missing", type: Type.reference({ name: "Nope" }) }],
+            })
         ).toThrow("Unknown ontology type");
         expect(() =>
-            generateEffectSchemas({ ...empty, types: [{ name: "Bad;code", type: o.string({}) }] })
+            generateEffectSchemas({ ...empty, types: [{ name: "Bad;code", type: Type.string({}) }] })
         ).toThrow("invalid TypeScript type name");
         expect(() =>
             generateEffectSchemas({
                 ...empty,
                 types: [
-                    { name: "Bad", type: o.string({ constraint: o.StringConstraint.regex({ regex: "[" }) }) },
+                    {
+                        name: "Bad",
+                        type: Type.string({ constraint: StringConstraint.regex({ regex: "[" }) }),
+                    },
                 ],
             })
         ).toThrow(/regular expression/i);
         expect(() =>
             generateEffectSchemas({
                 ...empty,
-                types: [{ name: "Missing", type: o.objectReference({ objectType: "Nope" }) }],
+                types: [{ name: "Missing", type: Type.objectReference({ objectType: "Nope" }) }],
             })
         ).toThrow("Cannot resolve primary key");
         expect(() =>
             generateEffectSchemas({
                 ...empty,
                 types: [
-                    { name: "Duplicate", type: o.string({}) },
-                    { name: "Duplicate", type: o.integer({}) },
+                    { name: "Duplicate", type: Type.string({}) },
+                    { name: "Duplicate", type: Type.integer({}) },
                 ],
             })
         ).toThrow("Duplicate generated Effect schema");
     });
+});
+
+it("generates the author's complete model in both directions, including links and primary keys", async () => {
+    const { board } = await import("./parityFixture.js");
+    await checkGenerated(
+        board,
+        `
+        import type { board } from "../../lib/generate/parityFixture.js";
+        import pulled from "./definition.js";
+        import { checkType } from "@party-stack/ontology-spec/effect";
+        import type { GeneratedOntology as Pulled } from "./types.js";
+        import { Schema } from "effect";
+        import { namedSchemas } from "./effect.js";
+        import assert from "node:assert/strict";
+        type Authored = typeof board.Type;
+        type Id = Authored["objectTypes"]["User"]["properties"]["id"];
+        const parse = Schema.decodeUnknownSync(namedSchemas.UserId);
+        const user: Id = parse("user-12");
+        assert.equal(user, "user-12");
+        assert.throws(() => parse("bad"));
+        // @ts-expect-error a raw string has not passed the named check
+        const unverified: Id = "user-12";
+        // @ts-expect-error an action object reference also retains its nominal identity
+        const raw: Pulled["actionTypes"]["add"]["parameters"]["owner"] = "user-12";
+        type Assert<T extends true> = T;
+        type SameKeys<A, B> = [keyof A, keyof B] extends [keyof B, keyof A] ? true : false;
+        type Check<A extends B, B> = A;
+        assert.equal(pulled.id, "example.board");
+        const checked: typeof board.Types.UserId = checkType(pulled, "UserId", "user-12");
+        assert.equal(checked, user);
+        // The aliases and the protocol model must agree even when generated from ID-stripped IR.
+        type UserIdentity = import("@party-stack/ontology-spec/values").Nominal<string, "example.board", "UserId">;
+        const original: UserIdentity = checked;
+        // @ts-expect-error a matching short name in another contract is a different type
+        const unrelated: import("@party-stack/ontology-spec/values").Nominal<string, "example.other", "UserId"> = checked;
+        type ValuesToGenerated = Check<typeof board.Types, typeof pulled.Types>;
+        type ValuesToAuthored = Check<typeof pulled.Types, typeof board.Types>;
+        type ValueKeys = Assert<SameKeys<typeof pulled.Types, typeof board.Types>>;
+        type ToGenerated = Check<Authored, Pulled>;
+        type ToAuthored = Check<Pulled, Authored>;
+        type Links = Assert<SameKeys<Authored["linkTypes"],Pulled["linkTypes"]>>;
+        type Fields = Assert<SameKeys<Authored["objectTypes"]["Task"]["properties"],Pulled["objectTypes"]["Task"]["properties"]>>;
+        type Params = Assert<SameKeys<Authored["actionTypes"]["edit"]["parameters"],Pulled["actionTypes"]["edit"]["parameters"]>>;
+        type Key = Assert<Pulled["objectTypes"]["Unlinked"]["primaryKey"] extends "key" ? true : false>;
+        // @ts-expect-error replacing the key must violate the generated contract
+        type WrongKey = Check<{primaryKey:"id",properties:{key:number}}, Pulled["objectTypes"]["Unlinked"]>;
+    `
+    );
 });

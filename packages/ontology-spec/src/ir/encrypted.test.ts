@@ -2,7 +2,7 @@ import { assert, it } from "@effect/vitest";
 import { Arbitrary, Effect, Schema } from "effect";
 import { expect, test } from "vitest";
 import { nestedEncryptedIssues } from "./encrypted.js";
-import { o } from "./generated/builders.js";
+import { TypeDef as IRType } from "./generated/builders.js";
 import definition from "./schema.js";
 import type { ValidationIssue } from "../utils/validation.js";
 import type { OntologyIR, TypeDef } from "./generated/types.js";
@@ -22,7 +22,7 @@ function originalNestedEncryptedIssues(ir: OntologyIR): ValidationIssue[] {
                     });
                 else visit(type.value.type, [...path, "value", "type"], true, refs);
                 break;
-            case "ref": {
+            case "reference": {
                 const name = type.value.name;
                 const value = definitions.get(name);
                 if (value && !refs.has(name)) visit(value, path, encrypted, new Set([...refs, name]));
@@ -84,7 +84,7 @@ const empty = (): OntologyIR => ({
     functions: [],
 });
 const field = (name: string, type: TypeDef) => ({ name, displayName: name, type });
-const nested = () => o.encrypted({ type: o.encrypted({ type: o.string({}) }) });
+const nested = () => IRType.encrypted({ type: IRType.encrypted({ type: IRType.string({}) }) });
 const rootCases: { name: string; path: (string | number)[]; ir: OntologyIR }[] = [
     { name: "context", path: ["context", "type"], ir: { ...empty(), context: { type: nested() } } },
     {
@@ -138,7 +138,7 @@ const rootCases: { name: string; path: (string | number)[]; ir: OntologyIR }[] =
                     name: "query",
                     displayName: "Query",
                     parameters: [field("value", nested())],
-                    returnType: o.string({}),
+                    returnType: IRType.string({}),
                 },
             ],
         },
@@ -163,14 +163,14 @@ test.each(rootCases)("finds encrypted wrappers in $name without losing their iss
 
 test("inline encryption beneath every structural wrapper retains its exact issue path", () => {
     const types = [
-        o.optional({ type: nested() }),
-        o.list({ elementType: nested() }),
-        o.map({ keyType: nested(), valueType: o.string({}) }),
-        o.map({ keyType: o.string({}), valueType: nested() }),
-        o.result({ okType: nested(), errType: o.string({}) }),
-        o.result({ okType: o.string({}), errType: nested() }),
-        o.struct({ fields: [field("value", nested())] }),
-        o.union({ variants: [{ name: "value", type: nested() }] }),
+        IRType.optional({ type: nested() }),
+        IRType.list({ elementType: nested() }),
+        IRType.map({ keyType: nested(), valueType: IRType.string({}) }),
+        IRType.map({ keyType: IRType.string({}), valueType: nested() }),
+        IRType.result({ okType: nested(), errType: IRType.string({}) }),
+        IRType.result({ okType: IRType.string({}), errType: nested() }),
+        IRType.struct({ fields: [field("value", nested())] }),
+        IRType.union({ variants: [{ name: "value", type: nested() }] }),
     ];
     for (const type of types) {
         const ir = { ...empty(), types: [{ name: "Wrapped", type }] };
@@ -188,7 +188,7 @@ test("the self-describing IR contains no actual encrypted wrappers", () => {
 test("unencrypted named reference graphs do not expand any references", () => {
     let expansions = 0;
     const ref = (name: string): TypeDef => ({
-        kind: "ref",
+        kind: "reference",
         value: {
             get name() {
                 expansions++;
@@ -202,8 +202,8 @@ test("unencrypted named reference graphs do not expand any references", () => {
             name: `T${index}`,
             type:
                 index === 11
-                    ? o.string({})
-                    : o.struct({
+                    ? IRType.string({})
+                    : IRType.struct({
                           fields: [field("left", ref(`T${index + 1}`)), field("right", ref(`T${index + 1}`))],
                       }),
         })),
@@ -218,19 +218,19 @@ test("cyclic references retain encryption context and repeated issue paths", () 
     const ir: OntologyIR = {
         ...empty(),
         types: [
-            { name: "A", type: o.encrypted({ type: o.ref({ name: "B" }) }) },
+            { name: "A", type: IRType.encrypted({ type: IRType.reference({ name: "B" }) }) },
             {
                 name: "B",
-                type: o.struct({
+                type: IRType.struct({
                     fields: [
-                        field("loop", o.ref({ name: "A" })),
-                        field("left", o.encrypted({ type: o.string({}) })),
-                        field("right", o.encrypted({ type: o.string({}) })),
+                        field("loop", IRType.reference({ name: "A" })),
+                        field("left", IRType.encrypted({ type: IRType.string({}) })),
+                        field("right", IRType.encrypted({ type: IRType.string({}) })),
                     ],
                 }),
             },
         ],
-        context: { type: o.ref({ name: "A" }) },
+        context: { type: IRType.reference({ name: "A" }) },
     };
     const expected = originalNestedEncryptedIssues(ir);
     expect(expected.length).toBeGreaterThan(4);
@@ -251,27 +251,27 @@ const generator = Arbitrary.schema(
     })
 );
 function fromSeed(seed: Seed): TypeDef {
-    const left = seed.left === 6 ? nested() : o.ref({ name: `T${seed.left}` });
-    const right = seed.right === 6 ? nested() : o.ref({ name: `T${seed.right}` });
+    const left = seed.left === 6 ? nested() : IRType.reference({ name: `T${seed.left}` });
+    const right = seed.right === 6 ? nested() : IRType.reference({ name: `T${seed.right}` });
     switch (seed.kind) {
         case 0:
-            return o.string({});
+            return IRType.string({});
         case 1:
             return left;
         case 2:
-            return o.encrypted({ type: left });
+            return IRType.encrypted({ type: left });
         case 3:
-            return o.optional({ type: left });
+            return IRType.optional({ type: left });
         case 4:
-            return o.list({ elementType: left });
+            return IRType.list({ elementType: left });
         case 5:
-            return o.map({ keyType: left, valueType: right });
+            return IRType.map({ keyType: left, valueType: right });
         case 6:
-            return o.result({ okType: left, errType: right });
+            return IRType.result({ okType: left, errType: right });
         case 7:
-            return o.struct({ fields: [field("left", left), field("right", right)] });
+            return IRType.struct({ fields: [field("left", left), field("right", right)] });
         case 8:
-            return o.union({
+            return IRType.union({
                 variants: [
                     { name: "left", type: left },
                     { name: "right", type: right },
@@ -280,12 +280,12 @@ function fromSeed(seed: Seed): TypeDef {
         case 9:
             return nested();
         case 10:
-            return o.objectReference({ objectType: "Item" });
+            return IRType.objectReference({ objectType: "Item" });
         default:
-            return o.struct({
+            return IRType.struct({
                 fields: [
-                    field("left", o.list({ elementType: left })),
-                    field("right", o.optional({ type: right })),
+                    field("left", IRType.list({ elementType: left })),
+                    field("right", IRType.optional({ type: right })),
                 ],
             });
     }
@@ -297,7 +297,7 @@ it.effect.prop(
         Effect.try(() => {
             const roots = input.roots.map((seed) => {
                 const type = fromSeed(seed);
-                return input.encryptedRoots ? o.encrypted({ type }) : type;
+                return input.encryptedRoots ? IRType.encrypted({ type }) : type;
             });
             const ir: OntologyIR = {
                 types: input.types.map((seed, index) => ({ name: `T${index}`, type: fromSeed(seed) })),

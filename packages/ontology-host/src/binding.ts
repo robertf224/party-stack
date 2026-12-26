@@ -1,0 +1,131 @@
+import {
+    bindInvocation,
+    CurrentInvocation,
+    type OntologyView,
+    type ReferenceSnapshot,
+} from "@party-stack/ontology-backend/owned";
+export {
+    CurrentInvocation,
+    type OntologyView,
+    type ReferenceSnapshot,
+    type InvocationImport,
+} from "@party-stack/ontology-backend/owned";
+import { contractId } from "@party-stack/ontology-storage/module";
+import { Effect, type Scope } from "effect";
+import { failure } from "./deployments.js";
+import type { Deployment } from "./deployments.js";
+import type { BackendError, OntologyBackendService } from "@party-stack/ontology-backend";
+import type { OntologyDescription } from "@party-stack/ontology-backend/description";
+import type {
+    ContractIR,
+    ModuleContract,
+    ModuleExports,
+    ModuleImports,
+    OntologyDefinition,
+    OntologyIR,
+    OntologyReference,
+    ParentObject,
+    ModuleEnvironment,
+    TypedOntology,
+} from "@party-stack/ontology-spec";
+import type { RuntimePartition } from "@party-stack/runtime";
+
+type Values = Record<string, unknown>;
+type Principal<C extends ModuleContract> =
+    ContractIR<C> extends TypedOntology<infer O extends OntologyDefinition>
+        ? NonNullable<O["context"]>
+        : Values;
+const bound: unique symbol = Symbol.for("@party-stack/ontology-host/BoundOntology");
+/** Only the host can grant a view suitable for serving to another client. */
+export interface BoundOntology extends OntologyView {
+    readonly [bound]: true;
+    /** Serve a closed app-specific selection of this already authorized instance. */
+    readonly projected: (selection: ModuleExports) => OpenOntology;
+    readonly replicaIdentity?: OntologyDescription["replicaIdentity"];
+    readonly open: (reference: OntologyReference) => OpenOntology;
+}
+/** A public endpoint must never accidentally publish a raw provider with a
+ * caller-supplied IR. Copying an old projection and swapping its backend loses
+ * the marker. Trusted code can always explicitly configure an internal endpoint. */
+export type BoundView = Omit<BoundOntology, typeof bound | "projected">;
+export const boundOntology = (view: Omit<BoundOntology, typeof bound>): BoundOntology =>
+    Object.freeze(Object.defineProperty(view, bound, { value: true })) as BoundOntology;
+export const isBoundOntology = (view: unknown): view is BoundOntology =>
+    typeof view === "object" &&
+    view !== null &&
+    Object.hasOwn(view, bound) &&
+    Reflect.get(view, bound) === true;
+
+export type OpenOntology = Effect.Effect<BoundOntology, BackendError, Scope.Scope>;
+/** Internal forwarding retains the outer check across read-through replicas. */
+export type FollowReference = (
+    reference: OntologyReference,
+    outer?: Effect.Effect<void, BackendError>,
+    read?: ReferenceSnapshot
+) => OpenOntology;
+
+/** A handle to exactly one installation and expected contract. Carries no deployment rights. */
+export interface OntologyBinding<C extends ModuleContract = ModuleContract> {
+    readonly get: (context: Principal<C> & { readonly user?: string | number }) => OpenOntology;
+}
+export interface Invocation {
+    readonly deployment: Deployment;
+    readonly parentObject: ParentObject | null;
+    /** Stable, host-assigned node name within the deployment. */
+    readonly node: string;
+    readonly ontology: OntologyIR;
+    /** Nearest enclosing reference, also available to this instance's private dependencies. */
+    readonly reference?: Pick<OntologyReference, "ontology" | "id">;
+    readonly context: Values;
+    /** Original verified caller, even when the imported contract consumes less context. */
+    readonly principal: Values;
+}
+export interface AdapterRequest extends Invocation {
+    readonly partition: RuntimePartition["Service"];
+}
+export interface BackendAdapter {
+    readonly version: string;
+    /** Supply the backend to which the module's own policy and exports will be applied. */
+    readonly open: (
+        request: AdapterRequest
+    ) => Effect.Effect<OntologyBackendService, BackendError, Scope.Scope>;
+}
+/** Low-level adapters may need to open imports from an Effect callback.
+ * Module functions receive the same references in env directly.
+ * Only the exact reference issued to this invocation grants access. A copied
+ * value must independently pass the same source checks as a public handle.
+ * The principal used for policies and sent to clients never gains these fields. */
+export function providerEnvironment<
+    const IR extends OntologyIR = OntologyIR,
+    const I extends ModuleImports = {},
+    const E extends readonly string[] = [],
+>(
+    module:
+        | { readonly ontology: IR; readonly imports?: I; readonly egress?: E }
+        | { readonly ontology?: never; readonly imports: I; readonly egress?: E }
+) {
+    return Effect.gen(function* () {
+        const invocation = yield* CurrentInvocation;
+        if (!invocation) return yield* failure("InvalidConfiguration", "No module invocation.");
+        for (const slot of module.egress ?? [])
+            if (!Object.hasOwn(invocation.egress ?? {}, slot))
+                return yield* failure("InvalidConfiguration", "Missing egress binding " + slot + ".");
+        const imports = Object.fromEntries(
+            Object.entries<ModuleContract>(module.imports ?? {}).map(([slot, contract]) => [
+                slot,
+                {
+                    contract: contractId(contract),
+                    ...("ontology" in contract && { version: contract.version }),
+                },
+            ])
+        );
+        const { env, open, egress } = yield* bindInvocation(invocation, imports, module.ontology);
+        return {
+            parentObject: invocation.parentObject ?? null,
+            context: invocation.context as Readonly<Principal<IR>>,
+            env: env as ModuleEnvironment<I, IR, E>,
+            egress,
+            open,
+        };
+    });
+}

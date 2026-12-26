@@ -1,16 +1,20 @@
 import { BackendError } from "@party-stack/ontology-backend";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
-import { makeOntologyServer } from "@party-stack/ontology-server";
-import { o } from "@party-stack/ontology-spec";
+import { makeReplicaHost } from "@party-stack/ontology-host";
+import { replicaResolver, makeOntologyServer } from "@party-stack/ontology-server";
+import { Type } from "@party-stack/ontology-spec";
+import { queryBuilder } from "@party-stack/ontology-spec/query";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
-import { INTERNET, makeNetworkLinks, MemoryRuntime, Runtime, Runtimes } from "@party-stack/runtime";
-import { queryOnce } from "@tanstack/db";
+import { INTERNET, makeNetworkLinks, MemoryRuntime, Runtime, Platform } from "@party-stack/runtime";
 import { Effect, Exit, Layer, Scope } from "effect";
 import { expect, test } from "vite-plus/test";
-import { createOntologyClient } from "./client.js";
-import { createLiveOntology } from "./live/LiveOntology.js";
+import { createOntologyServerClient } from "./client.js";
+import { observe } from "./live/observe.test-support.js";
+import { createOntologyReplica } from "./live/OntologyReplica.js";
+import { systemQuery } from "./live/pins.js";
 import { localClient } from "./local.js";
+import type { OntologyDefinition } from "@party-stack/ontology-spec";
 import type { NetworkLink } from "@party-stack/runtime";
 
 const ir = {
@@ -24,7 +28,7 @@ const ir = {
             displayName: "Item",
             pluralDisplayName: "Items",
             primaryKey: "id",
-            properties: [{ name: "id", displayName: "ID", type: o.string({}) }],
+            properties: [{ name: "id", displayName: "ID", type: Type.string({}) }],
         },
     ],
 };
@@ -40,7 +44,7 @@ const makeBackend = Effect.fnUntraced(function* () {
     return backend;
 });
 
-test("localClient lazily owns a server and opens an SDK memory view over its managed parent", async () => {
+test("localClient lazily opens a server and an SDK memory view over a hosted parent", async () => {
     let opened = 0;
     let closed = 0;
     const server = Effect.gen(function* () {
@@ -48,29 +52,31 @@ test("localClient lazily owns a server and opens an SDK memory view over its man
             Effect.sync(() => opened++),
             () => Effect.sync(() => closed++)
         );
-        const platform = yield* Layer.build(Runtimes.layer(MemoryRuntime.layer));
-        return yield* makeOntologyServer({
-            enableRealtime: true,
-            replicas: {},
-            routes: {
+        const platform = yield* Layer.build(Platform.layer(MemoryRuntime.layer));
+        const localReplicas = yield* makeReplicaHost({
+            resolve: {
                 "workspaces/demo": {
-                    kind: "replica",
                     definition: { kind: "static", ir },
                     backend: yield* makeBackend(),
-                    dangerouslyAllowInternalAccess: true,
                 },
             },
         }).pipe(Effect.provideContext(platform));
+        return yield* makeOntologyServer({
+            enableRealtime: true,
+            resolve: replicaResolver(localReplicas, { dangerouslyAllowInternalAccess: true }),
+        });
     });
     const transport = localClient(server);
     expect(opened).toBe(0);
-    const client = await createOntologyClient(transport);
+    const client = await createOntologyServerClient(transport);
     try {
-        const live = await createLiveOntology({ client, ontology: "workspaces/demo" });
+        const live = await createOntologyReplica({ client, ontology: "workspaces/demo" });
         try {
-            expect(await queryOnce((q) => q.from({ item: live.objects.Item! }))).toMatchObject([
-                { id: "one" },
-            ]);
+            expect(
+                await live.query(queryBuilder<OntologyDefinition>().from({ item: "Item" }), {
+                    readFrom: "replica",
+                })
+            ).toMatchObject([{ id: "one" }]);
             expect(live.diagnostics?.parent).toBeDefined();
             expect({ opened, closed }).toEqual({ opened: 1, closed: 0 });
         } finally {
@@ -105,16 +111,16 @@ test("closing a local client leaves a borrowed server usable", async () => {
                 owner
             )
         );
-        const first = await createOntologyClient(localClient(server, { ontology: "items" }));
+        const first = await createOntologyServerClient(localClient(server, { ontology: "items" }));
         await first.cleanup();
         expect(closed).toBe(false);
-        const second = await createOntologyClient(localClient(server, { ontology: "items" }));
+        const second = await createOntologyServerClient(localClient(server, { ontology: "items" }));
         try {
             const rows = await Effect.runPromise(
                 Effect.scoped(
                     Effect.gen(function* () {
                         const selected = yield* second.ontology();
-                        return (yield* selected.backend.loadSubset(objectSubset("Item"))).rows;
+                        return (yield* selected.backend.query(objectSubset("Item"))).rows;
                     })
                 )
             );
@@ -140,16 +146,15 @@ test("a failed local server factory releases its partial acquisition immediately
         yield* Effect.addFinalizer(() => Effect.sync(() => (closed = true)));
         return yield* failure;
     });
-    await expect(createOntologyClient(localClient(server))).rejects.toBe(failure);
+    await expect(createOntologyServerClient(localClient(server))).rejects.toBe(failure);
     expect(closed).toBe(true);
 });
 
 test("a view over a server on the same device syncs while the device's internet link is down", async () => {
     const server = Effect.gen(function* () {
-        const platform = yield* Layer.build(Runtimes.layer(MemoryRuntime.layer));
+        const platform = yield* Layer.build(Platform.layer(MemoryRuntime.layer));
         return yield* makeOntologyServer({
             enableRealtime: true,
-            replicas: {},
             routes: {
                 // An owned route, like Connect's accounts: views load it through its backend.
                 "workspaces/demo": {
@@ -161,7 +166,7 @@ test("a view over a server on the same device syncs while the device's internet 
         }).pipe(Effect.provideContext(platform));
     });
     // The view's runtime reports the internet as down, as a stale platform monitor would.
-    const offline = Runtimes.layer(
+    const offline = Platform.layer(
         Layer.effect(
             Runtime,
             Effect.gen(function* () {
@@ -173,13 +178,15 @@ test("a view over a server on the same device syncs while the device's internet 
             })
         )
     );
-    const client = await createOntologyClient(localClient(server));
+    const client = await createOntologyServerClient(localClient(server));
     try {
-        const live = await createLiveOntology({ client, ontology: "workspaces/demo", runtime: offline });
+        const live = await createOntologyReplica({ client, ontology: "workspaces/demo", platform: offline });
         try {
-            expect(await queryOnce((q) => q.from({ item: live.objects.Item! }))).toMatchObject([
-                { id: "one" },
-            ]);
+            expect(
+                await live.query(queryBuilder<OntologyDefinition>().from({ item: "Item" }), {
+                    readFrom: "replica",
+                })
+            ).toMatchObject([{ id: "one" }]);
         } finally {
             await live.cleanup();
         }
@@ -194,7 +201,7 @@ test("a view reads its serving replica's status from the server's system ontolog
     let setLinks!: (networkLinks: readonly NetworkLink[]) => Effect.Effect<void>;
     const server = Effect.gen(function* () {
         const platform = yield* Layer.build(
-            Runtimes.layer(
+            Platform.layer(
                 Layer.effect(
                     Runtime,
                     Effect.gen(function* () {
@@ -206,26 +213,28 @@ test("a view reads its serving replica's status from the server's system ontolog
                 )
             )
         );
-        return yield* makeOntologyServer({
-            enableRealtime: true,
-            replicas: {},
-            routes: {
+        const localReplicas = yield* makeReplicaHost({
+            resolve: {
                 "workspaces/demo": {
-                    kind: "replica",
                     definition: { kind: "static", ir },
-                    backend: yield* makeBackend(),
-                    dangerouslyAllowInternalAccess: true,
+                    // Model a network source with the in-memory fixture.
+                    backend: { ...(yield* makeBackend()), networks: [INTERNET] },
                 },
             },
         }).pipe(Effect.provideContext(platform));
+        return yield* makeOntologyServer({
+            enableRealtime: true,
+            resolve: replicaResolver(localReplicas, { dangerouslyAllowInternalAccess: true }),
+        });
     });
-    const client = await createOntologyClient(localClient(server));
+    const client = await createOntologyServerClient(localClient(server));
     try {
-        const live = await createLiveOntology({ client, ontology: "workspaces/demo" });
+        const live = await createOntologyReplica({ client, ontology: "workspaces/demo" });
         try {
+            const status = await observe(live.system.liveQuery(systemQuery.from({ replica: "Replica" })));
             const replicaRow = async (reachable: boolean) => {
                 for (let attempt = 0; attempt < 200; attempt++) {
-                    const rows = await queryOnce((q) => q.from({ replica: live.system.objects.Replica }));
+                    const rows = status();
                     if (rows[0]?.reachable === reachable) return rows;
                     await new Promise((resolve) => setTimeout(resolve, 10));
                 }
@@ -234,7 +243,9 @@ test("a view reads its serving replica's status from the server's system ontolog
             expect(await replicaRow(true)).toMatchObject([{ id: "replica", reachable: true }]);
             // Usage of the replica the view syncs through is a function there, measured
             // when called: the server's replica holds the one item this view has loaded.
-            await queryOnce((q) => q.from({ item: live.objects.Item! }));
+            await live.query(queryBuilder<OntologyDefinition>().from({ item: "Item" }), {
+                readFrom: "replica",
+            });
             const usage = await live.system.functions.replicaUsage();
             expect(usage.cache.objects.bytes).toBeGreaterThan(0);
             expect(usage.cache.objects.byObjectType).toEqual([

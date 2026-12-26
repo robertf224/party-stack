@@ -1,4 +1,4 @@
-import { o, type OntologyIR } from "@party-stack/ontology-spec";
+import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import { describe, expect, it } from "vite-plus/test";
 import { foundryActionError } from "./foundryActionError.js";
 
@@ -16,12 +16,12 @@ const ir: OntologyIR = {
                 {
                     name: "project",
                     displayName: "Project",
-                    type: o.optional({ type: o.objectReference({ objectType: "Project" }) }),
+                    type: Type.optional({ type: Type.objectReference({ objectType: "Project" }) }),
                 },
                 {
                     name: "reviewers",
                     displayName: "Reviewers",
-                    type: o.list({ elementType: o.objectReference({ objectType: "User" }) }),
+                    type: Type.list({ elementType: Type.objectReference({ objectType: "User" }) }),
                 },
             ],
         },

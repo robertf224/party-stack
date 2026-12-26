@@ -3,10 +3,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BackendError } from "@party-stack/ontology-backend";
 import { makeMetadataBackend } from "@party-stack/ontology-backend/meta";
-import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
+import { schema as s } from "@party-stack/ontology-spec";
+import { revisionOf } from "@party-stack/ontology-storage/module";
+import { MemoryRuntime, Platform } from "@party-stack/runtime";
 import { Effect } from "effect";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
-import { writePulledOntology } from "./pull.js";
+import { writePulledOntology, loadDefault } from "./pull.js";
 import type { OntologyIR, OntologyPullConfig } from "../index.js";
 
 const directories: string[] = [];
@@ -40,22 +42,26 @@ describe("native metadata CLI", () => {
         );
         const closed = vi.fn();
         const config = configuration(closed);
-        await writePulledOntology(config, path, { runtime: Runtimes.layer(MemoryRuntime.layer) });
+        await writePulledOntology(config, path, { platform: Platform.layer(MemoryRuntime.layer) });
         expect(await readFile(path, "utf8")).toContain("export default");
         expect(closed).toHaveBeenCalledOnce();
     });
-    it("imports the ontology builders from @party-stack/ontology, which consumers depend on", async () => {
+    it("writes IR with a type-only SDK import and independent TypeScript declarations", async () => {
         const path = await destination();
         await writePulledOntology(
             configuration(() => {}),
             path,
             {
-                runtime: Runtimes.layer(MemoryRuntime.layer),
+                platform: Platform.layer(MemoryRuntime.layer),
             }
         );
         const output = await readFile(path, "utf8");
-        expect(output).toContain('import { defineOntology, o } from "@party-stack/ontology";');
+        expect(output).toContain('import type { OntologyIR, TypedOntology } from "@party-stack/ontology";');
         expect(output).not.toContain("@party-stack/ontology-spec");
+        expect(output).not.toContain("defineOntology(");
+        const declarations = await readFile(join(path, "../generated/types.ts"), "utf8");
+        expect(declarations).toContain("objectTypes:");
+        expect(declarations).not.toContain("Infer<");
     });
     it("closes backend acquisition when a transform fails", async () => {
         const path = await destination(),
@@ -68,7 +74,7 @@ describe("native metadata CLI", () => {
             },
         };
         await expect(
-            writePulledOntology(updated, path, { runtime: Runtimes.layer(MemoryRuntime.layer) })
+            writePulledOntology(updated, path, { platform: Platform.layer(MemoryRuntime.layer) })
         ).rejects.toThrow("transform failed");
         expect(closed).toHaveBeenCalledOnce();
     });
@@ -94,8 +100,49 @@ describe("native metadata CLI", () => {
             ),
         };
         await expect(
-            writePulledOntology(updated, path, { runtime: Runtimes.layer(MemoryRuntime.layer) })
+            writePulledOntology(updated, path, { platform: Platform.layer(MemoryRuntime.layer) })
         ).rejects.toThrow("load failed");
         expect(closed).toHaveBeenCalledOnce();
+    });
+
+    it("round trips typed IR, preserves provider IDs on request and omits them by default", async () => {
+        const original = s.ontology({
+            id: "example.tasks",
+            objectTypes: {
+                Task: s.objectType({
+                    properties: {
+                        id: s.string(),
+                        title: { type: s.string(), id: "source-property" },
+                    },
+                    id: "source-object",
+                    primaryKey: "id",
+                    description: "Testing */ comments",
+                }),
+            },
+            actionTypes: {
+                edit: s.actionType({
+                    parameters: { title: { type: s.string(), id: "source-parameter" } },
+                    id: "source-action",
+                }),
+            },
+        });
+        const config = {
+            backend: Effect.succeed(makeMetadataBackend(original)),
+            objectTypeNames: ["Task"],
+            actionTypeNames: ["edit"],
+        };
+        const context = { platform: Platform.layer(MemoryRuntime.layer) };
+        const reduced = await destination();
+        await writePulledOntology(config, reduced, context);
+        expect(await readFile(reduced, "utf8")).not.toContain("source-");
+        expect(await loadDefault(reduced)).toMatchObject({ id: "example.tasks" });
+        const path = await destination();
+        await writePulledOntology(config, path, context, { includeIds: true, namespace: "Tasks" });
+        const source = await readFile(path, "utf8");
+        expect(source).toContain("source-parameter");
+        expect(source).toContain("TypedOntology<Models.TasksOntology,");
+        const loaded = (await loadDefault(path)) as OntologyIR;
+        expect(loaded).toEqual(original);
+        expect(revisionOf(loaded).revision).toEqual(revisionOf(original).revision);
     });
 });

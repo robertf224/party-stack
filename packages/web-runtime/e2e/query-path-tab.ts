@@ -1,7 +1,8 @@
 import * as BrowserWorker from "@effect/platform-browser/BrowserWorker";
-import { BackendError } from "@party-stack/ontology-backend";
+import { BackendError, liveQueryHandler } from "@party-stack/ontology-backend";
 import { DeliveryFrameCodec } from "@party-stack/ontology-backend/delivery";
 import { protocolValueCodec } from "@party-stack/ontology-backend/protocol";
+import { objectDocument } from "@party-stack/ontology-backend/query";
 import { makeOntologyWorkerClient } from "@party-stack/ontology-server/rpc/worker";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Effect, Queue, Schema, Stream } from "effect";
@@ -17,7 +18,7 @@ import {
     targetId,
 } from "./query-path-fixture.js";
 import type { DeliveryFrame } from "@party-stack/ontology-backend/delivery";
-import type { ClientView, OntologySource } from "@party-stack/ontology-backend/protocol";
+import type { ClientView } from "@party-stack/ontology-backend/protocol";
 
 const encodedValue = Schema.encodeSync(protocolValueCodec(Schema.Unknown));
 const encodedFrame = Schema.encodeSync(DeliveryFrameCodec);
@@ -79,22 +80,22 @@ export async function runQueryPathBenchmark() {
                     Effect.provide(BrowserWorker.layer(() => channel.port2))
                 );
                 const client = yield* server.ontology();
-                if (client.replication.kind !== "speculative")
-                    throw new Error("Expected speculative parent.");
-                const nativeSource = client.replication.source;
+                if (!client.backend.speculative) throw new Error("Expected speculative parent.");
+                const source = client.backend.speculative;
                 let selected: ClientView | undefined;
-                const source: OntologySource = {
-                    ...nativeSource,
-                    subscribe: (session, view, policy, resume) => {
-                        selected = view;
-                        return nativeSource.subscribe!(session, view, policy, resume);
-                    },
+                const backend = {
+                    ...client.backend,
+                    liveQuery: liveQueryHandler(client.backend.liveQuery, (query, options) => {
+                        if (options.delivery.client)
+                            selected = { query, generation: options.delivery.client.generation };
+                        return client.backend.liveQuery!(query, options);
+                    }),
                 };
                 const child = yield* makeReplicaKernel({
                     namespace: "query-path-memory-child",
                     ir,
                     tables: yield* Memory.make(),
-                    source,
+                    backend,
                     execute,
                     startSync: false,
                     objectCacheGc: false,
@@ -103,9 +104,11 @@ export async function runQueryPathBenchmark() {
                 yield* child.retainActions(["pending-edit"]);
                 // Watch invalidations are subscribed before the initial finite read.
                 const notifications = yield* Queue.sliding<void>(1);
-                const watch = client.backend.watchSubset?.({
-                    from: { source: { objectType: "Note" }, binding: "row" },
-                });
+                const watch = client.backend.watch?.(
+                    objectDocument({
+                        from: { source: { objectType: "Note" }, binding: "row" },
+                    })
+                );
                 if (!watch) throw new Error("Benchmark backend does not support subset watches.");
                 const changes = yield* watch;
                 yield* changes.pipe(
@@ -120,7 +123,7 @@ export async function runQueryPathBenchmark() {
                 yield* Effect.promise(() => command("metrics"));
                 const initialRead = yield* read();
                 const openedAt = performance.now();
-                const opened = yield* child.openParentDelivery(source);
+                const opened = yield* child.openParentDelivery();
                 const openSelectionMs = performance.now() - openedAt;
                 const pull = yield* Stream.toPull(opened.subscription.frames);
                 const deliver = Effect.fnUntraced(function* () {
@@ -162,7 +165,7 @@ export async function runQueryPathBenchmark() {
                 const initialWorker = yield* Effect.promise(() => command("metrics"));
                 yield* Queue.clear(notifications);
                 const acceptedAt = performance.now();
-                yield* source.accept!({
+                yield* source.submit({
                     session: opened.session!,
                     sequence: 1,
                     invocation: {

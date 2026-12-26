@@ -36,6 +36,7 @@ function convertSalesforceInvocableMetaActionType(
         description: describe.description ?? undefined,
         icon: fromSalesforceLightningIconName(getSalesforceActionIconName(describe.name)),
         parameters: (describe.inputs ?? []).map((parameter) => ({
+            id: parameter.name,
             name: parameter.name,
             displayName: parameter.label ?? parameter.name,
             description: parameter.description ?? undefined,

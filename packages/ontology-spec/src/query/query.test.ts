@@ -1,7 +1,7 @@
 import { Schema } from "effect";
 import { describe, expect, it } from "vitest";
 import { compileEffectSchemas } from "../codecs/compiler.js";
-import { o } from "../ir/generated/builders.js";
+import { TypeDef as Type } from "../ir/generated/builders.js";
 import irSchema from "../ir/schema.js";
 import { validate } from "../ir/validate.js";
 import {
@@ -65,7 +65,7 @@ describe("portable Query IR grammar", () => {
             page: { limit: 20, after: { values: ["Paris"], key: "post-20" } },
         };
         const document: QueryDocument = {
-            inputs: [{ name: "search", displayName: "Search", type: o.string({}) }],
+            inputs: [{ name: "search", displayName: "Search", type: Type.string({}) }],
             select: [
                 sub("approval", approvals(), "one"),
                 sub("locations", {
@@ -238,7 +238,7 @@ describe("portable Query IR grammar", () => {
                         {
                             name: "test",
                             displayName: "Test",
-                            type: o.boolean({}),
+                            type: Type.boolean({}),
                             defaultValue: exists(approvals()),
                         },
                     ],

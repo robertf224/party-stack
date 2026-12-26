@@ -1,25 +1,24 @@
-import { useOntology } from "@party-stack/ontology-react";
-import { eq, Query, type QueryResult } from "@tanstack/db";
-import { useLiveSuspenseQuery } from "@tanstack/react-db";
+import { useOntology, useLiveSuspenseQuery } from "@party-stack/ontology-react";
+import { eq, type QueryResult } from "@party-stack/ontology/query";
 import { useCallback, useMemo, type ReactNode } from "react";
-import { objects } from "../ontology/generated/collections";
+import { query } from "../ontology/generated/query";
 import { PreferencesContext, type PanelWidths } from "./context";
 import type { NotesOntology } from "../ontology/generated/types";
 
 export function preferencesQuery(userId: string) {
-    return new Query()
-        .from({ preferences: objects.Preferences })
+    return query
+        .from({ preferences: "Preferences" })
         .where(({ preferences }) => eq(preferences.id, userId))
         .select(({ preferences }) => ({
             foldersWidth: preferences.foldersWidth,
             notesWidth: preferences.notesWidth,
         }))
-        .findOne();
+        .first();
 }
 type PreferencesData = QueryResult<ReturnType<typeof preferencesQuery>>;
 export function PreferencesProvider({ children }: { children: ReactNode }) {
     const ontology = useOntology<NotesOntology>();
-    const { data } = useLiveSuspenseQuery(() => preferencesQuery(ontology.context.userId));
+    const { data } = useLiveSuspenseQuery(preferencesQuery(ontology.context.user));
     return <PreferencesValue data={data}>{children}</PreferencesValue>;
 }
 function PreferencesValue({ children, data }: { children: ReactNode; data: PreferencesData | undefined }) {
@@ -27,7 +26,7 @@ function PreferencesValue({ children, data }: { children: ReactNode; data: Prefe
     const setWidths = useCallback(
         (widths: PanelWidths) =>
             ontology.actions.setPanelWidths({
-                preferences: ontology.context.userId,
+                preferences: ontology.context.user,
                 foldersWidth: Math.round(widths.folders),
                 notesWidth: Math.round(widths.notes),
             }),

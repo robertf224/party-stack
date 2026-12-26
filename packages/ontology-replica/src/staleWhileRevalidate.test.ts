@@ -1,7 +1,7 @@
 import { it } from "@effect/vitest";
 import { BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
-import { o, type OntologyIR } from "@party-stack/ontology-spec";
+import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import { eq, evaluateQuery, field } from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Deferred, Effect, Fiber, Stream } from "effect";
@@ -18,8 +18,8 @@ const objectType = (name: string) => ({
     pluralDisplayName: `${name}s`,
     primaryKey: "id",
     properties: [
-        { name: "id", displayName: "Id", type: o.string({}) },
-        { name: "value", displayName: "Value", type: o.integer({}) },
+        { name: "id", displayName: "Id", type: Type.string({}) },
+        { name: "value", displayName: "Value", type: Type.integer({}) },
     ],
 });
 const ir: OntologyIR = {
@@ -103,7 +103,7 @@ const fixture = Effect.fnUntraced(function* (options: {
                         affected: [{ objectType: "Item", keys: ["one"] }],
                     };
                 }),
-            loadSubset: (request) =>
+            scan: (request) =>
                 Effect.gen(function* () {
                     const subset = yield* compileObjectSubset(ir, request);
                     events.push(`load:${subset.objectType}`);
@@ -492,7 +492,7 @@ for (const scheduling of [undefined, "serial"] as const)
                         refresh: () => ({ pollIntervalMs: 1_000 }),
                         executeFunction: () => Effect.void,
                         applyAction: () => Effect.die("unused"),
-                        loadSubset: (request) =>
+                        scan: (request) =>
                             Effect.gen(function* () {
                                 const subset = yield* compileObjectSubset(ir, request);
                                 const seen = ++version;

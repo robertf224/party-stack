@@ -1,22 +1,25 @@
 import { BackendError } from "@party-stack/ontology-backend";
+import { trackActions } from "@party-stack/ontology-backend/protocol";
+import { objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
-import { o } from "@party-stack/ontology-spec";
+import { makeReplicaHost } from "@party-stack/ontology-host";
+import { Type } from "@party-stack/ontology-spec";
 import * as q from "@party-stack/ontology-spec/query/ir";
 import { collectByteBlob } from "@party-stack/ontology-storage/blobs";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
-import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
+import { MemoryRuntime, Platform } from "@party-stack/runtime";
 import { Deferred, Effect, Exit, Fiber, Scope, Stream } from "effect";
 import { expect, test } from "vite-plus/test";
 import { makeReplica } from "../../ontology-replica/lib/service.js";
-import { makeOntologyServer } from "./routing.js";
+import { replicaResolver, makeOntologyServer } from "./routing.js";
 import { makeOntologyLocalClient } from "./rpcLocal.js";
 import type { ActionRequest } from "@party-stack/ontology-backend";
 import type { OwnedTransaction } from "@party-stack/ontology-backend/owned";
 import type { OntologyIR } from "@party-stack/ontology-spec";
 import type { ByteInput } from "@party-stack/ontology-storage/blobs";
 
-const property = (name: string) => ({ name, displayName: name, type: o.string({}) });
+const property = (name: string) => ({ name, displayName: name, type: Type.string({}) });
 const ir: OntologyIR = {
     types: [],
     linkTypes: [],
@@ -35,7 +38,7 @@ const ir: OntologyIR = {
             name: "edit",
             displayName: "Edit",
             parameters: [
-                { name: "item", displayName: "Item", type: o.objectReference({ objectType: "Item" }) },
+                { name: "item", displayName: "Item", type: Type.objectReference({ objectType: "Item" }) },
                 property("title"),
             ],
             logic: [],
@@ -69,13 +72,13 @@ test("local selection uses ordinary routes, context and policy checks", async ()
             Effect.gen(function* () {
                 const definition: OntologyIR = {
                     ...ir,
-                    context: { type: o.struct({ fields: [property("userId")] }), partition: [["userId"]] },
+                    context: { type: Type.struct({ fields: [property("user")] }) },
                     policy: {
                         objects: {
                             select: [
                                 q.sub("items", {
                                     from: { source: { objectType: "Item" }, binding: "i" },
-                                    where: q.eq(q.field("i", "owner"), q.context("userId")),
+                                    where: q.eq(q.field("i", "owner"), q.context("user")),
                                     select: ["id", "owner", "title"].map((name) =>
                                         q.selectField(name, q.field("i", name))
                                     ),
@@ -89,7 +92,7 @@ test("local selection uses ordinary routes, context and policy checks", async ()
                                     from: { source: { objectType: "Item" }, binding: "i" },
                                     where: q.and(
                                         q.eq(q.field("i", "id"), q.input("item")),
-                                        q.eq(q.field("i", "owner"), q.context("userId"))
+                                        q.eq(q.field("i", "owner"), q.context("user"))
                                     ),
                                     select: [],
                                 }),
@@ -101,21 +104,21 @@ test("local selection uses ordinary routes, context and policy checks", async ()
                 const server = yield* makeOntologyServer({
                     enableRealtime: true,
                     routes: {
-                        alice: { kind: "owned", ir: definition, backend, context: { userId: "alice" } },
-                        bob: { kind: "owned", ir: definition, backend, context: { userId: "bob" } },
+                        alice: { kind: "owned", ir: definition, backend, context: { user: "alice" } },
+                        bob: { kind: "owned", ir: definition, backend, context: { user: "bob" } },
                     },
                 });
                 const local = yield* makeOntologyLocalClient(server, { ontology: "alice" });
                 const alice = yield* local.ontology();
                 const bob = yield* local.ontology("bob");
-                expect(alice.context).toEqual({ userId: "alice" });
-                expect(bob.context).toEqual({ userId: "bob" });
-                expect(
-                    (yield* alice.backend.loadSubset(objectSubset("Item"))).rows.map(({ key }) => key)
-                ).toEqual(["a"]);
-                expect(
-                    (yield* bob.backend.loadSubset(objectSubset("Item"))).rows.map(({ key }) => key)
-                ).toEqual(["b"]);
+                expect(alice.context).toEqual({ user: "alice" });
+                expect(bob.context).toEqual({ user: "bob" });
+                expect((yield* alice.backend.query(objectSubset("Item"))).rows.map(({ key }) => key)).toEqual(
+                    ["a"]
+                );
+                expect((yield* bob.backend.query(objectSubset("Item"))).rows.map(({ key }) => key)).toEqual([
+                    "b",
+                ]);
                 expect(
                     yield* Effect.result(
                         alice.backend.applyAction({
@@ -161,7 +164,7 @@ test("connection cleanup cancels subscriptions without closing the borrowed serv
                     ir,
                     backend: {
                         ...backend,
-                        watchSubset: () =>
+                        watch: () =>
                             Effect.acquireRelease(
                                 Effect.gen(function* () {
                                     watchers++;
@@ -181,7 +184,7 @@ test("connection cleanup cancels subscriptions without closing the borrowed serv
                 const connection = yield* Scope.provide(local.ontology(), connectionScope);
                 const subscription = yield* Scope.provide(
                     Stream.runDrain(
-                        Stream.unwrap(connection.backend.watchSubset!(objectSubset("Item"))!)
+                        Stream.unwrap(connection.backend.watch!(objectDocument(objectSubset("Item")))!)
                     ).pipe(Effect.forkScoped),
                     connectionScope
                 );
@@ -192,7 +195,7 @@ test("connection cleanup cancels subscriptions without closing the borrowed serv
                 expect(Exit.isFailure(yield* Fiber.await(subscription))).toBe(true);
                 const replacement = yield* makeOntologyLocalClient(server);
                 const reopened = yield* replacement.ontology();
-                expect((yield* reopened.backend.loadSubset(objectSubset("Item"))).rows).toHaveLength(2);
+                expect((yield* reopened.backend.query(objectSubset("Item"))).rows).toHaveLength(2);
             })
         )
     );
@@ -222,15 +225,14 @@ test("the local replica protocol accepts speculative actions and streams state",
                 });
                 const local = yield* makeOntologyLocalClient(server);
                 const connection = yield* local.ontology();
-                if (connection.replication.kind !== "speculative")
-                    throw new Error("Expected speculative protocol.");
-                const source = connection.replication.source;
+                if (!connection.backend.speculative) throw new Error("Expected speculative protocol.");
+                const source = connection.backend.speculative;
                 const session = yield* source.openClient();
                 const view = {
                     generation: 1,
-                    selection: { subsets: [{ objectType: "Item" }], actionIds: ["edit-one"] },
+                    query: trackActions(objectDocument(objectSubset("Item")), ["edit-one"]),
                 };
-                yield* source.accept!({
+                yield* source.submit({
                     session,
                     sequence: 1,
                     invocation: {
@@ -244,7 +246,9 @@ test("the local replica protocol accepts speculative actions and streams state",
                 const state = yield* source.read(session, view);
                 expect(state.state.pending.map((entry) => entry.invocation.id)).toEqual(["edit-one"]);
                 expect(yield* parent.get("Item", "a")).toMatchObject({ title: "Optimistic" });
-                const delivery = yield* source.subscribe!(session, view);
+                const delivery = yield* connection.backend.liveQuery!(view.query, {
+                    delivery: { client: { session, generation: view.generation } },
+                });
                 const pull = yield* Stream.toPull(delivery.frames);
                 let installed = false;
                 while (!installed) {
@@ -353,28 +357,28 @@ test("managed replica routes resolve action parameters from the replica without 
             Effect.gen(function* () {
                 const upstream = yield* owned();
                 const { resolveActionParameters: _, ...withoutResolver } = upstream;
-                const server = yield* makeOntologyServer({
-                    enableRealtime: true,
-                    replicas: {},
-                    routes: {
+                const localReplicas = yield* makeReplicaHost({
+                    resolve: {
                         items: {
-                            kind: "replica",
                             definition: { kind: "static", ir },
                             backend: withoutResolver,
                             live: false,
-                            dangerouslyAllowInternalAccess: true,
                         },
                     },
                 });
+                const server = yield* makeOntologyServer({
+                    enableRealtime: true,
+                    resolve: replicaResolver(localReplicas, { dangerouslyAllowInternalAccess: true }),
+                });
                 const local = yield* makeOntologyLocalClient(server);
                 const client = yield* local.ontology("items");
-                expect(client.description.actionParameterResolution).toBe(true);
+                expect(client.description.resolveActionParameters).toBe(true);
                 expect(
                     yield* client.backend.resolveActionParameters!("edit", { title: "Kept" })
                 ).toMatchObject({
                     title: "Kept",
                 });
-            }).pipe(Effect.provide(Runtimes.layer(MemoryRuntime.layer)))
+            }).pipe(Effect.provide(Platform.layer(MemoryRuntime.layer)))
         )
     );
 });
@@ -389,8 +393,8 @@ test("a provider rejection interrupts stalled file reads and beats late chunk er
                         {
                             name: "read",
                             displayName: "Read",
-                            parameters: [{ name: "page", displayName: "Page", type: o.attachment({}) }],
-                            returnType: o.string({}),
+                            parameters: [{ name: "page", displayName: "Page", type: Type.attachment({}) }],
+                            returnType: Type.string({}),
                         },
                     ],
                 };

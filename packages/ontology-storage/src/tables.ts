@@ -1,4 +1,4 @@
-import { Cause, Context, Effect, Exit, Schema, Semaphore, Stream } from "effect";
+import { Clock, Cause, Context, Effect, Exit, Schema, Semaphore, Stream } from "effect";
 import {
     codecError,
     indexError,
@@ -7,9 +7,12 @@ import {
     UniqueConstraint,
     SchemaMismatch,
 } from "./errors.js";
+import { indexActivity, defaultIndexIdleMs, type IndexInfo, type IndexMaintenance } from "./indexUsage.js";
 import {
     field,
     OntologyStorageError,
+    type AggregateQuery,
+    type AggregateResult,
     type Index,
     type Key,
     type Query,
@@ -26,13 +29,15 @@ import {
     fieldIndex,
     sizeKey,
     keyCode,
-    matches,
+    compileFilter,
     readField,
     sameField,
     scalarKey,
     validateQuery,
 } from "./query/evaluate.js";
 import { executeQuery } from "./query/execute.js";
+import { candidateKeys } from "./query/filter.js";
+import { primaryKeyOrder } from "./query/primaryKeyOrder.js";
 import { FieldSchema, IndexSchema } from "./query/schema.js";
 import { StoredIndexSchema } from "./storage/schema.js";
 import { utf8Bytes } from "./storage/values.js";
@@ -40,7 +45,10 @@ import { CurrentTransactions, provideTransaction, TransactionIdentity } from "./
 import type {
     Driver,
     DriverQueryResult,
+    ScalarProjection,
     DriverTransaction,
+    IndexUpdate,
+    JoinTarget,
     Entry,
     StoredIndex,
     StoredRow,
@@ -87,15 +95,41 @@ export interface ReadTransaction {
         table: ReadTable<A>,
         options?: TableKeysOptions
     ) => Effect.Effect<Key[], OntologyStorageError>;
+    /** Upper bound for a forward copy in this snapshot. Includes tables
+     * without a key field, such as replica overrides and tombstones. */
+    readonly lastKey: <A>(table: ReadTable<A>) => Effect.Effect<Key | undefined, OntologyStorageError>;
     readonly query: TableQuery;
+    readonly projectRows?: (
+        table: ReadTable<unknown>,
+        scan: Query,
+        fields: readonly ScalarProjection[]
+    ) => Effect.Effect<readonly Row<Record<string, unknown>>[] | undefined, OntologyStorageError>;
+    readonly semijoin?: <A>(
+        table: ReadTable<A>,
+        scan: Query,
+        targets: readonly JoinTarget[]
+    ) => Effect.Effect<Row<A>[] | undefined, OntologyStorageError>;
+    /** Optional exact aggregation over the encoded properties of a module table. */
+    readonly aggregate?: (
+        table: ReadTable<unknown>,
+        query: AggregateQuery
+    ) => Effect.Effect<AggregateResult | undefined, OntologyStorageError>;
     /** Optional exact grouped scan for query execution; undefined requests fallback. */
     readonly queryGrouped?: <A>(
         table: ReadTable<A>,
         partition: Field,
         query: Query
     ) => Effect.Effect<Row<A>[] | undefined, OntologyStorageError>;
+    /** Compare opaque tokens for the same table in the same store. Equal defined
+     * tokens mean the contents are unchanged. A write transaction opts the table
+     * into tracking on first use. Undefined requires an ordinary read. Intended
+     * for rarely changed data such as schema definitions, since every subsequent
+     * write must also update the token. */
+    readonly changeToken?: (
+        table: ReadTable<unknown>
+    ) => Effect.Effect<string | undefined, OntologyStorageError>;
     /** The table's current index definitions, as passed to `ensureIndex`, in no particular order. */
-    readonly indexes: <A>(table: ReadTable<A>) => Effect.Effect<Index[], OntologyStorageError>;
+    readonly indexes: <A>(table: ReadTable<A>) => Effect.Effect<IndexInfo[], OntologyStorageError>;
     /** UTF-8 bytes of each table's rows as stored, keyed by table name (0 for an empty table).
      * Rows are sized where they are stored, never decoded, so this costs far less than reading
      * them; native drivers sum in the store. For usage inspection and cache budgets. */
@@ -144,7 +178,25 @@ export interface Transaction extends ReadTransaction {
         keys: readonly Key[]
     ) => Effect.Effect<void, OntologyStorageError>;
     readonly clear: <A>(table: Table<A>) => Effect.Effect<void, OntologyStorageError>;
-    readonly ensureIndex: <A>(table: Table<A>, index: Index) => Effect.Effect<void, OntologyStorageError>;
+    readonly ensureIndex: <A>(
+        table: Table<A>,
+        index: Index,
+        options?: { readonly automatic?: boolean }
+    ) => Effect.Effect<void, OntologyStorageError>;
+    /** Checkpoint observations and drop at most the requested number of idle
+     * automatic indexes. Returns their names. */
+    readonly maintainIndexes: (
+        table: ReadTable<unknown>,
+        options?: IndexMaintenance
+    ) => Effect.Effect<string[], OntologyStorageError>;
+    /** Module installation only, while holding the layout fence. */
+    readonly prepareColumns?: DriverTransaction["prepareColumns"];
+    readonly dropColumns?: DriverTransaction["dropColumns"];
+    /** Optional batch registration for concurrent writers. Only inserts missing
+     * schema records. An actual read or write still validates the table version. */
+    readonly prepareTables?: (
+        tables: readonly ReadTable<unknown>[]
+    ) => Effect.Effect<void, OntologyStorageError>;
     /** Remove an index with its entries in this transaction; a missing name is a no-op.
      * The same name may then be ensured with a different definition. */
     readonly dropIndex: <A>(table: Table<A>, name: string) => Effect.Effect<void, OntologyStorageError>;
@@ -209,6 +261,13 @@ const prepareValue = <A>(table: Table<A>, key: Key, value: A) => {
     } catch (cause) {
         throw new PreparationFailure(codecError("decode", cause));
     }
+    if (
+        table.keyField !== undefined &&
+        (canonical as Record<string, unknown> | null)?.[table.keyField] !== key
+    )
+        throw new PreparationFailure(
+            queryError("key", new Error("The decoded key field must equal the storage key."))
+        );
     return { code, data, canonical };
 };
 const indexCodes = (index: StoredIndex, value: unknown) => {
@@ -281,7 +340,9 @@ function transaction(
     raw: DriverTransaction,
     writable: boolean,
     isOpen: () => boolean,
-    identity: symbol
+    identity: symbol,
+    activity: ReturnType<typeof indexActivity>,
+    instance?: string
 ): Transaction {
     const gate = Semaphore.makeUnsafe(1);
     const guarded = <A>(effect: Effect.Effect<A, OntologyStorageError>) =>
@@ -305,7 +366,10 @@ function transaction(
         const row = yield* raw.get(table.name, encoded, options?.forUpdate);
         return row ? yield* codec("decode", () => table.decode(row.data)) : undefined;
     });
-    const definitions = Effect.fnUntraced(function* <A>(table: ReadTable<A>) {
+    const definitions = Effect.fnUntraced(function* <A>(
+        table: ReadTable<A>,
+        access: "read" | "write" | "track" | "inspect" = "read"
+    ) {
         const cached = knownDefinitions.get(table.name);
         const stored = cached ?? (yield* raw.indexes(table.name));
         const indexes =
@@ -328,8 +392,10 @@ function transaction(
                     }),
                 })
             );
-        if (writable && !indexes.some((index) => index.name === schemaIndex)) {
+        const prior = indexes.find((index) => index.name === schemaIndex);
+        if (writable && !prior && access !== "inspect") {
             const stamp: StoredIndex = {
+                ...(access === "track" && raw.replaceDefinition ? { changeToken: crypto.randomUUID() } : {}),
                 table: table.name,
                 name: schemaIndex,
                 field: field(),
@@ -337,6 +403,21 @@ function transaction(
             };
             yield* raw.putIndex(stamp);
             knownDefinitions.set(table.name, [...indexes, stamp]);
+        } else if (
+            writable &&
+            prior &&
+            raw.replaceDefinition &&
+            ((access === "track" && !prior.changeToken) || (access === "write" && prior.changeToken))
+        ) {
+            // A write can use any alias for the table, including a pre-migration
+            // handle. Invalidate within the write transaction. An unsuccessful
+            // insert may conservatively invalidate too. Rollback undoes both.
+            const stamp = { ...prior, changeToken: crypto.randomUUID() };
+            yield* raw.replaceDefinition(stamp);
+            knownDefinitions.set(
+                table.name,
+                indexes.map((index) => (index === prior ? stamp : index))
+            );
         }
         return indexes.filter((index) => index.name !== schemaIndex);
     });
@@ -344,7 +425,7 @@ function transaction(
         raw.getMany
             ? raw.getMany(table, codes)
             : Effect.forEach(codes, (code) => raw.get(table, code), { concurrency: 128 });
-    const getMany = Effect.fnUntraced(function* <A>(table: Table<A>, keys: readonly Key[]) {
+    const getMany = Effect.fnUntraced(function* <A>(table: ReadTable<A>, keys: readonly Key[]) {
         if (!keys.length) return [];
         const codes = yield* attempt("key", () => keys.map(keyCode));
         yield* definitions(table);
@@ -353,9 +434,41 @@ function transaction(
             rows.flatMap((row, i) => (row ? [{ key: keys[i]!, value: table.decode(row.data) }] : []))
         );
     });
+    const lastKey: ReadTransaction["lastKey"] = Effect.fnUntraced(function* <A>(table: ReadTable<A>) {
+        if (!raw.lastKey) return (yield* keys(table)).at(-1);
+        yield* definitions(table);
+        const key = yield* raw.lastKey(table.name);
+        if (key !== undefined) return yield* attempt("key", () => decodeKey(key));
+    });
     const scan = Effect.fnUntraced(function* <A>(table: ReadTable<A>, query: Query = {}) {
         yield* attempt("query", () => validateQuery(query));
         if (query.limit === 0) return [];
+        if (table.keyField !== undefined) {
+            query = primaryKeyOrder(query, table.keyField);
+            const order = query.orderBy?.[0];
+            if (
+                raw.lastKey &&
+                query.limit === 1 &&
+                !query.where &&
+                !query.after &&
+                !query.offset &&
+                query.orderBy?.length === 1 &&
+                order?.direction === "desc" &&
+                order.field.path.length === 1 &&
+                order.field.path[0] === table.keyField
+            ) {
+                const key = yield* lastKey(table);
+                return key === undefined ? [] : yield* getMany(table, [key]);
+            }
+            const keys = candidateKeys(query.where, table.keyField);
+            if (keys) {
+                // Use the native row key even before any secondary index exists.
+                // Preserve version checks for empty / impossible predicates too.
+                if (!keys.length) yield* definitions(table);
+                const rows = yield* getMany(table, keys);
+                return yield* attempt("query", () => applyQuery(rows, query));
+            }
+        }
         const indexes = yield* definitions(table);
         const decode = (result: DriverQueryResult<A>) =>
             result.decodedRows
@@ -363,7 +476,14 @@ function transaction(
                 : codec("decode", () =>
                       result.rows.map((row) => ({ key: decodeKey(row.key), value: table.decode(row.data) }))
                   );
-        let result = yield* raw.query(table, indexes, query);
+        const observation = activity.observations(indexes);
+        const read = (scan: Query) => {
+            const result = raw.query(table, indexes, scan, observation?.use);
+            return observation
+                ? result.pipe(Effect.tap((page) => observation.record(page.rows.length)))
+                : result;
+        };
+        let result = yield* read(query);
         if (result.complete) return yield* decode(result);
         if (!result.orderedBatch || query.limit === undefined) {
             const decoded = yield* decode(result);
@@ -372,10 +492,11 @@ function transaction(
         // The driver orders the candidates natively but cannot apply the whole filter. Filter its
         // ordered batches until the window is full, instead of reading every candidate.
         const wanted = (query.offset ?? 0) + query.limit;
+        const test = compileFilter(query.where);
         const matched: Row<A>[] = [];
         for (;;) {
             const candidates = yield* decode(result);
-            for (const row of candidates) if (matches(row.value, query.where)) matched.push(row);
+            for (const row of candidates) if (test(row.value)) matched.push(row);
             if (
                 matched.length >= wanted ||
                 !candidates.length ||
@@ -383,7 +504,7 @@ function transaction(
                 result.orderedBatch.exhausted
             )
                 break;
-            result = yield* raw.query(table, indexes, {
+            result = yield* read({
                 ...query,
                 after: cursorOf(candidates.at(-1)!, query),
             });
@@ -405,6 +526,54 @@ function transaction(
         });
         return yield* attempt("key", () => encoded.map(decodeKey));
     });
+    const projectRows = Effect.fnUntraced(function* (
+        table: ReadTable<unknown>,
+        query: Query,
+        fields: readonly ScalarProjection[]
+    ) {
+        yield* attempt("query", () => validateQuery(query));
+        const indexes = yield* definitions(table);
+        const observation = activity.observations(indexes);
+        const scan = table.keyField === undefined ? query : primaryKeyOrder(query, table.keyField);
+        const rows = yield* raw.projectRows!(table, indexes, scan, fields, observation?.use);
+        if (observation && rows) yield* observation.record(rows.length);
+        return rows;
+    });
+    const semijoin = Effect.fnUntraced(function* <A>(
+        table: ReadTable<A>,
+        query: Query,
+        targets: readonly JoinTarget[]
+    ) {
+        yield* attempt("query", () => {
+            validateQuery(query);
+            for (const target of targets) validateQuery({ where: target.where });
+        });
+        const indexes = yield* definitions(table);
+        const root = activity.observations(indexes);
+        const sources = yield* Effect.forEach(targets, (target) =>
+            Effect.map(definitions(target.table), (indexes) => {
+                const observation = activity.observations(indexes);
+                return { ...target, indexes, useIndex: observation?.use, observation };
+            })
+        );
+        const rows = yield* raw.semijoin!(table, indexes, query, sources, root?.use);
+        if (rows === undefined) return;
+        if (root) yield* root.record(rows.length);
+        // Inner probes contribute to the result, but their candidate counts
+        // are unavailable without running a separate query.
+        for (const source of sources) if (source.observation) yield* source.observation.record(0);
+        return yield* codec("decode", () =>
+            rows.map((row) => ({ key: decodeKey(row.key), value: table.decode(row.data) }))
+        );
+    });
+    const aggregate = Effect.fnUntraced(function* (table: ReadTable<unknown>, query: AggregateQuery) {
+        yield* attempt("query", () => validateQuery({ where: query.where }));
+        const indexes = yield* definitions(table);
+        const observation = activity.observations(indexes);
+        const result = yield* raw.aggregate!(table, indexes, query, observation?.use);
+        if (observation && result) yield* observation.record(result.rows.length);
+        return result;
+    });
     const scanGrouped = Effect.fnUntraced(function* <A>(table: ReadTable<A>, partition: Field, query: Query) {
         yield* attempt("query", () => {
             validateQuery(query);
@@ -412,7 +581,10 @@ function transaction(
         });
         const indexes = yield* definitions(table);
         if (query.limit === 0) return [];
-        const result = yield* raw.queryGrouped!(table, indexes, partition, query);
+        if (table.keyField !== undefined) query = primaryKeyOrder(query, table.keyField);
+        const observation = activity.observations(indexes);
+        const result = yield* raw.queryGrouped!(table, indexes, partition, query, observation?.use);
+        if (observation && result) yield* observation.record(result.length);
         return result === undefined
             ? undefined
             : yield* codec("decode", () =>
@@ -467,7 +639,7 @@ function transaction(
     const deleteRow = Effect.fnUntraced(function* <A>(table: Table<A>, key: Key) {
         yield* assertWrite();
         const code = yield* attempt("key", () => keyCode(key));
-        const indexes = yield* definitions(table);
+        const indexes = yield* definitions(table, "write");
         if (!raw.nativeIndexes)
             for (const index of indexes) {
                 yield* raw.deleteEntries(table.name, index.name, code);
@@ -479,7 +651,7 @@ function transaction(
         yield* assertWrite();
         if (!keys.length) return;
         const codes = yield* attempt("key", () => keys.map(keyCode));
-        yield* definitions(table);
+        yield* definitions(table, "write");
         yield* raw.deleteMany!(table.name, codes);
     });
     const entryCodes = (index: StoredIndex, value: unknown) =>
@@ -530,7 +702,7 @@ function transaction(
         yield* assertWrite();
         // Preserve key/codec validation before the first definition check.
         const prepared = yield* preparation(() => prepareValue(table, key, value));
-        const indexes = yield* definitions(table);
+        const indexes = yield* definitions(table, "write");
         return yield* preparation(() => prepareIndexPlan(prepared, indexes));
     });
     const prepareBatch = Effect.fnUntraced(function* <A>(table: Table<A>, rows: readonly Row<A>[]) {
@@ -649,20 +821,24 @@ function transaction(
         yield* raw.put({ table: table.name, key: code, data });
         return true;
     });
-    /** A row as a driver with native indexes stores it: its data and each index's values. */
-    const nativeRow = <A>(table: Table<A>, plan: PreparedWrite<A>, entries: readonly Entry[]): StoredRow => ({
-        table: table.name,
-        key: plan.code,
-        data: plan.data,
-        indexValues: Object.fromEntries([
+    const nativeValues = (
+        indexes: readonly StoredIndex[],
+        entries: readonly Entry[]
+    ): IndexUpdate["indexValues"] =>
+        Object.fromEntries([
             ...entries.filter((entry) => !entry.multiEntry).map((entry) => [entry.index, entry.value]),
-            ...plan.indexes
+            ...indexes
                 .filter((index) => index.multiEntry)
                 .map((index) => [
                     index.name,
                     entries.filter((entry) => entry.index === index.name).map((entry) => entry.value),
                 ]),
-        ]),
+        ]);
+    const nativeRow = <A>(table: Table<A>, plan: PreparedWrite<A>, entries: readonly Entry[]): StoredRow => ({
+        table: table.name,
+        key: plan.code,
+        data: plan.data,
+        indexValues: nativeValues(plan.indexes, entries),
     });
     const writeRow = Effect.fnUntraced(function* <A>(
         table: Table<A>,
@@ -882,7 +1058,13 @@ function transaction(
         }),
         get,
         getMany,
+        changeToken: Effect.fnUntraced(function* (table: ReadTable<unknown>) {
+            if (!raw.replaceDefinition) return;
+            yield* definitions(table, "track");
+            return knownDefinitions.get(table.name)?.find((index) => index.name === schemaIndex)?.changeToken;
+        }),
         keys,
+        lastKey,
         query,
         put: (table, key, value) => Effect.asVoid(writeRow(table, key, value, false)),
         putMany: <A>(table: Table<A>, rows: readonly Row<A>[]) => {
@@ -903,9 +1085,9 @@ function transaction(
                     const batch =
                         distinctKeys &&
                         raw.nativeIndexes &&
-                        raw.nativeUnique === false &&
                         raw.putMany &&
-                        raw.owners
+                        (!plans[0]?.indexes.some((index) => index.unique) ||
+                            (raw.nativeUnique === false && raw.owners))
                             ? yield* bulkSpan(diagnostic, "Tables.putMany.proof", nativeBatch(table, plans))
                             : undefined;
                     if (batch) {
@@ -1007,13 +1189,17 @@ function transaction(
         delete: deleteRow,
         clear: Effect.fnUntraced(function* <A>(table: Table<A>) {
             yield* assertWrite();
-            yield* definitions(table);
+            yield* definitions(table, "write");
             yield* raw.clear(table.name);
         }),
-        ensureIndex: Effect.fnUntraced(function* <A>(table: Table<A>, index: Index) {
+        ensureIndex: Effect.fnUntraced(function* <A>(
+            table: Table<A>,
+            input: Index,
+            options?: { readonly automatic?: boolean }
+        ) {
             yield* assertWrite();
-            yield* Effect.try({
-                try: () => Schema.decodeUnknownSync(IndexSchema)(index),
+            const index = yield* Effect.try({
+                try: () => Schema.decodeUnknownSync(IndexSchema)(input),
                 catch: (cause) => indexError("Invalid index definition", cause),
             });
             if (
@@ -1027,7 +1213,13 @@ function transaction(
                 return yield* Effect.fail(indexError("Unique array-element indexes are not supported."));
             if (index.size && (index.unique || index.multiEntry))
                 return yield* Effect.fail(indexError("A list size index is neither unique nor multi-entry."));
-            const existing = (yield* definitions(table)).find((i) => i.name === index.name);
+            const indexes = yield* definitions(table);
+            const existing = indexes.find((i) => i.name === index.name);
+            const automatic =
+                options?.automatic &&
+                !index.unique &&
+                index.name.startsWith("query:") &&
+                !!raw.replaceDefinition;
             if (existing) {
                 if (
                     !sameField(existing.field, index.field) ||
@@ -1038,29 +1230,84 @@ function transaction(
                     return yield* Effect.fail(
                         indexError("Index definition changed; choose a new name or migrate explicitly.")
                     );
+                if (existing.usage && raw.replaceDefinition) {
+                    if (automatic) activity.touch(existing.usage, yield* Clock.currentTimeMillis);
+                    else {
+                        // Explicit registration takes ownership until explicitly dropped.
+                        const { usage: _, ...pinned } = existing;
+                        yield* raw.replaceDefinition(pinned);
+                        knownDefinitions.delete(table.name);
+                    }
+                }
                 return;
             }
+            if (
+                automatic &&
+                indexes.some(
+                    (i) =>
+                        !i.usage &&
+                        sameField(i.field, index.field) &&
+                        !!i.size === !!index.size &&
+                        !!i.multiEntry === !!index.multiEntry
+                )
+            )
+                return;
+            if (raw.coversIndex?.(table.name, index)) return;
             const definition: StoredIndex = { ...index, table: table.name, version: table.version };
             const build = Effect.gen(function* () {
-                yield* Stream.runForEach(raw.scanRows(table.name), (row) =>
+                const started = automatic ? yield* Clock.currentTimeMillis : 0;
+                let rowsAtBuild = 0,
+                    keysAtBuild = 0,
+                    keyBytesAtBuild = 0;
+                const backfill = raw.nativeIndexes && raw.backfill;
+                const spec = { ...definition, unique: index.unique && !raw.nativeIndexes };
+                yield* Stream.runForEachArray(raw.scanRows(table.name), (page) =>
                     Effect.gen(function* () {
-                        const value = yield* codec("decode", () => table.decode(row.data));
-                        const entries = yield* makeEntries(
-                            { ...definition, unique: index.unique && !raw.nativeIndexes },
-                            row.key,
-                            value
-                        );
-                        for (const entry of entries) {
-                            yield* raw.putEntry(entry);
+                        const updates: IndexUpdate[] = [];
+                        for (const row of page) {
+                            const value = yield* codec("decode", () => table.decode(row.data));
+                            const entries = yield* makeEntries(spec, row.key, value);
                             if (
                                 fieldIndex(index) &&
                                 (raw.nativeIndexes || typeof readField(value, index.field) === "string")
                             )
-                                yield* raw.putEntry(foldedEntry(entry, value, index));
+                                entries.push(foldedEntry(entries[0]!, value, index));
+                            if (automatic) {
+                                rowsAtBuild++;
+                                for (const entry of entries) {
+                                    if (entry.value === "0" && entry.index !== index.name) continue;
+                                    keysAtBuild++;
+                                    keyBytesAtBuild += entry.key.length + entry.value.length;
+                                }
+                            }
+                            if (backfill)
+                                updates.push({
+                                    key: row.key,
+                                    indexValues: nativeValues([definition], entries),
+                                });
+                            else for (const entry of entries) yield* raw.putEntry(entry);
                         }
+                        if (backfill && updates.length) yield* backfill(table.name, updates, definition);
                     })
                 );
                 yield* raw.putIndex(definition);
+                if (automatic) {
+                    const builtAt = yield* Clock.currentTimeMillis;
+                    yield* raw.replaceDefinition!({
+                        ...definition,
+                        usage: {
+                            id: crypto.randomUUID(),
+                            builtAt,
+                            buildMs: Math.max(0, builtAt - started),
+                            rowsAtBuild,
+                            keysAtBuild,
+                            keyBytesAtBuild,
+                            lastUsedAt: builtAt,
+                            reads: 0,
+                            rowsReturned: 0,
+                        },
+                    });
+                }
                 knownDefinitions.delete(table.name);
             });
             yield* build.pipe(
@@ -1082,6 +1329,41 @@ function transaction(
                 })
             );
         }),
+        maintainIndexes: Effect.fnUntraced(function* (table, options = {}) {
+            yield* assertWrite();
+            const age = options.maxIdleMs ?? defaultIndexIdleMs,
+                limit = options.limit ?? 1;
+            if (!Number.isSafeInteger(age) || age < 0 || !Number.isSafeInteger(limit) || limit < 0)
+                return yield* indexError("Invalid automatic index maintenance bounds.");
+            const dropped: string[] = [];
+            if (!raw.replaceDefinition) return dropped;
+            const now = yield* Clock.currentTimeMillis;
+            const candidates = (yield* definitions(table, "inspect"))
+                .flatMap((index) =>
+                    index.usage && !index.unique && index.name.startsWith("query:")
+                        ? [{ index, usage: activity.current(index.usage) }]
+                        : []
+                )
+                .sort(
+                    (a, b) =>
+                        a.usage.lastUsedAt - b.usage.lastUsedAt ||
+                        b.usage.keyBytesAtBuild - a.usage.keyBytesAtBuild
+                );
+            for (const { index, usage } of candidates) {
+                if (
+                    dropped.length < limit &&
+                    now - usage.lastUsedAt >= age &&
+                    !options.keep?.has(index.name)
+                ) {
+                    yield* raw.deleteIndex(table.name, index.name);
+                    dropped.push(index.name);
+                } else if (usage.lastUsedAt > index.usage!.lastUsedAt || usage.reads > index.usage!.reads)
+                    yield* raw.replaceDefinition({ ...index, usage });
+                else continue;
+                knownDefinitions.delete(table.name);
+            }
+            return dropped;
+        }),
         dropIndex: Effect.fnUntraced(function* <A>(table: Table<A>, name: string) {
             yield* assertWrite();
             if (name === schemaIndex)
@@ -1092,7 +1374,8 @@ function transaction(
         }),
         indexes: Effect.fnUntraced(function* <A>(table: ReadTable<A>) {
             return (yield* definitions(table)).map(
-                ({ table: _table, version: _version, ...index }): Index => index
+                ({ table: _table, version: _version, usage, ...index }): IndexInfo =>
+                    usage ? { ...index, usage: activity.current(usage) } : index
             );
         }),
         storedBytes: Effect.fnUntraced(function* (tables: readonly ReadTable<unknown>[]) {
@@ -1111,6 +1394,22 @@ function transaction(
             return Object.fromEntries(names.map((name) => [name, measured[name] ?? 0]));
         }),
     };
+    // Qualify exactly once, before touching any planner or driver state. The
+    // same discriminator applies to object data, indexes, system rows, names
+    // selected by query bindings and migration operations. Application keys and
+    // encoded rows are unchanged, so foreign keys still work within the view.
+    const nameOf = (name: string) => (instance === undefined ? name : JSON.stringify([instance, name]));
+    const scoped = <T extends ReadTable<unknown>>(table: T): T =>
+        instance === undefined ? table : { ...table, name: nameOf(table.name) };
+    const bind = (options: TableQueryOptions): TableQueryOptions =>
+        instance === undefined || !options.sources
+            ? options
+            : {
+                  ...options,
+                  sources: Object.fromEntries(
+                      Object.entries(options.sources).map(([name, table]) => [name, scoped(table)])
+                  ),
+              };
     function guardedQuery(
         document: QueryDocument,
         options: TableQueryOptions
@@ -1121,33 +1420,111 @@ function transaction(
     ): Effect.Effect<Row<A>[], OntologyStorageError>;
     function guardedQuery<A>(request: QueryDocument | ReadTable<A>, options: TableQueryOptions | Query = {}) {
         return "select" in request
-            ? guarded(query(request, options as TableQueryOptions))
-            : guarded(query(request, options as Query));
+            ? guarded(query(request, bind(options as TableQueryOptions)))
+            : guarded(query(scoped(request), options as Query));
     }
     return {
-        allocateRevision: (stream, minimum) => guarded(api.allocateRevision(stream, minimum)),
-        get: (table, key, options) => guarded(api.get(table, key, options)),
-        getMany: (table, keys) => guarded(api.getMany(table, keys)),
-        keys: (table, options) => guarded(api.keys(table, options)),
+        allocateRevision: (stream, minimum) =>
+            guarded(
+                api.allocateRevision(instance !== undefined && stream ? nameOf(stream) : stream, minimum)
+            ),
+        get: (table, key, options) => guarded(api.get(scoped(table), key, options)),
+        getMany: (table, keys) => guarded(api.getMany(scoped(table), keys)),
+        keys: (table, options) => guarded(api.keys(scoped(table), options)),
+        lastKey: (table) => guarded(api.lastKey(scoped(table))),
+        changeToken: (table) => guarded(api.changeToken!(scoped(table))),
         query: guardedQuery,
+        ...(raw.projectRows && {
+            projectRows: (table, query, fields) => guarded(projectRows(scoped(table), query, fields)),
+        }),
+        ...(raw.semijoin && {
+            semijoin: <A>(table: ReadTable<A>, query: Query, targets: readonly JoinTarget[]) =>
+                guarded(
+                    semijoin(
+                        scoped(table),
+                        query,
+                        instance === undefined
+                            ? targets
+                            : targets.map((target) => ({ ...target, table: scoped(target.table) }))
+                    )
+                ),
+        }),
+        ...(raw.aggregate && {
+            aggregate: (table: ReadTable<unknown>, query: AggregateQuery) =>
+                guarded(aggregate(scoped(table), query)),
+        }),
         ...(raw.queryGrouped
             ? {
                   queryGrouped: <A>(table: ReadTable<A>, partition: Field, query: Query) =>
-                      guarded(scanGrouped(table, partition, query)),
+                      guarded(scanGrouped(scoped(table), partition, query)),
               }
             : {}),
-        put: (table, key, value) => guarded(api.put(table, key, value)),
-        putMany: (table, rows) => guarded(api.putMany(table, rows)),
-        insert: (table, key, value) => guarded(api.insert(table, key, value)),
-        delete: (table, key) => guarded(api.delete(table, key)),
+        put: (table, key, value) => guarded(api.put(scoped(table), key, value)),
+        putMany: (table, rows) => guarded(api.putMany(scoped(table), rows)),
+        insert: (table, key, value) => guarded(api.insert(scoped(table), key, value)),
+        delete: (table, key) => guarded(api.delete(scoped(table), key)),
         ...(raw.deleteMany
-            ? { deleteMany: <A>(table: Table<A>, keys: readonly Key[]) => guarded(deleteMany(table, keys)) }
+            ? {
+                  deleteMany: <A>(table: Table<A>, keys: readonly Key[]) =>
+                      guarded(deleteMany(scoped(table), keys)),
+              }
             : {}),
-        clear: (table) => guarded(api.clear(table)),
-        ensureIndex: (table, index) => guarded(api.ensureIndex(table, index)),
-        dropIndex: (table, name) => guarded(api.dropIndex(table, name)),
-        indexes: (table) => guarded(api.indexes(table)),
-        storedBytes: (tables) => guarded(api.storedBytes(tables)),
+        clear: (table) => guarded(api.clear(scoped(table))),
+        ...(raw.prepareColumns && {
+            prepareColumns: (layout) =>
+                guarded(
+                    Effect.gen(function* () {
+                        yield* assertWrite();
+                        yield* raw.prepareColumns!(
+                            instance === undefined ? layout : { ...layout, table: nameOf(layout.table) }
+                        );
+                        knownDefinitions.delete(nameOf(layout.table));
+                    })
+                ),
+        }),
+        ...(raw.dropColumns && {
+            dropColumns: (table) =>
+                guarded(
+                    Effect.gen(function* () {
+                        yield* assertWrite();
+                        yield* raw.dropColumns!(nameOf(table));
+                        knownDefinitions.delete(nameOf(table));
+                    })
+                ),
+        }),
+        ...(raw.prepareSchemas && {
+            prepareTables: (tables: readonly ReadTable<unknown>[]) =>
+                guarded(
+                    Effect.andThen(assertWrite(), () =>
+                        raw.prepareSchemas!(
+                            tables.map((table) => ({
+                                table: nameOf(table.name),
+                                name: schemaIndex,
+                                field: field(),
+                                version: table.version,
+                            }))
+                        )
+                    )
+                ),
+        }),
+        ensureIndex: (table, index, options) => guarded(api.ensureIndex(scoped(table), index, options)),
+        maintainIndexes: (table, options) => guarded(api.maintainIndexes(scoped(table), options)),
+        dropIndex: (table, name) => guarded(api.dropIndex(scoped(table), name)),
+        indexes: (table) => guarded(api.indexes(scoped(table))),
+        storedBytes: (tables) =>
+            guarded(
+                instance === undefined
+                    ? api.storedBytes(tables)
+                    : api
+                          .storedBytes(tables.map(scoped))
+                          .pipe(
+                              Effect.map((bytes) =>
+                                  Object.fromEntries(
+                                      tables.map((table) => [table.name, bytes[nameOf(table.name)] ?? 0])
+                                  )
+                              )
+                          )
+            ),
     };
 }
 /**
@@ -1179,8 +1556,17 @@ export const afterCommit = (tables: TablesService, notify: Effect.Effect<void>):
         return Effect.void;
     });
 
+/** Contextual transaction for this particular database. Useful when a planner
+ * needs to defer an optional index build until outside a read snapshot. */
+export const transactionMode = (tables: TablesService) =>
+    Effect.map(CurrentTransactions, (active) => {
+        const state = active.get(tables[TransactionIdentity] ?? tables);
+        return state && (state.writable ? ("readwrite" as const) : ("readonly" as const));
+    });
+
 export function makeTables(driver: Driver): TablesService {
     const identity = Symbol();
+    const activity = indexActivity();
     const run = Effect.fnUntraced(function* <A, E, R>(
         mode: "readonly" | "readwrite",
         body: (tx: Transaction) => Effect.Effect<A, E, R>
@@ -1199,7 +1585,14 @@ export function makeTables(driver: Driver): TablesService {
             .transaction(mode, (raw) =>
                 Effect.suspend(() => {
                     let open = true;
-                    const tx = transaction(raw, mode === "readwrite", () => open, identity);
+                    const tx = transaction(
+                        raw,
+                        mode === "readwrite",
+                        () => open,
+                        identity,
+                        activity,
+                        driver.instance
+                    );
                     return provideTransaction(identity, tx, mode === "readwrite", (state) =>
                         body(tx).pipe(Effect.map((value) => ({ value, state })))
                     ).pipe(
@@ -1251,13 +1644,18 @@ export function makeTables(driver: Driver): TablesService {
             operation(options?.forUpdate ? "readwrite" : "readonly", (tx) => tx.get(table, key, options)),
         getMany: (table, keys) => operation("readonly", (tx) => tx.getMany(table, keys)),
         keys: (table, options) => operation("readonly", (tx) => tx.keys(table, options)),
+        lastKey: (table) => operation("readonly", (tx) => tx.lastKey(table)),
+        changeToken: (table) => operation("readonly", (tx) => tx.changeToken!(table)),
         query,
         put: (table, key, value) => operation("readwrite", (tx) => tx.put(table, key, value)),
         putMany: (table, rows) => operation("readwrite", (tx) => tx.putMany(table, rows)),
         insert: (table, key, value) => operation("readwrite", (tx) => tx.insert(table, key, value)),
         delete: (table, key) => operation("readwrite", (tx) => tx.delete(table, key)),
         clear: (table) => operation("readwrite", (tx) => tx.clear(table)),
-        ensureIndex: (table, index) => operation("readwrite", (tx) => tx.ensureIndex(table, index)),
+        ensureIndex: (table, index, options) =>
+            operation("readwrite", (tx) => tx.ensureIndex(table, index, options)),
+        maintainIndexes: (table, options) =>
+            operation("readwrite", (tx) => tx.maintainIndexes(table, options)),
         dropIndex: (table, name) => operation("readwrite", (tx) => tx.dropIndex(table, name)),
         indexes: (table) => operation("readonly", (tx) => tx.indexes(table)),
         storedBytes: (tables) => operation("readonly", (tx) => tx.storedBytes(tables)),

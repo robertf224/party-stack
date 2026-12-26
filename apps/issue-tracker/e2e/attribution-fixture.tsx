@@ -1,14 +1,14 @@
 /// <reference types="vite/client" />
-
-import { createLiveOntology, o, type OntologyIR } from "@party-stack/ontology";
+import { createOntologyReplica, Type, type OntologyIR } from "@party-stack/ontology";
+import { queryHandler } from "@party-stack/ontology-backend";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { OntologyDevtoolsPanel } from "@party-stack/ontology-devtools";
+import { useLiveQuery, useFragment, type FragmentRef } from "@party-stack/ontology-react";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
-import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
+import { eq, queryBuilder, type FragmentData } from "@party-stack/ontology/query";
+import { MemoryRuntime, Platform } from "@party-stack/runtime";
 import { createTraceCapture } from "@party-stack/runtime/tracing";
-import { createLiveQueryCollection, eq } from "@tanstack/db";
-import { useLiveQuery } from "@tanstack/react-db";
 import { Effect, Exit, Scope, Tracer } from "effect";
 import { StrictMode, useEffect, useState } from "react";
 import { createPortal } from "react-dom";
@@ -26,13 +26,17 @@ const ir: OntologyIR = {
             pluralDisplayName: "Notes",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "ID", type: o.string({}) },
-                { name: "image", displayName: "Image", type: o.optional({ type: o.attachment({}) }) },
+                { name: "id", displayName: "ID", type: Type.string({}) },
+                { name: "image", displayName: "Image", type: Type.optional({ type: Type.attachment({}) }) },
             ],
         },
     ],
 };
-type Definition = { objectTypes: { Note: { id: string } }; actionTypes: {}; functions: {} };
+type Definition = {
+    objectTypes: { Note: { primaryKey: "id"; properties: { id: string } } };
+    actionTypes: {};
+    functions: {};
+};
 const backendScope = Effect.runSync(Scope.make());
 const backend = await Effect.runPromise(
     ownedFixture({
@@ -47,23 +51,31 @@ const backend = await Effect.runPromise(
         },
     }).pipe(Scope.provide(backendScope))
 );
+const previewSvg =
+    '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><rect width="40" height="40" fill="#5a67d8"/></svg>';
+await Effect.runPromise(
+    backend.attachments!.stage!(
+        { id: "preview" },
+        new File([previewSvg], "Preview image", { type: "image/svg+xml" })
+    )
+);
 await Effect.runPromise(backend.applyAction({ id: "seed", name: "seed", parameters: {} }));
 let loads = 0;
 const fixtureTraces = createTraceCapture();
-const ontology = await createLiveOntology<Definition>({
+const ontology = await createOntologyReplica<Definition>({
     id: "attribution-fixture",
     ir,
-    runtime: Runtimes.layer(MemoryRuntime.layer),
+    platform: Platform.layer(MemoryRuntime.layer),
     backend: Effect.succeed({
         ...backend,
         // This fixture specifically exercises finite-load pushdown diagnostics.
-        subscribeSelection: undefined,
+        liveQuery: undefined,
         acknowledgeDelivery: undefined,
-        loadSubset: (request) =>
+        query: queryHandler(backend.query, (request) =>
             Effect.flatMap(compileObjectSubset(ir, request), (query) =>
                 Effect.suspend(() => {
                     loads++;
-                    return backend.loadSubset(request).pipe(
+                    return backend.query(request).pipe(
                         Effect.map((snapshot) => ({
                             ...snapshot,
                             pushdown: {
@@ -82,7 +94,8 @@ const ontology = await createLiveOntology<Definition>({
                         }))
                     );
                 })
-            ),
+            )
+        ),
     }),
 });
 
@@ -96,8 +109,6 @@ let loadPreview!: () => void;
 const previewReady = new Promise<void>((resolve) => {
     loadPreview = resolve;
 });
-const previewSvg =
-    '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><rect width="40" height="40" fill="#5a67d8"/></svg>';
 const inspectedOntology = {
     ...ontology,
     traces: fixtureTraces,
@@ -106,9 +117,8 @@ const inspectedOntology = {
         ...ontology.attachments,
         metadata: (async (attachment: { id: string }) => {
             await previewReady;
-            return { ...attachment, name: "Preview image", size: previewSvg.length, type: "image/svg+xml" };
+            return { ...(await ontology.attachments.metadata(attachment)), name: "Preview image" };
         }) as typeof ontology.attachments.metadata,
-        blob: async () => new Blob([previewSvg], { type: "image/svg+xml" }),
     },
 };
 
@@ -133,13 +143,22 @@ async function recordTraceFixtures() {
     );
 }
 
+const query = queryBuilder<Definition>();
+const notes = query.from({ note: "Note" });
+const card = query.fragment("Note", (row) => ({ label: row.id }));
+function Preview({ note }: { note: FragmentRef<FragmentData<typeof card>> }) {
+    const { data } = useFragment(note);
+    return <span data-testid={"preview-" + data.label}>{data.label}</span>;
+}
+const pooledNotes = notes.select(({ note }) => ({ id: note.id, preview: card(note) }));
 function NoteList({ id, instance }: { id: string; instance: string }) {
-    const { data } = useLiveQuery((q) =>
-        q
-            .from({ note: ontology.objects.Note })
-            .where(({ note }) => eq(note.id, id))
-            .select(({ note }) => ({ id: note.id, title: note.id }))
+    const result = useLiveQuery(
+        ontology.liveQuery(
+            notes.where(({ note }) => eq(note.id, id)).select(({ note }) => ({ id: note.id, title: note.id }))
+        )
     );
+    if (result.status === "error") throw result.error;
+    const data = result.status === "ready" ? result.data : [];
     return (
         <>
             <section
@@ -160,22 +179,20 @@ function NoteList({ id, instance }: { id: string; instance: string }) {
         </>
     );
 }
-const pooledSource = createLiveQueryCollection({
-    query: (q) => q.from({ note: ontology.objects.Note }),
-    startSync: true,
-});
-function PooledList({ id, instance }: { id: string; instance: string }) {
-    const { data } = useLiveQuery({
-        query: (q) => q.from({ note: pooledSource }).where(({ note }) => eq(note.id, id)),
-    });
+function PooledList({ id, instance, preview }: { id: string; instance: string; preview: boolean }) {
+    const result = useLiveQuery(ontology.liveQuery(pooledNotes, { fragments: ["preview"] }));
+    if (result.status === "error") throw result.error;
+    const data = result.status === "ready" ? result.data.filter((note) => note.id === id) : [];
     return (
         <section data-testid={instance} style={{ minHeight: 90, padding: 20, margin: 20 }}>
             Pooled: {id}, {data.length} notes
+            {preview && data.map((row) => <Preview key={row.id} note={row.preview} />)}
         </section>
     );
 }
 function Fixture() {
     const [theme, setTheme] = useState<"dark" | "light">("dark");
+    const [previews, setPreviews] = useState(false);
     const [pooled, setPooled] = useState(false);
     const [second, showSecond] = useState(true);
     const [id, setId] = useState("one");
@@ -191,6 +208,7 @@ function Fixture() {
                     Use {theme === "dark" ? "light" : "dark"} theme
                 </button>
                 <button onClick={() => setPooled(true)}>Use pooled</button>
+                {pooled && <button onClick={() => setPreviews(!previews)}>Toggle previews</button>}
                 <button onClick={loadPreview}>Load attachment preview</button>
                 <button onClick={() => void recordTraceFixtures()}>Record trace fixtures</button>
                 <button onClick={() => showSecond(false)}>Hide second</button>
@@ -200,8 +218,8 @@ function Fixture() {
             <div style={{ paddingTop: 1000, paddingBottom: 500 }}>
                 {pooled ? (
                     <>
-                        <PooledList id="one" instance="pooled-first" />
-                        <PooledList id="two" instance="pooled-second" />
+                        <PooledList preview={previews} id="one" instance="pooled-first" />
+                        <PooledList preview={previews} id="two" instance="pooled-second" />
                     </>
                 ) : (
                     <>

@@ -1,7 +1,7 @@
 import { it } from "@effect/vitest";
 import { makeOntologyBackend } from "@party-stack/ontology-backend";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
-import { o, type OntologyIR } from "@party-stack/ontology-spec";
+import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import { and, eq, evaluateQuery, field } from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Deferred, Effect, Fiber, PubSub, Schema, Stream } from "effect";
@@ -26,9 +26,9 @@ const ir: OntologyIR = {
             pluralDisplayName: "Items",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "ID", type: o.string({}) },
-                { name: "group", displayName: "Group", type: o.string({}) },
-                { name: "rank", displayName: "Rank", type: o.integer({}) },
+                { name: "id", displayName: "ID", type: Type.string({}) },
+                { name: "group", displayName: "Group", type: Type.string({}) },
+                { name: "rank", displayName: "Rank", type: Type.integer({}) },
             ],
         },
     ],
@@ -55,10 +55,10 @@ const fixture = (
             // A healthy watch that reports nothing: the data does not change.
             ...(options?.watch
                 ? {
-                      watchSubset: () => PubSub.subscribe(hints).pipe(Effect.map(Stream.fromSubscription)),
+                      watch: () => PubSub.subscribe(hints).pipe(Effect.map(Stream.fromSubscription)),
                   }
                 : {}),
-            loadSubset: (request) =>
+            scan: (request) =>
                 Effect.gen(function* () {
                     const subset = yield* compileObjectSubset(ir, request);
                     fetches.push(subset.query ?? {});
@@ -169,7 +169,15 @@ it.effect("a wider window over a watched full window fetches", () =>
             const { fetches, read, expected } = yield* fixture(items("aaaaa"), { watch: true });
             yield* read(window("a", 3));
             expect(yield* read(window("a", 10))).toEqual(expected(window("a", 10).query!));
-            expect(fetches).toHaveLength(2);
+            // The rows past the full window came back short. The watch may not have reported yet a row
+            // that moved out of them, so the wider window is read once more, whole.
+            expect(fetches.map(({ after, limit }) => [after?.key, limit])).toEqual([
+                [undefined, 3],
+                ["i1", 7],
+                [undefined, 10],
+            ]);
+            yield* read(window("a", 20));
+            expect(fetches).toHaveLength(3);
         })
     )
 );

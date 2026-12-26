@@ -1,5 +1,5 @@
 import { createOntologyClient } from "@party-stack/foundry-client";
-import { createLiveOntology } from "@party-stack/ontology";
+import { createOntologyReplica } from "@party-stack/ontology";
 import { describe, expect, it } from "vite-plus/test";
 import { makeFoundryOntologyBackend } from "../adapter/makeFoundryOntologyBackend.js";
 import { convertFoundryMetaFunction } from "./convertMetaFunction.js";
@@ -46,7 +46,7 @@ describe("convertFoundryMetaFunction", () => {
                 return Response.json({ value: "ok" });
             },
         });
-        const live = await createLiveOntology({
+        const live = await createOntologyReplica({
             ir,
             backend: makeFoundryOntologyBackend({ client, ir, watch: false }),
         });

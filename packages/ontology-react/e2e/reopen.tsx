@@ -1,10 +1,11 @@
+import { queryHandler } from "@party-stack/ontology-backend";
 import { Effect, Stream, SubscriptionRef } from "effect";
 import { StrictMode, Suspense } from "react";
 import { createRoot } from "react-dom/client";
 import { BackendError } from "../../ontology-backend/lib/index.js";
-import { o } from "../../ontology-spec/lib/index.js";
+import { Type } from "../../ontology-spec/lib/index.js";
 import { OntologyProvider, useOntology } from "../src/index.js";
-import type { OntologyClient, OntologyServerClient } from "@party-stack/ontology";
+import type { OntologyEndpoint, OntologyServerClient } from "@party-stack/ontology";
 
 type Status = { status: "retained" | "current" | "incompatible"; refreshing: boolean; error?: BackendError };
 const objectType = (name: string) => ({
@@ -12,7 +13,7 @@ const objectType = (name: string) => ({
     displayName: name,
     pluralDisplayName: name,
     primaryKey: "id",
-    properties: [{ name: "id", displayName: "Id", type: o.string({}) }],
+    properties: [{ name: "id", displayName: "Id", type: Type.string({}) }],
 });
 const definitions = [
     { types: [], objectTypes: [objectType("Item")], linkTypes: [], actionTypes: [], functions: [] },
@@ -35,6 +36,7 @@ const client: OntologyServerClient = {
             yield* Effect.addFinalizer(() => Effect.sync(() => events.push(`close ${opened}`)));
             const ir = definitions[Math.min(opened, 2) - 1]!;
             return {
+                description: { version: 1, sourceId: "reopen", context: {}, supportsIdempotency: true },
                 ir,
                 context: {},
                 sourceId: "reopen",
@@ -42,8 +44,11 @@ const client: OntologyServerClient = {
                     name: "reopen-fixture",
                     sourceId: "reopen",
                     supportsIdempotency: true,
-                    loadSubset: () => Effect.succeed({ rows: [], complete: true }),
-                    query: () => Effect.succeed({}),
+                    query: queryHandler(
+                        () => Effect.succeed({}),
+                        () => Effect.succeed({ rows: [], complete: true })
+                    ),
+
                     executeFunction: () => Effect.succeed(undefined),
                     applyAction: (action: { id: string }) =>
                         Effect.succeed({
@@ -52,7 +57,6 @@ const client: OntologyServerClient = {
                             affected: [],
                         }),
                 },
-                replication: { kind: "committed" as const },
                 operations: {},
                 // Only the first view sees the server's definition change.
                 definition: {
@@ -66,7 +70,7 @@ const client: OntologyServerClient = {
                               ),
                     refresh: Effect.die("unused"),
                 },
-            } as unknown as OntologyClient;
+            } as unknown as OntologyEndpoint;
         }),
 };
 

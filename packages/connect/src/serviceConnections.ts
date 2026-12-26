@@ -1,8 +1,10 @@
 import { BackendError, classifyBackendFailure, isUnauthenticatedError } from "@party-stack/ontology-backend";
+import { objectDocument } from "@party-stack/ontology-backend/query";
 import * as q from "@party-stack/ontology-spec/query/ir";
 import { Clock, Context, Effect, Fiber, Queue, RcMap, Schema, Stream, Schedule, Semaphore } from "effect";
 import { accessTokenNeedsRefresh } from "./core/accessToken.js";
 import { connectBackendError } from "./core/backend.js";
+import { credentialIdentity, matchCredential, ObserveSocketCredential } from "./core/credential.js";
 import { connectError } from "./core/errors.js";
 import { createDefaultConnectionEgressHandlers } from "./createDefaultConnectionEgressHandlers.js";
 import { connectOntology } from "./spec/index.js";
@@ -96,7 +98,7 @@ export const makeServiceConnections = Effect.fn("Connect.connections")(function*
                 }),
             ],
         });
-        return (rows.rows as ConnectOntology["objectTypes"][N][])[0];
+        return (rows.rows as ConnectOntology["objectTypes"][N]["properties"][])[0];
     });
     const reference = Schema.Struct({
         objectType: Schema.Literals(["OAuthConnection", "ApiKeyConnection", "ExternalSessionConnection"]),
@@ -115,12 +117,12 @@ export const makeServiceConnections = Effect.fn("Connect.connections")(function*
                 ref.objectType === "OAuthConnection"
                     ? (yield* read(
                           "OAuthApplication",
-                          (row as ConnectOntology["objectTypes"]["OAuthConnection"]).application
+                          (row as ConnectOntology["objectTypes"]["OAuthConnection"]["properties"]).application
                       ))?.serviceInstance
                     : (
                           row as
-                              | ConnectOntology["objectTypes"]["ApiKeyConnection"]
-                              | ConnectOntology["objectTypes"]["ExternalSessionConnection"]
+                              | ConnectOntology["objectTypes"]["ApiKeyConnection"]["properties"]
+                              | ConnectOntology["objectTypes"]["ExternalSessionConnection"]["properties"]
                       ).serviceInstance;
             const serviceInstance = instanceId ? yield* read("ServiceInstance", instanceId) : undefined;
             if (!serviceInstance)
@@ -164,19 +166,33 @@ export const makeServiceConnections = Effect.fn("Connect.connections")(function*
                 decrypted = { ciphertext: value.ciphertext, value: text };
                 return text;
             });
-            const currentCredential = Effect.fnUntraced(function* (
-                renewEarly = true
-            ): Effect.fn.Return<string, BackendError> {
+            const requireAuthentication = Effect.fnUntraced(function* () {
                 const current = yield* read(ref.objectType, ref.id);
                 if (!current || current.status === "inactive")
                     return yield* unavailable("The selected connection is disconnected.");
                 if (current.status !== "active")
                     return yield* unavailable("The selected connection requires authentication.");
+                // An open connector belongs to the same account and service. A
+                // credential rotation is safe, a retargeted connection must reopen.
+                if (
+                    current.userId !== row.userId ||
+                    ("application" in current
+                        ? !("application" in row) || current.application !== row.application
+                        : !("serviceInstance" in row) || current.serviceInstance !== row.serviceInstance)
+                )
+                    return yield* unavailable("The selected connection has changed.");
+                return current;
+            });
+            const currentCredential = Effect.fnUntraced(function* (
+                renewEarly = true
+            ): Effect.fn.Return<string, BackendError> {
+                const current = yield* requireAuthentication();
+                (yield* ObserveSocketCredential)?.(matchCredential(current));
                 if (ref.objectType === "OAuthConnection") {
                     if (
                         renewEarly &&
                         accessTokenNeedsRefresh(
-                            current as ConnectOntology["objectTypes"]["OAuthConnection"],
+                            current as ConnectOntology["objectTypes"]["OAuthConnection"]["properties"],
                             yield* Clock.currentTimeMillis
                         )
                     ) {
@@ -188,8 +204,9 @@ export const makeServiceConnections = Effect.fn("Connect.connections")(function*
                         return yield* currentCredential(false);
                     }
                     // This manager owns renewal, so the row read above is the one to use.
-                    const accessToken = (current as ConnectOntology["objectTypes"]["OAuthConnection"])
-                        .accessToken;
+                    const accessToken = (
+                        current as ConnectOntology["objectTypes"]["OAuthConnection"]["properties"]
+                    ).accessToken;
                     if (!accessToken)
                         return yield* new BackendError({
                             operation: "connect.read",
@@ -201,8 +218,8 @@ export const makeServiceConnections = Effect.fn("Connect.connections")(function*
                 }
                 const expiresAt = (
                     current as
-                        | ConnectOntology["objectTypes"]["ExternalSessionConnection"]
-                        | ConnectOntology["objectTypes"]["ApiKeyConnection"]
+                        | ConnectOntology["objectTypes"]["ExternalSessionConnection"]["properties"]
+                        | ConnectOntology["objectTypes"]["ApiKeyConnection"]["properties"]
                 ).expiresAt;
                 if (ref.objectType === "ExternalSessionConnection") {
                     (yield* CredentialObserver)(credentialVersion(current));
@@ -212,11 +229,14 @@ export const makeServiceConnections = Effect.fn("Connect.connections")(function*
                         yield* renew(credentialGeneration, "expiring");
                         return yield* currentCredential();
                     }
-                    return (current as ConnectOntology["objectTypes"]["ExternalSessionConnection"]).sessionId;
+                    return (
+                        current as ConnectOntology["objectTypes"]["ExternalSessionConnection"]["properties"]
+                    ).sessionId;
                 }
                 if (expiresAt && expiresAt.epochMilliseconds <= (yield* Clock.currentTimeMillis))
                     return yield* unavailable("The selected connection has expired.");
-                const apiKey = (current as ConnectOntology["objectTypes"]["ApiKeyConnection"]).apiKey;
+                const apiKey = (current as ConnectOntology["objectTypes"]["ApiKeyConnection"]["properties"])
+                    .apiKey;
                 if (!apiKey || !backend.encrypted) return yield* unavailable("API key is unavailable.");
                 return yield* decryptCredential(apiKey, "apiKey");
             });
@@ -247,22 +267,6 @@ export const makeServiceConnections = Effect.fn("Connect.connections")(function*
                 state = value;
                 for (const listener of listeners) listener(value);
             };
-            // The credential itself, not bookkeeping such as an in-progress refresh marker:
-            // only a new credential (or a status change) is a new activation.
-            const credentialIdentity = (value: typeof row | undefined) =>
-                JSON.stringify(
-                    !value
-                        ? null
-                        : [
-                              value.status,
-                              value.userId,
-                              "application" in value
-                                  ? value.accessToken?.ciphertext
-                                  : "sessionId" in value
-                                    ? [value.sessionId, value.expiresAt]
-                                    : [value.apiKey?.ciphertext, value.expiresAt],
-                          ]
-                );
             let credentialGeneration = 0;
             let credential = credentialIdentity(row);
             const install = (value: typeof row | undefined) => {
@@ -283,10 +287,12 @@ export const makeServiceConnections = Effect.fn("Connect.connections")(function*
             };
             const watch =
                 backend.changes?.watch ??
-                backend.watchSubset?.({
-                    from: { source: { objectType: ref.objectType }, binding: "connection" },
-                    where: q.eq(q.field("connection", "id"), q.literal(ref.id)),
-                });
+                backend.watch?.(
+                    objectDocument({
+                        from: { source: { objectType: ref.objectType }, binding: "connection" },
+                        where: q.eq(q.field("connection", "id"), q.literal(ref.id)),
+                    })
+                );
             if (watch)
                 yield* Stream.runForEach(
                     Stream.unwrap(
@@ -529,14 +535,6 @@ export const makeServiceConnections = Effect.fn("Connect.connections")(function*
                         })
                     );
                 });
-            const requireAuthentication = Effect.fnUntraced(function* () {
-                const current = yield* read(ref.objectType, ref.id);
-                if (!current || current.status === "inactive")
-                    return yield* unavailable("The selected connection is disconnected.");
-                if (current.status !== "active")
-                    return yield* unavailable("The selected connection requires authentication.");
-                return current;
-            });
             const egress: ConnectionEgress = {
                 fetch: (input, init) =>
                     owned(

@@ -1,0 +1,261 @@
+import { cloneDefinition } from "./ir/clone.js";
+import { inputReferences, exprIr, type Expr, type Ref } from "./query/typed.js";
+import type { TypedOntology } from "./author.js";
+import type { FunctionContext } from "./client.js";
+import type { ModuleComposition, ModuleImports, PackagedModule } from "./composition.js";
+import type { EgressUse, FunctionEgress } from "./egress.js";
+import type { OntologyIR, Expression } from "./ir/index.js";
+import type { OntologyDefinition } from "./model.js";
+import type { RecordExpression } from "./records.js";
+import type { Effect, Scope } from "effect";
+
+/** One immutable, named contract. Versions may be names or content IDs. */
+export interface OntologyRevision {
+    readonly revision: string;
+    readonly ontology: OntologyIR;
+}
+
+/** A step from a retained schema to the next migration's source or the module's schema.
+ * Keys are source names. By default, compatible fields follow stable identity. A
+ * projection produces the entire next record. Use false to retire an object or
+ * block old invocations of an action. Neither decision is inferred from omission. */
+export interface OntologyMigration {
+    readonly id: string;
+    readonly from: OntologyRevision;
+    /** When generated, pin the target so reordering or editing history fails closed. */
+    readonly to?: string;
+    readonly objects?: Readonly<Record<string, RecordExpression | false>>;
+    readonly actions?: Readonly<Record<string, RecordExpression | false>>;
+}
+
+/** Desired access paths. Providers choose the physical names, layout and build strategy. */
+type AccessPath = { readonly objectType: string } & (
+    | { readonly kind: "ordered"; readonly expressions: readonly Expression[] }
+    | { readonly kind: "membership"; readonly expression: Expression }
+);
+export type ModuleIndex = { readonly name: string } & AccessPath;
+type IndexScope<O extends OntologyDefinition> = {
+    ordered<N extends keyof O["objectTypes"] & string>(
+        objectType: N,
+        keys: (
+            row: Ref<O["objectTypes"][NoInfer<N>]["properties"]>
+        ) => readonly [Expr<unknown, "row">, ...Expr<unknown, "row">[]]
+    ): AccessPath;
+    membership<N extends keyof O["objectTypes"] & string>(
+        objectType: N,
+        elements: (
+            row: Ref<O["objectTypes"][NoInfer<N>]["properties"]>
+        ) => Expr<readonly unknown[] | undefined, "row">
+    ): AccessPath;
+};
+type IndexFactory<IR> =
+    IR extends TypedOntology<infer O extends OntologyDefinition>
+        ? (scope: IndexScope<O>) => Record<string, AccessPath>
+        : never;
+
+function indexScope<O extends OntologyDefinition>(ir: OntologyIR): IndexScope<O> {
+    function row<N extends keyof O["objectTypes"] & string>(name: N) {
+        const object = ir.objectTypes.find((t) => t.name === name);
+        if (!object) throw new TypeError("Unknown index object type " + name);
+        return inputReferences<O["objectTypes"][N]["properties"]>(object.properties.map((p) => p.name));
+    }
+    return {
+        ordered: (objectType, keys) => ({
+            objectType,
+            kind: "ordered",
+            expressions: keys(row(objectType)).map((e) => e[exprIr]),
+        }),
+        membership: (objectType, elements) => ({
+            objectType,
+            kind: "membership",
+            expression: elements(row(objectType))[exprIr],
+        }),
+    };
+}
+
+/** Implementation sources provided by the author. JavaScript is one bundled
+ * ECMAScript module. A host import is always pinned to a provider version. */
+export type FunctionSource =
+    | {
+          readonly javascript: string;
+          readonly export?: string;
+          readonly external?: never;
+          readonly version?: never;
+      }
+    | {
+          readonly external: string;
+          readonly version: string;
+          readonly javascript?: never;
+          readonly export?: never;
+      };
+
+export interface OntologyModule<IR extends OntologyIR = OntologyIR> {
+    readonly imports?: ModuleImports;
+    readonly version?: string;
+    readonly ontology: IR;
+    /** Optional schema identifier for existing installations. Derived by default. */
+    readonly revision?: string;
+    readonly migrations?: readonly OntologyMigration[];
+    readonly indexes?: readonly ModuleIndex[];
+    /** Outbound capabilities per implementation. A missing entry grants none. */
+    readonly egress?: FunctionEgress;
+    readonly functions?: Readonly<Record<string, FunctionSource>>;
+}
+export type FunctionBinding = { readonly egress?: readonly EgressUse[] } & (
+    | {
+          readonly artifact: string;
+          readonly export: string;
+          readonly external?: never;
+          readonly version: string;
+      }
+    | {
+          readonly external: string;
+          readonly version: string;
+          readonly artifact?: never;
+          readonly export?: never;
+      }
+);
+
+/** Deployment pins code independently from the schema. A release can change either.
+ * External requirements are resolved by the host. The definition stays portable. */
+export interface ReleaseManifest extends OntologyRevision {
+    /** Logical package versions and contract fingerprints. The lockfile
+     * selects exact releases independently of installation and storage. */
+    readonly version?: string;
+    readonly imports?: Readonly<
+        Record<
+            string,
+            {
+                readonly contract: string;
+                readonly version?: string;
+                /** A closed read contract can be derived from a parent after packaging.
+                 * Keep only its field names. The contract fingerprint checks the resulting types. */
+                readonly object?: {
+                    readonly id: string;
+                    readonly name: string;
+                    readonly properties: readonly string[];
+                };
+            }
+        >
+    >;
+    readonly migrations?: readonly OntologyMigration[];
+    readonly indexes?: readonly ModuleIndex[];
+    readonly implementation?: {
+        readonly id: string;
+        readonly functions?: Readonly<Record<string, FunctionBinding>>;
+    };
+}
+
+/** The manifest travels with a replica. Only a deployment needs the artifact bundle. */
+export interface ModuleRelease<IR extends OntologyIR = OntologyIR> {
+    readonly id: string;
+    readonly manifest: ReleaseManifest & {
+        readonly ontology: IR;
+        readonly implementation: {
+            readonly id: string;
+            readonly functions: Readonly<Record<string, FunctionBinding>>;
+        };
+    };
+    readonly artifacts: Readonly<Record<string, string>>;
+}
+
+/** The host calls implementations with validated parameter values, including attachment handles. */
+type FunctionResult<T> = T | Promise<T> | Effect.Effect<T, unknown, Scope.Scope>;
+export type FunctionHandlers<
+    IR extends TypedOntology,
+    I extends ModuleImports = {},
+    E extends FunctionEgress = {},
+> = {
+    readonly [K in keyof IR["Type"]["functions"]]: (
+        parameters: IR["Type"]["functions"][K]["parameters"],
+        invocation: FunctionContext<IR, I, K extends keyof E ? E[K] : []>
+    ) => FunctionResult<IR["Type"]["functions"][K]["returnType"]>;
+};
+
+type Sources<IR extends OntologyIR, I extends ModuleImports, E extends FunctionEgress> =
+    IR extends TypedOntology<infer O extends OntologyDefinition>
+        ? {
+              readonly [K in keyof O["functions"]]:
+                  | FunctionSource
+                  | FunctionHandlers<TypedOntology<O>, I, E>[K];
+          }
+        : Readonly<Record<string, FunctionSource>>;
+
+/** Functions may be authored inline in a source module. Only compiled sources can enter a release. */
+type SourceModule<
+    IR extends OntologyIR,
+    I extends ModuleImports = ModuleImports,
+    E extends FunctionEgress = FunctionEgress,
+> = ModuleComposition<IR> &
+    Omit<OntologyModule<IR>, "functions" | "indexes"> & {
+        readonly release?: never;
+        readonly indexes?: readonly ModuleIndex[] | IndexFactory<IR>;
+        readonly functions?: Sources<IR, I, E>;
+    };
+
+export type ModuleInput<IR extends OntologyIR> = SourceModule<IR> | PackagedModule<IR>;
+
+type DefinedModule<M> = { [K in keyof M]: K extends "indexes" ? readonly ModuleIndex[] : M[K] };
+/** Snapshot authored data before signatures, compatibility proofs or storage can depend on it. */
+export function defineModule<const IR extends OntologyIR, const M extends PackagedModule<NoInfer<IR>>>(
+    module: { readonly release: ModuleRelease<IR> } & M &
+        Record<Exclude<keyof M, keyof PackagedModule>, never>
+): M;
+export function defineModule<
+    const IR extends OntologyIR,
+    const I extends ModuleImports = {},
+    const E extends FunctionEgress = {},
+    const M extends SourceModule<NoInfer<IR>, NoInfer<I>, NoInfer<E>> = SourceModule<
+        NoInfer<IR>,
+        NoInfer<I>,
+        NoInfer<E>
+    >,
+>(
+    module: {
+        readonly ontology: IR;
+        readonly imports?: I;
+        readonly egress?: E &
+            (IR extends TypedOntology
+                ? Record<Exclude<keyof E, keyof IR["Type"]["functions"]>, never>
+                : unknown);
+    } & M &
+        Record<Exclude<keyof M, keyof SourceModule<IR>>, never>
+): DefinedModule<M> & { readonly ontology: IR };
+export function defineModule<IR extends OntologyIR>(module: ModuleInput<IR>) {
+    if ("release" in module) return immutableDefinition(module);
+    const { indexes, ...rest } = module;
+    const normalized =
+        typeof indexes === "function"
+            ? Object.entries(indexes(indexScope(module.ontology))).map(([name, path]) => ({ ...path, name }))
+            : indexes;
+    return immutableDefinition({
+        ...rest,
+        ...(normalized && { indexes: normalized }),
+    });
+}
+
+// Retain identities established by our own deep snapshots. Object.isFrozen alone
+// would accept a shallow freeze over mutable children or a changing getter.
+const snapshots = new WeakSet<object>();
+export function immutableDefinition<M>(module: M): M {
+    const snapshot = cloneDefinition(module, snapshots);
+    const freeze = (value: unknown) => {
+        if (!value || typeof value !== "object" || Object.isFrozen(value)) return;
+        if (Array.isArray(value) || [null, Object.prototype].includes(Object.getPrototypeOf(value))) {
+            for (const [key, item] of Object.entries(value)) {
+                // Freezing a Date, Map or Set leaves its internal data mutable.
+                // Never expose the copy that was used to identify this release.
+                if (item instanceof Map || item instanceof Set || item instanceof Date) {
+                    Object.defineProperty(value, key, {
+                        enumerable: true,
+                        get: () => cloneDefinition(item),
+                    });
+                } else freeze(item);
+            }
+            Object.freeze(value);
+            snapshots.add(value);
+        }
+    };
+    freeze(snapshot);
+    return snapshot;
+}

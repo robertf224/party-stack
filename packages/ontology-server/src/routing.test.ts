@@ -1,20 +1,22 @@
 import * as BrowserWorker from "@effect/platform-browser/BrowserWorker";
 import * as BrowserWorkerRunner from "@effect/platform-browser/BrowserWorkerRunner";
 import { BackendError, projectBackendError } from "@party-stack/ontology-backend";
+import { objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
-import { o } from "@party-stack/ontology-spec";
+import { makeInstancePool, makeReplicaHost } from "@party-stack/ontology-host";
+import { Type } from "@party-stack/ontology-spec";
 import { field, selectField, sub } from "@party-stack/ontology-spec/query/ir";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
-import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
-import { Context, Deferred, Effect, Fiber, Stream } from "effect";
+import { MemoryRuntime, Platform } from "@party-stack/runtime";
+import { Context, Deferred, Effect, Fiber, Hash, Stream } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { expect, expectTypeOf, test, vi } from "vite-plus/test";
 import { makeReplica } from "../../ontology-replica/lib/service.js";
-import { makeOntologyServer } from "./routing.js";
+import { replicaResolver, makeOntologyServer } from "./routing.js";
 import { makeOntologyHttpClient, makeOntologyHttpHandler } from "./rpcHttp.js";
 import { makeOntologyWorkerClient, serveOntologyWorker } from "./rpcWorker.js";
-import type { ManagedReplicaRoute } from "./routing.js";
+import type { ManagedReplica } from "@party-stack/ontology-host";
 import type { Scope } from "effect";
 
 const ir = {
@@ -28,7 +30,7 @@ const ir = {
             displayName: "Issue",
             pluralDisplayName: "Issues",
             primaryKey: "id",
-            properties: [{ name: "id", displayName: "ID", type: o.string({}) }],
+            properties: [{ name: "id", displayName: "ID", type: Type.string({}) }],
         },
     ],
 };
@@ -49,6 +51,39 @@ const setup = Effect.fnUntraced(function* (id: string) {
     });
     yield* backend.storage.transaction((tx) => tx.put("Issue", { id }));
     return backend;
+});
+
+test("binding an endpoint skips hashing the owner and separates replacements in the same bucket", async () => {
+    await Effect.runPromise(
+        Effect.scoped(
+            Effect.gen(function* () {
+                const hash = vi.fn(() => 0);
+                const first = { ...(yield* setup("first")), [Hash.symbol]: hash };
+                const second = { ...(yield* setup("second")), [Hash.symbol]: hash };
+                let backend = first;
+                const server = yield* makeOntologyServer({
+                    enableRealtime: true,
+                    resolve: () =>
+                        Effect.succeed({
+                            kind: "owned" as const,
+                            backend,
+                            dangerouslyAllowInternalAccess: true as const,
+                        }),
+                });
+                const open = () => server.bind("issues");
+                const a = yield* open();
+                expect(yield* open()).toBe(a);
+                expect(hash).not.toHaveBeenCalled();
+                backend = second;
+                const b = yield* open();
+                expect(b).not.toBe(a);
+                expect(yield* a.options.backend!.query(query)).toEqual({ issues: [{ id: "first" }] });
+                expect(yield* b.options.backend!.query(query)).toEqual({ issues: [{ id: "second" }] });
+                backend = first;
+                expect(yield* open()).toBe(a);
+            })
+        )
+    );
 });
 
 test("HTTP routing isolates ontologies and holds the resolved owner until a stream is cancelled", async () => {
@@ -93,7 +128,7 @@ test("HTTP routing isolates ontologies and holds the resolved owner until a stre
                                         ? connect
                                         : {
                                               ...issues,
-                                              watchSubset: () =>
+                                              watch: () =>
                                                   Deferred.succeed(watching, undefined).pipe(
                                                       Effect.as(Stream.never)
                                                   ),
@@ -138,7 +173,7 @@ test("HTTP routing isolates ontologies and holds the resolved owner until a stre
                         },
                     });
                     const watcher = yield* Stream.unwrap(
-                        second.backend.watchSubset!(objectSubset("Issue"))!
+                        second.backend.watch!(objectDocument(objectSubset("Issue")))!
                     ).pipe(Stream.scoped, Stream.runDrain, Effect.forkScoped);
                     yield* Deferred.await(watching);
                     expect(active).toBe(1);
@@ -167,7 +202,7 @@ test("routing resolves a replacement native owner while an old subscription is s
                 const started = yield* Deferred.make<void>();
                 const original = {
                     ...old,
-                    watchSubset: () => Deferred.succeed(started, undefined).pipe(Effect.as(Stream.never)),
+                    watch: () => Deferred.succeed(started, undefined).pipe(Effect.as(Stream.never)),
                 };
                 let current = original;
                 const server = yield* makeOntologyServer({
@@ -189,10 +224,10 @@ test("routing resolves a replacement native owner while an old subscription is s
                     });
                     const client = yield* transport.ontology();
                     const watcher = yield* Stream.unwrap(
-                        client.backend.watchSubset!(objectSubset("Issue"))!
+                        client.backend.watch!(objectDocument(objectSubset("Issue")))!
                     ).pipe(Stream.scoped, Stream.runDrain, Effect.forkScoped);
                     yield* Deferred.await(started);
-                    current = { ...next, watchSubset: original.watchSubset };
+                    current = { ...next, watch: original.watch };
                     expect(yield* Effect.result(client.backend.query(query))).toMatchObject({
                         _tag: "Failure",
                         failure: { kind: "SourceMismatch" },
@@ -257,7 +292,7 @@ test("one worker routes ordinary clients and download controls to the selected r
                 expect(yield* client.backend.query(query)).toEqual({ issues: [{ id: "issues" }] });
                 expect(client.systemBackend).toBeDefined();
                 const downloads = yield* client.systemBackend!;
-                expect((yield* downloads.loadSubset(objectSubset("Pin"))).rows).toEqual([]);
+                expect((yield* downloads.query(objectSubset("Pin"))).rows).toEqual([]);
                 yield* downloads.applyAction({
                     id: "download",
                     name: "updatePins",
@@ -266,7 +301,7 @@ test("one worker routes ordinary clients and download controls to the selected r
                 expect(yield* replica.demand.pins.list).toMatchObject([
                     { name: "issues", attachments: "none" },
                 ]);
-                expect((yield* downloads.loadSubset(objectSubset("Pin"))).rows).toHaveLength(1);
+                expect((yield* downloads.query(objectSubset("Pin"))).rows).toHaveLength(1);
                 yield* downloads.applyAction({
                     id: "clear",
                     name: "updatePins",
@@ -284,6 +319,15 @@ test("a shared HTTP client selects static and parameter routes without mixing co
         Effect.scoped(
             Effect.gen(function* () {
                 const fixed = yield* setup("fixed");
+                const owners = yield* makeInstancePool((id: string) =>
+                    Effect.gen(function* () {
+                        opened.push(id);
+                        return {
+                            kind: "owned" as const,
+                            backend: yield* setup(id),
+                        };
+                    })
+                );
                 const server = yield* makeOntologyServer({
                     enableRealtime: true,
                     routes: {
@@ -294,15 +338,10 @@ test("a shared HTTP client selects static and parameter routes without mixing co
                         },
                         "issues/:id": {
                             dangerouslyAllowInternalAccess: true,
-                            open: ({ id }) =>
-                                Effect.gen(function* () {
-                                    expectTypeOf(id).toEqualTypeOf<string>();
-                                    opened.push(id);
-                                    return {
-                                        kind: "owned" as const,
-                                        backend: yield* setup(id),
-                                    };
-                                }),
+                            open: ({ id }) => {
+                                expectTypeOf(id).toEqualTypeOf<string>();
+                                return owners.get(id);
+                            },
                         },
                     },
                 });
@@ -431,29 +470,31 @@ test("a route that fails to open is opened again by the next request, not served
                 const backend = yield* setup("retry");
                 const release = yield* Deferred.make<void>();
                 let opens = 0;
+                const owners = yield* makeInstancePool(() =>
+                    Effect.gen(function* () {
+                        const attempt = ++opens;
+                        if (attempt === 1) {
+                            yield* Deferred.await(release);
+                            return yield* new BackendError({
+                                operation: "test.open",
+                                kind: "Unavailable",
+                                retryable: true,
+                                message: "Schema load failed.",
+                            });
+                        }
+                        return {
+                            kind: "owned" as const,
+                            backend,
+                        };
+                    })
+                );
                 const server = yield* makeOntologyServer({
                     enableRealtime: true,
                     // The default 60 second retention: a cached failure would outlive the test.
                     routes: {
                         "issues/:id": {
                             dangerouslyAllowInternalAccess: true,
-                            open: () =>
-                                Effect.gen(function* () {
-                                    const attempt = ++opens;
-                                    if (attempt === 1) {
-                                        yield* Deferred.await(release);
-                                        return yield* new BackendError({
-                                            operation: "test.open",
-                                            kind: "Unavailable",
-                                            retryable: true,
-                                            message: "Schema load failed.",
-                                        });
-                                    }
-                                    return {
-                                        kind: "owned" as const,
-                                        backend,
-                                    };
-                                }),
+                            open: ({ id }) => owners.get(id),
                         },
                     },
                 });
@@ -555,7 +596,6 @@ test("a route authenticates before it opens, and a predicate decides who sees op
                                 }),
                         },
                     },
-                    idleRetentionMs: 0,
                 });
                 const attempt = (headers: Record<string, string>) =>
                     server.bind("broken", new Request("https://ontology.test/rpc", { headers })).pipe(
@@ -618,9 +658,9 @@ test("replica routes require internal access for every caller", async () => {
 test("access and authentication are settings of the route, not of what it opens", () => {
     const backend = undefined as unknown as Effect.Success<ReturnType<typeof ownedFixture>>;
     void (() =>
+        // @ts-expect-error Internal access is declared beside `open`, not returned by it.
         makeOntologyServer({
             routes: {
-                // @ts-expect-error Internal access is declared beside `open`, not returned by it.
                 opened: {
                     dangerouslyAllowInternalAccess: true,
                     open: () =>
@@ -634,12 +674,8 @@ test("access and authentication are settings of the route, not of what it opens"
         }));
 });
 
-test("managed replica routes leave the protocol source and bootstrap to the server", () => {
-    type Keys = ManagedReplicaRoute extends infer Route
-        ? Route extends unknown
-            ? keyof Route
-            : never
-        : never;
+test("managed replicas leave protocol state to the host", () => {
+    type Keys = ManagedReplica extends infer Route ? (Route extends unknown ? keyof Route : never) : never;
     expectTypeOf<Extract<Keys, "source" | "bootstrap">>().toEqualTypeOf<never>();
     expectTypeOf<Extract<Keys, "onDefinitionChange" | "ir" | "upstream">>().toEqualTypeOf<
         "onDefinitionChange" | "ir" | "upstream"
@@ -650,7 +686,6 @@ test("inferred route parameters preserve Effect service requirements", async () 
     class Label extends Context.Service<Label, string>()("routing-test/Label") {}
     const open = makeOntologyServer({
         enableRealtime: true,
-        replicas: {},
         routes: {
             "issues/:id": {
                 dangerouslyAllowInternalAccess: true,
@@ -684,34 +719,33 @@ test.each([undefined, {}])("managed replica routes share one owner with replicas
         Effect.scoped(
             Effect.gen(function* () {
                 const backend = yield* setup("managed");
-                const open = makeOntologyServer({
-                    enableRealtime: true,
-                    replicas,
+                const open = makeReplicaHost({
+                    ...replicas,
                     idleRetentionMs: 0,
-                    routes: {
-                        "issues/:id": {
-                            dangerouslyAllowInternalAccess: true,
-                            open: Effect.fnUntraced(function* ({ id }: Readonly<Record<string, string>>) {
-                                acquired++;
-                                if (!available)
-                                    return yield* new BackendError({
-                                        operation: "route",
-                                        kind: "Unauthenticated",
-                                        retryable: false,
-                                        message: "Expired",
-                                    });
-                                return {
-                                    kind: "replica" as const,
-                                    backend,
-                                    definition: { kind: "static" as const, ir },
-                                    namespace: `issues-${id}`,
-                                };
-                            }),
-                        },
+                    resolve: {
+                        "issues/:id": Effect.fnUntraced(function* ({ id }: Readonly<Record<string, string>>) {
+                            acquired++;
+                            if (!available)
+                                return yield* new BackendError({
+                                    operation: "route",
+                                    kind: "Unauthenticated",
+                                    retryable: false,
+                                    message: "Expired",
+                                });
+                            return {
+                                backend,
+                                definition: { kind: "static" as const, ir },
+                                namespace: `issues-${id}`,
+                            };
+                        }),
                     },
                 });
-                expectTypeOf<Effect.Services<typeof open>>().toEqualTypeOf<Runtimes | Scope.Scope>();
-                const server = yield* open;
+                expectTypeOf<Effect.Services<typeof open>>().toEqualTypeOf<Platform | Scope.Scope>();
+                const localReplicas = yield* open;
+                const server = yield* makeOntologyServer({
+                    enableRealtime: true,
+                    resolve: replicaResolver(localReplicas, { dangerouslyAllowInternalAccess: true }),
+                });
                 yield* Effect.scoped(
                     Effect.gen(function* () {
                         const first = yield* server.bind("issues/one");
@@ -721,13 +755,13 @@ test.each([undefined, {}])("managed replica routes share one owner with replicas
                     })
                 );
                 available = false;
-                expect(yield* server.partitions).toMatchObject([
+                expect(yield* localReplicas.partitions).toMatchObject([
                     { ontology: "issues/one", partition: { namespace: "issues-one" } },
                 ]);
-                yield* server.forget("issues/one");
+                yield* localReplicas.forget("issues/one");
                 expect(acquired).toBe(1);
-                expect(yield* server.partitions).toEqual([]);
-            }).pipe(Effect.provide(Runtimes.layer(MemoryRuntime.layer)))
+                expect(yield* localReplicas.partitions).toEqual([]);
+            }).pipe(Effect.provide(Platform.layer(MemoryRuntime.layer)))
         )
     );
 });
@@ -737,27 +771,26 @@ test("managed replica scope prefixes a configured namespace after concrete route
         Effect.scoped(
             Effect.gen(function* () {
                 const backend = yield* setup("scoped");
+                const localReplicas = yield* makeReplicaHost({
+                    scope: "server:one",
+                    resolve: {
+                        "issues/:id": ({ id }) =>
+                            Effect.succeed({
+                                definition: { kind: "static" as const, ir },
+                                backend,
+                                namespace: `cache:${id}`,
+                                live: false,
+                            }),
+                    },
+                });
                 const server = yield* makeOntologyServer({
                     enableRealtime: true,
-                    replicas: { scope: "server:one" },
-                    routes: {
-                        "issues/:id": {
-                            dangerouslyAllowInternalAccess: true,
-                            open: ({ id }) =>
-                                Effect.succeed({
-                                    kind: "replica" as const,
-                                    definition: { kind: "static" as const, ir },
-                                    backend,
-                                    namespace: `cache:${id}`,
-                                    live: false,
-                                }),
-                        },
-                    },
+                    resolve: replicaResolver(localReplicas, { dangerouslyAllowInternalAccess: true }),
                 });
                 const first = yield* server.bind("/issues/one/");
                 const second = yield* server.bind("issues/one");
                 expect(first.options.replica).toBe(second.options.replica);
-                expect(yield* server.partitions).toMatchObject([
+                expect(yield* localReplicas.partitions).toMatchObject([
                     {
                         ontology: "issues/one",
                         partition: {
@@ -766,18 +799,18 @@ test("managed replica scope prefixes a configured namespace after concrete route
                         },
                     },
                 ]);
-            }).pipe(Effect.provide(Runtimes.layer(MemoryRuntime.layer)))
+            }).pipe(Effect.provide(Platform.layer(MemoryRuntime.layer)))
         )
     );
 });
 
-test("server rejects an explicitly empty replica scope", async () => {
+test("replica host rejects an explicitly empty scope", async () => {
     expect(
         await Effect.runPromise(
             Effect.scoped(
-                Effect.result(
-                    makeOntologyServer({ enableRealtime: true, replicas: { scope: "" }, routes: {} })
-                ).pipe(Effect.provide(Runtimes.layer(MemoryRuntime.layer)))
+                Effect.result(makeReplicaHost({ scope: "", resolve: {} })).pipe(
+                    Effect.provide(Platform.layer(MemoryRuntime.layer))
+                )
             )
         )
     ).toMatchObject({ _tag: "Failure", failure: { kind: "InvalidConfiguration" } });
@@ -796,7 +829,7 @@ test("subscriptions on a shared worker client do not starve ordinary calls", asy
                     dangerouslyAllowInternalAccess: true,
                     backend: {
                         ...backend,
-                        watchSubset: () =>
+                        watch: () =>
                             Effect.gen(function* () {
                                 if (++watching === 70) yield* Deferred.succeed(ready, undefined);
                                 return Stream.never;
@@ -820,7 +853,7 @@ test("subscriptions on a shared worker client do not starve ordinary calls", asy
                 yield* Effect.forEach(
                     Array.from({ length: 70 }),
                     () =>
-                        Stream.unwrap(selected.backend.watchSubset!(objectSubset("Issue"))!).pipe(
+                        Stream.unwrap(selected.backend.watch!(objectDocument(objectSubset("Issue")))!).pipe(
                             Stream.scoped,
                             Stream.runDrain,
                             Effect.forkScoped

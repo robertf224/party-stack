@@ -123,11 +123,8 @@ try {
     worker = (expression) => workerCall("Runtime.evaluate", { expression, returnByValue: true });
     if (process.env.PARTY_STORAGE_COUNTERS === "1") await worker(`(${installStorageCounters.toString()})()`);
     await page.evaluate(async () => {
-        const { noteSources } = await import("/e2e/inspect-tab.ts");
-        window.navigationInitialSources = [...noteSources()].map((source) => ({
-            rows: source.size,
-            trashRows: [...source.values()].filter((row) => row.trashed === true).length,
-        }));
+        const { visibleNoteIds, recordListCommits } = await import("/e2e/inspect-tab.ts");
+        window.initialListCount = visibleNoteIds().size;
         const records = (window.navigationTiming = []);
         const rows = () => [
             ...document.querySelectorAll('.folder-query-view:not([aria-hidden="true"]) .note-preview'),
@@ -140,7 +137,7 @@ try {
                 target,
                 start: performance.now(),
                 epoch: performance.timeOrigin + performance.now(),
-                loads: [],
+                commits: [],
             };
             records.push(active);
         };
@@ -191,34 +188,7 @@ try {
             }
             requestAnimationFrame(check);
         };
-        for (const source of noteSources()) {
-            const load = source._sync.loadSubset.bind(source._sync);
-            source._sync.loadSubset = (subset) => {
-                const current = active;
-                const result = load(subset);
-                if (current) {
-                    const request = {
-                        at: performance.now() - current.start,
-                        where: subset.where,
-                        orderBy: subset.orderBy,
-                        cursor: subset.cursor,
-                        limit: subset.limit,
-                        sync: result === true,
-                    };
-                    current.loads.push(request);
-                    if (result !== true)
-                        void result.then(
-                            () => {
-                                request.readyMs = performance.now() - current.start;
-                            },
-                            (error) => {
-                                request.error = String(error?.message ?? error);
-                            }
-                        );
-                }
-                return result;
-            };
-        }
+        recordListCommits(() => active);
         document.addEventListener(
             "click",
             (event) => {
@@ -308,32 +278,19 @@ try {
     };
     if (fullTrashImport) {
         await page.evaluate(async () => {
-            const { noteSources } = await import("/e2e/inspect-tab.ts");
-            // Resolve the exact DB module already used by these native collections.
-            const inspector = await (await fetch("/e2e/inspect-tab.ts")).text();
-            const dbUrl = inspector.match(/from\s*["']([^"']*\/@tanstack_db\.js[^"']*)["']/)?.[1];
-            if (!dbUrl) throw new Error("The active TanStack DB module URL was not found.");
-            const { eq, createLiveQueryCollection } = await import(dbUrl);
-            const sources = [...noteSources()];
-            if (sources.length !== 1)
-                throw new Error(`Expected one native Note source, got ${sources.length}.`);
-            const [source] = sources;
+            // Measure an unbounded read on a fresh memory replica attached to
+            // the same pinned worker. Do not reach into any component cache.
+            const { openTrashBenchmark } = await import("/e2e/read-trash.ts");
+            const read = await openTrashBenchmark();
             window.navigationStart("full-trash-import", "Note.trashed");
             const record = window.navigationTiming.at(-1);
-            record.initialSourceRows = source.size;
-            record.initialTrashRows = [...source.values()].filter((row) => row.trashed === true).length;
-            let result;
+            record.initialTrashRows = read.initialTrashRows;
             try {
                 if (record.initialTrashRows !== 0)
                     throw new Error(
                         `Fresh-tab workload already contains ${record.initialTrashRows} Trash rows.`
                     );
-                result = createLiveQueryCollection({
-                    query: (query) =>
-                        query.from({ note: source }).where(({ note }) => eq(note.trashed, true)),
-                });
-                await result.preload();
-                const rows = result.toArray;
+                const rows = await read.load();
                 record.readyMs = performance.now() - record.start;
                 record.count = rows.length;
                 if (rows.some((row) => row.trashed !== true))
@@ -365,10 +322,8 @@ try {
                 record.error = String(error?.message ?? error);
                 throw error;
             } finally {
-                // queryOnce also awaits cleanup, which releases all row ownership.
-                // Measure available query data separately from that later teardown.
                 const cleanupStarted = performance.now();
-                await result?.cleanup();
+                await read.close();
                 record.cleanupMs = performance.now() - cleanupStarted;
             }
         });
@@ -423,7 +378,7 @@ try {
         (profileFirstClick) => ({
             records: window.navigationTiming,
             homeIds: window.navigationHomeIds,
-            initialSources: window.navigationInitialSources,
+            initialListCount: window.initialListCount,
             wire: window.navigationWire,
             path: location.pathname,
             focus: document.activeElement?.outerHTML,
@@ -468,7 +423,7 @@ try {
     await writeFile("/tmp/party-navigation-worker-traces.json", JSON.stringify(parent, null, 2));
     console.log(
         JSON.stringify(
-            records.records?.map(({ loads: _loads, rows: _rows, ...record }) => record),
+            records.records?.map(({ commits: _commits, rows: _rows, ...record }) => record),
             null,
             2
         )

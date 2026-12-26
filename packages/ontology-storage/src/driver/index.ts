@@ -1,10 +1,31 @@
-import type { Field, Index, Query, ReadTable, Row, OntologyStorageError } from "../model.js";
+import type {
+    AggregateQuery,
+    AggregateResult,
+    Field,
+    Index,
+    Query,
+    ReadTable,
+    Row,
+    OntologyStorageError,
+} from "../model.js";
 /** Backend implementor API. Versioned with the core package, not an application API. */
 import type { Effect, Stream } from "effect";
 export const INDEX_BACKFILL_BATCH_SIZE = 128;
+export type { ColumnLayout } from "../module/columns.js";
+export { sizeKey } from "../query/evaluate.js";
+export {
+    encodeValue,
+    decodeValue,
+    utf8Bytes,
+    parseInstant,
+    parsePlainDate,
+    instantText,
+} from "../storage/values.js";
+export { digestBytesSync } from "../blobs/bytes.js";
+export { compiledModel } from "../ontology/model.js";
 export { makeTables } from "../tables.js";
 // Encoding and native projection naming are part of the driver storage contract.
-export { scalarKey, keyCode, caseInsensitiveIndex, fieldIndex } from "../query/evaluate.js";
+export { scalarKey, decodeKey, keyCode, caseInsensitiveIndex, fieldIndex } from "../query/evaluate.js";
 export { sizeRanges } from "../planner/plan.js";
 export interface StoredRow {
     readonly table: string;
@@ -12,11 +33,19 @@ export interface StoredRow {
     readonly data: string;
     readonly indexValues?: Readonly<Record<string, string | readonly string[]>>;
 }
+/** Merge just the unpublished index's values into each row, preserving its data
+ * and every other projection. Entries for array indexes can be empty. */
+export type IndexUpdate = Required<Pick<StoredRow, "key" | "indexValues">>;
 export interface StoredIndex extends Index {
+    readonly usage?: import("../indexUsage.js").QueryIndexUsage;
+    /** Opaque row change token on a tracked table's schema record only. */
+    readonly changeToken?: string;
     readonly table: string;
     readonly version: number;
 }
 export interface Entry {
+    /** Optional row from the same index read, still encoded for the table codec. */
+    readonly row?: StoredRow;
     readonly table: string;
     readonly index: string;
     readonly value: string;
@@ -24,6 +53,9 @@ export interface Entry {
     readonly multiEntry?: boolean;
 }
 export interface Range {
+    /** A scalar window or one equality bucket will consume these rows immediately.
+     * A driver can skip a second round of primary key reads by returning Entry.row. */
+    readonly hydrate?: boolean;
     readonly direction?: "asc" | "desc";
     readonly lower?: string;
     readonly upper?: string;
@@ -49,14 +81,65 @@ export interface DriverQueryResult<A> {
      */
     readonly orderedBatch?: { readonly exhausted: boolean };
 }
+export interface JoinTarget {
+    readonly table: ReadTable<unknown>;
+    readonly rootKey: string;
+    readonly relatedKey: string;
+    readonly where?: Query["where"];
+}
+export { castScalar } from "@party-stack/ontology-spec/query/ir";
+/** A lowered finite projection. Only direct scalar cells can be converted.
+ * Names and constants are result data, never SQL identifiers or fragments. */
+export type ScalarProjection = { readonly name: string } & (
+    | { readonly property: string; readonly cast?: import("@party-stack/ontology-spec/query/ir").CastTarget }
+    | { readonly literal: string | number | boolean | undefined | null }
+);
 export interface DriverTransaction {
+    /** Decline before reading if the window or any expression needs a residual. */
+    readonly projectRows?: (
+        table: ReadTable<unknown>,
+        indexes: readonly StoredIndex[],
+        scan: Query,
+        fields: readonly ScalarProjection[],
+        useIndex?: (name: string) => void
+    ) => Effect.Effect<readonly Row<Record<string, unknown>>[] | undefined, OntologyStorageError>;
+    /** Both sides belong to this database and snapshot. A successful plan
+     * applies the page only after every join and predicate. */
+    readonly semijoin?: (
+        table: ReadTable<unknown>,
+        indexes: readonly StoredIndex[],
+        scan: Query,
+        targets: readonly (JoinTarget & {
+            readonly indexes: readonly StoredIndex[];
+            readonly useIndex?: (name: string) => void;
+        })[],
+        useIndex?: (name: string) => void
+    ) => Effect.Effect<readonly StoredRow[] | undefined, OntologyStorageError>;
+    /** Optional physical object tables. Implementations can use the generic
+     * row layout for unsupported shapes. Every operation joins this transaction. */
+    readonly prepareColumns?: (
+        layout: import("../module/columns.js").ColumnLayout
+    ) => Effect.Effect<void, OntologyStorageError>;
+    readonly dropColumns?: (table: string) => Effect.Effect<void, OntologyStorageError>;
+    /** A declared access path can satisfy a lazy query index without a second
+     * projection and backfill. Application-defined indexes still use the full API. */
+    readonly coversIndex?: (table: string, index: Index) => boolean;
+    /** A driver may decline any shape before returning groups. Never
+     * expose partially reduced or truncated results as exact. */
+    readonly aggregate?: (
+        table: ReadTable<unknown>,
+        indexes: readonly StoredIndex[],
+        query: AggregateQuery,
+        useIndex?: (name: string) => void
+    ) => Effect.Effect<AggregateResult | undefined, OntologyStorageError>;
     /** Exact per-partition windows only. Undefined declines the optimization;
      * callers must keep the ordinary per-parent execution path. */
     readonly queryGrouped?: <A>(
         table: ReadTable<A>,
         indexes: readonly StoredIndex[],
         partition: Field,
-        query: Query
+        query: Query,
+        useIndex?: (name: string) => void
     ) => Effect.Effect<readonly StoredRow[] | undefined, OntologyStorageError>;
     /** Native atomic insert-if-absent, avoiding a missing-key predicate read. */
     readonly insert?: (row: StoredRow) => Effect.Effect<boolean, OntologyStorageError>;
@@ -83,6 +166,9 @@ export interface DriverTransaction {
         table: string,
         keys: readonly string[]
     ) => Effect.Effect<readonly (StoredRow | undefined)[], OntologyStorageError>;
+    /** Maximum encoded key in the same portable order as keys(). Supports
+     * bounded backfills and LIMIT 1 on a descending primary key. */
+    readonly lastKey?: (table: string) => Effect.Effect<string | undefined, OntologyStorageError>;
     /** Exact encoded primary keys in ascending order. Optional for custom drivers;
      * the shared boundary falls back to the ordinary unfiltered query path. */
     readonly keys?: (
@@ -96,15 +182,20 @@ export interface DriverTransaction {
     readonly dataBytes?: (
         tables: readonly string[]
     ) => Effect.Effect<Readonly<Record<string, number>>, OntologyStorageError>;
+    /** A range of rows in ascending storage-key order. The boundary is exclusive.
+     * Used by the shared planner for key-ordered windows, including residual filters. */
+    readonly rowPage?: (
+        table: string,
+        options: { readonly after?: string; readonly limit?: number; readonly offset?: number }
+    ) => Effect.Effect<readonly StoredRow[], OntologyStorageError>;
     readonly rows: (table: string) => Effect.Effect<readonly StoredRow[], OntologyStorageError>;
     /** Bounded batches/iteration within the active transaction; do not buffer the whole table. */
     readonly scanRows: (table: string) => Stream.Stream<StoredRow, OntologyStorageError>;
     readonly put: (row: StoredRow) => Effect.Effect<void, OntologyStorageError>;
     /** Write several rows with distinct keys in as few native requests as the driver can, each
-     * replacing any row with its key as `put` does. Optional, and used only together with
-     * `owners` by drivers whose native indexes do not enforce `unique` themselves
-     * (`nativeIndexes` with `nativeUnique: false`): the shared boundary proves the batch's unique
-     * values free first. A driver whose every statement crosses a native bridge implements both. */
+     * replacing any row with its key as `put` does. With a unique index, only
+     * used alongside `owners` on drivers with `nativeUnique: false`. The shared
+     * boundary proves the batch's unique values free before writing. */
     readonly putMany?: (rows: readonly StoredRow[]) => Effect.Effect<void, OntologyStorageError>;
     /** Every entry of `index` holding one of `values`: which rows own those values now. One
      * request for a whole batch's unique probes, where `entries` takes one per value. */
@@ -129,9 +220,23 @@ export interface DriverTransaction {
         keys: readonly string[]
     ) => Effect.Effect<void, OntologyStorageError>;
     readonly indexes: (table: string) => Effect.Effect<readonly unknown[], OntologyStorageError>;
+    /** Native indexes only. Merge a bounded page before publication. Failed builds
+     * must still be removable via deleteEntries, including folded companions. */
+    readonly backfill?: (
+        table: string,
+        updates: readonly IndexUpdate[],
+        /** The unpublished index, even when every array in the page is empty. */
+        index: StoredIndex
+    ) => Effect.Effect<void, OntologyStorageError>;
     /** Publish only after backfill. Native drivers validate uniqueness before DDL so
      * expected conflicts can be caught without aborting the native transaction. */
     readonly putIndex: (index: StoredIndex) => Effect.Effect<void, OntologyStorageError>;
+    /** Replace just the index metadata without DDL, preserving any driver
+     * attributes. Used for schema tokens and automatic index statistics. */
+    readonly replaceDefinition?: (index: StoredIndex) => Effect.Effect<void, OntologyStorageError>;
+    /** Insert missing schema records as a batch without replacing existing
+     * versions. Use for stores that coordinate first writes across connections. */
+    readonly prepareSchemas?: (tables: readonly StoredIndex[]) => Effect.Effect<void, OntologyStorageError>;
     /** Remove one published index within the current transaction: its definition, its
      * entries and its case-insensitive companion's (`caseInsensitiveIndex(name)`), and
      * any native structure created for either. A missing index is a no-op. */
@@ -140,7 +245,9 @@ export interface DriverTransaction {
     readonly query: <A>(
         table: ReadTable<A>,
         indexes: readonly StoredIndex[],
-        query: Query
+        query: Query,
+        /** Report logical index names probed or emitted into a SQL plan. */
+        useIndex?: (name: string) => void
     ) => Effect.Effect<DriverQueryResult<A>, OntologyStorageError>;
     readonly countEntries: (
         table: string,
@@ -160,6 +267,9 @@ export interface DriverTransaction {
     ) => Effect.Effect<void, OntologyStorageError>;
 }
 export interface Driver {
+    /** A driver co-locating instances in one physical store supplies an opaque
+     * discriminator. The entire public transaction API sees logical tables. */
+    readonly instance?: string;
     readonly transaction: <A, E, R>(
         mode: "readonly" | "readwrite",
         body: (tx: DriverTransaction) => Effect.Effect<A, E, R>

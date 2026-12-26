@@ -2,7 +2,7 @@ import { makeConnectManager, connectPublicOntologyIR, ConnectError } from "@part
 import { BackendError } from "@party-stack/ontology-backend";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
-import { o } from "@party-stack/ontology-spec";
+import { Type } from "@party-stack/ontology-spec";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { MemoryBlobBytesStore, Runtime } from "@party-stack/runtime";
 import { makeTestRuntime } from "@party-stack/runtime/testing";
@@ -14,7 +14,9 @@ import { makeOntologyHttpClient, makeOntologyHttpHandler } from "./rpcHttp.js";
 import type { ServiceConnector } from "@party-stack/connect";
 
 const issuesIR = {
-    context: { type: o.struct({ fields: [{ name: "user", displayName: "User", type: o.string({}) }] }) },
+    context: {
+        type: Type.struct({ fields: [{ name: "user", displayName: "User", type: Type.string({}) }] }),
+    },
     types: [],
     linkTypes: [],
     actionTypes: [],
@@ -25,7 +27,7 @@ const issuesIR = {
             primaryKey: "id",
             displayName: "Issue",
             pluralDisplayName: "Issues",
-            properties: [{ name: "id", displayName: "Id", type: o.string({}) }],
+            properties: [{ name: "id", displayName: "Id", type: Type.string({}) }],
         },
     ],
 };
@@ -172,7 +174,7 @@ test("one ontology server uses ordinary Connect actions to acquire OAuth and ext
                 });
                 const oauthId = (complete.result as { connectionId: string }).connectionId;
                 const oauth = yield* open(`OAuthConnection/${oauthId}`);
-                expect((yield* oauth.backend.loadSubset(objectSubset("Issue"))).rows).toHaveLength(1);
+                expect((yield* oauth.backend.query(objectSubset("Issue"))).rows).toHaveLength(1);
                 const attached = yield* connect.backend.applyAction({
                     id: "attach",
                     name: "attachExternalSession",
@@ -181,7 +183,7 @@ test("one ontology server uses ordinary Connect actions to acquire OAuth and ext
                 const external = yield* open(
                     `ExternalSessionConnection/${(attached.result as { connectionId: string }).connectionId}`
                 );
-                expect((yield* external.backend.loadSubset(objectSubset("Issue"))).rows).toHaveLength(1);
+                expect((yield* external.backend.query(objectSubset("Issue"))).rows).toHaveLength(1);
                 expect(
                     yield* Effect.result(
                         connect.backend.applyAction({
@@ -198,13 +200,11 @@ test("one ontology server uses ordinary Connect actions to acquire OAuth and ext
                 });
                 expect(sent).toContain("private-oauth-token");
                 expect(sent).toContain("valid-session");
-                const inventory = yield* connect.backend.loadSubset(objectSubset("OAuthConnection"));
+                const inventory = yield* connect.backend.query(objectSubset("OAuthConnection"));
                 expect(JSON.stringify(inventory)).not.toContain("private-oauth-token");
                 expect(JSON.stringify(inventory)).not.toContain("ciphertext");
                 expect(
-                    yield* Effect.result(
-                        connect.backend.loadSubset(objectSubset("OAuthAuthorizationAttempt"))
-                    )
+                    yield* Effect.result(connect.backend.query(objectSubset("OAuthAuthorizationAttempt")))
                 ).toMatchObject({ _tag: "Failure" });
             })
         )

@@ -51,7 +51,7 @@ describe("meta ontology runtime fields", () => {
             throw new Error("Expected IconDescriptor to be a struct.");
         }
         expect(icon.type.value.fields.find(({ name }) => name === "name")?.type).toEqual({
-            kind: "ref",
+            kind: "reference",
             value: { name: "IconName" },
         });
         expect(icon.type.value.fields.map(({ name }) => name)).toContain("meta");

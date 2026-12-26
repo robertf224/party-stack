@@ -48,6 +48,8 @@ describe("synthesizeSalesforceCrudActionTypes", () => {
             ],
         } as never);
 
+        for (const action of actions)
+            expect(action.parameters.map((p) => p.id)).toEqual(action.parameters.map((p) => p.name));
         expect(actions.map((action) => action.name)).toEqual(["createTask", "updateTask", "deleteTask"]);
         expect(actions[0]).toMatchObject({
             id: "salesforce:crud:create:Task",

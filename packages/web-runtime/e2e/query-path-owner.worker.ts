@@ -10,7 +10,7 @@ import { eq, field } from "@party-stack/ontology-storage/tables";
 import { createTraceCapture } from "@party-stack/runtime/tracing";
 import { Cause, Effect, Exit, Fiber, Scope, Tracer } from "effect";
 import { makeReplicaKernel } from "../../ontology-replica/lib/engine.js";
-import { replicaStateSource } from "../../ontology-replica/lib/parent.js";
+import { kernelSessions } from "../../ontology-replica/lib/parent.js";
 import { execute, ir, count, subsets, targetId } from "./query-path-fixture.js";
 
 const control = await new Promise<MessagePort>((resolve) => {
@@ -61,7 +61,7 @@ Effect.runFork(
                 name: "benchmark-visible-read-only",
                 sourceId: parent.sourceId,
                 supportsIdempotency: false,
-                loadSubset: (request) =>
+                scan: (request) =>
                     Effect.gen(function* () {
                         const subset = yield* compileObjectSubset(ir, request);
                         const began = performance.now();
@@ -73,7 +73,7 @@ Effect.runFork(
                         });
                         return snapshot;
                     }),
-                watchSubset: () => parent.subscribeChanges,
+                watch: () => parent.subscribeChanges,
                 applyAction: () =>
                     Effect.fail(
                         new BackendError({
@@ -96,8 +96,12 @@ Effect.runFork(
             });
             const server = yield* serveOntologyWorker({
                 enableRealtime: true,
-                source: replicaStateSource(parent),
-                backend: visibleReader,
+                backend: {
+                    ...visibleReader,
+                    sourceId: parent.sourceId,
+                    supportsIdempotency: true,
+                    ...kernelSessions(parent),
+                },
                 ir,
                 authorize: () => Effect.void,
             }).pipe(Effect.provide(BrowserWorkerRunner.layerMessagePort(rpcPort)));
@@ -120,7 +124,7 @@ Effect.runFork(
                           })
                         : command === "summary"
                           ? Effect.gen(function* () {
-                                const committed = yield* authority.loadSubset(
+                                const committed = yield* authority.query(
                                     objectSubset("Note", {
                                         where: eq(field("id"), targetId),
                                     })

@@ -1,7 +1,7 @@
 import { byteChunks, byteSource, configureNativeSha256 } from "@party-stack/ontology-storage/blobs";
 import * as MemoryTables from "@party-stack/ontology-storage/memory/tables";
 import { Runtime, RuntimeError, RuntimePartition, makeKeyMaterialStoreKeyring } from "@party-stack/runtime";
-import { Runtimes, MemoryBlobBytesStore, type KeyMaterialStore } from "@party-stack/runtime";
+import { Platform, MemoryBlobBytesStore, type KeyMaterialStore } from "@party-stack/runtime";
 import * as SqlTables from "@party-stack/sql-ontology-storage/tables";
 import { Effect, Layer, Stream } from "effect";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -124,8 +124,8 @@ export const make = Effect.fn("ExpoRuntime.make")(function* (options: ExpoRuntim
     });
 });
 export const layer = (options: ExpoRuntimeOptions = {}) => Layer.effect(Runtime, make(options));
-export const expoRuntime = (options: ExpoRuntimeOptions = {}) =>
-    Runtimes.layer(layer(options), {
+export const expoPlatform = (options: ExpoRuntimeOptions = {}) =>
+    Platform.layer(layer(options), {
         browserAuthentication: createExpoBrowserAuthentication(),
         geolocation: geolocationOf(options),
     });

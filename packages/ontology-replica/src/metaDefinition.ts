@@ -1,10 +1,9 @@
 import { BackendError } from "@party-stack/ontology-backend";
 import { pull } from "@party-stack/ontology-backend/meta";
-import { executeQuery } from "@party-stack/ontology-backend/query";
+import { executeQuery, objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import metaOntology from "@party-stack/ontology-spec/meta";
 import { Effect, Exit, Queue, Scope, Stream, SubscriptionRef } from "effect";
-import { replicaController } from "./internal.js";
 import type { DefinitionSource } from "./follow.js";
 import type { ReplicaService } from "./service.js";
 import type { DefinitionSelection } from "@party-stack/ontology-backend/meta";
@@ -62,8 +61,6 @@ export const followMetaReplica = (
             return undefined;
         });
         const read = Effect.fnUntraced(function* (scope: Scope.Scope) {
-            // Any row change after this revision may not be reflected in what is read below.
-            const revision = yield* replicaController(meta).readVisibleRevision;
             const subsets: ObjectSubset[] = [];
             // The rows each subset was read as, encoded.
             const readRows = new Map<ObjectSubset, string>();
@@ -106,24 +103,24 @@ export const followMetaReplica = (
                     )
                 )
             );
-            return { ir, revision, subsets, readRows };
+            return { ir, subsets, readRows };
         });
-        const changed = (subset: ObjectSubset, revision: number, read: string | undefined) => {
-            let first = true;
-            return meta.observeSubset(subset).pipe(
+        const changed = (subset: ObjectSubset, read: string | undefined) =>
+            meta.liveQuery(objectDocument(subset), { readFrom: "local" }).pipe(
                 Stream.filter((batch) => {
-                    const initial = first;
-                    first = false;
-                    if (batch.revision <= revision) return false;
-                    // The first batch is the subset as it is now: newer than the read only if
-                    // something changed in between. The revision counts every subset's changes,
-                    // and the read itself installs the others, so compare the rows: reading an
-                    // unchanged definition again compiles the whole of it.
-                    if (initial) return read === undefined || encodeRows(batch.rows) !== read;
-                    return batch.reset || batch.rows.length > 0 || batch.removed.length > 0;
+                    const change = batch.roots.rows;
+                    if (!change) return false;
+                    if (change.kind !== "rows") return true;
+                    // A fresh snapshot closes the read/subscribe race, including a
+                    // definition reopen. Other roots may have advanced in between.
+                    if (!batch.reset) return change.rows.length > 0 || change.removed.length > 0;
+                    const rows = change.rows.map(({ key, value }) => ({
+                        key,
+                        value: value.value as Record<string, unknown>,
+                    }));
+                    return read === undefined || encodeRows(rows) !== read;
                 })
             );
-        };
         // Every row the definition was read from is current again: a change that arrives in
         // several parts (one type's metadata at a time) is complete before the definition is read.
         // A subset that cannot load now (offline, or failing) does not hold the read back.
@@ -156,11 +153,11 @@ export const followMetaReplica = (
                     held = scope;
                     yield* Queue.offer(queue, result.value.ir);
                     if (previous) yield* Scope.close(previous, Exit.void);
-                    const { revision, subsets, readRows } = result.value;
+                    const { subsets, readRows } = result.value;
                     yield* Stream.mergeAll(
                         [
                             ...subsets.map((subset) =>
-                                Stream.as(changed(subset, revision, readRows.get(subset)), undefined)
+                                Stream.as(changed(subset, readRows.get(subset)), undefined)
                             ),
                             SubscriptionRef.changes(requests).pipe(
                                 Stream.filter((count) => count !== requested),

@@ -1,4 +1,5 @@
-import { o } from "@party-stack/ontology";
+import { Type, Expression } from "@party-stack/ontology";
+import { objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { makeOntologyHttpBackend, makeOntologyHttpHandler } from "@party-stack/ontology-server/rpc/http";
 import { collectByteBlob } from "@party-stack/ontology-storage/blobs";
@@ -112,7 +113,7 @@ it("delivers action 404 reference details through native apply and validation", 
                         {
                             name: "project",
                             displayName: "Project",
-                            type: o.objectReference({ objectType: "Project" }),
+                            type: Type.objectReference({ objectType: "Project" }),
                         },
                     ],
                 },
@@ -157,8 +158,8 @@ describe("Foundry action execution time overrides", () => {
                         {
                             name: "__now",
                             displayName: "Current time",
-                            type: o.timestamp({}),
-                            defaultValue: o.Expression.now({}),
+                            type: Type.timestamp({}),
+                            defaultValue: Expression.now({}),
                         },
                     ],
                     logic: [],
@@ -320,7 +321,7 @@ describe("Foundry live behavior", () => {
                     {
                         name: "id",
                         displayName: "ID",
-                        type: o.string({}),
+                        type: Type.string({}),
                     },
                 ],
             },
@@ -384,7 +385,9 @@ describe("Foundry live behavior", () => {
                 Effect.gen(function* () {
                     const backend = yield* adapter;
                     yield* Effect.forkScoped(
-                        backend.watchSubset!(objectSubset("Task"))!.pipe(Effect.flatMap(Stream.runDrain)),
+                        backend.watch!(objectDocument(objectSubset("Task")))!.pipe(
+                            Effect.flatMap(Stream.runDrain)
+                        ),
                         {
                             startImmediately: true,
                         }
@@ -476,7 +479,7 @@ describe("Foundry live behavior", () => {
 });
 
 describe("Foundry attachments", () => {
-    const attachmentType = o.attachment({
+    const attachmentType = Type.attachment({
         meta: { foundry: { kind: "attachment" } },
     });
     const adapter = makeFoundryOntologyBackend({
@@ -521,7 +524,7 @@ describe("Foundry attachments", () => {
                         {
                             name: "files",
                             displayName: "Files",
-                            type: o.list({ elementType: attachmentType }),
+                            type: Type.list({ elementType: attachmentType }),
                         },
                     ],
                 },
@@ -653,11 +656,11 @@ describe("Foundry attachments", () => {
                             {
                                 name: "pages",
                                 displayName: "Pages",
-                                type: o.list({ elementType: attachmentType }),
+                                type: Type.list({ elementType: attachmentType }),
                             },
-                            { name: "prompt", displayName: "Prompt", type: o.string({}) },
+                            { name: "prompt", displayName: "Prompt", type: Type.string({}) },
                         ],
-                        returnType: o.string({}),
+                        returnType: Type.string({}),
                     },
                 ],
             },
@@ -791,7 +794,7 @@ describe("Foundry media attachments", () => {
             mediaSetViewItem: mediaId,
         },
     };
-    const mediaType = o.attachment({
+    const mediaType = Type.attachment({
         meta: { foundry: { kind: "media" } },
     });
     const mediaBackendOptions = {
@@ -816,7 +819,7 @@ describe("Foundry media attachments", () => {
                         {
                             name: "caption",
                             displayName: "Caption",
-                            type: o.optional({ type: o.string({}) }),
+                            type: Type.optional({ type: Type.string({}) }),
                         },
                     ],
                     logic: [],
@@ -1024,7 +1027,7 @@ describe("Foundry media attachments", () => {
                     makeFoundryOntologyBackend({
                         ...mediaBackendOptions,
                         context: {
-                            userId: "user-1",
+                            user: "user-1",
                         },
                     }),
                     "createMedia",
@@ -1032,7 +1035,7 @@ describe("Foundry media attachments", () => {
                     {
                         objects: {},
                         context: {
-                            userId: "user-1",
+                            user: "user-1",
                         },
                         knownParameters: [],
                     }
@@ -1052,7 +1055,7 @@ describe("Foundry media attachments", () => {
         expect(ontologyMocks.applyWithOverrides).not.toHaveBeenCalled();
     });
 
-    it("reports uncertain draft validation without a context userId", async () => {
+    it("reports uncertain draft validation without a context user", async () => {
         await expect(
             Effect.runPromise(
                 validateDraftNative(
@@ -1079,7 +1082,7 @@ describe("Foundry media attachments", () => {
                     makeFoundryOntologyBackend({
                         ...mediaBackendOptions,
                         context: {
-                            userId: "user-1",
+                            user: "user-1",
                         },
                     }),
                     "createMedia",
@@ -1087,7 +1090,7 @@ describe("Foundry media attachments", () => {
                     {
                         objects: {},
                         context: {
-                            userId: "user-1",
+                            user: "user-1",
                         },
                         knownParameters: ["media"],
                     }
@@ -1182,6 +1185,73 @@ describe("Foundry media attachments", () => {
             "media",
             { preview: true }
         );
+    });
+
+    const readRange = (offset: number, length?: number) =>
+        Effect.runPromise(
+            Effect.scoped(
+                Effect.gen(function* () {
+                    const backend = yield* adapter;
+                    const bytes = yield* backend.attachments!.read(
+                        {
+                            id: encodeFoundryMediaId(mediaId),
+                            source: { objectType: "Task", primaryKey: "task-1", property: "media" },
+                        },
+                        { offset, length }
+                    );
+                    const blob = yield* collectByteBlob(bytes);
+                    return yield* Effect.promise(() => blob.text());
+                })
+            )
+        );
+    it("requests inclusive media ranges, handles a short tail and slices only ignored requests", async () => {
+        ontologyMocks.getMediaContent.mockResolvedValueOnce(
+            new Response("ag", {
+                status: 206,
+                headers: { "content-range": "bytes 2-3/5", "content-length": "2" },
+            })
+        );
+        await expect(readRange(2, 2)).resolves.toBe("ag");
+        expect(ontologyMocks.getMediaContent).toHaveBeenLastCalledWith(
+            expect.anything(),
+            "ri.ontology.main.1",
+            "Task",
+            "task-1",
+            "media",
+            { preview: true },
+            { Range: "bytes=2-3" }
+        );
+        ontologyMocks.getMediaContent.mockResolvedValueOnce(
+            new Response("e", { status: 206, headers: { "content-range": "bytes 4-4/5" } })
+        );
+        await expect(readRange(4, 10)).resolves.toBe("e");
+        ontologyMocks.getMediaContent.mockResolvedValueOnce(new Response("image"));
+        await expect(readRange(3)).resolves.toBe("ge");
+        expect(ontologyMocks.getMediaContent.mock.lastCall?.at(-1)).toEqual({ Range: "bytes=3-" });
+        ontologyMocks.getMediaContent.mockResolvedValueOnce(
+            new Response("a", { status: 206, headers: { "content-range": "bytes 2-2/5" } })
+        );
+        await expect(readRange(2, 0)).resolves.toBe("");
+    });
+    it("checks EOF even when Foundry's fetch throws away the range headers", async () => {
+        ontologyMocks.getMediaContent.mockResolvedValueOnce(
+            new Response(null, { status: 416, headers: { "content-range": "bytes */5" } })
+        );
+        await expect(readRange(6)).resolves.toBe("");
+        ontologyMocks.getMediaContent.mockRejectedValueOnce({ statusCode: 416 });
+        ontologyMocks.getMediaMetadata.mockResolvedValueOnce({ sizeBytes: 5, mediaType: "image/png" });
+        await expect(readRange(5)).resolves.toBe("");
+        ontologyMocks.getMediaContent.mockRejectedValueOnce({ statusCode: 416 });
+        ontologyMocks.getMediaMetadata.mockResolvedValueOnce({ sizeBytes: 5, mediaType: "image/png" });
+        await expect(readRange(2)).rejects.toBeDefined();
+    });
+    it("rejects misaligned and incomplete media slices", async () => {
+        for (const contentRange of ["bytes 0-1/5", "bytes 2-2/5", "bytes 2-3/3", "bad"]) {
+            ontologyMocks.getMediaContent.mockResolvedValueOnce(
+                new Response("ag", { status: 206, headers: { "content-range": contentRange } })
+            );
+            await expect(readRange(2, 2)).rejects.toThrow("inconsistent media range");
+        }
     });
 
     it("pushes image dimension selection into media set metadata", async () => {
@@ -1298,7 +1368,7 @@ describe("native Foundry failure boundaries", () => {
                                 {
                                     attachment: { id: "local" },
                                     blob: { type: "image/png", stream: Stream.never },
-                                    target: o.attachment({}).value,
+                                    target: Type.attachment({}).value,
                                 },
                             ],
                         })
@@ -1347,7 +1417,7 @@ describe("native Foundry failure boundaries", () => {
                         backend.attachments!.stage!(
                             { id: "ri.attachments.main.attachment.existing" },
                             new Blob(["bytes"]),
-                            { target: o.attachment({ meta: { foundry: { kind: "attachment" } } }).value }
+                            { target: Type.attachment({ meta: { foundry: { kind: "attachment" } } }).value }
                         )
                     );
                 })

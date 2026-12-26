@@ -1,9 +1,8 @@
 import { cloneDefinition } from "@party-stack/ontology-spec";
 import { metaOntology } from "@party-stack/ontology-spec/meta";
-import { resolveType } from "@party-stack/ontology-spec/utils";
 import { Predicate } from "effect";
-import type { ObjectTypeDef, OntologyIR, TypeDef } from "@party-stack/ontology-spec";
-import type { attachment } from "@party-stack/ontology-spec/values";
+import { mapSources } from "./references.js";
+import type { ObjectTypeDef, OntologyIR } from "@party-stack/ontology-spec";
 
 // The built-in metadata schema describes handles but contains none itself.
 // Fall back to the normal walk if a future schema includes handles.
@@ -11,7 +10,11 @@ let plainMetadata: boolean | undefined;
 function containsHandle(node: unknown): boolean {
     return (
         Predicate.isObjectOrArray(node) &&
-        (("kind" in node && (node.kind === "attachment" || node.kind === "encrypted")) ||
+        (("kind" in node &&
+            (node.kind === "attachment" ||
+                node.kind === "encrypted" ||
+                node.kind === "ontologyReference" ||
+                node.kind === "egressReference")) ||
             Object.values(node).some(containsHandle))
     );
 }
@@ -49,65 +52,6 @@ export function withObjectSources(opts: {
         (plainMetadata ??= !containsHandle(metaOntology))
     )
         return copyMetadata(opts.object) as Record<string, unknown>;
-    const map = (definition: TypeDef, value: unknown, source: attachment["source"]): unknown => {
-        if (value === null || value === undefined) return value;
-        const type = resolveType(opts.ir, definition);
-        const record = value as Record<string, unknown>;
-        switch (type.kind) {
-            case "attachment":
-                return typeof value === "object" && typeof record.id === "string"
-                    ? { ...record, source }
-                    : value;
-            case "encrypted":
-                return typeof value === "object" && typeof record.ciphertext === "string"
-                    ? { ciphertext: record.ciphertext, source }
-                    : value;
-            case "optional":
-                return map(type.value.type, value, source);
-            case "list":
-                return Array.isArray(value)
-                    ? value.map((item) => map(type.value.elementType, item, source))
-                    : value;
-            case "map":
-                return typeof value === "object"
-                    ? Object.fromEntries(
-                          Object.entries(record).map(([key, item]) => [
-                              key,
-                              map(type.value.valueType, item, source),
-                          ])
-                      )
-                    : value;
-            case "struct":
-                return typeof value === "object"
-                    ? {
-                          ...record,
-                          ...Object.fromEntries(
-                              type.value.fields
-                                  .filter((field) => Object.hasOwn(record, field.name))
-                                  .map((field) => [field.name, map(field.type, record[field.name], source)])
-                          ),
-                      }
-                    : value;
-            case "union": {
-                if (typeof value !== "object") return value;
-                const variant = type.value.variants.find((variant) => variant.name === record.kind);
-                return variant ? { ...record, value: map(variant.type, record.value, source) } : value;
-            }
-            case "result":
-                return typeof value === "object" && (record.kind === "ok" || record.kind === "err")
-                    ? {
-                          ...record,
-                          value: map(
-                              record.kind === "ok" ? type.value.okType : type.value.errType,
-                              record.value,
-                              source
-                          ),
-                      }
-                    : value;
-            default:
-                return value;
-        }
-    };
     return {
         ...opts.object,
         ...Object.fromEntries(
@@ -115,7 +59,7 @@ export function withObjectSources(opts: {
                 .filter((property) => Object.hasOwn(opts.object, property.name))
                 .map((property) => [
                     property.name,
-                    map(property.type, opts.object[property.name], {
+                    mapSources(opts.ir, property.type, opts.object[property.name], {
                         objectType: opts.objectType.name,
                         primaryKey,
                         property: property.name,

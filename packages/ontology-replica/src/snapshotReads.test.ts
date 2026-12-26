@@ -1,5 +1,5 @@
 import { makeOntologyBackend } from "@party-stack/ontology-backend";
-import { o, type OntologyIR } from "@party-stack/ontology-spec";
+import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Effect, Tracer } from "effect";
 import { expect, test } from "vitest";
@@ -17,8 +17,8 @@ const ir: OntologyIR = {
             pluralDisplayName: "Items",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "ID", type: o.string({}) },
-                { name: "text", displayName: "Text", type: o.string({}) },
+                { name: "id", displayName: "ID", type: Type.string({}) },
+                { name: "text", displayName: "Text", type: Type.string({}) },
             ],
         },
     ],
@@ -58,7 +58,7 @@ test("snapshot prior-value reads use native keys and distinguish inserts, change
                         supportsIdempotency: false,
                         applyAction: () => Effect.die("Unexpected action"),
                         executeFunction: () => Effect.void,
-                        loadSubset: () => Effect.succeed({ rows, complete: true }),
+                        scan: () => Effect.succeed({ rows, complete: true }),
                     }),
                     tables: {
                         ...storage,

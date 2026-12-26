@@ -1,21 +1,23 @@
 "use client";
 import { OntologyContext } from "./context.js";
 export { useOntology } from "./context.js";
+export { useLiveQuery, useLiveSuspenseQuery, useFragment, useListFragment } from "./liveQuery.js";
+import { QueryResourcesContext, type QueryResources } from "./queryResources.js";
 export { useReplicaStatus } from "./replicaStatus.js";
 
-import { createLiveOntology, createOntologyClient } from "@party-stack/ontology";
+import { createOntologyReplica, createOntologyServerClient } from "@party-stack/ontology";
 import { classifyBackendFailure } from "@party-stack/ontology-backend";
-import { DbProvider } from "@tanstack/react-db";
 import { Effect } from "effect";
 import { createContext, useContext, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { AttachmentResourcesContext, makeAttachmentResources } from "./attachmentResources.js";
+import { AttachmentResourcesContext, makeViewResources } from "./attachmentResources.js";
 import { useViewOptions } from "./options.js";
 import { OwnedResource, OwnedResourceLease, OwnedValue } from "./resource.js";
 import type { AttachmentPromiseCache } from "./attachmentPromiseCache.js";
 import type { OntologyViewOptions } from "./options.js";
 import type {
-    CreateLiveOntologyOpts,
-    LiveOntology,
+    CreateOntologyReplicaOpts,
+    OntologyAddress,
+    OntologyReplica,
     OntologyDefinition,
     OntologyIR,
     OntologyServerClient,
@@ -24,19 +26,11 @@ import type {
 import type { Scope } from "effect";
 import type { ReactNode } from "react";
 
-export { defineFragment, defineListFragment } from "@party-stack/db-fragments";
-export { useFragment, useListFragment } from "@party-stack/db-fragments/react";
-export type {
-    FragmentData,
-    FragmentRef,
-    FragmentCollection,
-    ListFragmentRef,
-    ListFragmentData,
-} from "@party-stack/db-fragments";
+export type { FragmentRef, ListFragmentRef } from "@party-stack/ontology";
+export type { FragmentData } from "@party-stack/ontology/query";
 
 export { useAttachmentUrl, useAttachmentMetadata } from "./attachments.js";
 
-export { ontologyCollections } from "@party-stack/ontology/tanstack";
 export type { OntologyViewOptions } from "./options.js";
 
 export type OntologyEnvironmentProviderProps = OntologyViewOptions & {
@@ -54,7 +48,7 @@ export function OntologyEnvironmentProvider({
 }: OntologyEnvironmentProviderProps) {
     const defaults = useViewOptions(props);
     const open = useMemo(
-        () => (Effect.isEffect(client) ? () => createOntologyClient(client) : undefined),
+        () => (Effect.isEffect(client) ? () => createOntologyServerClient(client) : undefined),
         [client]
     );
     return open ? (
@@ -76,7 +70,7 @@ function OpeningEnvironmentValue({
     defaults,
     children,
 }: {
-    readonly promise: ReturnType<typeof createOntologyClient>;
+    readonly promise: ReturnType<typeof createOntologyServerClient>;
     readonly defaults: OntologyViewOptions;
     readonly children?: ReactNode;
 }) {
@@ -117,16 +111,16 @@ export function useOntologyEnvironment() {
 }
 
 type ConstructedOntologyOptions =
-    | CreateLiveOntologyOpts
+    | CreateOntologyReplicaOpts
     | (OntologyViewOptions & {
-          readonly ontology?: string;
+          readonly ontology?: OntologyAddress;
           readonly ir?: OntologyIR;
           readonly client?: never;
           readonly backend?: never;
       });
 export type OntologyProviderProps<Definition extends OntologyDefinition> = {
     readonly children?: ReactNode;
-} & ({ readonly ontology: LiveOntology<Definition> } | ConstructedOntologyOptions);
+} & ({ readonly ontology: OntologyReplica<Definition> } | ConstructedOntologyOptions);
 
 /** Existing views are borrowed. Construction props inherit environment defaults;
  * an explicit backend/client overrides the environment's transport. Owned views
@@ -135,7 +129,7 @@ export type OntologyProviderProps<Definition extends OntologyDefinition> = {
 export function OntologyProvider<Definition extends OntologyDefinition>(
     props: OntologyProviderProps<Definition>
 ) {
-    if (props.ontology && typeof props.ontology !== "string")
+    if (props.ontology && typeof props.ontology !== "string" && !("path" in props.ontology))
         return <BorrowedViewProvider ontology={props.ontology}>{props.children}</BorrowedViewProvider>;
     return (
         <ConstructedProvider<Definition> {...(props as ConstructedOntologyOptions)}>
@@ -154,7 +148,7 @@ function ConstructedProvider<Definition extends OntologyDefinition>({
     const client = props.client ?? environment?.client;
     const ir = props.ir;
     const ontology = props.ontology;
-    const options = useMemo<CreateLiveOntologyOpts>(() => {
+    const options = useMemo<CreateOntologyReplicaOpts>(() => {
         const settings = { ...defaults, ...overrides };
         if (backend) return { ...settings, ir: ir!, backend };
         if (!client) throw new Error("Supply a backend, a client, or an OntologyEnvironmentProvider.");
@@ -167,8 +161,8 @@ function ConstructedProvider<Definition extends OntologyDefinition>({
     const open = useMemo(
         () => async () => {
             await closing.current?.catch(() => {});
-            const ontology = await createLiveOntology<Definition>(options);
-            const resources = makeAttachmentResources();
+            const ontology = await createOntologyReplica<Definition>(options);
+            const resources = makeViewResources();
             let closed: Promise<void> | undefined;
             let reopening = false;
             const reopen = () => {
@@ -202,7 +196,7 @@ function ConstructedProvider<Definition extends OntologyDefinition>({
     return (
         <OwnedResource open={open}>
             {({ ontology, resources }) => (
-                <ViewProvider ontology={ontology} attachments={resources.cache}>
+                <ViewProvider ontology={ontology} attachments={resources.cache} queries={resources.queries}>
                     {children}
                 </ViewProvider>
             )}
@@ -218,18 +212,18 @@ function BorrowedViewProvider<Definition extends OntologyDefinition>({
     ontology,
     children,
 }: {
-    readonly ontology: LiveOntology<Definition>;
+    readonly ontology: OntologyReplica<Definition>;
     readonly children?: ReactNode;
 }) {
     const client = useSyncExternalStore(subscribeClient, clientSnapshot, serverSnapshot);
-    const open = useMemo(() => () => makeAttachmentResources(), [ontology]);
+    const open = useMemo(() => () => makeViewResources(), [ontology]);
     // Borrowed views still render during SSR. On the client an independent owner
     // commits before attachment readers can suspend, without owning the ontology.
     if (!client) return <ViewProvider ontology={ontology}>{children}</ViewProvider>;
     return (
         <OwnedValue open={open}>
-            {({ cache }) => (
-                <ViewProvider ontology={ontology} attachments={cache}>
+            {({ cache, queries }) => (
+                <ViewProvider ontology={ontology} attachments={cache} queries={queries}>
                     {children}
                 </ViewProvider>
             )}
@@ -240,16 +234,18 @@ function BorrowedViewProvider<Definition extends OntologyDefinition>({
 function ViewProvider<Definition extends OntologyDefinition>({
     ontology,
     attachments,
+    queries,
     children,
 }: {
-    readonly ontology: LiveOntology<Definition>;
+    readonly ontology: OntologyReplica<Definition>;
     readonly attachments?: AttachmentPromiseCache;
+    readonly queries?: QueryResources;
     readonly children?: ReactNode;
 }) {
     return (
-        <OntologyContext value={ontology as unknown as LiveOntology}>
+        <OntologyContext value={ontology as unknown as OntologyReplica}>
             <AttachmentResourcesContext value={attachments}>
-                <DbProvider client={ontology.dbClient}>{children}</DbProvider>
+                <QueryResourcesContext value={queries}>{children}</QueryResourcesContext>
             </AttachmentResourcesContext>
         </OntologyContext>
     );

@@ -1,14 +1,14 @@
 import { createHash } from "node:crypto";
 import { byteChunkSize } from "@party-stack/ontology-storage/blobs";
 import { Table } from "@party-stack/ontology-storage/tables";
-import { Runtime, Runtimes, collectByteBlob } from "@party-stack/runtime";
+import { Runtime, Platform, collectByteBlob } from "@party-stack/runtime";
 import { RuntimePartition } from "@party-stack/runtime";
 import { acquireRuntime } from "@party-stack/runtime/testing";
 import { runtimeFixtureContext } from "@party-stack/runtime/testing";
 import { Deferred, Effect, Fiber, Layer, Stream } from "effect";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { openSqliteClient } from "./internal/sqlite.js";
-import { make, expoRuntime, layer as platformLayer } from "./index.js";
+import { make, expoPlatform, layer as platformLayer } from "./index.js";
 const createExpoRuntime = (owner: string, namespace: string) =>
     make().pipe(Effect.provideService(RuntimePartition, { owner, namespace }));
 const layer = (partition: { owner: string; namespace: string }) =>
@@ -165,8 +165,8 @@ describe("createExpoRuntime", () => {
         await Effect.runPromise(
             Effect.scoped(
                 Effect.gen(function* () {
-                    const runtimes = yield* Runtimes;
-                    const { bytes } = yield* runtimes.acquire({ owner: "device", namespace: "photos" });
+                    const platform = yield* Platform;
+                    const { bytes } = yield* platform.acquire({ owner: "device", namespace: "photos" });
                     yield* bytes.write("photo", file);
                     const stream = vi.spyOn(Blob.prototype, "stream");
                     const read = vi.spyOn(Blob.prototype, "bytes");
@@ -192,7 +192,7 @@ describe("createExpoRuntime", () => {
                     }
                     yield* bytes.delete("photo");
                     expect(yield* bytes.read("photo")).toBeUndefined();
-                }).pipe(Effect.provide(expoRuntime({ storage: "memory" })))
+                }).pipe(Effect.provide(expoPlatform({ storage: "memory" })))
             )
         );
     });
@@ -316,25 +316,25 @@ it("public memory runtime retains native capabilities without acquiring persiste
     await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
-                const runtimes = yield* Runtimes;
+                const platform = yield* Platform;
                 expect(state.open).not.toHaveBeenCalled();
                 expect(state.directory).not.toHaveBeenCalled();
-                const authentication = yield* runtimes.browserAuthentication!.start({
+                const authentication = yield* platform.browserAuthentication!.start({
                     redirectUrl: "notes://callback",
                 });
                 expect(yield* authentication.open("https://example.com/oauth")).toEqual({
                     callbackUrl: "notes://callback",
                 });
-                const first = yield* runtimes.acquire({ owner: "device", namespace: "connect" });
-                const same = yield* runtimes.acquire({ owner: "device", namespace: "connect" });
-                const other = yield* runtimes.acquire({ owner: "device", namespace: "notes" });
+                const first = yield* platform.acquire({ owner: "device", namespace: "connect" });
+                const same = yield* platform.acquire({ owner: "device", namespace: "connect" });
+                const other = yield* platform.acquire({ owner: "device", namespace: "notes" });
                 expect(first).toBe(same);
                 expect(yield* first.networkLinks.current).toMatchObject([
                     { available: true, networks: ["internet"] },
                 ]);
                 expect(first.browserAuthentication).toBeDefined();
                 // Device location is a native capability too, shared by every partition.
-                expect(runtimes.geolocation).toBeDefined();
+                expect(platform.geolocation).toBeDefined();
                 expect(first.geolocation).toBeDefined();
                 expect(first.tables.withAsyncPageRead).toBeUndefined();
                 expect(first.encryptionKeyring).toBeDefined();
@@ -355,7 +355,7 @@ it("public memory runtime retains native capabilities without acquiring persiste
                 expect(yield* Effect.promise(() => blob.text())).toBe("memory attachment");
                 expect(yield* other.bytes.read("file")).toBeUndefined();
                 yield* first.destroy;
-            }).pipe(Effect.provide(expoRuntime({ storage: "memory" })))
+            }).pipe(Effect.provide(expoPlatform({ storage: "memory" })))
         )
     );
     expect(state.authenticate).toHaveBeenCalledOnce();

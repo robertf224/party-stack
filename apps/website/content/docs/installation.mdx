@@ -7,25 +7,14 @@ For a React app in the browser:
 
 ```sh
 pnpm add @party-stack/ontology @party-stack/ontology-react @party-stack/web-runtime
-pnpm add --save-exact @tanstack/db@1.0.0-rc.1.4 @tanstack/react-db@1.0.0-rc.1.4
 ```
 
-For a non-React client, omit `ontology-react` and `react-db`. Framework and backend
-guides list their additional packages. Keep both TanStack packages on the same,
-exact supported version.
+For a non-React client, omit `@party-stack/ontology-react`. The generated query
+builder, subscriptions and replica reads are part of `@party-stack/ontology`.
+Framework and backend guides list their additional packages.
 
-## TanStack DB fixes
-
-The examples use two optional patches for ordered-query pagination and avoiding
-unnecessary Suspense loading states. Apply them explicitly at your pnpm workspace root:
-
-```sh
-pnpm dlx @party-stack/dependency-patches setup
-```
-
-The default group configures TanStack DB and React DB. Use `--core-only` for TanStack DB alone.
-Existing users of `@party-stack/tanstack-db-patches` can rerun setup with the new package to
-update the managed patch paths. Custom patches for the same version require manual reconciliation.
+Existing TanStack DB applications can install an [optional adapter](/docs/tanstack-patches)
+to continue using descriptors and `DbProvider`.
 
 ## Expo worker fixes
 
@@ -33,12 +22,13 @@ When a worker opens databases with `@op-engineering/op-sqlite@18.2.5`, register 
 OP-SQLite fix. The tested worker combination uses Effect and its React Native SQLite adapter at 4.1.4.
 
 ```sh
-pnpm dlx @party-stack/dependency-patches setup --group op-sqlite
+pnpm exec expo-worker setup
+pnpm exec expo-worker check
 ```
 
-Commit the workspace configuration and lockfile, then rebuild the native app. Use `check`
-with the same group to verify the installed code. Before the new package is published,
-use the [local setup instructions](https://github.com/robertf224/party-stack/tree/main/packages/dependency-patches).
+Commit the copied patch file, `pnpm-workspace.yaml` and `pnpm-lock.yaml`, then rebuild
+the native app. See [Expo worker setup](https://github.com/robertf224/party-stack/tree/main/packages/expo-worker)
+for setup from a tarball or migration from the shared package.
 
 ## Choose your environment
 

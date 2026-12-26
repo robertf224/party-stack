@@ -1,7 +1,7 @@
 import { linkTypeId, withoutDefaultIds } from "@party-stack/ontology-spec";
 import { OntologyIRSchema } from "@party-stack/ontology-spec/effect";
-import { Effect, Schema, Stream } from "effect";
-import { digestBytes } from "./blobs/bytes.js";
+import { Effect, Schema } from "effect";
+import { digestText } from "./blobs/bytes.js";
 import { encodeValue } from "./storage/values.js";
 import type { OntologyIR } from "@party-stack/ontology-spec";
 import type { FieldDef, QueryDocument, TypeDef } from "@party-stack/ontology-spec";
@@ -229,12 +229,24 @@ const contractQuery = (query: QueryDocument) => ({
  * metadata and all type constraints. This is not a schema migration policy.
  */
 export function ontologyDefinitionContractSignature(ir: OntologyIR): string {
-    return memoize(contractSignatures, ir, () => contractSignature(ir));
+    return memoize(contractSignatures, ir, () => contractSignature(decodeDefinition(ir)));
 }
-function contractSignature(ir: OntologyIR): string {
-    const definition = decodeDefinition(ir);
+
+/** For replicas that need both identities. Validate and sort only once, then
+ * release the normalized tree. The individual accessors share these caches. */
+export function ontologyDefinitionSignatures(ir: OntologyIR) {
+    let normalized: OntologyIR | undefined;
+    const definition = () => (normalized ??= decodeDefinition(ir));
+    return {
+        signature: memoize(signatures, ir, () => encodeValue(definition())),
+        contractSignature: memoize(contractSignatures, ir, () => contractSignature(definition())),
+    };
+}
+function contractSignature(definition: OntologyIR): string {
     return encodeValue({
         ...contractNode(definition),
+        // The root ID names the logical contract. Nested provider IDs may vary by deployment.
+        ...(definition.id === undefined ? {} : { id: definition.id }),
         types: definition.types.map((type) => ({ ...contractNode(type), type: contractType(type.type) })),
         objectTypes: definition.objectTypes.map((object) => ({
             ...contractNode(object),
@@ -281,9 +293,7 @@ const cachedHash = (cache: WeakMap<object, string>, ir: OntologyIR, signature: (
         const cached = cache.get(ir);
         if (cached !== undefined) return Effect.succeed(cached);
         return Effect.try({ try: () => signature(ir), catch: (cause) => cause }).pipe(
-            Effect.flatMap((text) =>
-                digestBytes({ type: "application/json", stream: Stream.make(new TextEncoder().encode(text)) })
-            ),
+            Effect.flatMap(digestText),
             Effect.tap((hash) => Effect.sync(() => cache.set(ir, hash)))
         );
     });

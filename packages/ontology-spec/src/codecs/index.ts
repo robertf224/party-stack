@@ -1,4 +1,14 @@
-export { Encrypted, Result, TemporalDate, TemporalTimestamp } from "./codecs.js";
-export { compileEffectSchemas } from "./compiler.js";
+export {
+    Encrypted,
+    HandleSource,
+    OntologyReference,
+    EgressReference,
+    SourcedOntologyReference,
+    SourcedEgressReference,
+    Result,
+    TemporalDate,
+    TemporalTimestamp,
+} from "./codecs.js";
+export { checkType, compileEffectSchemas, compileEffectStruct } from "./compiler.js";
 export type { CompiledEffectSchemas } from "./compiler.js";
-export { OntologyIRSchema, QueryDocumentSchema } from "./ir.js";
+export { OntologyIRSchema, QueryDocumentSchema, ExpressionSchema, TypeDefSchema } from "./ir.js";

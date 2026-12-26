@@ -165,7 +165,49 @@ selector. The resulting connection acquires a normal backend in the same way as
 an OAuth connection. Neither variant requires forwarding a generic SDK over RPC.
 
 Read inventory reactively using the ordinary Connect ontology and the
-`authenticationObjects` descriptors from `@party-stack/ontology/authentication`.
+`authenticationQuery` builder from `@party-stack/ontology/authentication`.
+
+## Egress through a saved connection
+
+Use `connectEgress` from `@party-stack/connect/server` when a hosted
+function needs authenticated HTTP for a readable saved account. Extend the
+appropriate Connect object type with `egress: s.egressReference("saved")`.
+Store `{ egress: "saved" }` in that property for eligible rows. Keep credential
+fields private and control access to the property through the inventory policy.
+
+```ts
+import { connectEgress } from "@party-stack/connect/server";
+
+const directory = connectEgress({
+    version: "1",
+    instance: { id: "work", service: "directory", instanceUrl: "https://directory.example" },
+    source: { objectType: "ExternalSessionConnection", property: "egress" },
+    resolve: ({ deployment, partition, principal }) => inventories.resolve(deployment, partition, principal),
+});
+```
+
+Register the driver under `makeHost({ egress: { directory } })`. Bind
+`saved` to `egress("directory", { pathPrefix: "/api" })` on the
+inventory module. Use the same trusted inventory resolver for the backend and
+the egress driver. The resolver returns a scoped Connect manager. The
+connection key only selects a record within that manager, and the service
+login can differ from the application's user ID. Bump the version if the
+routing or connector implementation changes.
+
+For a `lookup` handler using an import named `inventory`, declare
+`egress: { lookup: [{ from: "inventory", objectType: "ExternalSessionConnection", property: "egress" }] }`.
+The consumer names the public property. Only the issuing inventory binds the provider.
+To use the connector's WebSocket support, enable `webSocket: true` on the
+binding as well. The account remains subject to the inventory's policy and
+Connect checks the stored account, credential and expiry on send and around
+each receive. A rotation that races the handshake invalidates the old socket
+even if the account watch has not reported the change yet.
+
+The handler opens the visible property with `inventory.egress.open(row.egress)`.
+The credential owner checks the account and pinned service instance at request
+time. Credential rotation stays inside Connect. The
+[full example](../ontology/src/connectEgress.test.ts) exercises two
+inventories using the same connection ID, direct reads and a cached proxy.
 
 ## Maintenance and local data
 
@@ -188,8 +230,9 @@ inventory results include this shape. Native backend acquisition retains
 Signing out detaches credentials and attempts remote revocation. Forgetting also
 clears the account's OAuth attempts and application reference. Revocation failure
 is reported after the local change commits and cannot restore credentials. Neither operation will
-delete the application's cached objects or pending actions. Managed replica routes on `makeOntologyServer` keep a persisted partition inventory
-so `server.forget(name)` works after credentials expire.
+delete the application's cached objects or pending actions. A [replica host](../ontology-host/README.md)
+keeps a persistent partition inventory so `replicas.forget(name)` still works
+after credentials expire.
 
 For a private SharedWorker, `connectDeviceRoute(manager)` returns its route binding:
 

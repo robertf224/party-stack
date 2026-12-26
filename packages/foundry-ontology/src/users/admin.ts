@@ -1,15 +1,7 @@
-import { defineOntology, o } from "@party-stack/ontology-spec";
+import { defineOntology, Type } from "@party-stack/ontology-spec";
 import { makeFoundryBackend } from "../backend.js";
 import { createFoundryUsersIntegration } from "./createFoundryUsersIntegration.js";
 import { foundryUserObjectType } from "./foundryUser.js";
-
-const foundryUserIdentityLens = {
-    operations: [
-        o.LensOp.select({
-            properties: foundryUserObjectType.properties.map((property) => property.name),
-        }),
-    ],
-};
 
 export const foundryAdminOntology = defineOntology({
     types: [],
@@ -18,18 +10,17 @@ export const foundryAdminOntology = defineOntology({
     actionTypes: [],
     functions: [],
     context: {
-        type: o.struct({
+        type: Type.struct({
             fields: [
                 {
-                    name: "userId",
+                    name: "user",
                     displayName: "User ID",
-                    type: o.objectReference({
+                    type: Type.objectReference({
                         objectType: "FoundryUser",
                     }),
                 },
             ],
         }),
-        partition: [["userId"]],
     },
 });
 
@@ -39,6 +30,6 @@ export function makeFoundryAdminBackend(
     return makeFoundryBackend({
         ...options,
         ir: foundryAdminOntology,
-        users: createFoundryUsersIntegration({ objectType: "FoundryUser", lens: foundryUserIdentityLens }),
+        users: createFoundryUsersIntegration({ objectType: "FoundryUser" }),
     });
 }

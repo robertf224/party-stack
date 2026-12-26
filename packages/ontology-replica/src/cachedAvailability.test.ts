@@ -1,13 +1,15 @@
 import { it } from "@effect/vitest";
 import { makeOntologyBackend } from "@party-stack/ontology-backend";
+import { objectDocument } from "@party-stack/ontology-backend/query";
+import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
-import { o } from "@party-stack/ontology-spec";
+import { Type } from "@party-stack/ontology-spec";
 import { eq, evaluateQuery, field } from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Deferred, Effect, Exit, Fiber, Scope, Stream } from "effect";
 import { TestClock } from "effect/testing";
 import { expect } from "vitest";
-import { replicaStateSource } from "./parent.js";
+import { replicaStateSource } from "./testing.js";
 import { makeReplica } from "./testing.js";
 import type { OntologyIR } from "@party-stack/ontology-spec";
 
@@ -23,8 +25,8 @@ const ir: OntologyIR = {
             pluralDisplayName: "Items",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "ID", type: o.string({}) },
-                { name: "value", displayName: "Value", type: o.integer({}) },
+                { name: "id", displayName: "ID", type: Type.string({}) },
+                { name: "value", displayName: "Value", type: Type.integer({}) },
             ],
         },
     ],
@@ -45,8 +47,8 @@ const fixture = Effect.fnUntraced(function* (complete = true) {
         supportsIdempotency: false,
         applyAction: () => Effect.die("Unexpected action"),
         executeFunction: () => Effect.void,
-        watchSubset: () => Effect.succeed(Stream.never),
-        loadSubset: (request) =>
+        watch: () => Effect.succeed(Stream.never),
+        scan: (request) =>
             Effect.gen(function* () {
                 if (held) {
                     yield* Deferred.succeed(refreshing, undefined);
@@ -197,7 +199,7 @@ it.effect("snapshot fallback preserves cached confirmation separately from curre
     Effect.scoped(
         Effect.gen(function* () {
             const f = yield* fixture();
-            const source = { ...replicaStateSource(f.replica), subscribe: undefined };
+            const source = { ...replicaStateSource(f.replica), openDelivery: undefined };
             const child = yield* makeReplica({
                 ir,
                 tables: yield* Memory.make(),
@@ -210,7 +212,7 @@ it.effect("snapshot fallback preserves cached confirmation separately from curre
             const session = yield* f.replica.openClient();
             const state = yield* f.replica.readClient(session, {
                 generation: 1,
-                selection: { subsets: [whole], actionIds: [] },
+                query: objectDocument(objectSubset(whole.objectType)),
             });
             expect(state.coverage).toEqual([{ subset: whole, complete: false, cached: true }]);
             yield* child.receiveParentState(state.state, [], state.coverage);

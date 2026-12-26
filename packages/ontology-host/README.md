@@ -1,0 +1,494 @@
+# @party-stack/ontology-host
+
+Build a complete application, deploy it once, and give the server a binding to
+the root ontology. A binding opens a caller's view. From there, the same
+`open(reference)` operation follows a reference on a row or a
+private dependency supplied to a handler.
+
+## One deployment, many documents
+
+Each team gets a library deployment. Each entry holds a reference to an
+editor. The entry's action creates an ID. The first open starts the editor.
+Here all members of a tenant can read and edit its documents. The
+[policy example](src/references.test.ts) restricts rows by owner.
+
+```ts
+import { makeHost } from "@party-stack/ontology-host";
+import { defineModule, provide, schema as s, type OntologyReference } from "@party-stack/ontology-spec";
+import { createOntology } from "@party-stack/ontology-spec/program";
+import { field, selectField, sub } from "@party-stack/ontology-spec/query/ir";
+import { build } from "@party-stack/ontology-storage/module";
+import { MemoryRuntime, Platform } from "@party-stack/runtime";
+import { Effect } from "effect";
+
+const fields = { id: s.string(), text: s.string() };
+const editor = s.ontology({
+    id: "editor",
+    objectTypes: { Line: s.objectType({ primaryKey: "id", properties: fields }) },
+    actionTypes: ({ createObject }) => ({
+        append: s.actionType({
+            parameters: fields,
+            program: (values) => [createObject("Line", values)],
+        }),
+    }),
+});
+const library = s.ontology({
+    id: "library",
+    context: {
+        type: s.struct({ tenant: s.string(), user: s.string() }),
+    },
+    objectTypes: {
+        Entry: s.objectType({
+            primaryKey: "id",
+            properties: { id: s.string(), draft: s.ontologyReference(editor) },
+        }),
+    },
+    actionTypes: ({ createObject }) => ({
+        add: s.actionType({
+            parameters: { id: s.string() },
+            program: ({ id }) => [createObject("Entry", { id, draft: createOntology(editor) })],
+        }),
+    }),
+});
+
+const app = provide(defineModule({ ontology: library }), {
+    editor: defineModule({ ontology: editor, version: "1.0.0" }),
+});
+const graph = build(app);
+
+const program = Effect.gen(function* () {
+    const host = yield* makeHost();
+    yield* host.deploy("books", graph, { expected: null });
+    const books = yield* host.bind("books", library);
+
+    // In a server, supply these values from a verified session.
+    const view = yield* books.get({ tenant: "team", user: "sam" });
+    yield* view.backend.applyAction({ name: "add", id: "create-1", parameters: { id: "intro" } });
+    const { entries } = yield* view.backend.query({
+        select: [
+            sub("entries", {
+                from: { source: { objectType: "Entry" }, binding: "e" },
+                select: [selectField("draft", field("e", "draft"))],
+            }),
+        ],
+    });
+    const [entry] = entries as { draft: OntologyReference<"editor"> }[];
+    const draft = yield* view.open(entry!.draft);
+    return yield* draft.backend.applyAction({
+        name: "append",
+        id: "write-1",
+        parameters: { id: "line-1", text: "Hello" },
+    });
+});
+
+await Effect.runPromise(program.pipe(Effect.scoped, Effect.provide(Platform.layer(MemoryRuntime.layer))));
+```
+
+The server authenticates the caller before `get`. Never copy a caller's identity
+from query arguments or a route parameter. The host checks the context shape
+and applies ontology policies within the public exports. Without a policy, a
+caller with access to the instance gets its exported surface. The source row
+and property must remain readable for the lifetime of the opened view. A copied
+reference on another row grants a separate path to the same instance. A guessed
+ID grants nothing.
+
+One deployment has one root authority. Following a stored reference adds the
+target instance ID to the address. A fixed import stays within its enclosing
+address. Changing claims cannot select a different tenant or document.
+
+A directory can hold a workspace reference on each tenant row. Query it under
+the verified hostname, then call `directory.open(row.workspace)`. Its editors
+inherit that address. The [catalog test](../ontology/src/catalog.test.ts)
+exercises two tenants and a shared device, including anonymous access to login
+methods. Pass a verified `user` to `get` for an authenticated account. The host
+keeps that account private unless the ontology declares a `user` field.
+
+A device scopes storage to the account and instance. Keep `user` stable and
+unique within a source. Strings and integer keys are supported. An omitted
+account uses the anonymous store. When claims change, reopening invalidates
+previously visible rows and coverage while keeping the same account's pending
+writes. A retry under changed claims acknowledges an already committed write
+without returning its prior result.
+
+Keep the host's scope open while serving. Open a shorter scope for each request
+or stream. A released view rejects further use. The local host retains idle
+instances for 60 seconds by default. A memory runtime loses data on release.
+Use persistent storage for durable deployments.
+
+## Private dependencies in handlers
+
+A fixed dependency has no row selecting an instance. Declare it in `imports`,
+supply it with `provide`, then open it through the handler's `env`.
+For example, a publishing module can read the same catalog for every book.
+
+```ts
+import { queryBuilder } from "@party-stack/ontology-spec/query";
+
+const entries = queryBuilder<typeof library.Type>().from({ e: "Entry" });
+const publishing = defineModule({
+    ontology: s.ontology({
+        id: "publishing",
+        context: { type: s.struct({ user: s.string() }) },
+        functions: { entryIds: s.functionSignature({ parameters: {}, returnType: s.list(s.string()) }) },
+    }),
+    imports: { catalog: { ontology: library, version: "^1.0.0" } },
+    functions: {
+        entryIds: async (_, { ontology, env }) => {
+            const library = await ontology.open(env.catalog);
+            return (await library.query(entries)).map((row) => row.id);
+        },
+    },
+});
+export default provide(publishing, { catalog: { ...app, version: "1.1.0" } });
+```
+
+A function can also return an Effect and use `ontology.effect.query` and
+`ontology.effect.open`. The current ontology reads the same authorized snapshot
+as the function. Imports use their own storage and policy. The client, including
+any open children, expires when the handler exits. A grant to aggregate over
+extra rows gives no additional rights to open references on those rows.
+Low-level provider code can use `providerEnvironment` from
+`@party-stack/ontology-host/projection` inside an active provider operation.
+
+The handler's `context` contains the authenticated fields declared by its ontology.
+Its `env` contains private references supplied by the host. The two can use
+the same names independently. A private reference belongs to that invocation. It cannot be reconstructed
+by copying its fields, sent to another caller, or used after leaving that
+invocation. A reference-valued property already declares a dependency by
+ontology ID. Adding an import with that ID can specify a contract and version
+range, but access still requires a readable property.
+
+[Game sessions](src/composition.test.ts) show a handler opening both kinds.
+Use the callback form of `provide` to share a fixed binding in its enclosing
+instance. For example, the reader here caches the same store the writer updates.
+
+```ts
+const store = owned(directory);
+const workspace = provide(app, () => ({
+    writer: store,
+    reader: provide(cachedProxy(api), { upstream: store }),
+}));
+```
+
+A plain binding map creates independent instances. In a callback the first
+fixed slot in sorted order owns the instance. Reusing its value selects that
+slot, even from a nested binding. Separately constructed modules stay independent.
+A cache can outlive a request, so its store must work without the caller's
+private parent references. A reference-valued slot always selects its own instance.
+`bindingReader(view)` lets the planner query several authorized views.
+
+Select how a module uses its upstream at assembly time. Supply its `upstream`
+slot with `provide`. For example, `provide(cachedProxy(api), { upstream: adapter(api, "crm") })`
+keeps a read cache in front of a remote service. The host supplies the driver.
+
+| Binding            | Reads and writes                                  | Child synchronization                                          |
+| ------------------ | ------------------------------------------------- | -------------------------------------------------------------- |
+| `proxy(api)`       | Forward to the caller's authorized upstream.      | No local state.                                                |
+| `cachedProxy(api)` | Cache reads, confirm writes upstream.             | No local outbox.                                               |
+| `replica(api)`     | Keep an intermediate replica with pending writes. | Serve the same user's child sessions when realtime is enabled. |
+
+A speculative parent needs a verified `user`. Apply policy and narrow exports
+on its upstream before opening the replica. Delivery includes that user's selected
+actions. It grants no access to replica administration. See the
+[RPC test](../ontology-server/src/hostedReplica.test.ts).
+
+## Egress in a trusted function
+
+Keep ontology dependencies in `imports`. Declare outbound access under
+`egress`, keyed by the function that uses it. Only that function receives
+the named handles. Assembly chooses the driver, allowed paths and methods.
+The deployment pins its version, HTTPS origin and any source property.
+Inspect `plan.nodes[i].functionEgress` before deploying.
+
+```ts
+import { egress } from "@party-stack/ontology/module";
+
+const reader = defineModule({
+    ontology: s.ontology({
+        id: "reader",
+        functions: { status: s.functionSignature({ parameters: {}, returnType: s.string() }) },
+    }),
+    egress: { status: ["service"] },
+    functions: {
+        status: async (_, { ontology, env }) => {
+            const service = await ontology.egress.open(env.service);
+            return (await service.fetch("/api/status")).text();
+        },
+    },
+});
+
+export default provide(reader, {
+    service: egress("directory", { pathPrefix: "/api" }),
+});
+```
+
+An adapter can ask for the same destination with
+`adapter(directory, "provider", { egress: ["service"] })`. Bind `service` with
+`provide` as above. The provider uses `yield* providerEnvironment(driver)`
+to obtain its `env` and `egress` from the current invocation.
+
+Bundle this source module as usual. In trusted deployment code, configure a
+driver with `makeHost({ egress: { directory }, functions })`. This example
+has no credentials. A driver that adds authentication must preserve the
+request destination, cancellation signal and redirect policy.
+
+```ts
+import { BackendError } from "@party-stack/ontology-backend";
+import type { EgressProvider } from "@party-stack/ontology-host";
+
+const directory: EgressProvider = {
+    version: "1",
+    origin: "https://directory.example",
+    fetch: (request) =>
+        Effect.tryPromise({
+            try: () => fetch(request),
+            catch: () =>
+                new BackendError({
+                    operation: "directory",
+                    kind: "Unavailable",
+                    message: "Directory unavailable.",
+                    retryable: true,
+                }),
+        }),
+};
+```
+
+A property such as `egress: s.egressReference("saved")` declares a row-selected
+slot. Bind it on the module that owns the property, for example
+`provide(inventory, { saved: egress("accounts", { pathPrefix: "/api" }) })`.
+The driver for `accounts` must declare the exact `source: { objectType, property }`.
+The issuing ontology attaches the row key when projecting the property.
+Grant code access to the specific public field the function needs.
+
+```ts
+const api = { objectType: "Account", property: "egress" } as const;
+
+const module = defineModule({
+    ontology,
+    imports: { inventory },
+    egress: { lookup: [{ from: "inventory", ...api }] },
+    functions: { lookup },
+});
+```
+
+Omit `from` for a property on the function's own ontology. A sibling import or
+another property using the same provider requires its own grant. For an issuer
+inside a referenced ontology, add its public ID, for example
+`{ from: "library", ontology: "preview", ...api }`. The linker follows public
+references through compositions and caches and rejects missing or ambiguous
+issuers. The function still has to obtain a readable handle on the right view.
+The host checks the caller's access again on every dispatch.
+
+```ts
+const inventory = await ontology.open(env.inventory);
+const [row] = await inventory.query(myAccounts);
+if (!row) return "No account";
+const account = await inventory.egress.open(row.egress);
+return (await account.fetch("/api/me")).text();
+```
+
+Use `ontology.effect.egress.open` in Effect handlers. The
+[Connect example](../ontology/src/connectEgress.test.ts) scopes credentials
+to the same tenant as the inventory. The host verifies the readable source
+property on open and dispatch, including through compositions and caches.
+A function's own reads use its authorized transaction snapshot. Connect checks
+the current account before sending.
+
+For sockets, opt in on the binding and supply a driver with `createWebSocket`.
+A socket-only binding is `egress("events", { methods: [], webSocket: true })`.
+The driver opens the corresponding WSS path and selects its authentication
+and subprotocols. It returns `{ socket }` and can add a `check` effect for
+account revocation. A handler sees only messages. One handler could read a single message.
+
+```ts
+const events = await ontology.egress.open(env.events);
+const socket = await events.webSocket("/activity");
+try {
+    await socket.send("subscribe");
+    return await socket.receive(); // string, Uint8Array or null on a clean close
+} finally {
+    await socket.close();
+}
+```
+
+The socket closes with the invocation. Keep reads finite inside a function's
+transaction. Access is checked on send and before and after each receive.
+When a function borrows a transaction, its row checks use that snapshot.
+A clean peer disconnect delivers preceding messages and then returns `null`.
+Closing locally, releasing the scope or losing permission discards buffered
+messages. An overflow closes the socket and returns an error.
+
+- The default is GET. Paths are absolute within one origin and must fit the
+  permitted path segments. The host filters headers, rejects redirects and
+  omits ambient credentials. Keep escaped user data in the query string.
+- Opening a fixed import requires the original private handle. A record
+  reference can be serialized, but using it requires a new access check.
+  Public ontology RPC and browser replicas expose no HTTP tunnel.
+- This API controls calls through the host. Only run trusted JavaScript in a
+  loader with ambient egress access. Use platform controls to restrict other
+  outbound calls. A function can run repeatedly, and sending a request cannot
+  participate in its database transaction. Prefer read-only operations here.
+
+## Combining sources
+
+The [document editor](src/editor.test.ts) presents one public ontology using
+`compose({ ontology: editor, imports: { document, writing, cursors } })`.
+Supply `document: parentObject(self)` to read just the document holding
+the editor reference. A query for all documents returns that one object.
+The import defines the visible fields. The host gets the key from the
+reference and verifies access under the current caller's policy. The other imports own text runs and cursor positions. Each action
+runs on one source. A separate, revision-checked save writes searchable content
+to the library. Coordinate retries explicitly when a workflow crosses sources.
+
+Choose storage when binding the implementation.
+
+```ts
+const app = provide(workspaceModule, ({ self }) => ({
+    editor: provide(editing, {
+        document: parentObject(self),
+        writing: owned(writingModule, { storage: pooled() }),
+        cursors: owned(cursorModule, { storage: memory() }),
+    }),
+}));
+```
+
+Handlers open declared imports with `await ontology.open(env.document)`.
+No parent import is implicit. To give a child ordinary workspace access,
+declare a workspace import and supply `workspace: self`. For a narrower API
+use `projected(self, fields)`. The handler's `parentObject` metadata contains
+the referring object type and primary key, or `null` at the root. The metadata
+grants no access on its own. A handler that needs only the current title
+can query the whole import without constructing a primary key filter.
+
+```ts
+const documents = await ontology.open(env.document);
+const [current] = await documents.query(queryBuilder<typeof document.Type>().from({ d: "Document" }));
+return current?.title;
+```
+
+The callback can reuse a fixed dependency in a child by passing the same
+variable to both. The compiler records a path to the enclosing binding in
+the release graph. Each workspace still gets its own copy. Use a plain
+binding map when each occurrence should start an independent instance.
+
+Use `projected(workspace, fields)` to type an application's subset of a larger
+definition. On the server, `yield* workspaceView.projected(fields)` restricts
+the authenticated view to the same selection, including its feeds and which
+handles it can open. Each app can replicate just that view.
+
+- `isolated()` is the default. Opening a reference to an isolated workspace
+  starts a new storage boundary. Fixed imports inherit the workspace owner.
+- `pooled()` lets a platform reuse physical tables for siblings at this binding
+  within the nearest enclosing storage boundary. Every editor still has its own
+  rows, receipts, journal, files and migrations. A platform without shared
+  tables can use separate stores. Each instance still has its own identity.
+- `memory()` keeps presence only while the instance is active. It supports
+  querying and watching without a replay journal. Configure offline pins
+  separately. Presence expiration during a long session is an application
+  concern.
+
+The host rejects an in-place change of storage layout. Moving existing data
+between layouts requires an explicit transfer.
+
+## Build and roll out
+
+- Use `buildModule` to package one owned leaf. `build` accepts modules and packaged
+  leaves and deduplicates identical bundles in a verified graph. The CLI can
+  bundle inline functions in static `provide` trees, including child modules
+  imported from relative files. Package dynamic choices as leaves first. Use
+  `defineModule({ release, exports: { functions: ["label"] } })` to expose
+  a smaller public contract from a packaged release. Exports never change the
+  dependencies the implementation needs. An unexported reference field cannot
+  become a fixed import by narrowing the public schema.
+  The [bundler test](../ontology/src/bundle.test.ts) changes code in place
+  while retaining the instance address. `encodeGraph` and `decodeGraph` carry
+  releases between trusted processes. Every published ontology needs an ID.
+- A module may declare a semantic `version` and require versions of its imports.
+  Supply concrete dependency choices with `provide`. The [CLI](../ontology/README.md#pull-build-and-deploy)
+  records them in `ontology.lock`. For programmatic builds, use `lockfile(graph)`
+  and `build(app, { lock })`. Deployment uses the exact verified graph.
+- Select a driver with `adapter(ontology, "billing")` or `adapter(module, "billing")`.
+  Install it with `makeHost({ adapters: { billing: driver } })`. Names identify
+  bindings, so two contracts with the same ontology ID can use independent
+  credentials. A deployment pins the driver version. Register the same name
+  and version after restarting the host.
+- Use `const plan = yield* host.plan(name, graphOrDigest)` to review changes
+  to storage, versions, adapter pins and dependencies. Planning validates
+  migrations against deployment history. It does not publish a graph, run
+  JavaScript, open a connection or enumerate future reference instances.
+  Pass the result to `yield* host.deploy(plan)` on the same host. If someone
+  deployed in between, review a fresh plan.
+- `host.publish(graph)` stores an immutable graph. `host.deploy(name, graphOrDigest)`
+  checks providers and function resolvers, then advances the active generation.
+  Configure JavaScript loading only for trusted artifacts. Keep the full graph
+  private. It contains implementations, history and private definitions.
+- Set `expected` to `null` for a new installation or to the generation returned
+  by `host.current(name)` for a conditional update. Reapplying the same release with the same
+  drivers leaves its generation alone. A new version must support migrations from older
+  deployed revisions, including for dormant instances.
+- The first acquisition of each partition installs the selected release and
+  starts its scheduler. New requests follow a compatible rollout. Stale handles
+  fail and callers must get a new view. An incompatible contract needs a new
+  binding. The catalog records the desired generation before lazy storage work,
+  so an individual migration failure can still block a partition.
+- Admission and owner sharing are local to the host. A distributed installation
+  needs a single active owner or provider fencing per partition. Deployment
+  does not coordinate a distributed transaction across providers.
+
+The default catalog uses a dedicated runtime partition. Supply
+`deployments: makeDeployments(tables)` to choose a separate durable control store.
+See [PostgreSQL tenant schemas](../sql-ontology-storage/README.md#tenant-schemas)
+and [Durable Object bindings](../durable-object-runtime/README.md#host-a-module-leaf).
+
+## Work offline without a server
+
+```ts
+import { makeReplicaHost, type UpstreamAddress } from "@party-stack/ontology-host";
+
+const openDevice = (client: UpstreamAddress["client"], userId: string) =>
+    Effect.gen(function* () {
+        const replicas = yield* makeReplicaHost({
+            scope: "example-device",
+            resolve: {
+                "workspaces/:id": ({ id }) =>
+                    Effect.succeed({
+                        upstream: { client, ontology: "workspaces/" + encodeURIComponent(id) },
+                        context: { user: userId },
+                    }),
+            },
+        });
+        const { pins } = yield* replicas.syncOnce("workspaces/one");
+        const saved = yield* replicas.partitions;
+        return { replicas, pins, saved };
+    });
+```
+
+The replica host owns acquisition, retained definitions and the partition
+inventory. Use `get(name)` for a scoped replica, `syncOnce(name, { revalidate: true })`
+for explicit refresh, `invalidate(name)` to close an owner without deleting its
+store and `forget(name)` to remove local data even after credentials expire.
+Keep a device's trusted address table scoped to one account or include the
+account in the address. A scope separates inventories and storage namespaces.
+Keep existing names and scope when migrating an app.
+
+For a referenced ontology, save the opened SDK replica's `address` and pass
+it as `upstream.ontology`. It identifies how to reach the target and contains
+no credentials. Use the same device name for a saved download. Another path
+to the same instance requires an online check of its source and caller before
+the device can reuse the download. Already downloaded data remains available
+offline until the device removes it.
+
+Use [the server](../ontology-server/README.md) only for clients crossing an RPC
+boundary. Public bindings take a verified caller, while `replicaResolver` exposes
+private device controls to explicitly trusted peers.
+
+## Examples and measurements
+
+- [Game sessions and a shared leaderboard](src/composition.test.ts) exercise a query across two providers.
+- [Adjacent map cells](src/map.test.ts) reuse overlapping replicas at two zoom levels.
+- [Document editing](../ontology-server/src/hosted.test.ts) exercises encoded document IDs and caller isolation.
+- [Form previews](../ontology-server/src/publishedForm.test.ts) use a separate gateway identity and test revocation.
+- After building this package, run `node packages/ontology-host/bench/bind.ts`
+  to measure hosted lookups with a synthetic provider. The `providerEnvironment`
+  measurement isolates repeated import checks inside a handler and excludes
+  the first call, database reads and network time.

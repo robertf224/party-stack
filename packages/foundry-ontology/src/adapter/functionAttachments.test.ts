@@ -1,28 +1,20 @@
-import { createLiveOntology } from "@party-stack/ontology";
+import { createOntologyReplica } from "@party-stack/ontology";
 import { makeOntologyServer } from "@party-stack/ontology-server";
-import { defineOntology, o, type Infer } from "@party-stack/ontology-spec";
+import { schema as s } from "@party-stack/ontology-spec";
 import { localClient } from "@party-stack/ontology/local";
 import { Deferred, Effect, Fiber } from "effect";
 import { expect, test } from "vite-plus/test";
 import { makeFoundryBackend } from "../index.js";
 import type { ConnectionEgress } from "@party-stack/connect";
 
-const ir = defineOntology({
-    types: [],
-    actionTypes: [],
-    objectTypes: [],
-    linkTypes: [],
-    functions: [
-        {
-            name: "readPages",
+const ir = s.ontology({
+    functions: {
+        readPages: s.functionSignature({
+            parameters: { pages: s.list(s.attachment()), request: s.string() },
             displayName: "Read pages",
-            parameters: [
-                { name: "pages", displayName: "Pages", type: o.list({ elementType: o.attachment({}) }) },
-                { name: "request", displayName: "Request", type: o.string({}) },
-            ],
-            returnType: o.string({}),
-        },
-    ],
+            returnType: s.string(),
+        }),
+    },
 });
 const backend = (fetch: ConnectionEgress["fetch"]) =>
     makeFoundryBackend({
@@ -60,7 +52,7 @@ test.each(["in process", "through a direct proxy"])(
             }
             return Effect.succeed(Response.json({ value: "done" }));
         };
-        const live = await createLiveOntology<Infer<typeof ir>>(
+        const live = await createOntologyReplica<typeof ir.Type>(
             route === "in process" ? { ir, backend: backend(fetch) } : { client: proxy(fetch) }
         );
         try {

@@ -1,4 +1,4 @@
-import { o, type OntologyIR } from "@party-stack/ontology";
+import { Type, ActionLogicStep, Expression, type OntologyIR } from "@party-stack/ontology";
 
 export const ir: OntologyIR = {
     types: [],
@@ -11,8 +11,8 @@ export const ir: OntologyIR = {
             pluralDisplayName: "Notes",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "ID", type: o.string({}) },
-                { name: "title", displayName: "Title", type: o.string({}) },
+                { name: "id", displayName: "ID", type: Type.string({}) },
+                { name: "title", displayName: "Title", type: Type.string({}) },
             ],
         },
     ],
@@ -21,15 +21,15 @@ export const ir: OntologyIR = {
             name: "createNote",
             displayName: "Create note",
             parameters: [
-                { name: "id", displayName: "ID", type: o.string({}) },
-                { name: "title", displayName: "Title", type: o.string({}) },
+                { name: "id", displayName: "ID", type: Type.string({}) },
+                { name: "title", displayName: "Title", type: Type.string({}) },
             ],
             logic: [
-                o.ActionLogicStep.createObject({
+                ActionLogicStep.createObject({
                     objectType: "Note",
                     values: [
-                        { property: ["id"], value: o.Expression.inputReference({ name: "id" }) },
-                        { property: ["title"], value: o.Expression.inputReference({ name: "title" }) },
+                        { property: ["id"], value: Expression.inputReference({ name: "id" }) },
+                        { property: ["title"], value: Expression.inputReference({ name: "title" }) },
                     ],
                 }),
             ],

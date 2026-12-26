@@ -25,13 +25,18 @@ function independent(expression: Expression, binding: string): boolean {
     if (expression.kind === "getAt") return independent(expression.value.source, binding);
     if (expression.kind === "and" || expression.kind === "or")
         return expression.value.expressions.every((value) => independent(value, binding));
-    if (expression.kind === "not" || expression.kind === "length")
+    if (expression.kind === "not" || expression.kind === "length" || expression.kind === "cast")
         return independent(expression.value.expression, binding);
     if ("left" in expression.value && "right" in expression.value)
         return independent(expression.value.left, binding) && independent(expression.value.right, binding);
     return false;
 }
 
+/** Split only conjuncts. In particular, a nested OR has to remain intact. */
+export const conjuncts = (expression: Expression): Expression[] =>
+    expression.kind === "and" ? expression.value.expressions.flatMap(conjuncts) : [expression];
+
+export const correlationBatchSize = 256;
 export function batchCorrelation(query: Query, windowed = false) {
     if (
         (!windowed && query.page?.limit !== undefined) ||
@@ -39,9 +44,7 @@ export function batchCorrelation(query: Query, windowed = false) {
         query.page?.after !== undefined
     )
         return;
-    const terms = (expression: Expression): Expression[] =>
-        expression.kind === "and" ? expression.value.expressions.flatMap(terms) : [expression];
-    const predicates = query.where ? terms(query.where) : [];
+    const predicates = query.where ? conjuncts(query.where) : [];
     for (const [index, expression] of predicates.entries()) {
         if (expression.kind !== "eq") continue;
         for (const [child, parent] of [
@@ -60,6 +63,8 @@ export function batchCorrelation(query: Query, windowed = false) {
             const residual = predicates.filter((_, i) => i !== index);
             if (!residual.every((value) => independent(value, query.from.binding))) continue;
             return {
+                parentBinding: parentProperty.binding,
+                parentPath: parentProperty.path,
                 path: childProperty.path,
                 parent,
                 residual: residual.length ? and(...residual) : undefined,

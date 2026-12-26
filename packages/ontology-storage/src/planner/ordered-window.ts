@@ -6,7 +6,7 @@ import {
     decodeKey,
     fieldIndex,
     keyCode,
-    matches,
+    compileFilter,
     sameField,
     scalarKey,
 } from "../query/evaluate.js";
@@ -20,6 +20,23 @@ const attempt = <A>(body: () => A): Effect.Effect<A, OntologyStorageError> =>
     Effect.try({ try: body, catch: (cause) => queryError("query", cause) });
 const decode = <A>(body: () => A): Effect.Effect<A, OntologyStorageError> =>
     Effect.try({ try: body, catch: (cause) => codecError("decode", cause) });
+
+export const hydrateEntries = (raw: DriverTransaction, table: string, entries: readonly Entry[]) => {
+    if (entries.every((entry) => entry.row !== undefined))
+        return Effect.succeed(entries.map((entry) => entry.row!));
+    if (raw.getMany)
+        return raw.getMany(
+            table,
+            entries.map((entry) => entry.key)
+        );
+    return Effect.forEach(
+        entries,
+        (entry) => (entry.row ? Effect.succeed(entry.row) : raw.get(table, entry.key)),
+        {
+            concurrency: INDEX_BATCH_SIZE,
+        }
+    );
+};
 
 /** Bounds remain inclusive at a cursor's leading value: trailing fields and
  * the query's ascending primary-key suffix still decide order within that tie.
@@ -89,6 +106,7 @@ export const scalarWindow = Effect.fnUntraced(function* <A>(
     if (!index) return undefined;
     const bounds = orderedRange(plan, index.name);
     if (plan && !bounds && (yield* estimatePlan(raw, table.name, plan)) <= INDEX_BATCH_SIZE) return undefined;
+    const test = compileFilter(query.where);
     const segments = yield* attempt(() => scanSegments(order, query, bounds));
     const selected: StoredRow[] = [],
         decodedRows: Row<A>[] = [];
@@ -101,9 +119,7 @@ export const scalarWindow = Effect.fnUntraced(function* <A>(
         let offset = 0;
         while (offset < entries.length && selected.length < limit) {
             const batch = entries.slice(offset, offset + Math.min(INDEX_BATCH_SIZE, needed()));
-            const stored = yield* Effect.forEach(batch, (entry) => raw.get(table.name, entry.key), {
-                concurrency: INDEX_BATCH_SIZE,
-            });
+            const stored = yield* hydrateEntries(raw, table.name, batch);
             const rows = yield* decode(() =>
                 stored.map((row) =>
                     row
@@ -112,12 +128,7 @@ export const scalarWindow = Effect.fnUntraced(function* <A>(
                 )
             );
             for (const item of rows) {
-                if (
-                    !item ||
-                    !(yield* attempt(
-                        () => matches(item.row.value, query.where) && afterCursor(item.row, query)
-                    ))
-                )
+                if (!item || !(yield* attempt(() => test(item.row.value) && afterCursor(item.row, query))))
                     continue;
                 if (skipped < (query.offset ?? 0)) skipped++;
                 else {
@@ -151,6 +162,7 @@ export const scalarWindow = Effect.fnUntraced(function* <A>(
                 const entries = yield* raw.entries(table.name, index.name, {
                     ...segment.range,
                     after,
+                    hydrate: true,
                     limit: size,
                 });
                 if (yield* consume(entries)) return finish();
@@ -193,6 +205,7 @@ export const scalarWindow = Effect.fnUntraced(function* <A>(
                     ...bucket,
                     direction: "asc",
                     after,
+                    hydrate: true,
                     limit: size,
                 });
                 if (yield* consume(group)) return finish();
@@ -227,6 +240,7 @@ export const orderedWindow = Effect.fnUntraced(function* <A>(
     const index = indexes.find((index) => fieldIndex(index) && sameField(index.field, first.field));
     if (!index) return undefined;
     if (plan && (yield* estimatePlan(raw, table.name, plan)) <= INDEX_BATCH_SIZE) return undefined;
+    const test = compileFilter(query.where);
     const segments = yield* attempt(() => scanSegments(first, query, orderedRange(plan, index.name)));
     const indexedOrder = orders.every((order) =>
         indexes.some((index) => fieldIndex(index) && sameField(index.field, order.field))
@@ -274,6 +288,7 @@ export const orderedWindow = Effect.fnUntraced(function* <A>(
             const entries = yield* raw.entries(table.name, index.name, {
                 ...segment.range,
                 after,
+                hydrate: !indexedOrder,
                 limit: INDEX_BATCH_SIZE,
             });
             if (!entries.length) break;
@@ -291,9 +306,7 @@ export const orderedWindow = Effect.fnUntraced(function* <A>(
                     previous = value;
                 }
             }
-            const stored = yield* Effect.forEach(entries, (entry) => raw.get(table.name, entry.key), {
-                concurrency: INDEX_BATCH_SIZE,
-            });
+            const stored = yield* hydrateEntries(raw, table.name, entries);
             const values = yield* decode(() =>
                 stored.map((value): Item | undefined =>
                     value
@@ -316,8 +329,7 @@ export const orderedWindow = Effect.fnUntraced(function* <A>(
                     // bounded page was decoded. Do not hydrate its whole group.
                     if (indexedOrder && ++groupEntries > 1) return "fallback";
                     const item = values[i];
-                    if (item && matches(item.row.value, query.where) && afterCursor(item.row, query))
-                        group.push(item);
+                    if (item && test(item.row.value) && afterCursor(item.row, query)) group.push(item);
                 }
                 return "continue";
             });

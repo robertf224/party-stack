@@ -1,6 +1,6 @@
 # Outbox errors and form recovery
 
-LiveOntology.outbox.collection contains the engine's lifecycle status: queued,
+OntologyReplica.outbox.collection contains the engine's lifecycle status: queued,
 sending, acknowledged (receipt saved; reconciling), or blocked. It does not flatten
 all failures into a generic failed status. lastError is the shared BackendError,
 including kind, message, issues, retryable and actionOutcome; raw causes are

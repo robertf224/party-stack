@@ -1,5 +1,5 @@
 import { it } from "@effect/vitest";
-import { o } from "@party-stack/ontology-spec";
+import { Type } from "@party-stack/ontology-spec";
 import { and, eq, field, inArray, evaluateQuery } from "@party-stack/ontology-storage";
 import { Effect, Schema } from "effect";
 import { expect, test } from "vitest";
@@ -21,9 +21,9 @@ const ir: OntologyIR = {
             pluralDisplayName: "Issues",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "ID", type: o.string({}) },
-                { name: "status", displayName: "Status", type: o.string({}) },
-                { name: "rank", displayName: "Rank", type: o.integer({}) },
+                { name: "id", displayName: "ID", type: Type.string({}) },
+                { name: "status", displayName: "Status", type: Type.string({}) },
+                { name: "rank", displayName: "Rank", type: Type.integer({}) },
             ],
         },
     ],
@@ -81,6 +81,22 @@ test("bounded/filtered declarations cannot falsely certify a different request",
             failure: { kind: "InvalidResponse", retryable: false },
         });
     }
+});
+
+test("order coverage survives serialization while distinct null, path, direction and cursor semantics stay separate", () => {
+    const source = { objectType: "Task", query: { limit: 5, orderBy: [{ field: field("title") }] } };
+    const order = (item: NonNullable<Query["orderBy"]>[number]) =>
+        coversSubset({ objectType: "Task", query: { limit: 2, orderBy: [item] } }, source);
+    expect(order({ field: field("title"), nulls: undefined, direction: undefined })).toBe(true);
+    expect(order({ field: field("title"), direction: "asc" })).toBe(true);
+    expect(order({ field: field("title"), direction: "desc" })).toBe(false);
+    expect(order({ field: field("title"), nulls: "last" })).toBe(false);
+    expect(order({ field: field("title", "en") })).toBe(false);
+    const after = (v: null | undefined) => ({
+        ...source,
+        query: { ...source.query, after: { values: [v], key: "one" } },
+    });
+    expect(coversSubset(after(null), after(undefined))).toBe(false);
 });
 
 test("field IN coverage contains a narrower key equality/conjunction", () => {

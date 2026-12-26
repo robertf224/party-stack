@@ -2,7 +2,6 @@ import { and, eq, field, lte } from "@party-stack/ontology-storage";
 import { Table } from "@party-stack/ontology-storage/tables";
 import { Clock, Effect, Schema } from "effect";
 import { BackendError } from "./index.js";
-import type { ClientView } from "./protocol.js";
 import type { OntologyStorageError } from "@party-stack/ontology-storage";
 import type { Transaction } from "@party-stack/ontology-storage/tables";
 
@@ -233,7 +232,13 @@ export const clientRegistry = (
         yield* tx.put(clients, record.client.clientId, { ...record, acceptedThrough: sequence });
         return { duplicate: false as const, value };
     });
-    const select = Effect.fnUntraced(function* (tx: Transaction, session: ClientSession, view?: ClientView) {
+    // The registry fences generations by their encoded membership. Only the
+    // delivery engine knows the physical plan that defines this membership.
+    const select = Effect.fnUntraced(function* (
+        tx: Transaction,
+        session: ClientSession,
+        view?: { readonly generation: number; readonly selection: unknown }
+    ) {
         const record = yield* validate(tx, session);
         const generation = view?.generation ?? 0;
         if (!Number.isSafeInteger(generation) || generation < (view ? 1 : 0))

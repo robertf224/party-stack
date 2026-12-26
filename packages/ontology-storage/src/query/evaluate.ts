@@ -308,7 +308,7 @@ export function validateQuery(query: Query): void {
     if (query.after && query.after.values.length !== (query.orderBy?.length ?? 0))
         throw new Error("Cursor must include one value for every ordering field.");
 }
-function compareCursors(left: Cursor, right: Cursor, query: Query): number {
+export function compareCursors(left: Cursor, right: Cursor, query: Query): number {
     for (let i = 0; i < (query.orderBy?.length ?? 0); i++) {
         const nulls = query.orderBy![i]!.nulls;
         if (nulls && (left.values[i] == null || right.values[i] == null)) {
@@ -328,10 +328,51 @@ export const compareRows = <A>(a: Row<A>, b: Row<A>, query: Query): number =>
     compareCursors(cursorOf(a, query), cursorOf(b, query), query);
 export const afterCursor = <A>(row: Row<A>, query: Query): boolean =>
     !query.after || compareCursors(cursorOf(row, query), query.after, query) > 0;
+/** Rechecking a fetched key set against its own IN filter would otherwise compare every
+ * row with every candidate. Build once per evaluation so changes between reads are visible.
+ * For string and finite number keys, Set membership agrees with compareScalar, including -0.
+ * Rich values such as dates still need value comparisons. */
+function keyMembership(where: Filter | undefined) {
+    if (where?.kind !== "in") return;
+    const values = inValues(where);
+    if (values.length < 16) return;
+    const keys = new Set<unknown>();
+    for (const value of values) {
+        if (typeof value !== "string" && typeof value !== "number") return;
+        keys.add(value);
+    }
+    return (row: unknown) => {
+        const value = operandValue(row, where.value.left);
+        validateScalar(value);
+        return keys.has(value);
+    };
+}
+
+/** Compile membership once per evaluation. This includes conjunctions added
+ * during authorization and residuals that span multiple storage pages. */
+export function compileFilter(where: Filter | undefined): (value: unknown) => boolean {
+    if (!where) return () => true;
+    if (where.kind === "and" || where.kind === "or") {
+        const tests = where.value.expressions.map(compileFilter);
+        return where.kind === "and"
+            ? (value) => tests.every((check) => check(value))
+            : (value) => tests.some((check) => check(value));
+    }
+    if (where.kind === "not") {
+        const test = compileFilter(where.value.expression);
+        return (value) => !test(value);
+    }
+    return keyMembership(where) ?? ((value) => matches(value, where));
+}
+
 export function applyQuery<A>(rows: readonly Row<A>[], query: Query = {}): Row<A>[] {
     validateQuery(query);
+    const indexed = rows.length > 1 ? compileFilter(query.where) : undefined;
     return rows
-        .filter((row) => matches(row.value, query.where) && afterCursor(row, query))
+        .filter(
+            (row) =>
+                (indexed ? indexed(row.value) : matches(row.value, query.where)) && afterCursor(row, query)
+        )
         .sort((a, b) => compareRows(a, b, query))
         .slice(query.offset ?? 0, query.limit === undefined ? undefined : (query.offset ?? 0) + query.limit);
 }

@@ -21,6 +21,7 @@ function writableFieldParameter(field: SalesforceFieldDescribe, operation: "crea
         type = optional(type);
     }
     return {
+        id: field.name,
         name: field.name,
         displayName: field.label || field.name,
         description: field.inlineHelpText ?? undefined,
@@ -113,6 +114,7 @@ export function synthesizeSalesforceCrudActionTypes(describe: SalesforceSObjectD
         actions.push(
             action(describe, "update", [
                 {
+                    id: "recordId",
                     name: "recordId",
                     displayName: `${describe.label} ID`,
                     type: {
@@ -130,6 +132,7 @@ export function synthesizeSalesforceCrudActionTypes(describe: SalesforceSObjectD
         actions.push(
             action(describe, "delete", [
                 {
+                    id: "recordId",
                     name: "recordId",
                     displayName: `${describe.label} ID`,
                     type: {

@@ -1,5 +1,8 @@
-import { toWebEgress } from "@party-stack/connect";
+import { makeConnectManager, toWebEgress } from "@party-stack/connect";
+import { connectEgress } from "@party-stack/connect/server";
 import { makeEncryptedValues } from "@party-stack/ontology-storage/encrypted";
+import { MemoryBlobBytesStore, Runtime } from "@party-stack/runtime";
+import { makeTestRuntime } from "@party-stack/runtime/testing";
 import { Effect, Schema } from "effect";
 import { expect, test, vi } from "vite-plus/test";
 import { makeSalesforceServiceConnector } from "./serviceConnector.js";
@@ -142,3 +145,102 @@ test.each(["OAuthConnection", "ApiKeyConnection"] as const)(
         );
     }
 );
+
+test("egress through a saved Salesforce connection renews a rejected service token and keeps the caller's request restrictions", async () => {
+    const partition = { owner: "team", namespace: "connections" };
+    const requests: Request[] = [];
+    let tokens = 0;
+    const connector = makeSalesforceServiceConnector({
+        loginUrl: "https://login.example",
+        fetch: async (input, init) => {
+            const request = new Request(input, init);
+            if (request.url === "https://login.example/services/oauth2/token") {
+                const body = new URLSearchParams(await request.text());
+                if (
+                    body.get("grant_type") !== "client_credentials" ||
+                    body.get("client_secret") !== "sample-secret"
+                )
+                    throw new Error("Expected client credentials.");
+                return Response.json({ access_token: "access-" + ++tokens, token_type: "Bearer" });
+            }
+            if (request.url !== "https://login.example/services/oauth2/userinfo")
+                throw new Error("Unexpected identity request.");
+            return Response.json({ user_id: "service-account" });
+        },
+    });
+    // Keep the actual connector and the manager's renewal coordinator.
+    // Only the two HTTP transports are synthetic.
+    const api = (request: Request) =>
+        Effect.sync(() => {
+            requests.push(request);
+            return requests.length === 1
+                ? new Response(null, { status: 401 })
+                : Response.json({ records: [] });
+        });
+    const service: ServiceConnector = {
+        ...connector,
+        acquire: (options) =>
+            connector.acquire({
+                ...options,
+                handlers: { ...options.handlers, fetch: api },
+            }),
+    };
+    await Effect.runPromise(
+        Effect.scoped(
+            Effect.gen(function* () {
+                const runtime = yield* makeTestRuntime({
+                    ...partition,
+                    blobBytes: new MemoryBlobBytesStore(),
+                    encryptionKeyring: Effect.promise(async () => {
+                        const key = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, [
+                            "encrypt",
+                            "decrypt",
+                        ]);
+                        return { active: Effect.succeed({ id: "key", key }), get: () => Effect.succeed(key) };
+                    }),
+                });
+                const manager = yield* makeConnectManager({
+                    startMaintenance: false,
+                    services: [{ connector: service, instances: [serviceInstance] }],
+                }).pipe(Effect.provideService(Runtime, runtime));
+                yield* manager.store.put("OAuthApplication", {
+                    id: "client",
+                    title: "Service",
+                    serviceInstance: serviceInstance.id,
+                    flow: "client-credentials",
+                    clientId: "client",
+                    clientSecret: yield* manager.values.encrypt(Schema.String, "sample-secret"),
+                });
+                const connection = yield* manager.connect.clientCredentials({ applicationId: "client" });
+                const source = { objectType: "OAuthConnection", property: "egress" } as const;
+                const egress = connectEgress({
+                    version: "1",
+                    source,
+                    instance: serviceInstance,
+                    resolve: () => Effect.succeed(manager),
+                });
+                const grant = {
+                    deployment: "site",
+                    node: "inventory",
+                    partition,
+                    principal: { user: "operator" },
+                    source: { ...source, primaryKey: connection.id },
+                };
+                const url =
+                    serviceInstance.instanceUrl + "/services/data/v60.0/query?q=SELECT+Id+FROM+Contact";
+                const response = yield* egress.fetch(
+                    new Request(url, { credentials: "omit", redirect: "manual" }),
+                    grant
+                );
+                expect(yield* Effect.promise(() => response.json())).toEqual({ records: [] });
+                expect(tokens).toBe(2);
+                expect(
+                    requests.map((r) => [r.url, r.redirect, r.credentials, r.headers.get("authorization")])
+                ).toEqual([
+                    [url, "manual", "omit", "Bearer access-1"],
+                    [url, "manual", "omit", "Bearer access-2"],
+                ]);
+            })
+        )
+    );
+});

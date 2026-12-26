@@ -1,6 +1,6 @@
 import { BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
-import { o, type OntologyIR } from "@party-stack/ontology-spec";
+import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import { eq, evaluateQuery, field } from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Cause, Clock, Deferred, Effect, Exit, Fiber, Schema, Scope } from "effect";
@@ -18,7 +18,7 @@ import type { CompiledSubset } from "@party-stack/ontology-backend/subset";
 // at once when the queue is stopped at a blocked action at or ahead of it, and in any
 // case once everything is released.
 
-const ir: OntologyIR = {
+export const ir: OntologyIR = {
     types: [],
     linkTypes: [],
     functions: [],
@@ -29,10 +29,10 @@ const ir: OntologyIR = {
             pluralDisplayName: "Items",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "ID", type: o.string({}) },
-                { name: "value", displayName: "Value", type: o.integer({}) },
-                { name: "group", displayName: "Group", type: o.string({}) },
-                { name: "version", displayName: "Version", type: o.integer({}) },
+                { name: "id", displayName: "ID", type: Type.string({}) },
+                { name: "value", displayName: "Value", type: Type.integer({}) },
+                { name: "group", displayName: "Group", type: Type.string({}) },
+                { name: "version", displayName: "Version", type: Type.integer({}) },
             ],
         },
     ],
@@ -40,7 +40,7 @@ const ir: OntologyIR = {
         {
             name: "increment",
             displayName: "Increment",
-            parameters: [{ name: "id", displayName: "ID", type: o.string({}) }],
+            parameters: [{ name: "id", displayName: "ID", type: Type.string({}) }],
             logic: [],
         },
     ],
@@ -475,7 +475,7 @@ const simulate = (scenario: typeof Scenario.Type, source: Clock.Clock, device: {
                 supportsIdempotency: scenario.idempotent ?? false,
                 executeFunction: () => Effect.void,
                 refresh: () => ({ pollIntervalMs: scenario.poll ? pollIntervalMs : false }),
-                loadSubset: (request) =>
+                scan: (request) =>
                     Effect.gen(function* () {
                         const subset = yield* compileObjectSubset(ir, request);
                         // The first primary-key list request after a commit is its read-back.
