@@ -1,4 +1,4 @@
-import { defineModule, schema as s } from "@party-stack/ontology-spec";
+import { module, schema as s } from "@party-stack/ontology-spec";
 import { createOntology } from "@party-stack/ontology-spec/program";
 import { context, field, literal, selectField, sub } from "@party-stack/ontology-spec/query/ir";
 import { buildModule } from "@party-stack/ontology-storage/module";
@@ -74,7 +74,7 @@ const owned = s.ontology({
     },
 });
 export const release = buildModule(
-    defineModule({
+    module({
         ontology: owned,
         imports: { ...imports, notes: { ontology: notes, version: "^3.0.0" } },
         functions: { preview: { external: "preview", version: "1" } },

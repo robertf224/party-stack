@@ -1,18 +1,8 @@
-/** A fixed import, or permission to open one public handle property.
- * Without "from", the property belongs to the handler's own ontology.
- * A nested issuer is named by its public ontology ID, never by a route. */
-export type EgressUse = string | EgressProperty;
-export interface EgressProperty {
-    readonly from?: string;
-    readonly ontology?: string;
-    readonly objectType: string;
-    readonly property: string;
-}
-export type FunctionEgress = Readonly<Record<string, readonly EgressUse[]>>;
+/** Fixed destinations supplied in a handler's environment. A saved
+ * connection instead grants access through a policy-visible property. */
+export type FunctionEgress = Readonly<Record<string, readonly string[]>>;
 
-export function declaredEgress(
-    functions: Readonly<Record<string, { readonly egress?: readonly EgressUse[] }>>
-) {
+export function declaredEgress(functions: Readonly<Record<string, { readonly egress?: readonly string[] }>>) {
     return Object.fromEntries(
         Object.entries(functions).flatMap(([name, fn]) =>
             fn.egress?.length ? [[name, fn.egress] as const] : []
@@ -22,8 +12,7 @@ export function declaredEgress(
 
 export function fixedEgress(uses: FunctionEgress | undefined) {
     const fixed = new Set<string>();
-    for (const grants of Object.values(uses ?? {}))
-        for (const use of grants) if (typeof use === "string") fixed.add(use);
+    for (const grants of Object.values(uses ?? {})) for (const name of grants) fixed.add(name);
     return fixed;
 }
 

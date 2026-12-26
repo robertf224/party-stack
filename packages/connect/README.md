@@ -194,9 +194,9 @@ connection key only selects a record within that manager, and the service
 login can differ from the application's user ID. Bump the version if the
 routing or connector implementation changes.
 
-For a `lookup` handler using an import named `inventory`, declare
-`egress: { lookup: [{ from: "inventory", objectType: "ExternalSessionConnection", property: "egress" }] }`.
-The consumer names the public property. Only the issuing inventory binds the provider.
+Import the inventory and expose the egress property through its policy only
+for approved accounts. All trusted handlers with that view can use the
+property. Only the issuing inventory binds the provider.
 To use the connector's WebSocket support, enable `webSocket: true` on the
 binding as well. The account remains subject to the inventory's policy and
 Connect checks the stored account, credential and expiry on send and around

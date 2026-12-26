@@ -3,7 +3,7 @@ import { BackendError, makeOntologyBackend } from "@party-stack/ontology-backend
 import { compileObjectSubset, objectSubset } from "@party-stack/ontology-backend/subset";
 import {
     adapter,
-    defineModule,
+    module,
     provide,
     cachedProxy,
     schema as s,
@@ -39,7 +39,7 @@ const world = s.ontology({
     context: { type: s.struct({ tenant: s.string(), user: s.string() }) },
     functions: { around: s.functionSignature({ parameters: coordinates, returnType: s.unknown() }) },
 });
-const map = defineModule({
+const map = module({
     ontology: world,
     imports: { atlas },
     functions: { around: { external: "around", version: "1" } },

@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import * as Pg from "@effect/sql-pg/PgClient";
 import * as SQLite from "@effect/sql-sqlite-node/SqliteClient";
-import { defineModule, Type, inputPath } from "@party-stack/ontology-spec";
+import { module, Type, inputPath } from "@party-stack/ontology-spec";
 import { compiledModel } from "@party-stack/ontology-storage/driver";
 import { columnLayouts, installModule } from "@party-stack/ontology-storage/module";
 import { applyQuery, cursorOf, eq, field } from "@party-stack/ontology-storage/tables";
@@ -23,7 +23,7 @@ const url = process.env.PARTY_STACK_TEST_POSTGRES_URL;
 if (dialect === "pg" && !url) throw new Error("Supply an isolated PARTY_STACK_TEST_POSTGRES_URL.");
 const property = (name, type) => ({ name, displayName: name, type });
 const string = Type.string({});
-const contract = defineModule({
+const contract = module({
     revision: "1",
     ontology: {
         objectTypes: [

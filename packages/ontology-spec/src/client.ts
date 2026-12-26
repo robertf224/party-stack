@@ -1,6 +1,6 @@
 import type { TypedOntology } from "./author.js";
 import type { ContractIR, ModuleImports, OntologyReferenceTargets, ModuleContract } from "./composition.js";
-import type { EgressUse, EgressMethod } from "./egress.js";
+import type { EgressMethod } from "./egress.js";
 import type { QueryDocument } from "./ir/index.js";
 import type { OntologyDefinition } from "./model.js";
 import type { AnyTypedQuery, QueryInputs, QueryResult } from "./query/typed.js";
@@ -35,7 +35,7 @@ export interface EffectOntologyClient<O extends OntologyDefinition = OntologyDef
 type Targets<IR> = string extends OntologyReferenceTargets<IR> ? never : OntologyReferenceTargets<IR>;
 /** A property-selected dependency has no fixed instance in the environment.
  * Its handle must be read under the caller's policy. */
-export type ModuleEnvironment<I extends ModuleImports, IR, E extends readonly EgressUse[] = []> = {
+export type ModuleEnvironment<I extends ModuleImports, IR, E extends readonly string[] = []> = {
     readonly [K in Exclude<keyof I, Targets<IR>>]: I[K] extends ModuleContract
         ? OntologyReference<
               ContractIR<I[K]>["id"] & string,
@@ -45,7 +45,7 @@ export type ModuleEnvironment<I extends ModuleImports, IR, E extends readonly Eg
           >
         : never;
 } & {
-    readonly [K in Extract<E[number], string>]: EgressReference<K>;
+    readonly [K in E[number]]: EgressReference<K>;
 };
 
 export interface EgressRequest {
@@ -104,12 +104,10 @@ export type ParentObject = Pick<NonNullable<OntologyReference["source"]>, "objec
 export interface FunctionContext<
     IR extends TypedOntology,
     I extends ModuleImports = {},
-    E extends readonly EgressUse[] = [],
+    E extends readonly string[] = [],
 > {
     readonly parentObject: ParentObject | null;
     readonly context: Caller<IR["Type"]>;
     readonly env: ModuleEnvironment<I, IR, E>;
-    readonly ontology: E extends readonly []
-        ? OntologyClient<IR["Type"]>
-        : FunctionOntologyClient<IR["Type"]>;
+    readonly ontology: FunctionOntologyClient<IR["Type"]>;
 }

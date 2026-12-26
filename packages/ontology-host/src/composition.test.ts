@@ -4,7 +4,7 @@ import { executeQuery } from "@party-stack/ontology-backend/query";
 import { compileObjectSubset, objectSubset } from "@party-stack/ontology-backend/subset";
 import {
     adapter,
-    defineModule,
+    module as makeModule,
     provide,
     cachedProxy,
     schema as s,
@@ -36,7 +36,7 @@ const scores = s.ontology({
         }),
     }),
 });
-const storage = defineModule({ ontology: scores });
+const storage = makeModule({ ontology: scores });
 
 const events = provide(cachedProxy(scores), { upstream: storage });
 const round = s.ontology({
@@ -45,7 +45,7 @@ const round = s.ontology({
     functions: { standings: s.functionSignature({ parameters: {}, returnType: s.unknown() }) },
 });
 const game = adapter(
-    defineModule({
+    makeModule({
         ontology: round,
         version: "1.2.0",
         imports: { events: scores, board: scores },
@@ -69,7 +69,7 @@ const lobby = s.ontology({
     }),
     functions: { totals: s.functionSignature({ parameters: {}, returnType: s.unknown() }) },
 });
-const home = defineModule({
+const home = makeModule({
     ontology: lobby,
     imports: { board: scores, match: { ontology: round, version: "^1.0.0" } },
     functions: { totals: { external: "totals", version: "1" } },
@@ -301,7 +301,7 @@ it.live(
                 },
                 functions: { compare: s.functionSignature({ parameters: {}, returnType: s.unknown() }) },
             });
-            const module = defineModule({
+            const module = makeModule({
                 ontology: directory,
                 imports: { east: scores, west: scores },
                 functions: { compare: { external: "compare", version: "1" } },
@@ -445,13 +445,13 @@ it.live("children import their own enclosing instance, its projections and a wor
             }),
         });
         const selection = { objectTypes: { Doc: ["id", "title"] } } as const;
-        const client = defineModule({
+        const client = makeModule({
             ontology: app,
             imports: { full: workspace, titles: projected(workspace, selection), board: scores },
             functions: { read: { external: "read", version: "1" } },
         });
         const service = provide(
-            defineModule({ ontology: workspace, imports: { board: scores } }),
+            makeModule({ ontology: workspace, imports: { board: scores } }),
             ({ self }) => {
                 const board = owned(storage);
                 return {
@@ -460,7 +460,7 @@ it.live("children import their own enclosing instance, its projections and a wor
                 };
             }
         );
-        const assembly = build(provide(defineModule({ ontology: catalog }), { workspace: service }));
+        const assembly = build(provide(makeModule({ ontology: catalog }), { workspace: service }));
         const read = () =>
             Effect.scoped(
                 Effect.gen(function* () {

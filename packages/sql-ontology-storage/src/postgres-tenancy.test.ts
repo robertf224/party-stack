@@ -2,7 +2,7 @@ import * as PgClient from "@effect/sql-pg/PgClient";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { makeHost, type BoundOntology } from "@party-stack/ontology-host";
 import {
-    defineModule,
+    module,
     provide,
     owned,
     isolated,
@@ -56,12 +56,12 @@ const directory = s.ontology({
         }),
     }),
 });
-const home = defineModule({ ontology: directory });
-const v1 = build(provide(home, { pad: owned(defineModule({ ontology: first }), { storage: pooled() }) }));
+const home = module({ ontology: directory });
+const v1 = build(provide(home, { pad: owned(module({ ontology: first }), { storage: pooled() }) }));
 const v2 = build(
     provide(home, {
         pad: owned(
-            defineModule({
+            module({
                 ontology: second,
                 migrations: [generateMigration(first, second)],
                 indexes: ({ ordered }) => ({ byBody: ordered("Entry", (entry) => [entry.body]) }),
@@ -321,9 +321,9 @@ test("one catalog deployment isolates workspace schemas and shares each workspac
             }),
         }),
     });
-    const app = provide(defineModule({ ontology: catalog }), {
+    const app = provide(module({ ontology: catalog }), {
         directory: provide(owned(home, { storage: isolated() }), {
-            pad: owned(defineModule({ ontology: first }), { storage: pooled() }),
+            pad: owned(module({ ontology: first }), { storage: pooled() }),
         }),
     });
     await Effect.runPromise(

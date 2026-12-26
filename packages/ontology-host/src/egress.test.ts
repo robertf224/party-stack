@@ -1,7 +1,7 @@
 import { it } from "@effect/vitest";
 import { makeOntologyBackend } from "@party-stack/ontology-backend";
 import {
-    defineModule,
+    module as makeModule,
     owned,
     pooled,
     adapter,
@@ -16,10 +16,17 @@ import {
     type EgressClient,
     type EgressReference,
 } from "@party-stack/ontology-spec";
-import { createOntology, deleteObject } from "@party-stack/ontology-spec/program";
+import { createOntology, deleteObject, updateObject } from "@party-stack/ontology-spec/program";
 import { queryBuilder } from "@party-stack/ontology-spec/query";
 import { context, eq, field, literal, selectField, sub } from "@party-stack/ontology-spec/query/ir";
-import { build, buildModule, decodeGraph, encodeGraph, lockfile } from "@party-stack/ontology-storage/module";
+import {
+    build,
+    buildModule,
+    decodeGraph,
+    encodeGraph,
+    lockfile,
+    verifyGraph,
+} from "@party-stack/ontology-storage/module";
 import { MemoryRuntime, Platform } from "@party-stack/runtime";
 import { Effect, Scope } from "effect";
 import { expect } from "vite-plus/test";
@@ -55,8 +62,8 @@ const app = s.ontology({
 });
 const read = queryBuilder<typeof app.Type>().from({ c: "Connection" });
 const source = { objectType: "Connection", property: "egress" };
-const grants = { direct: ["api"], viaRecord: [source] } as const;
-const module = defineModule({
+const grants = { direct: ["api"] } as const;
+const module = makeModule({
     ontology: app,
     egress: grants,
     functions: {
@@ -80,13 +87,13 @@ it("stores requirements in releases, restricts each binding and locks the public
     expect(requirements(module)).toEqual([["api"], ["saved"]]);
     const standalone = buildModule(module);
     expect(requirements(standalone)).toEqual([["api"], ["saved"]]);
-    expect(build(provide(defineModule({ release: standalone }), provideEgress)).id).toBe(graph.id);
+    expect(build(provide(makeModule({ release: standalone }), provideEgress)).id).toBe(graph.id);
     expect(requirements(provide(module, provideEgress))).toEqual([]);
     expect(() => build(provide(module, { api: provideEgress.api }))).toThrow(/saved/);
     // @ts-expect-error A fixed egress slot requires an egress binding.
     expect(() => provide(module, { api: module })).toThrow(/binding kind/);
     expect(() =>
-        provide(defineModule({ ontology: app, egress: { direct: ["saved"] } }), {
+        provide(makeModule({ ontology: app, egress: { direct: ["saved"] } }), {
             saved: provideEgress.saved,
         })
     ).toThrow(/already declares/);
@@ -95,30 +102,13 @@ it("stores requirements in releases, restricts each binding and locks the public
     expect(() => destination("clock", { methods: [] })).toThrow();
     expect(() => buildModule({ ...module, egress: { unknown: ["clock"] } })).toThrow(/unknown function/i);
     expect(() => buildModule({ ...module, egress: { direct: ["api", "api"] } })).toThrow(/duplicate/i);
-    expect(() =>
-        buildModule({ ...module, egress: { direct: [{ ...source, property: "missing" }] } })
-    ).toThrow(/unknown egress/i);
-    expect(() => buildModule({ ...module, egress: { direct: [{ from: "missing", ...source }] } })).toThrow(
-        /unknown egress/i
-    );
-    const missing = s.ontology({ id: "empty" });
-    expect(() =>
-        build(
-            provide(
-                defineModule({
-                    ontology: app,
-                    imports: { directory: missing },
-                    functions: module.functions,
-                    egress: { viaRecord: [{ from: "directory", ...source }] },
-                }),
-                { directory: defineModule({ ontology: missing }), saved: provideEgress.saved }
-            )
-        )
-    ).toThrow(/missing exported egress/i);
+    const legacy = structuredClone(graph);
+    Object.assign(legacy.nodes[graph.root]!.egress!.saved!, { reference: true });
+    expect(() => verifyGraph(legacy)).toThrow(/policy/);
     const pinned = lockfile(graph);
     expect(pinned.packages[graph.root]?.egress?.saved).toEqual({
         ...provideEgress.saved,
-        reference: true,
+        reference: "policy",
     });
     expect(() =>
         build(provide(module, { ...provideEgress, saved: destination("crm") }), { lock: pinned })
@@ -129,7 +119,7 @@ const fixture = () => {
     const calls: { request: Request; grant: EgressGrant }[] = [];
     let leaked: EgressClient | undefined;
     let copied = false;
-    const handlers = defineModule({
+    const handlers = makeModule({
         ontology: app,
         egress: grants,
         functions: {
@@ -193,7 +183,7 @@ it.live("fixed and row handles use one scoped function API. Extra read permissio
         });
         expect(plan.nodes[0]?.egress).toMatchObject({
             api: { destination: "clock" },
-            saved: { destination: "crm", reference: true },
+            saved: { destination: "crm", reference: "policy" },
         });
         yield* host.deploy(plan);
         const bound = yield* host.bind("docs", app);
@@ -218,25 +208,82 @@ it.live("fixed and row handles use one scoped function API. Extra read permissio
     }).pipe(Effect.scoped, Effect.provide(environment))
 );
 
-it.live("the installed release limits even a loaded implementation that requests a sibling grant", () =>
+it.live("a policy grants and revokes code access while the connection stays visible", () =>
     Effect.gen(function* () {
         const f = fixture();
+        const authority = s.ontology({
+            id: "accounts",
+            context: { type: s.struct({ user: s.string() }) },
+            objectTypes: {
+                Connection: s.objectType({
+                    primaryKey: "id",
+                    properties: { ...properties, allowCodeAccess: s.boolean() },
+                }),
+            },
+            actionTypes: ({ createObject, objectReference }) => ({
+                add: s.actionType({
+                    parameters: properties,
+                    program: (args) => [createObject("Connection", { ...args, allowCodeAccess: false })],
+                }),
+                approve: s.actionType({
+                    parameters: { id: objectReference("Connection"), allowed: s.boolean() },
+                    program: ({ id, allowed }) => [updateObject(id, { allowCodeAccess: allowed })],
+                }),
+            }),
+            functions: { viaRecord: fn },
+            policy: {
+                objects: {
+                    select: [
+                        sub("inventory", { ...all, select: [selectField("id", field("c", "id"))] }),
+                        sub("usable", { ...all, where: eq(field("c", "allowCodeAccess"), literal(true)) }),
+                    ],
+                },
+                actions: ["add", "approve"].map((actionType) => ({
+                    actionType,
+                    check: eq(context("user"), literal("admin")),
+                })),
+                functions: [
+                    {
+                        function: "viaRecord",
+                        check: literal(true),
+                        additionalObjects: { select: [sub("all", all)] },
+                    },
+                ],
+            },
+        });
+        const manager = makeModule({
+            ontology: authority,
+            functions: { viaRecord: module.functions.viaRecord },
+        });
         const host = yield* makeHost(f.options);
-        const release = buildModule({ ...module, egress: { direct: ["api"] } });
-        const current = buildModule(module);
-        expect(release.manifest.implementation.functions.viaRecord!.version).not.toBe(
-            current.manifest.implementation.functions.viaRecord!.version
-        );
-        expect(release.manifest.implementation.functions.direct!.version).toBe(
-            current.manifest.implementation.functions.direct!.version
-        );
-        expect(release.manifest.imports).toBeUndefined();
-        yield* host.deploy("isolated", build(provide(defineModule({ release }), provideEgress)));
-        const home = yield* (yield* host.bind("isolated", app)).get({ user: "alice" });
-        yield* home.backend.applyAction(create);
-        expect(yield* Effect.isFailure(home.backend.executeFunction("viaRecord", {}))).toBe(true);
-        expect(f.calls).toEqual([]);
-        expect(yield* home.backend.executeFunction("direct", {})).toBe("fixed");
+        yield* host.deploy("accounts", build(provide(manager, { saved: provideEgress.saved })));
+        const bound = yield* host.bind("accounts", authority);
+        const admin = yield* bound.get({ user: "admin" });
+        const alice = yield* bound.get({ user: "alice" });
+        yield* admin.backend.applyAction(create);
+        const set = (allowed: boolean) => ({
+            name: "approve",
+            id: String(allowed),
+            parameters: { id: "one", allowed },
+        });
+        const lookup = () => alice.backend.executeFunction("viaRecord", {});
+        const visible = () =>
+            alice.backend.query({
+                select: [sub("rows", { ...all, select: [selectField("id", field("c", "id"))] })],
+            });
+        expect((yield* visible()).rows).toEqual([{ id: "one" }]);
+        expect(yield* Effect.isFailure(alice.backend.applyAction(set(true)))).toBe(true);
+        expect(yield* Effect.isFailure(lookup())).toBe(true);
+        yield* admin.backend.applyAction(set(true));
+        expect(yield* lookup()).toBe("saved");
+        const client = yield* alice.egress!.open(handle);
+        const names = yield* alice.projected({ objectTypes: { Connection: ["id"] } });
+        expect(yield* Effect.isFailure(names.egress!.open(handle))).toBe(true);
+        yield* admin.backend.applyAction(set(false));
+        expect(yield* Effect.isFailure(client.fetch("/api/me"))).toBe(true);
+        expect(yield* Effect.isFailure(lookup())).toBe(true);
+        expect((yield* visible()).rows).toEqual([{ id: "one" }]);
+        expect(f.calls).toHaveLength(1);
     }).pipe(Effect.scoped, Effect.provide(environment))
 );
 
@@ -444,51 +491,10 @@ const library = s.ontology({
     }),
 });
 
-const libraryModule = provide(defineModule({ ontology: library, imports: { preview } }), ({ self }) => ({
+const libraryModule = provide(makeModule({ ontology: library, imports: { preview } }), ({ self }) => ({
     preview: parentObject(self),
     saved: provideEgress.saved,
 }));
-
-it("a nested issuer must be unique among the import's public reference targets", () => {
-    const branch = (id: string) =>
-        s.ontology({
-            id,
-            objectTypes: {
-                Item: s.objectType({
-                    primaryKey: "id",
-                    properties: { id: s.string(), preview: s.ontologyReference(preview) },
-                }),
-            },
-        });
-    const left = branch("left");
-    const right = branch("right");
-    const catalog = s.ontology({
-        id: "catalog",
-        objectTypes: {
-            Directory: s.objectType({
-                primaryKey: "id",
-                properties: {
-                    id: s.string(),
-                    left: s.ontologyReference(left),
-                    right: s.ontologyReference(right),
-                },
-            }),
-        },
-    });
-    const connect = provide(defineModule({ ontology: preview }), { saved: provideEgress.saved });
-    const a = provide(defineModule({ ontology: left }), { preview: connect });
-    const b = provide(defineModule({ ontology: right }), { preview: connect });
-    const both = provide(defineModule({ ontology: catalog }), { left: a, right: b });
-    const lookup = (ir: typeof catalog | typeof left) =>
-        defineModule({
-            ontology: s.ontology({ id: "lookup", functions: { lookup: fn } }),
-            imports: { documents: ir },
-            functions: { lookup: { javascript: "lookup" } },
-            egress: { lookup: [{ from: "documents", ontology: "preview", ...source }] },
-        });
-    expect(() => build(provide(lookup(catalog), { documents: both }))).toThrow(/ambiguous egress issuer/i);
-    expect(() => build(provide(lookup(left), { documents: a }))).not.toThrow();
-});
 
 it.live("a function follows the public reference path through a composition and a cache", () =>
     Effect.gen(function* () {
@@ -499,13 +505,12 @@ it.live("a function follows the public reference path through a composition and 
             cache: provide(cachedProxy(library), { upstream: libraryModule }),
         });
         const api = compose({ ontology: portal, imports: { inventory: library, lookup } });
-        const settings = (ontology: string) => ({
+        const settings = {
             ontology: lookup,
             imports: { library },
-            egress: { lookup: [{ from: "library", ontology, ...source }] },
-        });
-        const handlers = defineModule({
-            ...settings("preview"),
+        };
+        const handlers = makeModule({
+            ...settings,
             functions: {
                 lookup: async (_, { ontology, env }) => {
                     const documents = await ontology.open(env.library);
@@ -521,25 +526,23 @@ it.live("a function follows the public reference path through a composition and 
                 },
             },
         });
-        const assemble = (ontology: string) =>
-            build(
-                provide(api, () => ({
-                    inventory,
-                    lookup: provide(
-                        defineModule({
-                            ...settings(ontology),
-                            functions: { lookup: { javascript: "lookup" } },
-                        }),
-                        { library: inventory }
-                    ),
-                }))
-            );
-        expect(() => assemble("cache")).toThrow(/egress issuer/i);
+        const assembly = build(
+            provide(api, () => ({
+                inventory,
+                lookup: provide(
+                    makeModule({
+                        ...settings,
+                        functions: { lookup: { javascript: "lookup" } },
+                    }),
+                    { library: inventory }
+                ),
+            }))
+        );
         const host = yield* makeHost({
             ...f.options,
             functions: { loadJavaScript: () => Effect.succeed(handlers.functions) },
         });
-        yield* host.deploy("portal", decodeGraph(encodeGraph(assemble("preview"))));
+        yield* host.deploy("portal", decodeGraph(encodeGraph(assembly)));
         const home = yield* (yield* host.bind("portal", portal)).get({});
         yield* home.backend.applyAction(create);
         expect(yield* home.backend.executeFunction("lookup", {})).toBe("saved");
@@ -609,7 +612,7 @@ it.live("a provider evaluates an outer host policy in its current read transacti
                 },
             },
         });
-        const nested = defineModule({
+        const nested = makeModule({
             ...module,
             functions: { ...module.functions, viaRecord: { external: "probe", version: "1" } },
         });

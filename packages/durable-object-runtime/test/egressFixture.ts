@@ -1,4 +1,4 @@
-import { defineModule, schema as s } from "@party-stack/ontology-spec";
+import { module, schema as s } from "@party-stack/ontology-spec";
 import { createOntology } from "@party-stack/ontology-spec/program";
 import { queryBuilder } from "@party-stack/ontology-spec/query";
 import { context, eq, field, literal, selectField, sub } from "@party-stack/ontology-spec/query/ir";
@@ -27,15 +27,7 @@ export const vault = s.ontology({
 const localProperties = { ...properties, vault: s.ontologyReference(vault) };
 const local = { ...all, select: Object.keys(localProperties).map((k) => selectField(k, field("c", k))) };
 export const imports = { inventory };
-const accountEgress = { objectType: "Account", property: "egress" } as const;
-const permissions = {
-    request: [
-        "directory",
-        accountEgress,
-        { from: "inventory", ...accountEgress },
-        { from: "vault", ...accountEgress },
-    ],
-} as const;
+const permissions = { request: ["directory"] } as const;
 const signature = s.functionSignature({
     parameters: { path: s.string(), mode: s.string() },
     returnType: s.string(),
@@ -65,7 +57,7 @@ export const reader = s.ontology({
 export const api = { ...reader, policy: undefined };
 const query = queryBuilder<typeof reader.Type>().from({ c: "Account" });
 const external = queryBuilder<typeof inventory.Type>().from({ c: "Account" });
-export const handler = defineModule({
+export const handler = module({
     ontology: reader,
     imports,
     egress: permissions,
@@ -118,7 +110,7 @@ export const handler = defineModule({
     },
 });
 export const release = buildModule(
-    defineModule({
+    module({
         ontology: reader,
         imports,
         egress: permissions,

@@ -18,7 +18,7 @@ function literal(source: SourceFile, node: Node | undefined) {
         if (Node.isIdentifier(node)) node = source.getVariableDeclaration(node.getText())?.getInitializer();
         else if (
             Node.isCallExpression(node) &&
-            ["defineModule", "owned", "provide"].includes(node.getExpression().getText())
+            ["module", "owned", "provide"].includes(node.getExpression().getText())
         )
             node = node.getArguments()[0];
         else if (
@@ -112,7 +112,7 @@ function entries(path: string, route: readonly string[]) {
                     continue;
                 }
             }
-            if (["defineModule", "owned", "provide"].includes(callee)) node = args[0];
+            if (["module", "owned", "provide"].includes(callee)) node = args[0];
             else break;
         } else if (
             Node.isParenthesizedExpression(node) ||

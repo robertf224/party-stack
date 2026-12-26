@@ -7,7 +7,7 @@ import { Deferred, Effect, Layer } from "effect";
 import { expect, expectTypeOf, test } from "vite-plus/test";
 import { createOntologyReplica, type ReferencedReplica } from "./live/OntologyReplica.js";
 import { localClient } from "./local.js";
-import { build, defineModule, provide } from "./module.js";
+import { build, module, provide } from "./module.js";
 import { createOntology, deleteObject } from "./program.js";
 
 const run = { id: s.string(), text: s.string() };
@@ -40,7 +40,7 @@ const workspace = s.ontology({
         }),
     }),
 });
-const app = provide(defineModule({ ontology: workspace }), { editor: defineModule({ ontology: editor }) });
+const app = provide(module({ ontology: workspace }), { editor: module({ ontology: editor }) });
 const documents = queryBuilder<typeof workspace.Type>()
     .from({ d: "Document" })
     .select(({ d }) => ({ editor: d.editor }));

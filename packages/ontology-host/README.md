@@ -14,7 +14,7 @@ Here all members of a tenant can read and edit its documents. The
 
 ```ts
 import { makeHost } from "@party-stack/ontology-host";
-import { defineModule, provide, schema as s, type OntologyReference } from "@party-stack/ontology-spec";
+import { module, provide, schema as s, type OntologyReference } from "@party-stack/ontology-spec";
 import { createOntology } from "@party-stack/ontology-spec/program";
 import { field, selectField, sub } from "@party-stack/ontology-spec/query/ir";
 import { build } from "@party-stack/ontology-storage/module";
@@ -51,8 +51,8 @@ const library = s.ontology({
     }),
 });
 
-const app = provide(defineModule({ ontology: library }), {
-    editor: defineModule({ ontology: editor, version: "1.0.0" }),
+const app = provide(module({ ontology: library }), {
+    editor: module({ ontology: editor, version: "1.0.0" }),
 });
 const graph = build(app);
 
@@ -125,7 +125,7 @@ For example, a publishing module can read the same catalog for every book.
 import { queryBuilder } from "@party-stack/ontology-spec/query";
 
 const entries = queryBuilder<typeof library.Type>().from({ e: "Entry" });
-const publishing = defineModule({
+const publishing = module({
     ontology: s.ontology({
         id: "publishing",
         context: { type: s.struct({ user: s.string() }) },
@@ -203,7 +203,7 @@ Inspect `plan.nodes[i].functionEgress` before deploying.
 ```ts
 import { egress } from "@party-stack/ontology/module";
 
-const reader = defineModule({
+const reader = module({
     ontology: s.ontology({
         id: "reader",
         functions: { status: s.functionSignature({ parameters: {}, returnType: s.string() }) },
@@ -258,26 +258,25 @@ slot. Bind it on the module that owns the property, for example
 `provide(inventory, { saved: egress("accounts", { pathPrefix: "/api" }) })`.
 The driver for `accounts` must declare the exact `source: { objectType, property }`.
 The issuing ontology attaches the row key when projecting the property.
-Grant code access to the specific public field the function needs.
+Control access with the inventory's policy. For example, let a user read an
+account's ID and expose the egress property only when an administrator has
+set `allowCodeAccess`. Every trusted handler with the same view can use that
+property. Give a consumer a projection without the property when it only
+needs metadata. Extra objects granted for a function's reads do not authorize
+outbound requests.
+
+The consuming module imports the inventory. Only fixed destinations need
+entries in the function's `egress` list.
 
 ```ts
-const api = { objectType: "Account", property: "egress" } as const;
-
-const module = defineModule({
+const definition = module({
     ontology,
     imports: { inventory },
-    egress: { lookup: [{ from: "inventory", ...api }] },
     functions: { lookup },
 });
 ```
 
-Omit `from` for a property on the function's own ontology. A sibling import or
-another property using the same provider requires its own grant. For an issuer
-inside a referenced ontology, add its public ID, for example
-`{ from: "library", ontology: "preview", ...api }`. The linker follows public
-references through compositions and caches and rejects missing or ambiguous
-issuers. The function still has to obtain a readable handle on the right view.
-The host checks the caller's access again on every dispatch.
+Open a saved handle through the ontology that supplied it.
 
 ```ts
 const inventory = await ontology.open(env.inventory);
@@ -396,7 +395,7 @@ between layouts requires an explicit transfer.
   leaves and deduplicates identical bundles in a verified graph. The CLI can
   bundle inline functions in static `provide` trees, including child modules
   imported from relative files. Package dynamic choices as leaves first. Use
-  `defineModule({ release, exports: { functions: ["label"] } })` to expose
+  `module({ release, exports: { functions: ["label"] } })` to expose
   a smaller public contract from a packaged release. Exports never change the
   dependencies the implementation needs. An unexported reference field cannot
   become a fixed import by narrowing the public schema.

@@ -9,7 +9,7 @@ import { Effect, Layer } from "effect";
 import { expect, test } from "vite-plus/test";
 import { makeOntologyReplica } from "./live/OntologyReplica.js";
 import { localClient } from "./local.js";
-import { build, defineModule, provide, projected } from "./module.js";
+import { build, module, provide, projected } from "./module.js";
 import { createOntology } from "./program.js";
 
 const id = s.string();
@@ -88,9 +88,9 @@ const catalog = s.ontology({
     },
 });
 const release = build(
-    provide(defineModule({ ontology: catalog }), {
-        workspace: provide(defineModule({ ontology: workspace }), {
-            editor: defineModule({ ontology: editor }),
+    provide(module({ ontology: catalog }), {
+        workspace: provide(module({ ontology: workspace }), {
+            editor: module({ ontology: editor }),
         }),
     })
 );

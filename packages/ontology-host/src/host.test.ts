@@ -4,7 +4,7 @@ import { objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import {
     adapter,
-    defineModule,
+    module as makeModule,
     owned,
     memory as volatileStorage,
     exportedOntology,
@@ -61,7 +61,7 @@ const notes = s.ontology({
     },
 });
 const exports = { objectTypes: { Note: ["id", "title"] }, actionTypes: ["post"] } as const;
-const module = defineModule({ ontology: notes, exports });
+const module = makeModule({ ontology: notes, exports });
 const api = exportedOntology(notes, exports);
 const graph = build(module);
 const request = { id: "same", name: "post", parameters: { id: "1", title: "first" } };
@@ -295,7 +295,7 @@ it.effect("the same authority rechecks function access per principal and snapsho
             },
         });
         const graph = build(
-            defineModule({
+            makeModule({
                 ontology,
                 functions: { report: { external: "report", version: "1" } },
             })
@@ -340,14 +340,14 @@ it.effect("rejects new graphs before replacing a working head when a dependency 
         const active = yield* binding.get(principal);
         const anonymous = s.ontology({});
         const anonymousGraph = build(
-            provide(defineModule({ ...module, imports: { other: anonymous } }), {
-                other: defineModule({ ontology: anonymous }),
+            provide(makeModule({ ...module, imports: { other: anonymous } }), {
+                other: makeModule({ ontology: anonymous }),
             })
         );
         expect(yield* Effect.isFailure(host.publish(anonymousGraph))).toBe(true);
         const other = s.ontology({ id: "other" });
         const unresolved = build(
-            provide(defineModule({ ...module, imports: { other } }), {
+            provide(makeModule({ ...module, imports: { other } }), {
                 other: adapter(other, "other"),
             })
         );
@@ -406,7 +406,7 @@ it.effect("malformed untyped callers never reach a provider, even with an empty 
 it.effect("pins the driver on the deployment independently of the portable release", () =>
     Effect.gen(function* () {
         const external = s.ontology({ id: "directory" });
-        const graph = build(adapter(defineModule({ ontology: external, version: "1.0.0" }), "directory"));
+        const graph = build(adapter(makeModule({ ontology: external, version: "1.0.0" }), "directory"));
         const catalog = makeDeployments(
             (yield* (yield* Platform).acquire({ namespace: "site", owner: "deployments" })).tables
         );
@@ -509,7 +509,7 @@ it.live(
             });
             const graph = build(
                 provide(
-                    defineModule({
+                    makeModule({
                         ontology: app,
                         functions: { lookup: { javascript: "private executable" } },
                         imports: { defaultSource: data },

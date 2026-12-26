@@ -225,7 +225,7 @@ follows a readable pad reference. The host computes the partition and calls
 the same object. Another document or tenant gets a different object.
 
 1. Build the owned release with `buildModule`. Declare the public leaf with
-   `adapter(defineModule({ ontology: pad, imports }), "pad")` and supply its
+   `adapter(module({ ontology: pad, imports }), "pad")` and supply its
    dependencies with `provide`. For a contract with ID `"pad"`, register
    `adapters: { pad: durableObjectProvider(env.PADS, release.id) }` on the host.
    The deployment pins the physical worker version. An object handler can call
@@ -257,9 +257,9 @@ as a local function. For a fixed destination, declare
 `adapter(reader, "remote", { egress: ["directory"] })` on the hosting Worker.
 Supply `directory` with `egress` at assembly time.
 For access through a stored account, declare `egressReference("saved")` on the
-property and bind that slot to a provider that checks the account. Add
-`{ from: "inventory", objectType: "Account", property: "egress" }` to the request function's
-egress list when it opens the inventory import. The calling
+property and bind that slot to a provider that checks the account. Use the
+inventory policy and projection to limit which handles are visible to the caller.
+The calling
 Worker owns the destination, credentials and request limits.
 
 ```ts

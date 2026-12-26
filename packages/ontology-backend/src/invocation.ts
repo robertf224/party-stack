@@ -1,7 +1,7 @@
 import { immutableDefinition } from "@party-stack/ontology-spec";
 import { SourcedEgressReference, SourcedOntologyReference } from "@party-stack/ontology-spec/effect";
 import { compileQuery, isTypedQuery } from "@party-stack/ontology-spec/query";
-import { egressTargets, referenceTargets } from "@party-stack/ontology-spec/utils";
+import { referenceTargets } from "@party-stack/ontology-spec/utils";
 import { satisfiesModuleVersion } from "@party-stack/ontology-storage/module";
 import { Context, Effect, FiberSet, Semaphore, Schema, type Scope } from "effect";
 import { BackendError, classifyBackendFailure } from "./errors.js";
@@ -13,8 +13,6 @@ import type {
     OntologyIR,
     ParentObject,
     EgressReference,
-    EgressUse,
-    EgressProperty,
     EgressMessage,
     EgressClient,
     EffectEgressSocket,
@@ -120,116 +118,28 @@ const failure = (kind: "SessionExpired" | "InvalidConfiguration" | "NotFound", m
     new BackendError({ operation: "executeFunction", kind, message, retryable: false });
 const expired = () => failure("SessionExpired", "This function has returned.");
 
-const denied = () => failure("NotFound", "Resource not found.");
-
-// A visible handle is usable only at its declared property. Pin the binding
-// from the receiving view, then let the issuer verify the actual row again.
-function permitted(
-    ir: OntologyIR,
-    grants: readonly EgressProperty[],
-    open?: OpenEgress
-): OpenEgress | undefined {
-    if (!open || !grants.length) return;
-    const allowed = grants.flatMap((grant) => {
-        const slots = egressTargets(ir, grant);
-        return slots.size === 1 ? [{ ...grant, slot: [...slots][0] }] : [];
-    });
-    if (!allowed.length) return;
-    return (ref, read) =>
-        Schema.decodeUnknownEffect(SourcedEgressReference)(ref).pipe(
-            Effect.mapError(denied),
-            Effect.map(immutableDefinition),
-            Effect.flatMap((value) =>
-                allowed.some(
-                    ({ objectType, property, slot }) =>
-                        value.source.objectType === objectType &&
-                        value.source.property === property &&
-                        value.egress === slot
-                )
-                    ? open(value, read)
-                    : Effect.fail(denied())
-            )
-        );
-}
-
-function limited(view: OntologyView, grants: readonly EgressProperty[], issuer?: string): OntologyView {
-    const open = permitted(
-        view.ir,
-        grants.filter((g) => g.ontology === issuer),
-        view.egress?.open
-    );
-    // Direct grants end here. Named issuers can be reached only through
-    // public references below this import, never through a sibling import.
-    const nested = grants.filter((g) => g.ontology && g.ontology !== issuer);
-    return Object.freeze({
-        ir: view.ir,
-        context: view.context,
-        backend: view.backend,
-        ...(open && { egress: Object.freeze({ open }) }),
-        open: follow(view.open, (child, id) => limited(child, nested, id)),
-    });
-}
-
-function follow(
-    open: NonNullable<HandlerInvocation["open"]>,
-    select: (child: OntologyView, id: string) => OntologyView
-): NonNullable<HandlerInvocation["open"]> {
-    return (ref, read) =>
-        Schema.decodeUnknownEffect(SourcedOntologyReference)(ref).pipe(
-            Effect.mapError(denied),
-            Effect.map(immutableDefinition),
-            Effect.flatMap((value) => Effect.map(open(value, read), (child) => select(child, value.ontology)))
-        );
-}
-
-/** Fixed imports and row-selected children both start a new public view. */
-export function functionEgress(ir: OntologyIR, uses: readonly EgressUse[] = []) {
-    const fixed = uses.filter((use) => typeof use === "string");
-    const grants = uses.filter((use) => typeof use !== "string");
-    const local = grants.filter((g) => !g.from);
-    const imported = (view: OntologyView, name: string) =>
-        limited(
-            view,
-            grants.filter((g) => g.from === name)
-        );
+/** Only fixed, ambient clients are function dependencies. Stored handles
+ * use the same caller projection and live source check as ontology.open. */
+export function withFixedEgress(names: readonly string[] = []) {
     return <A>(run: Effect.Effect<A, BackendError>) =>
         Effect.flatMap(CurrentInvocation, (source) => {
             if (!source)
-                return uses.length
+                return names.length
                     ? Effect.fail(failure("InvalidConfiguration", "Function egress needs a host."))
                     : run;
-            const selected: Record<string, ReturnType<OpenEgress>> = Object.create(null);
-            for (const key of fixed) {
+            if (!names.length && !source.egress) return run;
+            const egress: Record<string, ReturnType<OpenEgress>> = Object.create(null);
+            for (const key of names) {
                 if (!source.egress || !Object.hasOwn(source.egress, key))
                     return Effect.fail(
                         failure("InvalidConfiguration", "Missing egress binding " + key + ".")
                     );
-                selected[key] = source.egress[key]!;
+                egress[key] = source.egress[key]!;
             }
-            const imports = Object.fromEntries(
-                Object.entries(source.imports).map(([name, binding]) => [
-                    name,
-                    binding.fixed
-                        ? Object.freeze({
-                              ...binding,
-                              fixed: Object.freeze({
-                                  reference: binding.fixed.reference,
-                                  resolve: Effect.map(binding.fixed.resolve, (view) => imported(view, name)),
-                              }),
-                          })
-                        : binding,
-                ])
-            );
             return Effect.provideService(
                 run,
                 CurrentInvocation,
-                Object.freeze({
-                    ...source,
-                    imports: Object.freeze(imports),
-                    egress: Object.freeze(selected),
-                    openEgress: permitted(ir, local, source.openEgress),
-                    open: source.open && follow(source.open, imported),
-                })
+                Object.freeze({ ...source, egress: Object.freeze(egress) })
             );
         });
 }

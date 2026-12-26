@@ -13,7 +13,7 @@ import { Clock, Effect } from "effect";
 import { TestClock } from "effect/testing";
 import { Temporal } from "temporal-polyfill";
 import { expect } from "vite-plus/test";
-import { adapter, build, cachedProxy, compose, defineModule, provide, proxy, egress } from "./module.js";
+import { adapter, build, cachedProxy, compose, module, projected, provide, proxy, egress } from "./module.js";
 
 const source = { objectType: "ExternalSessionConnection", property: "egress" } as const;
 const instance = { id: "workspace", service: "directory", instanceUrl: "https://directory.example" };
@@ -55,24 +55,28 @@ const rows = queryBuilder<typeof inventory.Type>()
     .from({ c: "ExternalSessionConnection" })
     .select(({ c }) => ({ id: c.id, egress: c.egress }));
 const imports = { connect: inventory };
-const handlers = defineModule({
+const handlers = module({
     ontology: app,
     imports,
-    egress: { lookup: [{ from: "connect", ...source }] },
     functions: {
         lookup: async (_, { ontology, env }) => {
             const connect = await ontology.open(env.connect);
-            const [account] = await connect.query(rows);
+            const inventory =
+                "mirror" in env ? await ontology.open(env.mirror as typeof env.connect) : connect;
+            const [account] = await inventory.query(rows);
             if (!account) return "no access";
-            const directory = await connect.egress.open(account.egress);
+            const directory = await connect.egress.open(account.egress).catch((error: unknown) => {
+                if ("mirror" in env) return undefined;
+                throw error;
+            });
+            if (!directory) return "projection denied";
             return (await directory.fetch("/api/me")).text();
         },
     },
 });
-const application = defineModule({
+const application = module({
     ontology: app,
     imports,
-    egress: { lookup: [{ from: "connect", ...source }] },
     functions: { lookup: { javascript: "lookup" } },
 });
 const direct = provide(adapter(inventory, "inventory"), {
@@ -159,7 +163,7 @@ for (const [name, connect] of [
             const a = yield* fixture("a", sent);
             const b = yield* fixture("b", sent);
             const resolve = ({ deployment }: { deployment: string }) =>
-                deployment === "a"
+                deployment === "a" || deployment === "projected-a"
                     ? Effect.succeed(a)
                     : deployment === "b"
                       ? Effect.succeed(b)
@@ -191,19 +195,20 @@ for (const [name, connect] of [
                 const view = yield* bound.get({ user });
                 return yield* view.backend.executeFunction("lookup", {});
             });
-            // Reusing a slot name in another imported inventory must not
-            // give a function that inventory's authority, even when the
-            // underlying provider, object keys and caller all match.
-            const other = defineModule({
+            // Bind a metadata-only view alongside a complete one. Access to
+            // the complete sibling must not widen the projected view.
+            const fields = { objectTypes: { ExternalSessionConnection: ["id"] } } as const;
+            const other = module({
                 ontology: app,
-                imports: { connect: inventory, mirror: inventory },
+                imports: { connect: projected(inventory, fields), mirror: inventory },
                 functions: application.functions,
-                egress: { lookup: [{ from: "mirror", ...source }] },
             });
-            yield* host.deploy("a", build(provide(other, { connect, mirror: connect })));
-            expect(yield* Effect.isFailure(read("a", "alice"))).toBe(true);
+            yield* host.deploy(
+                "projected-a",
+                build(provide(other, { connect: projected(connect, fields), mirror: connect }))
+            );
+            expect(yield* read("projected-a", "alice")).toBe("projection denied");
             expect(sent).toEqual([]);
-            yield* host.deploy("a", graph);
             expect(yield* read("a", "guest")).toBe("no access");
             expect(yield* read("a", "alice")).toBe("profile-a");
             expect(yield* read("b", "alice")).toBe("profile-b");

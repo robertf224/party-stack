@@ -2,7 +2,7 @@ import { it } from "@effect/vitest";
 import { liveQuery, materializeQuery, objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import {
-    defineModule,
+    module,
     owned,
     memory as volatileStorage,
     provide,
@@ -40,7 +40,7 @@ const editor = s.ontology({
         actions: [{ actionType: "append", check: eq(context("user"), literal("alice")) }],
     },
 });
-const editing = defineModule({ ontology: editor });
+const editing = module({ ontology: editor });
 const handle = s.ontologyReference(editor);
 const fields = { id: s.string(), owner: s.string() };
 const documents = s.ontology({
@@ -96,7 +96,7 @@ const documents = s.ontology({
         ],
     },
 });
-const workspace = defineModule({ ontology: documents });
+const workspace = module({ ontology: documents });
 const app = provide(workspace, { editor: editing });
 const graph = decodeGraph(encodeGraph(build(app)));
 const add = (id: string) => ({
@@ -121,13 +121,13 @@ it("the property declares a reference without giving the application a selector 
     expect(requirements(app)).toEqual([]);
     expect(graph.nodes[graph.root]!.imports.editor?.reference).toBe(true);
     // An implementation-only field must never turn a required version into a fixed grant.
-    const hidden = provide(defineModule({ ontology: documents, exports: {}, imports: { editor } }), {
+    const hidden = provide(module({ ontology: documents, exports: {}, imports: { editor } }), {
         editor: editing,
     });
     const hiddenGraph = build(hidden);
     expect(hiddenGraph.nodes[hiddenGraph.root]!.imports.editor?.reference).toBe(true);
     expect(() => build(workspace)).toThrow(/Missing module import/);
-    const ordinary = provide(defineModule({ ...workspace, imports: { singleton: editor } }), {
+    const ordinary = provide(module({ ...workspace, imports: { singleton: editor } }), {
         singleton: editing,
     });
     expect(() => build(ordinary)).toThrow(/Missing module import/);
@@ -135,7 +135,7 @@ it("the property declares a reference without giving the application a selector 
     expect(() => provide(app, { editor: editing })).toThrow(/Already provided/);
     // @ts-expect-error An ordinary module without references has no editor slot.
     expect(() => provide(editing, { editor: editing })).toThrow(/Unknown import/);
-    const other = defineModule({ ontology: s.ontology({ id: "other" }) });
+    const other = module({ ontology: s.ontology({ id: "other" }) });
     expect(() => build(provide(workspace, { editor: other }))).toThrow(/Unexpected reference target/);
 });
 
@@ -337,7 +337,7 @@ it.effect("an untyped action parameter cannot turn guessed data into a grant", (
         const unsafe = structuredClone(documents);
         const share = unsafe.actionTypes.find((action) => action.name === "share")!;
         share.parameters.find((p) => p.name === "editor")!.type = { kind: "unknown", value: {} };
-        const root = provide(defineModule({ ontology: unsafe }), { editor: editing });
+        const root = provide(module({ ontology: unsafe }), { editor: editing });
         const host = yield* makeHost();
         yield* host.deploy("files", build(root));
         const home = yield* host.bind("files", unsafe);
@@ -363,7 +363,7 @@ it.effect("a redeployment cannot silently redirect saved references to a new sto
         yield* host.deploy("files", graph);
         const moved = build(
             provide(workspace, {
-                editor: owned(defineModule({ ontology: editor }), { storage: volatileStorage() }),
+                editor: owned(module({ ontology: editor }), { storage: volatileStorage() }),
             })
         );
         expect(yield* Effect.result(host.deploy("files", moved))).toMatchObject({
@@ -378,9 +378,9 @@ it.effect("a redeployment cannot silently redirect saved references to a new sto
         yield* current.backend.applyAction(append);
         // The target's durable address is independent of incidental import names.
         const health = s.ontology({ id: "health" });
-        const next = provide(defineModule({ ...workspace, imports: { health } }), {
+        const next = provide(module({ ...workspace, imports: { health } }), {
             editor: editing,
-            health: defineModule({ ontology: health }),
+            health: module({ ontology: health }),
         });
         yield* host.deploy("files", build(next));
         expect(yield* Effect.isFailure(current.backend.query(all))).toBe(true);

@@ -1,4 +1,10 @@
-import { defineModule, inputPath, Type, Expression, recordExpression } from "@party-stack/ontology-spec";
+import {
+    module as makeModule,
+    inputPath,
+    Type,
+    Expression,
+    recordExpression,
+} from "@party-stack/ontology-spec";
 import { eq, field, selectField, sub, local } from "@party-stack/ontology-spec/query/ir";
 import { expect, test } from "vitest";
 import { contentAndPins, notes, v1, v2 } from "../testing/notes.js";
@@ -43,7 +49,7 @@ test("stable identities map the read, write and existing rows without turning ed
 
 test("installing across a skipped release composes adjacent proofs in both directions", () => {
     const target = notes("3", "text");
-    const module = defineModule({ ...target, migrations: [edge, { id: "rename", from: v2 }] });
+    const module = makeModule({ ...target, migrations: [edge, { id: "rename", from: v2 }] });
     const plan = compileUpgradePlan(module, v1);
     expect(plan.steps.map((s) => s.id)).toEqual(["content-and-pins", "rename"]);
     expect(plan.migrateObject("Note", old)?.value).toEqual({ id: "n", text: "before", pinned: false });

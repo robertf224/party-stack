@@ -1,6 +1,6 @@
 import { BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
 import { makeHost, type EgressProvider } from "@party-stack/ontology-host";
-import { adapter, defineModule, provide, egress } from "@party-stack/ontology-spec";
+import { adapter, module as makeModule, provide, egress } from "@party-stack/ontology-spec";
 import { eq, field, literal, selectField, sub } from "@party-stack/ontology-spec/query/ir";
 import { build } from "@party-stack/ontology-storage/module";
 import { MemoryRuntime, Platform } from "@party-stack/runtime";
@@ -13,15 +13,12 @@ import type { HostedEgress } from "./hosted.js";
 
 const namespace = (env as unknown as { HOSTED_EGRESS: DurableObjectNamespace<HostedEgress> }).HOSTED_EGRESS;
 const saved = egress("saved", { pathPrefix: "/api", webSocket: true });
-const module = provide(
-    adapter(defineModule({ ontology: api, imports }), "reader", { egress: ["directory"] }),
-    {
-        saved,
-        vault: provide(adapter(vault, "inventory"), { saved }),
-        inventory: provide(adapter(inventory, "inventory"), { saved }),
-        directory: egress("directory", { pathPrefix: "/api", methods: ["POST"] }),
-    }
-);
+const module = provide(adapter(makeModule({ ontology: api, imports }), "reader", { egress: ["directory"] }), {
+    saved,
+    vault: provide(adapter(vault, "inventory"), { saved }),
+    inventory: provide(adapter(inventory, "inventory"), { saved }),
+    directory: egress("directory", { pathPrefix: "/api", methods: ["POST"] }),
+});
 const graph = build(module);
 const account = { id: "external", owner: "alice", egress: { egress: "saved" } };
 

@@ -1,7 +1,7 @@
 import { verifyRelease } from "@party-stack/ontology-storage/module";
 import { Effect, Redacted } from "effect";
 import { BackendError } from "./errors.js";
-import { executeModuleFunction, functionEgress } from "./invocation.js";
+import { executeModuleFunction, withFixedEgress } from "./invocation.js";
 import type { OwnedModuleOptions } from "./owned.js";
 import type { ModuleRelease } from "@party-stack/ontology-spec";
 
@@ -79,7 +79,7 @@ export const resolveRelease = Effect.fn("Module.resolve")(function* (
         );
     }
     for (const [name, handler] of functions) {
-        const restrict = functionEgress(manifest.ontology, manifest.implementation.functions[name]!.egress);
+        const restrict = withFixedEgress(manifest.implementation.functions[name]!.egress);
         functions.set(name, (tx, params) => restrict(Effect.suspend(() => handler(tx, params))));
     }
     return { module: manifest, functions: Object.fromEntries(functions) };

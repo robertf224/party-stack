@@ -3,7 +3,7 @@ import { makeOntologyBackend, type OntologyBackendService } from "@party-stack/o
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import {
     adapter,
-    defineModule,
+    module,
     provide,
     cachedProxy,
     requirements,
@@ -54,15 +54,15 @@ const workspace = s.ontology({
 
 // A document is private to the editor. It inherits the instance address, so
 // no code needs to name the current document or construct its storage key.
-const cached = provide(cachedProxy(document), { upstream: defineModule({ ontology: document }) });
+const cached = provide(cachedProxy(document), { upstream: module({ ontology: document }) });
 const editing = adapter(
-    defineModule({
+    module({
         ontology: editor,
         imports: { upstream: document },
     }),
     "editor"
 );
-const app = provide(defineModule({ ontology: workspace }), {
+const app = provide(module({ ontology: workspace }), {
     editor: provide(editing, { upstream: cached }),
 });
 const lines = (backend: OntologyBackendService) =>
@@ -97,13 +97,13 @@ const provider: BackendAdapter = {
 };
 
 it("checks instance binding contracts and dependency closure at build time", () => {
-    const partial = provide(defineModule({ ontology: workspace }), {
+    const partial = provide(module({ ontology: workspace }), {
         editor: provide(editing, { upstream: cachedProxy(document) }),
     });
     expect(requirements(partial)).toEqual([["editor", "upstream", "upstream"]]);
     expect(requirements(app)).toEqual([]);
     expect(() =>
-        build(provide(editing, { upstream: defineModule({ ontology: s.ontology({ id: "other" }) }) }))
+        build(provide(editing, { upstream: module({ ontology: s.ontology({ id: "other" }) }) }))
     ).toThrow(/Incompatible/);
 });
 

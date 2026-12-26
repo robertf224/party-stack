@@ -1,5 +1,5 @@
 import { classifyBackendFailure } from "@party-stack/ontology-backend";
-import { defineModule } from "@party-stack/ontology-spec";
+import { module } from "@party-stack/ontology-spec";
 import { Table } from "@party-stack/ontology-storage/tables";
 import { Effect } from "effect";
 import { joinNoteMarkdown } from "./noteContent";
@@ -35,7 +35,7 @@ export const migrateNoteDocuments = Effect.fn("Notes.migrateDocuments")(
 
 // The unversioned stamp identifies the physical row format only. We don't
 // serve old actions based on that stamp. Only the server binds handlers.
-export const notesModule = defineModule({
+export const notesModule = module({
     revision: "preferences",
     ontology: notesOntology,
     migrations: [

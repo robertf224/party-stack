@@ -6,7 +6,7 @@ import { makeOntologyServer } from "@party-stack/ontology-server";
 import { makeOntologyLocalClient } from "@party-stack/ontology-server/rpc/local";
 import {
     adapter,
-    defineModule,
+    module,
     provide,
     cachedProxy,
     schema as s,
@@ -69,9 +69,9 @@ const library = s.ontology({
         })),
     },
 });
-const comments = defineModule({ ontology: notes, version: "3.1.0" });
-const padModule = provide(adapter(defineModule({ ontology: contract, imports }), "pad"), { notes: comments });
-const localPad = provide(padModule, { upstream: defineModule({ ontology: document, version: "1.2.0" }) });
+const comments = module({ ontology: notes, version: "3.1.0" });
+const padModule = provide(adapter(module({ ontology: contract, imports }), "pad"), { notes: comments });
+const localPad = provide(padModule, { upstream: module({ ontology: document, version: "1.2.0" }) });
 const pages = {
     select: [
         sub("pages", {
@@ -80,7 +80,7 @@ const pages = {
         }),
     ],
 };
-const routed = build(provide(defineModule({ ontology: library }), { pad: localPad }));
+const routed = build(provide(module({ ontology: library }), { pad: localPad }));
 const rows = objectSubset("Run");
 
 it("hosts one object per tenant and document, including after eviction and alarm delivery", async () => {
@@ -326,7 +326,7 @@ it.each([
                               })
                             : provide(
                                   adapter(
-                                      defineModule({
+                                      module({
                                           ontology: requested,
                                           imports: { upstream },
                                       }),
@@ -334,7 +334,7 @@ it.each([
                                   ),
                                   {
                                       notes: discussion,
-                                      upstream: defineModule({
+                                      upstream: module({
                                           ontology: upstream,
                                           version: mismatch === "dependency version" ? "2.0.0" : "1.1.0",
                                       }),
@@ -360,7 +360,7 @@ it("one workspace endpoint can edit and preview a private Durable Object import"
         functions: { preview: s.functionSignature({ parameters: {}, returnType: s.list(s.string()) }) },
     });
     const application = adapter(
-        defineModule({
+        module({
             ontology: workspace,
             imports: { writer: contract, reader: contract },
         }),
@@ -463,9 +463,9 @@ it("one workspace endpoint can edit and preview a private Durable Object import"
 
 it("opens a referenced pad lazily and rebinds its one upstream on every call, including after eviction", async () => {
     const pad = provide(padModule, {
-        upstream: adapter(defineModule({ ontology: document, version: "1.1.0" }), "document"),
+        upstream: adapter(module({ ontology: document, version: "1.1.0" }), "document"),
     });
-    const graph = build(provide(defineModule({ ontology: library }), { pad }));
+    const graph = build(provide(module({ ontology: library }), { pad }));
     const names: string[] = [];
     const object = durableObjectProvider(
         {

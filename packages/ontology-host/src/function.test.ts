@@ -1,6 +1,6 @@
 import { it } from "@effect/vitest";
 import {
-    defineModule,
+    module as makeModule,
     provide,
     schema as s,
     type OntologyClient,
@@ -63,7 +63,7 @@ const notesQuery = queryBuilder<typeof notes.Type>().from({ n: "Note" });
 const imports = { pinned: notes, notes: { ontology: notes, version: "^1.0.0" } } as const;
 const release = build(
     provide(
-        defineModule({
+        makeModule({
             ontology: workspace,
             imports,
             functions: {
@@ -72,8 +72,8 @@ const release = build(
             },
         }),
         {
-            pinned: defineModule({ ontology: notes }),
-            notes: defineModule({ ontology: notes, version: "1.2.0" }),
+            pinned: makeModule({ ontology: notes }),
+            notes: makeModule({ ontology: notes, version: "1.2.0" }),
         }
     )
 );
@@ -86,7 +86,7 @@ it.live(
             let stored: OntologyReference<"notes", typeof notes.Type> | undefined;
             let rejected = false;
             const granted: number[] = [];
-            const module = defineModule({
+            const module = makeModule({
                 ontology: workspace,
                 imports,
                 functions: {

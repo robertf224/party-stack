@@ -72,7 +72,9 @@ const instance = Schema.Struct({
                 pathPrefix: text,
                 methods: Schema.Array(Schema.Literals(egressMethods)),
                 webSocket: Schema.optional(Schema.Literal(true)),
-                reference: Schema.optional(Schema.Literal(true)),
+                // A preview graph with reference: true depended on separate
+                // function grants. Require a rebuild before changing its authority.
+                reference: Schema.optional(Schema.Literal("policy")),
             })
         )
     ),
@@ -121,72 +123,6 @@ type Contract = {
     readonly ontology: OntologyIR;
     readonly id: string;
 };
-// A function can name its own import and a public issuer below it.
-// Resolve public references through projections, compositions and caches.
-// A private implementation dependency is never an exported issuer.
-function verifyEgressProperties(graph: ReleaseGraph, contracts: ReadonlyMap<string, Contract>) {
-    const routes = new Map<string, Map<string, Set<string>>>();
-    function publicReferences(id: string) {
-        const cached = routes.get(id);
-        if (cached) return cached;
-        const ir = contracts.get(id)!.ontology;
-        const targets = new Map<string, Set<string>>();
-        for (const object of ir.objectTypes) {
-            const slots = referenceTargets({ ...ir, objectTypes: [object] });
-            if (!slots.size) continue;
-            let owner = graph.nodes[id]!;
-            // Activation has already rejected cycles in these fixed bindings.
-            while (owner.implementation.kind === "upstream" || owner.implementation.kind === "composed") {
-                const input =
-                    owner.implementation.kind === "upstream"
-                        ? "upstream"
-                        : compositionPlan(owner).objects[object.name]!;
-                owner = graph.nodes[owner.imports[input]!.target]!;
-            }
-            for (const slot of slots) {
-                const edge = Object.hasOwn(owner.imports, slot) && owner.imports[slot];
-                if (!edge || !edge.reference) throw new TypeError("Unknown egress path through " + slot);
-                const destinations = targets.get(slot) ?? new Set<string>();
-                destinations.add(edge.target);
-                targets.set(slot, destinations);
-            }
-        }
-        routes.set(id, targets);
-        return targets;
-    }
-    function issuer(root: string, ontology: string) {
-        const seen = new Set([root]);
-        const matches = new Set<string>();
-        for (const id of seen) {
-            for (const [name, targets] of publicReferences(id)) {
-                for (const target of targets) {
-                    if (name === ontology) matches.add(target);
-                    else seen.add(target);
-                }
-            }
-        }
-        if (matches.size !== 1) throw new TypeError("Missing or ambiguous egress issuer " + ontology);
-        return [...matches][0]!;
-    }
-    for (const id of contracts.keys()) {
-        const node = graph.nodes[id]!;
-        const impl = node.implementation;
-        if (impl.kind !== "owned") continue;
-        const functions = graph.releases[impl.release]!.manifest.implementation.functions;
-        for (const fn of Object.values(functions))
-            for (const use of fn.egress ?? []) {
-                if (typeof use === "string" || !use.from) continue;
-                const edge = Object.hasOwn(node.imports, use.from) && node.imports[use.from];
-                if (!edge) throw new TypeError("Unknown egress import " + use.from);
-                const target = use.ontology ? issuer(edge.target, use.ontology) : edge.target;
-                if (egressTargets(contracts.get(target)!.ontology, use).size !== 1)
-                    throw new TypeError(
-                        "Missing exported egress property " + use.objectType + "." + use.property
-                    );
-            }
-    }
-}
-
 // Only verified deep snapshots can share compiled signatures across requests.
 // A caller may mutate an untrusted graph between verification attempts.
 const verified = new WeakMap<ReleaseGraph, ReadonlyMap<string, Contract>>();
@@ -383,7 +319,6 @@ export function verifyGraph(input: unknown, expectedId?: string): ReleaseGraph {
         ready.add(id);
     }
     for (const id of done.keys()) activation(id);
-    verifyEgressProperties(graph, done);
     if (done.size !== Object.keys(graph.nodes).length || used.size !== Object.keys(releases).length)
         throw new TypeError("Unreachable node or release.");
     if (idOf(graph) !== graph.id) throw new TypeError("Release graph digest mismatch.");
@@ -492,7 +427,10 @@ export function build(
             const binding = Object.hasOwn(bindings ?? {}, slot) && bindings?.[slot];
             if (!binding || !("destination" in binding))
                 throw new TypeError("Missing egress binding " + slot + ".");
-            return [slot, { ...binding, ...(properties.has(slot) && { reference: true as const }) }] as const;
+            return [
+                slot,
+                { ...binding, ...(properties.has(slot) && { reference: "policy" as const }) },
+            ] as const;
         });
         const edges = [...slots]
             .filter((slot) => !egress.has(slot))

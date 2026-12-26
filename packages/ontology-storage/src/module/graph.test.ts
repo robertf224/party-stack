@@ -1,6 +1,6 @@
 import {
     adapter,
-    defineModule,
+    module,
     exportedOntology,
     provide,
     cachedProxy,
@@ -33,13 +33,13 @@ const data = s.ontology({
     functions: { audit: s.functionSignature({ parameters: {}, returnType: s.integer() }) },
 });
 const fields = { objectTypes: { Entry: ["id", "text"] } } as const;
-const directory = defineModule({
+const directory = module({
     ontology: data,
     exports: fields,
     functions: { audit: { javascript: "export const audit = () => 12" } },
 });
 const api = exportedOntology(data, fields);
-const app = defineModule({ ontology: home, imports: { primary: api, secondary: api } });
+const app = module({ ontology: home, imports: { primary: api, secondary: api } });
 const both = provide(app, { primary: directory, secondary: directory });
 const together = provide(app, () => ({ primary: directory, secondary: directory }));
 
@@ -102,7 +102,7 @@ test("a cache can reopen a fixed sibling but cannot retain a caller's lexical sc
     });
     expect(decodeGraph(encodeGraph(graph))).toEqual(graph);
 
-    const reader = defineModule({ ontology: home, imports: { cache: home } });
+    const reader = module({ ontology: home, imports: { cache: home } });
     expect(() =>
         build(
             provide(reader, ({ self }) => ({
@@ -110,7 +110,7 @@ test("a cache can reopen a fixed sibling but cannot retain a caller's lexical sc
             }))
         )
     ).toThrow(/lexical scope/);
-    const dependent = defineModule({ ...directory, imports: { parent: home } });
+    const dependent = module({ ...directory, imports: { parent: home } });
     expect(() =>
         build(
             provide(app, ({ self }) => {
@@ -124,20 +124,20 @@ test("a cache can reopen a fixed sibling but cannot retain a caller's lexical sc
 test("a packaged implementation keeps its digest when selections, exports and edges are supplied", () => {
     const { exports: selection, ...source } = directory;
     const release = buildModule(source);
-    const leaf = defineModule({ release, exports: selection });
+    const leaf = module({ release, exports: selection });
     const parent = buildModule({ ontology: home, imports: app.imports });
-    const root = defineModule({ release: parent });
+    const root = module({ release: parent });
     const graph = build(provide(root, { primary: leaf, secondary: leaf }));
     expect(graph).toEqual(build(both));
     expect(Object.keys(graph.releases)).toHaveLength(2);
     expect(graph.releases[release.id]).toEqual(release);
     expect(nodeContract(build(leaf)).id).toBe(contractId(api));
     // @ts-expect-error The packaged module already pins its dependencies.
-    expect(() => build(defineModule({ release: parent, imports: {} }))).toThrow(/packaged release/);
+    expect(() => build(module({ release: parent, imports: {} }))).toThrow(/packaged release/);
     // @ts-expect-error Can't override an immutable leaf's implementation.
-    expect(() => build(defineModule({ release, functions: {} }))).toThrow(/packaged release/);
+    expect(() => build(module({ release, functions: {} }))).toThrow(/packaged release/);
     // @ts-expect-error Exports must exist on the packaged ontology.
-    defineModule({ release, exports: { functions: ["unknown"] } });
+    module({ release, exports: { functions: ["unknown"] } });
 });
 
 test("rejects unresolved, wider, differently named, or incorrectly partitioned implementations", () => {
@@ -168,14 +168,14 @@ test("packages dependency ranges and locks the complete selection without freezi
     expect(middle.manifest.imports?.team).toEqual({ version: "^2.1.0", contract: contractId(accounts) });
     const make = (version: string, rev = "stable", childRev = "stable") =>
         provide(
-            defineModule({
+            module({
                 ontology: s.ontology({ id: "root" }),
                 revision: rev,
                 imports: { workspace: { ontology: home, version: "~1.0.0" } },
             }),
             {
-                workspace: provide(defineModule({ release: middle }), {
-                    team: defineModule({ ontology: accounts, version, revision: childRev }),
+                workspace: provide(module({ release: middle }), {
+                    team: module({ ontology: accounts, version, revision: childRev }),
                 }),
             }
         );
@@ -196,7 +196,7 @@ test("packages dependency ranges and locks the complete selection without freezi
         buildModule({ ontology: home, imports: { team: { ontology: accounts, version: "not a range" } } })
     ).toThrow();
     expect(() =>
-        build(provide(defineModule({ release: middle }), { team: defineModule({ ontology: accounts }) }))
+        build(provide(module({ release: middle }), { team: module({ ontology: accounts }) }))
     ).toThrow(/Unsatisfied version/);
     const other = buildModule({
         ontology: home,
@@ -208,18 +208,18 @@ test("packages dependency ranges and locks the complete selection without freezi
 
 test("verifies pinned remote and replica implementations independently from local releases", () => {
     const contract = api;
-    const remote = adapter(defineModule({ ontology: api, version: "1.0.0" }), "mock");
+    const remote = adapter(module({ ontology: api, version: "1.0.0" }), "mock");
     const cache = provide(cachedProxy(contract), { upstream: remote });
     expect(() => build({ ...remote, migrations: [] })).toThrow(/Unexpected implementation/);
     expect(() => build({ ...cache, indexes: [] })).toThrow(/Unexpected implementation/);
     const transitive = build(
-        provide(defineModule({ ontology: home, imports: { editor: contract } }), { editor: cache })
+        provide(module({ ontology: home, imports: { editor: contract } }), { editor: cache })
     );
     expect(decodeGraph(encodeGraph(transitive))).toEqual(transitive);
     expect(Object.keys(transitive.releases)).toHaveLength(1);
     expect(build(remote).id).not.toEqual(build({ ...remote, version: "2.0.0" }).id);
     const compiled = buildModule({ ontology: home });
-    expect(build(compiled)).toEqual(build(defineModule({ ontology: home })));
+    expect(build(compiled)).toEqual(build(module({ ontology: home })));
     expect(() => build({ ...cache, ontology: home })).toThrow(/upstream/);
 });
 
@@ -247,7 +247,7 @@ test("verifies source bytes, reachability, acyclic bindings and paths even befor
 });
 
 test("lexical references have canonical paths and survive serialization without closures", () => {
-    const leaf = defineModule({
+    const leaf = module({
         ontology: data,
         exports: fields,
         imports: { local: home, other: api },
@@ -255,7 +255,7 @@ test("lexical references have canonical paths and survive serialization without 
     });
     const assemble = () =>
         provide(app, ({ self }) => {
-            const store = defineModule(directory);
+            const store = module(directory);
             return { secondary: provide(leaf, { local: self, other: store }), primary: store };
         });
     const graph = build(assemble());

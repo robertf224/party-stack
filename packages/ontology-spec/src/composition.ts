@@ -1,4 +1,4 @@
-import { declaredEgress, fixedEgress, type EgressBinding, type EgressUse } from "./egress.js";
+import { declaredEgress, fixedEgress, type EgressBinding } from "./egress.js";
 import { linkTypeId, validate, type OntologyIR, type TypeDef } from "./ir/index.js";
 import { immutableDefinition, type OntologyModule, type ModuleRelease } from "./module.js";
 import { referenceTargets, egressTargets } from "./utils/handleTypes.js";
@@ -192,8 +192,8 @@ export type EgressReferenceTargets<I> = Targets<I, "egress">;
 type FixedSlots<M> = M extends { readonly egress: infer E }
     ? E extends readonly string[]
         ? E[number]
-        : E extends Readonly<Record<string, readonly EgressUse[]>>
-          ? Extract<E[keyof E][number], string>
+        : E extends Readonly<Record<string, readonly string[]>>
+          ? E[keyof E][number]
           : never
     : never;
 type Slots<M> =

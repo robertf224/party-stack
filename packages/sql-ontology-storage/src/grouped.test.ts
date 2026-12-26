@@ -6,7 +6,7 @@ import { boundedReader, executeQuery } from "@party-stack/ontology-backend/query
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import {
     inputPath,
-    defineModule,
+    module as makeModule,
     Type,
     type OntologyIR,
     type QueryDocument,
@@ -309,7 +309,7 @@ test.each(["sqlite", "pg"] as const)(
     async (dialect) => {
         const program = Effect.gen(function* () {
             const tables = yield* make();
-            const module = defineModule({
+            const module = makeModule({
                 revision: "1",
                 ontology: ir,
                 indexes: [
