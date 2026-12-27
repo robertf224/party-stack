@@ -369,18 +369,25 @@ export type Scan = (
 ) => Effect.Effect<BackendSnapshot, BackendError>;
 type SelectionQuery = (selection: ObjectSubset, settings?: ReadSettings) => ReturnType<Scan>;
 export interface BackendQuery {
+    /** Optional local planning hint for a validated document. Calling the
+     * query still goes through all normal checks, budgets and error handling. */
+    readonly canPushDown?: (document: QueryDocument) => boolean;
     (document: QueryDocument, options?: Settings): Effect.Effect<Record<string, unknown>, BackendError>;
     (selection: ObjectSubset, settings?: ReadSettings): Effect.Effect<BackendSnapshot, BackendError>;
 }
 
 /** Keep coverage metadata out of projected results, even for an identity projection. */
-export function queryHandler(execute: DocumentQuery, scan: SelectionQuery): BackendQuery {
+export function queryHandler(
+    execute: DocumentQuery,
+    scan: SelectionQuery,
+    canPushDown?: BackendQuery["canPushDown"]
+): BackendQuery {
     function query(document: QueryDocument, options?: Settings): ReturnType<DocumentQuery>;
     function query(selection: ObjectSubset, settings?: ReadSettings): ReturnType<Scan>;
     function query(request: QueryDocument | ObjectSubset, options?: Settings) {
         return "from" in request ? scan(request, options) : execute(request, options);
     }
-    return query;
+    return canPushDown ? Object.assign(query, { canPushDown }) : query;
 }
 
 export type QuerySupport = {
@@ -941,6 +948,21 @@ export function makeOntologyBackend(
                 openDelivery
             ),
         watch: watch && planWatch,
-        query: queryHandler(run, (subset, settings) => read(subset, undefined, settings?.readLimits)),
+        query: queryHandler(
+            run,
+            (subset, settings) => read(subset, undefined, settings?.readLimits),
+            group || execute
+                ? (document) => {
+                      if (execute && (support(document)?.execute ?? "exact") === "exact") return true;
+                      const root = document.select[0];
+                      return Boolean(
+                          group &&
+                          document.select.length === 1 &&
+                          root?.kind === "sub" &&
+                          root.value.query.groupBy
+                      );
+                  }
+                : undefined
+        ),
     };
 }

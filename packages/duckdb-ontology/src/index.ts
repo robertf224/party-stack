@@ -6,7 +6,7 @@ import { rebindFilter, rowBinding } from "@party-stack/ontology-storage";
 import { Effect } from "effect";
 import { Temporal } from "temporal-polyfill";
 import { duckdb } from "./dialect.js";
-import type { OntologyBackendService } from "@party-stack/ontology-backend";
+import type { ActionBinding, OntologyBackendService } from "@party-stack/ontology-backend";
 import type { Expression, ObjectTypeDef, OntologyIR, TypeDef } from "@party-stack/ontology-spec";
 import type { AggregateSubset } from "@party-stack/ontology-spec/query/ir";
 import type { SqlSource, SqlStatement } from "@party-stack/ontology-sql";
@@ -34,6 +34,9 @@ export interface DuckDbBackendOptions {
     readonly tables: Readonly<Record<string, DuckDbTable>>;
     readonly sourceId?: string;
     readonly name?: string;
+    /** Actions are opt-in. A readable relation does not imply an INSERT target.
+     * The binding owns validation, the write transaction and its retry semantics. */
+    readonly action?: (name: string) => ActionBinding | undefined;
 }
 
 const quote = (name: string) => `"${name.replaceAll('"', '""')}"`;
@@ -98,9 +101,9 @@ const field = (e: Expression) =>
         : undefined;
 
 /**
- * A read-only backend over DuckDB relations. Subsets and aggregates compile to SQL and run in
- * DuckDB; grouped queries never read rows into memory. Actions and functions are not
- * supported. Where the executor runs (in process, a query service, WebAssembly) is the caller's.
+ * A backend over DuckDB relations. Subsets and aggregates compile to SQL.
+ * Relations are read-only unless an application supplies action bindings.
+ * The caller chooses where to execute them (in process, a query service, WebAssembly).
  */
 export function makeDuckDbBackend(options: DuckDbBackendOptions): OntologyBackendService {
     const { ir, executor, tables } = options;
@@ -130,13 +133,11 @@ export function makeDuckDbBackend(options: DuckDbBackendOptions): OntologyBacken
             };
             return { object, sql };
         });
-    const unavailable = (operation: string) => () =>
-        Effect.fail(failure(operation, "NotImplemented", "DuckDB backends are read-only."));
-    const provider: Omit<OntologyBackendService, "query"> &
-        import("@party-stack/ontology-backend").QueryAdapter = {
+    return makeOntologyBackend({
+        ir,
         name: options.name ?? "duckdb",
         sourceId: options.sourceId ?? "duckdb",
-        supportsIdempotency: false,
+        action: options.action ?? (() => undefined),
         scan: (subset) =>
             Effect.gen(function* () {
                 const compiled = yield* compileObjectSubset(ir, subset);
@@ -214,8 +215,9 @@ export function makeDuckDbBackend(options: DuckDbBackendOptions): OntologyBacken
                     truncated: false,
                 };
             }),
-        applyAction: unavailable("duckdb.applyAction"),
-        executeFunction: unavailable("duckdb.executeFunction"),
-    };
-    return makeOntologyBackend({ ir, ...provider });
+        executeFunction: () =>
+            Effect.fail(
+                failure("duckdb.executeFunction", "NotImplemented", "No DuckDB function implementation.")
+            ),
+    });
 }

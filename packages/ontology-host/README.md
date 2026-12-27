@@ -339,6 +339,17 @@ reference and verifies access under the current caller's policy. The other impor
 runs on one source. A separate, revision-checked save writes searchable content
 to the library. Coordinate retries explicitly when a workflow crosses sources.
 
+The [mixed storage example](../../apps/desktop/src/storage.test.ts) uses an
+owned Projects module and an adapter backed by DuckDB or DuckLake. One read
+returns projects and a count and sum over spans. Each provider owns its
+transaction. The result has no common snapshot across the two stores.
+
+For an unrestricted binding with the same schema, the planner can forward
+an independent query fragment intact when a single source owns every
+dependency. Policy filters and narrower projections stay with the authorized
+reader. If a provider declines an aggregate with `NotImplemented`, the local
+evaluator still observes the read budget. A denial ends the read.
+
 Choose storage when binding the implementation.
 
 ```ts

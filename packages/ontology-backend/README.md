@@ -53,6 +53,13 @@ the covered types. In an owned backend this reads the same journal that the writ
 transaction appends to. A cursor older than the retention floor yields `HistoryExpired`.
 `changes.watch` supplies wake-up hints. A reconnecting reader resumes with `pull`.
 
+`makeOntologyBackend` derives an optional local `query.canPushDown(document)`
+hint from the provider's exact execution and group support. A host can use it
+to keep a validated fragment together when routing a composed query. The hint
+is advisory. The receiving query still checks the request and budgets, and
+may decline a particular aggregate expression. Adapter authors continue to
+implement `supports`, `execute` or `group` as appropriate.
+
 An owned binding with a row policy can instead advertise `changes.mode === "projection"`.
 Start without a cursor for the current authorized rows. Apply the whole response and
 store its opaque cursor together. Pull again with that cursor for coalesced puts and

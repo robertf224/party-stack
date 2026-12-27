@@ -195,6 +195,18 @@ export const projectOntologyBackend = Effect.fn("Ontology.projectBackend")(funct
     );
 });
 
+// A projection may erase metadata or fill in optional attributes. Compare the
+// queryable schema, not display names or authoring metadata.
+function fullSchema(source: OntologyIR, visible: OntologyIR) {
+    const schema = (view: OntologyIR) =>
+        identity([
+            view.objectTypes.map((t) => [t.name, t.primaryKey, t.properties.map((p) => [p.name, p.type])]),
+            view.types,
+            view.linkTypes,
+        ]);
+    return schema(source) === schema(visible);
+}
+
 const project = Effect.fnUntraced(function* (
     input: OntologyProjectionOptions,
     execution: "owned" | "upstream" | "private-replica",
@@ -390,6 +402,17 @@ const project = Effect.fnUntraced(function* (
         );
         return { ...tx, referenceRow };
     });
+    // Only an unchanged, context-free schema with synthetic all-row grants can
+    // delegate a validated projection. A real policy, even if the current rows
+    // appear unrestricted, needs the authorized reader and its field masks.
+    const native =
+        !storage &&
+        !input.ir.policy &&
+        !input.ir.context &&
+        backend.query.canPushDown &&
+        fullSchema(input.ir, ir)
+            ? backend.query.canPushDown
+            : undefined;
     const projected: OntologyBackendService = {
         name: backend.name,
         sourceId: backend.sourceId,
@@ -408,15 +431,36 @@ const project = Effect.fnUntraced(function* (
                         Effect.fnUntraced(function* (source) {
                             const view = yield* policyView(source, context);
                             const snapshot = storage && view.forSnapshotQuery(ir);
-                            return yield* executeQuery(document, {
-                                reader: boundedReader(
-                                    snapshot ?? { ...view.reader, ir },
-                                    intersectReadLimits(backend.readLimits, settings?.readLimits)
-                                ),
+                            const readLimits = intersectReadLimits(backend.readLimits, settings?.readLimits);
+                            const plan = {
+                                reader: boundedReader(snapshot ?? { ...view.reader, ir }, readLimits),
                                 context: definition.context,
                                 inputs: settings?.inputs,
                                 canReadProperty: snapshot ? undefined : view.canReadProperty,
-                            }).pipe(Effect.map((result) => result.value));
+                            };
+                            if (!native)
+                                return yield* executeQuery(document, plan).pipe(Effect.map((r) => r.value));
+                            return yield* executeQuery(document, {
+                                ...plan,
+                                canReadProperty: undefined,
+                                pushdown: (fragment, inputs) => {
+                                    if (!native(fragment)) return;
+                                    // A group adapter can decline an individual expression.
+                                    // Evaluate just that fragment under the same visibility
+                                    // and budget. Never retry a denial or a failed read.
+                                    return backend
+                                        .query(fragment, { inputs, readLimits })
+                                        .pipe(
+                                            Effect.catch((error) =>
+                                                error.kind === "NotImplemented"
+                                                    ? executeQuery(fragment, plan).pipe(
+                                                          Effect.map((r) => r.value)
+                                                      )
+                                                    : Effect.fail(error)
+                                            )
+                                        );
+                                },
+                            }).pipe(Effect.map((r) => r.value));
                         }),
                         document,
                         settings?.readLimits
@@ -446,7 +490,8 @@ const project = Effect.fnUntraced(function* (
                         objectDocument(request),
                         settings?.readLimits
                     )
-                )
+                ),
+            native
         ),
         applyAction: (request) =>
             expose(

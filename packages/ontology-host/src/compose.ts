@@ -1,15 +1,16 @@
 import {
     makeOntologyBackend,
+    queryHandler,
     supportsActionRetry,
     watchObjects,
     type OntologyBackendService,
 } from "@party-stack/ontology-backend";
-import { objectDocument, planQueryWatch } from "@party-stack/ontology-backend/query";
+import { objectDocument, planQueryWatch, queryObjectTypes } from "@party-stack/ontology-backend/query";
 import { Effect, Stream } from "effect";
 import { projectOntologyDefinition } from "./definitionProjection.js";
 import { failure, identity } from "./deployments.js";
 import type { BoundOntology, FollowReference, AdapterRequest } from "./binding.js";
-import type { OntologyIR, OntologyReference } from "@party-stack/ontology-spec";
+import type { OntologyIR, OntologyReference, QueryDocument } from "@party-stack/ontology-spec";
 import type { CompositionPlan } from "@party-stack/ontology-storage/module";
 
 interface Source {
@@ -35,7 +36,7 @@ export function composeBackend(
     };
     const files = (source?: OntologyReference["source"]) => source && object(source.objectType)?.view.backend;
     const backends = Array.from(inputs.values(), (s) => s.view.backend);
-    const backend = makeOntologyBackend({
+    const portable = makeOntologyBackend({
         ir,
         name: "composition",
         sourceId: identity([
@@ -106,6 +107,25 @@ export function composeBackend(
               }
             : undefined,
     });
+    // Route an independent projection only when one binding owns its entire
+    // dependency set. Always call the child's *authorized* query. Siblings,
+    // correlated reads and lookups still share the normal residual planner.
+    function destination(fragment: QueryDocument) {
+        const types = queryObjectTypes(ir, fragment);
+        if (!types?.length || ir.context) return;
+        const part = object(types[0]!);
+        if (!part || part.view.ir.context || !types.every((type) => object(type) === part)) return;
+        const run = part.view.backend.query;
+        return run.canPushDown?.(fragment) ? run : undefined;
+    }
+    const backend: OntologyBackendService = {
+        ...portable,
+        query: queryHandler(
+            (document, settings) => (destination(document) ?? portable.query)(document, settings),
+            (subset, settings) => portable.query(subset, settings),
+            (fragment) => !!destination(fragment)
+        ),
+    };
     const follow: FollowReference = (ref, grant) =>
         ref.source
             ? (object(ref.source.objectType)?.follow(ref, grant) ?? Effect.fail(unavailable()))
