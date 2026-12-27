@@ -10,7 +10,7 @@ import { localName } from "@party-stack/ontology-spec/utils";
 import { Effect, Stream } from "effect";
 import { projectOntologyDefinition } from "./definitionProjection.js";
 import { failure, identity } from "./deployments.js";
-import type { BoundOntology, FollowReference, AdapterRequest } from "./binding.js";
+import type { BoundOntology, FollowReference, InstanceRequest } from "./binding.js";
 import type { OntologyIR, OntologyReference, QueryDocument } from "@party-stack/ontology-spec";
 import type { CompositionPlan } from "@party-stack/ontology-storage/module";
 
@@ -24,7 +24,7 @@ const unavailable = () => failure("NotFound", "Resource not found.");
 /** Full document planning stays in the common executor. Only leaf reads,
  * change notifications and individual operations need routing. */
 export function composeBackend(
-    request: AdapterRequest,
+    request: InstanceRequest,
     plan: CompositionPlan,
     inputs: ReadonlyMap<string, Source>
 ) {

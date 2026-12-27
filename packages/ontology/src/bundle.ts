@@ -124,10 +124,17 @@ function entries(path: string, route: readonly string[]) {
     }
     if (next !== route.length)
         throw new Error("Cannot statically resolve inline functions for " + route.join("."));
-    const module = literal(source, node);
+    // In adapter(contract, open), the factory takes the same path through
+    // capture analysis and bundling as a named function on a module.
+    const adapter =
+        node && Node.isCallExpression(node) && node.getExpression().getText() === "adapter"
+            ? node.getArguments()[1]
+            : undefined;
+    const module = adapter ? undefined : literal(source, node);
     path = source.getFilePath();
-    const functions = literal(source, initializer(module.getProperty("functions")));
+    const functions = module && literal(source, initializer(module.getProperty("functions")));
     for (const record of [module, functions]) {
+        if (!record) continue;
         const names = new Set<string>();
         for (const property of record.getProperties()) {
             if (!Node.isPropertyAssignment(property) && !Node.isShorthandPropertyAssignment(property))
@@ -140,18 +147,18 @@ function entries(path: string, route: readonly string[]) {
             names.add(name);
         }
     }
-    const render = (name: string) => {
-        const property = functions.getProperties().find((p) => {
+    const render = (name?: string) => {
+        const property = functions?.getProperties().find((p) => {
             if (!Node.isPropertyAssignment(p) && !Node.isShorthandPropertyAssignment(p)) return false;
             const key = p.getNameNode();
             return (Node.isStringLiteral(key) ? key.getLiteralText() : key.getText()) === name;
         });
-        const root = initializer(property);
+        const root = name === undefined ? adapter : initializer(property);
         if (
             !root ||
             !(Node.isIdentifier(root) || Node.isArrowFunction(root) || Node.isFunctionExpression(root))
         )
-            throw new Error("Use an inline arrow or a named handler for " + name);
+            throw new Error("Use an inline arrow or a named handler for " + (name ?? "adapter"));
         const captures = new Map<number, string>();
         const inspect = (node: Node) => {
             const visit = (ref: Node) => {
@@ -269,15 +276,9 @@ const packageNode = Effect.fnUntraced(function* (
         }
         input = { ...input, bindings };
     }
-    if (!("functions" in input)) return input as Compiled;
-    const sources: Record<string, FunctionSource> = Object.create(null);
     let select: ReturnType<typeof entries> | undefined;
-    for (const [name, value] of Object.entries(input.functions ?? {})) {
-        if (typeof value !== "function") {
-            sources[name] = value;
-            continue;
-        }
-        const source = yield* Effect.tryPromise({
+    const bundle = (name?: string) =>
+        Effect.tryPromise({
             catch: buildError,
             try: async () => {
                 select ??= entries(entry, route);
@@ -309,7 +310,13 @@ const packageNode = Effect.fnUntraced(function* (
                 return output.text;
             },
         });
-        sources[name] = { javascript: source, export: "default" };
+    if ("adapter" in input && typeof input.adapter === "function")
+        return { ...input, adapter: { javascript: yield* bundle(), export: "default" } };
+    if (!("functions" in input)) return input as Compiled;
+    const sources: Record<string, FunctionSource> = Object.create(null);
+    for (const [name, value] of Object.entries(input.functions ?? {})) {
+        sources[name] =
+            typeof value === "function" ? { javascript: yield* bundle(name), export: "default" } : value;
     }
     return { ...input, functions: sources };
 });

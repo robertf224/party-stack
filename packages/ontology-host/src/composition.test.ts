@@ -195,7 +195,7 @@ it.live(
                             }),
                     },
                 },
-                functions: { externalFunctions: { totals: { version: "1", run: totals } } },
+                externalFunctions: { totals: { version: "1", run: totals } },
             });
             yield* host.deploy("play", build(application));
             const binding = yield* host.bind("play", lobby);
@@ -265,7 +265,7 @@ it.live(
                 );
             const host = yield* makeHost({
                 adapters: { match: games },
-                functions: { externalFunctions: { totals: { version: "1", run: totals } } },
+                externalFunctions: { totals: { version: "1", run: totals } },
             });
             yield* host.deploy("league", graph);
             const binding = yield* host.bind("league", lobby);
@@ -359,41 +359,39 @@ it.live(
                             ).open(request),
                     },
                 },
-                functions: {
-                    externalFunctions: {
-                        compare: {
-                            version: "1",
-                            run: () =>
-                                Effect.scoped(
-                                    Effect.gen(function* () {
-                                        const subset = yield* providerEnvironment({
-                                            imports: { east: scores },
-                                        });
-                                        expect(subset.context).toEqual({ ...caller, east: "region" });
-                                        expect(Object.keys(subset.env)).toEqual(["east"]);
-                                        expect(subset.env.east.ontology).toBe("scores");
-                                        expect(
-                                            yield* Effect.isFailure(
-                                                providerEnvironment({ imports: { west: lobby } })
-                                            )
-                                        ).toBe(true);
-                                        const { env, open } = yield* providerEnvironment(module);
-                                        const east = yield* open(env.east);
-                                        const west = yield* open(env.west);
-                                        const options = {
-                                            reader: bindingReader(east),
-                                            sources: { west: bindingReader(west) },
-                                        };
-                                        const planned = yield* executeQuery(query, options);
-                                        const reference = yield* executeQuery(query, {
-                                            ...options,
-                                            strategy: "reference",
-                                        });
-                                        expect(planned.value).toEqual(reference.value);
-                                        return planned.value;
-                                    })
-                                ),
-                        },
+                externalFunctions: {
+                    compare: {
+                        version: "1",
+                        run: () =>
+                            Effect.scoped(
+                                Effect.gen(function* () {
+                                    const subset = yield* providerEnvironment({
+                                        imports: { east: scores },
+                                    });
+                                    expect(subset.context).toEqual({ ...caller, east: "region" });
+                                    expect(Object.keys(subset.env)).toEqual(["east"]);
+                                    expect(subset.env.east.ontology).toBe("scores");
+                                    expect(
+                                        yield* Effect.isFailure(
+                                            providerEnvironment({ imports: { west: lobby } })
+                                        )
+                                    ).toBe(true);
+                                    const { env, open } = yield* providerEnvironment(module);
+                                    const east = yield* open(env.east);
+                                    const west = yield* open(env.west);
+                                    const options = {
+                                        reader: bindingReader(east),
+                                        sources: { west: bindingReader(west) },
+                                    };
+                                    const planned = yield* executeQuery(query, options);
+                                    const reference = yield* executeQuery(query, {
+                                        ...options,
+                                        strategy: "reference",
+                                    });
+                                    expect(planned.value).toEqual(reference.value);
+                                    return planned.value;
+                                })
+                            ),
                     },
                 },
             });
@@ -488,7 +486,7 @@ it.live("children import their own enclosing instance, its projections and a wor
                 })
             );
         const host = yield* makeHost({
-            functions: { externalFunctions: { read: { version: "1", run: read } } },
+            externalFunctions: { read: { version: "1", run: read } },
         });
         yield* host.deploy("docs", assembly);
         const directory = yield* (yield* host.bind("docs", catalog)).get({ user: "a" });

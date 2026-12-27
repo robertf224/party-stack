@@ -69,7 +69,7 @@ for (const [types, fields] of [
         Effect.scoped(
             Effect.gen(function* () {
                 const host = yield* makeHost({
-                    functions: { externalFunctions: { inspect: { version: "1", run: inspect } } },
+                    externalFunctions: { inspect: { version: "1", run: inspect } },
                     adapters: { catalog: { version: "1", open: () => Effect.succeed(backend) } },
                 });
                 yield* host.deploy("catalog", release);

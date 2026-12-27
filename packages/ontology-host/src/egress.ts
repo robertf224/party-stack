@@ -4,7 +4,7 @@ import { nodeOntology } from "@party-stack/ontology-storage/module";
 import { Effect, Schema, Scope } from "effect";
 import { failure, identity } from "./deployments.js";
 import { closeNativeSocket, guardSocket, socketChannel } from "./egressSocket.js";
-import type { AdapterRequest } from "./binding.js";
+import type { InstanceRequest } from "./binding.js";
 import type { BackendError } from "@party-stack/ontology-backend";
 import type {
     EgressProvider,
@@ -173,7 +173,7 @@ export type EgressCheck = (
  * checks run on use, even when the application holds onto the open client. */
 export function bindEgress(
     node: ReleaseNode,
-    request: AdapterRequest,
+    request: InstanceRequest,
     registry: Registry,
     admit: Admission,
     verify: EgressCheck,

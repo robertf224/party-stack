@@ -1,3 +1,8 @@
+import { makeAdapterBuilder } from "@party-stack/ontology-spec";
+import type { BackendAdapter } from "@party-stack/ontology-host";
+
+/** Inline implementations are extracted by bundleDeployment at build time. */
+export const adapter = makeAdapterBuilder<BackendAdapter["open"]>();
 export {
     module,
     egress,
@@ -22,7 +27,7 @@ export {
     pooled,
     memory,
     isolated,
-    adapter,
+    type AdapterSource,
     owned,
     replica,
     proxy,

@@ -355,7 +355,7 @@ it.live("a handler queries its one document without knowing the referring key", 
             )
         );
         const host = yield* makeHost({
-            functions: { loadJavaScript: () => Effect.succeed(handlers.functions) },
+            loadJavaScript: () => Effect.succeed(handlers.functions),
         });
         yield* host.deploy(
             "docs",

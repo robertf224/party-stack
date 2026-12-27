@@ -27,7 +27,7 @@ import type {
     ReleaseManifest,
 } from "@party-stack/ontology-spec";
 
-const contentId = (source: string) => {
+export const contentId = (source: string) => {
     const bytes = new TextEncoder().encode(source);
     if (!source.trim() || new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes) !== source)
         throw new TypeError("Expected non-empty UTF-8 JavaScript source.");

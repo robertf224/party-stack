@@ -128,10 +128,8 @@ it.live(
                 },
             });
             const host = yield* makeHost({
-                functions: {
-                    loadJavaScript: ({ source }) =>
-                        Effect.succeed({ default: module.functions[source as "count" | "summary"] }),
-                },
+                loadJavaScript: ({ source }) =>
+                    Effect.succeed({ default: module.functions[source as "count" | "summary"] }),
             });
             yield* host.deploy("app", release);
             const app = yield* host.bind("app", workspace);

@@ -80,9 +80,11 @@ export interface Invocation {
     /** Original verified caller, even when the imported contract consumes less context. */
     readonly principal: Values;
 }
-export interface AdapterRequest extends Invocation {
+export interface InstanceRequest extends Invocation {
     readonly partition: RuntimePartition["Service"];
 }
+/** Open only handles issued to this adapter or obtained from an authorized view. */
+export type AdapterRequest = InstanceRequest & Effect.Success<ReturnType<typeof bindInvocation>>;
 export interface BackendAdapter {
     readonly version: string;
     /** Supply the backend to which the module's own policy and exports will be applied. */

@@ -10,6 +10,7 @@ export interface FunctionResolvers {
     /** Explicitly opt in to the host's JavaScript execution policy. Receives
      * only verified sources, once per distinct artifact in the bundle. */
     readonly loadJavaScript?: (artifact: {
+        readonly kind: "function" | "adapter";
         readonly id: string;
         readonly source: string;
     }) => Effect.Effect<Readonly<Record<string, unknown>>, BackendError>;
@@ -69,7 +70,11 @@ export const resolveRelease = Effect.fn("Module.resolve")(function* (
             return yield* invalid("No JavaScript loader was supplied for " + name + ".");
         let exports = loaded.get(ref.artifact);
         if (!exports) {
-            exports = yield* bindings.loadJavaScript({ id: ref.artifact, source: artifacts[ref.artifact]! });
+            exports = yield* bindings.loadJavaScript({
+                kind: "function",
+                id: ref.artifact,
+                source: artifacts[ref.artifact]!,
+            });
             loaded.set(ref.artifact, exports);
         }
         const run = Object.hasOwn(exports, ref.export) ? exports[ref.export] : undefined;

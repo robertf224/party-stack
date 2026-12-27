@@ -142,7 +142,8 @@ export function makeDeployments(tables: TablesService) {
                     ...(impl.kind === "owned" && impl.storage ? [impl.storage] : []),
                     ...(impl.kind === "owned" && impl.history?.maxCommits === 0 ? ["watch-only"] : []),
                     ...(impl.kind === "upstream" ? [impl.mode] : []),
-                    ...(impl.kind === "adapter" ? [impl.name] : []),
+                    // Updating the implementation in place keeps the instance address.
+                    ...(impl.kind === "adapter" ? ["name" in impl ? impl.name : null] : []),
                 ]),
                 revision: manifest?.revision,
                 identities,

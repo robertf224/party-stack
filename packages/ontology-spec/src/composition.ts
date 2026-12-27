@@ -4,6 +4,7 @@ import { immutableDefinition, type OntologyModule, type ModuleRelease } from "./
 import { aliasSurface, type ContractAliases } from "./utils/aliases.js";
 import { referenceTargets, egressTargets } from "./utils/handleTypes.js";
 import type { TypedOntology, LinkModel } from "./author.js";
+import type { ModuleEnvironment } from "./client.js";
 import type { OntologyDefinition } from "./model.js";
 import type { OntologyReference, EgressReference } from "./utils/values.js";
 
@@ -39,11 +40,14 @@ export interface ModuleComposition<IR extends OntologyIR = OntologyIR> {
     readonly version?: string;
 }
 
-/** A named deployment binding. The executable, credentials and target version
- * stay on the host. Two slots for the same contract may use different adapters. */
+/** A host-installed driver, a packaged implementation, or trusted TypeScript
+ * for the source bundler. Driver credentials always stay on the host. */
+export type AdapterSource = string | { readonly javascript: string; readonly export?: string };
+type InlineAdapter = (...args: never[]) => unknown;
+type AdapterInput = AdapterSource | InlineAdapter;
 export interface AdapterModule<IR extends OntologyIR = OntologyIR> extends ModuleComposition<IR> {
     readonly ontology: IR;
-    readonly adapter: string;
+    readonly adapter: AdapterInput;
     readonly egress?: readonly string[];
 }
 type Adaptable = ModuleComposition & {
@@ -58,28 +62,52 @@ type Adaptable = ModuleComposition & {
     readonly compose?: never;
 };
 type AdapterOptions<E extends readonly string[]> = { readonly egress: E };
-export function adapter<const IR extends OntologyIR, const E extends readonly string[] = []>(
-    ontology: IR,
-    name: string,
-    options?: AdapterOptions<E>
-): { readonly ontology: IR; readonly adapter: string; readonly egress: E };
-export function adapter<const M extends Adaptable, const E extends readonly string[] = []>(
-    contract: M,
-    name: string,
-    options?: AdapterOptions<E>
-): Omit<M, "adapter" | "egress"> & { readonly adapter: string; readonly egress: E };
-export function adapter(
-    contract: OntologyIR | Adaptable,
-    name: string,
-    options?: AdapterOptions<readonly string[]>
-) {
-    if (!name.trim()) throw new TypeError("An adapter must have a binding name.");
-    const module = "ontology" in contract ? contract : { ontology: contract };
-    const egress = options?.egress ?? [];
-    if (egress.some((k) => !k.trim()) || new Set(egress).size !== egress.length)
-        throw new TypeError("Expected distinct adapter egress names.");
-    return immutableDefinition({ ...module, adapter: name, egress });
+type WithEnvironment<
+    Open extends InlineAdapter,
+    IR,
+    I extends ModuleImports,
+    E extends readonly string[],
+> = InlineAdapter extends Open
+    ? Open
+    : (
+          request: Omit<Parameters<Open>[0], "env"> & { readonly env: ModuleEnvironment<I, IR, E> }
+      ) => ReturnType<Open>;
+
+export interface AdapterBuilder<Open extends InlineAdapter = InlineAdapter> {
+    <const IR extends OntologyIR, const E extends readonly string[] = []>(
+        ontology: IR,
+        implementation: AdapterSource | WithEnvironment<Open, IR, {}, E>,
+        options?: AdapterOptions<E>
+    ): { readonly ontology: IR; readonly adapter: AdapterInput; readonly egress: E };
+    <const M extends Adaptable, const E extends readonly string[] = []>(
+        contract: M,
+        implementation:
+            | AdapterSource
+            | WithEnvironment<
+                  Open,
+                  M["ontology"],
+                  M extends { readonly imports: infer I extends ModuleImports } ? I : {},
+                  E
+              >,
+        options?: AdapterOptions<E>
+    ): Omit<M, "adapter" | "egress"> & { readonly adapter: AdapterInput; readonly egress: E };
 }
+export const makeAdapterBuilder =
+    <Open extends InlineAdapter = InlineAdapter>(): AdapterBuilder<Open> =>
+    (
+        contract: OntologyIR | Adaptable,
+        implementation: AdapterInput,
+        options?: AdapterOptions<readonly string[]>
+    ) => {
+        if (typeof implementation === "string" && !implementation.trim())
+            throw new TypeError("An adapter must have a binding name.");
+        const module = "ontology" in contract ? contract : { ontology: contract };
+        const egress = options?.egress ?? [];
+        if (egress.some((k) => !k.trim()) || new Set(egress).size !== egress.length)
+            throw new TypeError("Expected distinct adapter egress names.");
+        return immutableDefinition({ ...module, adapter: implementation, egress });
+    };
+export const adapter = makeAdapterBuilder();
 /** A storage name selects a host-provided implementation, never a URL or credentials. */
 export type StorageLayout =
     | "isolated"

@@ -21,6 +21,7 @@ import {
 import { fingerprint } from "./identity.js";
 import {
     buildModule,
+    contentId,
     verifyRelease,
     contractId,
     packageVersion,
@@ -85,6 +86,12 @@ const instance = Schema.Struct({
             ontology: OntologyIRSchema,
         }),
         Schema.Struct({
+            kind: Schema.Literal("adapter"),
+            artifact: text,
+            export: text,
+            ontology: OntologyIRSchema,
+        }),
+        Schema.Struct({
             kind: Schema.Literal("upstream"),
             mode: Schema.Literals(["proxy", "cachedProxy", "replica", "parentObject"]),
             ontology: OntologyIRSchema,
@@ -122,6 +129,7 @@ const graphSchema = Schema.Struct({
     root: text,
     nodes: Schema.Record(text, instance),
     releases: Schema.Record(text, Schema.Unknown),
+    artifacts: Schema.optionalKey(Schema.Record(text, text)),
 });
 const decode = Schema.decodeUnknownSync(graphSchema, { onExcessProperty: "error" });
 export type ReleaseNode = typeof instance.Type;
@@ -130,6 +138,7 @@ export interface ReleaseGraph {
     readonly root: string;
     readonly nodes: Readonly<Record<string, ReleaseNode>>;
     readonly releases: Readonly<Record<string, ModuleRelease>>;
+    readonly artifacts?: Readonly<Record<string, string>>;
 }
 const plans = new WeakMap<ReleaseNode, CompositionPlan>();
 export function compositionPlan(node: ReleaseNode): CompositionPlan {
@@ -193,6 +202,7 @@ export function verifyGraph(input: unknown, expectedId?: string): ReleaseGraph {
     );
     const graph = immutableDefinition({ ...decoded, releases });
     const used = new Set<string>();
+    const referenced = new Set<string>();
     const done = new Map<string, Contract>();
     const active = new Set<string>();
     // Retained caches reopen their upstream after the original caller has
@@ -232,7 +242,21 @@ export function verifyGraph(input: unknown, expectedId?: string): ReleaseGraph {
             throw new TypeError(
                 "An intermediate replica requires an already authorized upstream with the same public contract."
             );
-        if (impl.kind === "adapter" && !impl.name.trim()) throw new TypeError("Missing adapter name.");
+        if (impl.kind === "adapter") {
+            if ("artifact" in impl) {
+                const source =
+                    graph.artifacts &&
+                    Object.hasOwn(graph.artifacts, impl.artifact) &&
+                    graph.artifacts[impl.artifact];
+                if (
+                    !impl.export.trim() ||
+                    !source ||
+                    (!referenced.has(impl.artifact) && contentId(source) !== impl.artifact)
+                )
+                    throw new TypeError("Missing or invalid adapter artifact.");
+                referenced.add(impl.artifact);
+            } else if (!impl.name.trim()) throw new TypeError("Missing adapter name.");
+        }
         if (impl.kind === "upstream" && impl.mode === "parentObject") {
             verifyParentObject(ir, origin);
             const entry = node.imports.upstream;
@@ -351,6 +375,8 @@ export function verifyGraph(input: unknown, expectedId?: string): ReleaseGraph {
     for (const id of done.keys()) activation(id);
     if (done.size !== Object.keys(graph.nodes).length || used.size !== Object.keys(releases).length)
         throw new TypeError("Unreachable node or release.");
+    if (graph.artifacts && (!referenced.size || referenced.size !== Object.keys(graph.artifacts).length))
+        throw new TypeError("Unreferenced adapter artifact.");
     if (idOf(graph) !== graph.id) throw new TypeError("Release graph digest mismatch.");
     verified.set(graph, done);
     return graph;
@@ -363,6 +389,7 @@ export function build(
     options?: { readonly lock: ModuleLock }
 ): ReleaseGraph {
     const nodes = new Map<string, ReleaseNode>();
+    const drivers = new Map<string, string>();
     const surfaces = new Map<string, OntologyIR>();
     const releases = new Map<string, ModuleRelease>();
     const active = new Set<ModuleNode>();
@@ -437,10 +464,25 @@ export function build(
                 )
             )
                 throw new TypeError("Unexpected implementation options for " + kind);
-            implementation =
-                "adapter" in source
-                    ? { kind: "adapter", name: source.adapter, ontology: source.ontology }
-                    : { kind: "upstream", mode: source.upstream, ontology: source.ontology };
+            if ("adapter" in source) {
+                const driver = source.adapter;
+                if (typeof driver === "function")
+                    throw new TypeError("Bundle inline adapters with bundleDeployment.");
+                if (typeof driver === "string")
+                    implementation = { kind: "adapter", name: driver, ontology: source.ontology };
+                else {
+                    if (Object.keys(driver).some((k) => k !== "javascript" && k !== "export"))
+                        throw new TypeError("Unexpected adapter options.");
+                    const artifact = contentId(driver.javascript);
+                    drivers.set(artifact, driver.javascript);
+                    implementation = {
+                        kind: "adapter",
+                        artifact,
+                        export: driver.export ?? "default",
+                        ontology: source.ontology,
+                    };
+                }
+            } else implementation = { kind: "upstream", mode: source.upstream, ontology: source.ontology };
         } else {
             const { functions, ...data } = source;
             const artifacts =
@@ -551,7 +593,12 @@ export function build(
         return id;
     }
     visit(module, ["root"]);
-    const graph = { root, nodes: Object.fromEntries(nodes), releases: Object.fromEntries(releases) };
+    const graph = {
+        root,
+        nodes: Object.fromEntries(nodes),
+        releases: Object.fromEntries(releases),
+        ...(drivers.size && { artifacts: Object.fromEntries(drivers) }),
+    };
     const resolved = verifyGraph({ ...graph, id: idOf(graph) });
     if (options && fingerprint(options.lock) !== fingerprint(lockfile(resolved)))
         throw new TypeError("Module lockfile does not match resolved dependencies.");

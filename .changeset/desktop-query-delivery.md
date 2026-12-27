@@ -28,5 +28,10 @@ The original provider contract still governs installation and authorization.
 Backends expose the adapter planner’s existing `supports` decisions locally. Hosts preserve native fragments through unrestricted,
 same-schema bindings and compositions while retaining policy checks and read limits.
 
+Use `adapter(contract, open)` and `bundleDeployment` to pin adapter code in
+the deployment graph. The adapter receives scoped `env`, `open` and `egress`
+just like module handlers. Pass `loadJavaScript` directly to `makeHost`.
+The in-process Node loader is for trusted releases only.
+
 An optimistic submission without a local implementation now reports
 `prediction: "none"` while awaiting the server.

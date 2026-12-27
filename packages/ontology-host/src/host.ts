@@ -1,5 +1,6 @@
 import {
     deploy as install,
+    bindInvocation,
     preflightRelease,
     resolveRelease,
     type FunctionResolvers,
@@ -46,19 +47,18 @@ import type {
     Invocation,
     OntologyBinding,
     BackendAdapter,
-    AdapterRequest,
+    InstanceRequest,
     ReferenceSnapshot,
 } from "./binding.js";
 import type { BackendError, OntologyBackendService } from "@party-stack/ontology-backend";
 import type { ModuleContract, EgressReference, OntologyIR } from "@party-stack/ontology-spec";
 
 type Values = Record<string, unknown>;
-export interface HostOptions {
+export interface HostOptions extends FunctionResolvers {
     readonly deployments?: Deployments;
     /** Target-local drivers keyed by adapter binding name. The same ontology can use several. */
     readonly adapters?: Readonly<Record<string, BackendAdapter>>;
     readonly egress?: Readonly<Record<string, EgressProvider>>;
-    readonly functions?: FunctionResolvers;
     readonly idleRetentionMs?: number;
 }
 export interface Host {
@@ -159,12 +159,51 @@ const rootContext = Effect.fnUntraced(function* (ir: OntologyIR, input: Values) 
     return { context, actor: context };
 });
 
+// Cache verified code only. Never retain the first actor, environment or open
+// backend here. A failed import can be retried, including on another host.
+function makeAdapterLoader(load: FunctionResolvers["loadJavaScript"]) {
+    const modules = new WeakMap<ReleaseGraph, Map<string, Readonly<Record<string, unknown>>>>();
+    return Effect.fnUntraced(function* (
+        graph: ReleaseGraph,
+        impl: Extract<ReleaseNode["implementation"], { artifact: string }>
+    ) {
+        if (!load) return yield* failure("InvalidConfiguration", "No JavaScript loader for adapter.");
+        let entries = modules.get(graph);
+        if (!entries) {
+            entries = new Map();
+            modules.set(graph, entries);
+        }
+        let exports = entries.get(impl.artifact);
+        if (!exports) {
+            exports = yield* load({
+                kind: "adapter",
+                id: impl.artifact,
+                source: graph.artifacts![impl.artifact]!,
+            });
+            entries.set(impl.artifact, exports);
+        }
+        const fn = Object.hasOwn(exports, impl.export) ? exports[impl.export] : undefined;
+        if (typeof fn !== "function")
+            return yield* failure("InvalidConfiguration", "Missing adapter export " + impl.export + ".");
+        return fn as BackendAdapter["open"];
+    });
+}
+
 export const makeHost = Effect.fn("Host.make")(function* (
     options: HostOptions = {}
 ): Effect.fn.Return<Host, BackendError, Scope.Scope | Platform> {
     // Reject stale JavaScript callers rather than silently ignoring an admission policy.
     for (const key of Object.keys(options))
-        if (!["deployments", "adapters", "egress", "functions", "idleRetentionMs"].includes(key))
+        if (
+            ![
+                "deployments",
+                "adapters",
+                "egress",
+                "loadJavaScript",
+                "externalFunctions",
+                "idleRetentionMs",
+            ].includes(key)
+        )
             return yield* failure("InvalidConfiguration", "Unknown host option " + key + ".");
     const ttl = options.idleRetentionMs ?? 60_000;
     if (!Number.isSafeInteger(ttl) || ttl < 0)
@@ -190,6 +229,11 @@ export const makeHost = Effect.fn("Host.make")(function* (
             ([name, driver]) => [name, { open: driver.open.bind(driver), version: driver.version }] as const
         )
     );
+    const execution: FunctionResolvers = {
+        loadJavaScript: options.loadJavaScript,
+        externalFunctions: options.externalFunctions,
+    };
+    const loadAdapter = makeAdapterLoader(execution.loadJavaScript);
     const registry = yield* attempt(() => egressCatalog(options.egress), "Invalid egress provider.");
     const planned = new WeakMap<DeploymentPlan, ReleaseGraph>();
     const prepare = Effect.fnUntraced(function* (input: ReleaseGraph | string) {
@@ -206,6 +250,14 @@ export const makeHost = Effect.fn("Host.make")(function* (
                     "Missing storage for " + node.implementation.storage.store + "."
                 );
             if (node.implementation.kind !== "adapter") continue;
+            if ("artifact" in node.implementation) {
+                if (!execution.loadJavaScript)
+                    return yield* failure(
+                        "InvalidConfiguration",
+                        "A JavaScript loader is required for packaged adapters."
+                    );
+                continue;
+            }
             const id = node.implementation.name;
             const version = adapters.get(id)?.version;
             if (!version?.trim())
@@ -221,8 +273,7 @@ export const makeHost = Effect.fn("Host.make")(function* (
     });
     const plan: Host["plan"] = Effect.fn("Host.plan")(function* (name, input) {
         const { graph, pins, egress } = yield* prepare(input);
-        for (const release of Object.values(graph.releases))
-            yield* preflightRelease(release, options.functions);
+        for (const release of Object.values(graph.releases)) yield* preflightRelease(release, execution);
         const { previous, result } = yield* catalog.preview(name, graph, pins, egress);
         const old = previous ? yield* catalog.resolve(previous.release) : undefined;
         const output = describePlan(result, graph, previous, old);
@@ -238,7 +289,10 @@ export const makeHost = Effect.fn("Host.make")(function* (
         const name = typeof first === "string" ? first : first.name;
         const expected = reviewed ? reviewed.expected : settings?.expected;
         const { graph, pins, egress } = yield* prepare(input);
-        for (const bundle of Object.values(graph.releases)) yield* resolveRelease(bundle, options.functions);
+        for (const bundle of Object.values(graph.releases)) yield* resolveRelease(bundle, execution);
+        for (const { implementation } of Object.values(graph.nodes))
+            if (implementation.kind === "adapter" && "artifact" in implementation)
+                yield* loadAdapter(graph, implementation);
         const release = yield* catalog.publish(graph);
         return yield* Effect.scoped(
             Effect.flatMap(RcMap.get(locks, name), (lock) =>
@@ -351,7 +405,7 @@ export const makeHost = Effect.fn("Host.make")(function* (
         // schema has no notion of the signed-in user.
         const receiptScope = identity(actor.user === undefined ? actor : { user: actor.user });
         const receiptAccess = identity(actor);
-        const request: AdapterRequest = Object.freeze({ ...invocation, partition });
+        const request: InstanceRequest = Object.freeze({ ...invocation, partition });
         // A callback can outlive the initial lookup. Run the complete
         // grant again for every dispatch, including through parent references.
         let upstreamEgress: BoundOntology["egress"];
@@ -407,11 +461,29 @@ export const makeHost = Effect.fn("Host.make")(function* (
             upstreamFollow = composed.follow;
             upstreamEgress = composed.egress;
         } else if (impl.kind === "adapter") {
-            const provider = adapters.get(impl.name);
-            if (!provider || deployment.adapters?.[impl.name] !== provider.version)
-                return yield* failure("InvalidConfiguration", "Pinned provider unavailable.");
-            // A provider starting inside another handler must see only its own imports.
-            backend = yield* provider.open(request).pipe(Effect.provideService(CurrentInvocation, handler));
+            let factory: BackendAdapter["open"];
+            if ("artifact" in impl) factory = yield* loadAdapter(graph, impl);
+            else {
+                const provider = adapters.get(impl.name);
+                if (!provider || deployment.adapters?.[impl.name] !== provider.version)
+                    return yield* failure("InvalidConfiguration", "Pinned provider unavailable.");
+                factory = provider.open;
+            }
+            // Resolve code once, but always open for this invocation and its own imports.
+            const bindings = yield* bindInvocation(
+                handler,
+                Object.fromEntries(
+                    Object.entries(node.imports).map(([slot, edge]) => [slot, { contract: edge.contract }])
+                ),
+                ir
+            );
+            const effect = yield* attempt(
+                () => factory(Object.freeze({ ...request, ...bindings })),
+                "Adapter initialization failed."
+            );
+            if (!Effect.isEffect(effect))
+                return yield* failure("InvalidConfiguration", "Expected an adapter Effect.");
+            backend = yield* effect.pipe(Effect.provideService(CurrentInvocation, handler));
         } else if (impl.kind === "owned") {
             const instance = yield* activate(
                 deployment,
@@ -423,7 +495,7 @@ export const makeHost = Effect.fn("Host.make")(function* (
                         const current = yield* protect(readModuleState(runtime.tables, runtime.namespace));
                         yield* catalog.check(deployment);
                         const installed = yield* install(graph.releases[impl.release]!, {
-                            ...options.functions,
+                            ...execution,
                             history: impl.storage === "memory" ? { maxCommits: 0 } : impl.history,
                             expected: current ? revisionGuard(current) : null,
                         });

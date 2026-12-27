@@ -16,7 +16,9 @@ export interface PlannedModule {
         | "replica"
         | "composed"
         | "parentObject";
-    readonly adapter?: { readonly name: string; readonly version: string };
+    readonly adapter?:
+        | { readonly name: string; readonly version: string }
+        | { readonly artifact: string; readonly export: string };
     readonly storage?: StorageLayout;
     readonly history?: OwnedHistory;
     readonly egress?: ReleaseNode["egress"];
@@ -43,7 +45,10 @@ export function describePlan(
 ): DeploymentPlan {
     const driver = (node: ReleaseNode, deployment: Deployment) => {
         const impl = node.implementation;
-        if (impl.kind === "adapter") return { name: impl.name, version: deployment.adapters![impl.name]! };
+        if (impl.kind === "adapter")
+            return "artifact" in impl
+                ? { artifact: impl.artifact, export: impl.export }
+                : { name: impl.name, version: deployment.adapters![impl.name]! };
     };
     const targets = (node: ReleaseNode, deployment: Deployment) =>
         Object.values(node.egress ?? {}).map((edge) => deployment.egress?.[edge.destination]);

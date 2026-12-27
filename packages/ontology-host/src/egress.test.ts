@@ -30,7 +30,6 @@ import {
 import { MemoryRuntime, Platform } from "@party-stack/runtime";
 import { Effect, Scope } from "effect";
 import { expect } from "vite-plus/test";
-import { providerEnvironment } from "./projection.js";
 import { makeHost, makeDeployments, type Host, type EgressProvider, type EgressGrant } from "./index.js";
 
 const properties = { id: s.string(), egress: s.egressReference("saved") };
@@ -163,9 +162,7 @@ const fixture = () => {
     const crm = { version: "2", origin: "https://api.example", source, fetch };
     const options = {
         egress: { clock, crm },
-        functions: {
-            loadJavaScript: () => Effect.succeed(handlers.functions),
-        },
+        loadJavaScript: () => Effect.succeed(handlers.functions),
     };
     return { calls, options, leaked: () => leaked!, copied: () => copied };
 };
@@ -299,7 +296,7 @@ it.live(
                 adapters: {
                     directory: {
                         version: "1",
-                        open: ({ ontology, partition }) =>
+                        open: ({ ontology, partition, env, egress }) =>
                             Effect.succeed(
                                 makeOntologyBackend({
                                     ir: ontology,
@@ -310,7 +307,8 @@ it.live(
                                     executeFunction: () =>
                                         Effect.scoped(
                                             Effect.gen(function* () {
-                                                const { env, egress } = yield* providerEnvironment(driver);
+                                                if (!env.service || !("egress" in env.service))
+                                                    return yield* Effect.die("missing service");
                                                 const api = yield* egress.open(env.service);
                                                 expect(yield* Effect.isFailure(api.fetch("/outside"))).toBe(
                                                     true
@@ -402,7 +400,7 @@ it.live(
             const platform = yield* Platform;
             const store = yield* platform.acquire({ owner: "test", namespace: "egress-deployment" });
             const deployments = makeDeployments(store.tables);
-            const { egress, functions } = f.options;
+            const { egress, loadJavaScript } = f.options;
             for (const origin of [
                 "http://time.example",
                 "https://a:b@time.example",
@@ -414,7 +412,7 @@ it.live(
                 ).toBe(true);
             }
             for (const crm of [egress.clock, { ...egress.crm, source: { ...source, property: "id" } }]) {
-                const invalid = yield* makeHost({ deployments, functions, egress: { ...egress, crm } });
+                const invalid = yield* makeHost({ deployments, loadJavaScript, egress: { ...egress, crm } });
                 expect(yield* Effect.isFailure(invalid.plan("docs", deployment))).toBe(true);
             }
             // A restart retires the previous scheduler and preserves only storage.
@@ -426,7 +424,7 @@ it.live(
                 function* (change: { origin?: string; version?: string }) {
                     const host = yield* makeHost({
                         deployments,
-                        functions,
+                        loadJavaScript,
                         egress: { ...egress, crm: { ...egress.crm, ...change } },
                     });
                     const view = yield* session(host);
@@ -540,7 +538,7 @@ it.live("a function follows the public reference path through a composition and 
         );
         const host = yield* makeHost({
             ...f.options,
-            functions: { loadJavaScript: () => Effect.succeed(handlers.functions) },
+            loadJavaScript: () => Effect.succeed(handlers.functions),
         });
         yield* host.deploy("portal", decodeGraph(encodeGraph(assembly)));
         const home = yield* (yield* host.bind("portal", portal)).get({});
@@ -585,30 +583,27 @@ it.live("a provider evaluates an outer host policy in its current read transacti
         const f = fixture();
         const host = yield* makeHost({
             ...f.options,
-            functions: {
-                ...f.options.functions,
-                externalFunctions: {
-                    probe: {
-                        version: "1",
-                        run: (tx) =>
-                            Effect.gen(function* () {
-                                // A function can see this record even when its caller cannot.
-                                expect(yield* tx.get("Connection", "one")).toBeDefined();
-                                if (!tx.referenceRow) return "missing snapshot";
-                                const read = (visible: boolean) =>
-                                    tx.referenceRow!("Connection", "one", {
-                                        ...app,
-                                        policy: {
-                                            objects: {
-                                                select: [sub("outer", { ...all, where: literal(visible) })],
-                                            },
+            externalFunctions: {
+                probe: {
+                    version: "1",
+                    run: (tx) =>
+                        Effect.gen(function* () {
+                            // A function can see this record even when its caller cannot.
+                            expect(yield* tx.get("Connection", "one")).toBeDefined();
+                            if (!tx.referenceRow) return "missing snapshot";
+                            const read = (visible: boolean) =>
+                                tx.referenceRow!("Connection", "one", {
+                                    ...app,
+                                    policy: {
+                                        objects: {
+                                            select: [sub("outer", { ...all, where: literal(visible) })],
                                         },
-                                    });
-                                const yes = yield* read(true);
-                                const no = yield* read(false);
-                                return JSON.stringify([!!yes, !!no]);
-                            }),
-                    },
+                                    },
+                                });
+                            const yes = yield* read(true);
+                            const no = yield* read(false);
+                            return JSON.stringify([!!yes, !!no]);
+                        }),
                 },
             },
         });

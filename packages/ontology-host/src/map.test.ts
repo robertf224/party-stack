@@ -116,71 +116,64 @@ it.live(
             };
             const host = yield* makeHost({
                 adapters: { tile: terrain, atlas: directory },
-                functions: {
-                    externalFunctions: {
-                        around: {
-                            version: "1",
-                            run: (_tx, params) =>
-                                Effect.scoped(
-                                    Effect.gen(function* () {
-                                        const x = Number(params.x),
-                                            y = Number(params.y),
-                                            zoom = Number(params.zoom);
-                                        const { env, open } = yield* providerEnvironment(map);
-                                        const index = yield* open(env.atlas);
-                                        // A finite neighborhood selected at runtime. Neighboring
-                                        // views can overlap without cyclic package imports.
-                                        return yield* Effect.forEach(
-                                            [
-                                                { x, y, zoom },
-                                                { x: x + 1, y, zoom },
-                                                {
-                                                    x: Math.floor(x / 2),
-                                                    y: Math.floor(y / 2),
-                                                    zoom: zoom - 1,
-                                                },
-                                            ],
-                                            (coordinate) =>
-                                                Effect.gen(function* () {
-                                                    const result = yield* index.backend.query({
-                                                        select: [
-                                                            sub("rows", {
-                                                                from: {
-                                                                    source: { objectType: "Cell" },
-                                                                    binding: "cell",
-                                                                },
-                                                                where: eq(
-                                                                    field("cell", "id"),
-                                                                    literal(idFor(coordinate))
-                                                                ),
-                                                                select: [
-                                                                    selectField(
-                                                                        "tile",
-                                                                        field("cell", "tile")
-                                                                    ),
-                                                                ],
-                                                            }),
-                                                        ],
+                externalFunctions: {
+                    around: {
+                        version: "1",
+                        run: (_tx, params) =>
+                            Effect.scoped(
+                                Effect.gen(function* () {
+                                    const x = Number(params.x),
+                                        y = Number(params.y),
+                                        zoom = Number(params.zoom);
+                                    const { env, open } = yield* providerEnvironment(map);
+                                    const index = yield* open(env.atlas);
+                                    // A finite neighborhood selected at runtime. Neighboring
+                                    // views can overlap without cyclic package imports.
+                                    return yield* Effect.forEach(
+                                        [
+                                            { x, y, zoom },
+                                            { x: x + 1, y, zoom },
+                                            {
+                                                x: Math.floor(x / 2),
+                                                y: Math.floor(y / 2),
+                                                zoom: zoom - 1,
+                                            },
+                                        ],
+                                        (coordinate) =>
+                                            Effect.gen(function* () {
+                                                const result = yield* index.backend.query({
+                                                    select: [
+                                                        sub("rows", {
+                                                            from: {
+                                                                source: { objectType: "Cell" },
+                                                                binding: "cell",
+                                                            },
+                                                            where: eq(
+                                                                field("cell", "id"),
+                                                                literal(idFor(coordinate))
+                                                            ),
+                                                            select: [
+                                                                selectField("tile", field("cell", "tile")),
+                                                            ],
+                                                        }),
+                                                    ],
+                                                });
+                                                const ref = (result.rows as { tile: OntologyReference }[])[0]
+                                                    ?.tile;
+                                                if (!ref)
+                                                    return yield* new BackendError({
+                                                        kind: "NotFound",
+                                                        operation: "around",
+                                                        message: "Missing tile.",
+                                                        retryable: false,
                                                     });
-                                                    const ref = (
-                                                        result.rows as { tile: OntologyReference }[]
-                                                    )[0]?.tile;
-                                                    if (!ref)
-                                                        return yield* new BackendError({
-                                                            kind: "NotFound",
-                                                            operation: "around",
-                                                            message: "Missing tile.",
-                                                            retryable: false,
-                                                        });
-                                                    const view = yield* index.open(ref);
-                                                    return (yield* view.backend.query(markers)).rows[0]!
-                                                        .value;
-                                                }),
-                                            { concurrency: "unbounded" }
-                                        );
-                                    })
-                                ),
-                        },
+                                                const view = yield* index.open(ref);
+                                                return (yield* view.backend.query(markers)).rows[0]!.value;
+                                            }),
+                                        { concurrency: "unbounded" }
+                                    );
+                                })
+                            ),
                     },
                 },
             });

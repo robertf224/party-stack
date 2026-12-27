@@ -303,16 +303,14 @@ it.effect("the same authority rechecks function access per principal and snapsho
         );
         let calls = 0;
         const host = yield* makeHost({
-            functions: {
-                externalFunctions: {
-                    report: {
-                        version: "1",
-                        run: () =>
-                            Effect.sync(() => {
-                                calls++;
-                                return "private";
-                            }),
-                    },
+            externalFunctions: {
+                report: {
+                    version: "1",
+                    run: () =>
+                        Effect.sync(() => {
+                            calls++;
+                            return "private";
+                        }),
                 },
             },
         });
@@ -500,13 +498,11 @@ it.live(
             });
             const host = yield* makeHost({
                 adapters: { remote: source("public"), local: source("member") },
-                functions: {
-                    loadJavaScript: () =>
-                        Effect.sync(() => {
-                            loads++;
-                            return { lookup: () => "test" };
-                        }),
-                },
+                loadJavaScript: () =>
+                    Effect.sync(() => {
+                        loads++;
+                        return { lookup: () => "test" };
+                    }),
             });
             const graph = build(
                 provide(
@@ -534,7 +530,7 @@ it.live(
             });
             expect(
                 plan.nodes
-                    .map((n) => n.adapter?.name)
+                    .map((n) => (n.adapter && "name" in n.adapter ? n.adapter.name : undefined))
                     .filter(Boolean)
                     .sort()
             ).toEqual(["local", "remote"]);

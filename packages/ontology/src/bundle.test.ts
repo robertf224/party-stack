@@ -115,7 +115,11 @@ test("the source build bundles just the code each handler reaches and rejects dy
         if (!label.artifact) throw new Error("Expected a bundled function");
         expect(first.artifacts[label.artifact]).not.toContain("second-");
         const loaded = await Effect.runPromise(
-            loadTrustedJavaScript({ id: label.artifact, source: first.artifacts[label.artifact]! })
+            loadTrustedJavaScript({
+                kind: "function",
+                id: label.artifact,
+                source: first.artifacts[label.artifact]!,
+            })
         );
         expect((loaded.default as (params: { priority: number }) => string)({ priority: 7 })).toBe("P7!");
         await Effect.runPromise(resolveRelease(first, { loadJavaScript: loadTrustedJavaScript }));
@@ -132,7 +136,7 @@ test("the source build bundles just the code each handler reaches and rejects dy
             Effect.scoped(
                 Effect.gen(function* () {
                     const host = yield* makeHost({
-                        functions: { loadJavaScript: loadTrustedJavaScript },
+                        loadJavaScript: loadTrustedJavaScript,
                     });
                     yield* host.deploy("labels", packageGraph(first));
                     const labels = yield* host.bind(
@@ -213,7 +217,7 @@ test("a packaged app resolves each nested module's inline functions from their o
             Effect.scoped(
                 Effect.gen(function* () {
                     const host = yield* makeHost({
-                        functions: { loadJavaScript: loadTrustedJavaScript },
+                        loadJavaScript: loadTrustedJavaScript,
                         egress: {
                             health: {
                                 version: "1",

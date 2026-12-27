@@ -2,14 +2,15 @@ import { it } from "@effect/vitest";
 import { makeConnectManager } from "@party-stack/connect";
 import { connectEgress } from "@party-stack/connect/server";
 import { connectSchema } from "@party-stack/connect/spec";
-import { BackendError } from "@party-stack/ontology-backend";
+import { BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
 import { makeHost } from "@party-stack/ontology-host";
 import { schema as s } from "@party-stack/ontology-spec";
-import { queryBuilder } from "@party-stack/ontology-spec/query";
+import { SourcedEgressReference } from "@party-stack/ontology-spec/effect";
+import { compileQuery, queryBuilder } from "@party-stack/ontology-spec/query";
 import { context, eq, field, literal, selectField, sub } from "@party-stack/ontology-spec/query/ir";
 import { MemoryBlobBytesStore, MemoryRuntime, Runtime, Platform } from "@party-stack/runtime";
 import { makeTestRuntime } from "@party-stack/runtime/testing";
-import { Clock, Effect } from "effect";
+import { Clock, Effect, Schema } from "effect";
 import { TestClock } from "effect/testing";
 import { Temporal } from "temporal-polyfill";
 import { expect } from "vite-plus/test";
@@ -74,6 +75,33 @@ const handlers = module({
         },
     },
 });
+// An adapter can import Connect just like an application. The row grants
+// access, and each call rechecks its owner before obtaining the credential.
+const driver = adapter({ ontology: app, imports }, ({ ontology, env, open }) =>
+    Effect.succeed(
+        makeOntologyBackend({
+            name: "directory",
+            ir: ontology,
+            sourceId: "directory",
+            scan: () => Effect.succeed({ rows: [], complete: true }),
+            action: () => undefined,
+            executeFunction: () =>
+                Effect.scoped(
+                    Effect.gen(function* () {
+                        const connect = yield* open(env.connect);
+                        const query = compileQuery(rows, { ir: connect.ir });
+                        const [account] = Schema.decodeUnknownSync(
+                            Schema.Array(Schema.Struct({ egress: SourcedEgressReference }))
+                        )(query.unwrap(yield* connect.backend.query(query.document)));
+                        if (!account) return "no access";
+                        const api = yield* connect.egress!.open(account.egress);
+                        const response = yield* api.fetch("/api/me");
+                        return yield* Effect.promise(() => response.text());
+                    })
+                ),
+        })
+    )
+);
 const application = module({
     ontology: app,
     imports,
@@ -153,84 +181,101 @@ const fixture = Effect.fnUntraced(function* (tenant: string, sent: string[], soc
     return { ...manager, record };
 });
 
-for (const [name, connect] of [
-    ["direct", direct],
-    ["composed cached proxy", combined],
-] as const)
-    it.live("an imported " + name + " uses the authorized tenant's current Connect credential", () =>
-        Effect.gen(function* () {
-            const sent: string[] = [];
-            const a = yield* fixture("a", sent);
-            const b = yield* fixture("b", sent);
-            const resolve = ({ deployment }: { deployment: string }) =>
-                deployment === "a" || deployment === "projected-a"
-                    ? Effect.succeed(a)
-                    : deployment === "b"
-                      ? Effect.succeed(b)
-                      : Effect.fail(
-                            new BackendError({
-                                operation: "scope",
-                                kind: "NotFound",
-                                message: "Unavailable",
-                                retryable: false,
-                            })
-                        );
-            const host = yield* makeHost({
-                adapters: {
-                    inventory: {
-                        version: "1",
-                        open: ({ deployment }) =>
-                            Effect.map(resolve({ deployment: deployment.name }), (m) => m.backend),
-                    },
-                },
-                egress: { directory: connectEgress({ version: "1", source, instance, resolve }) },
-                functions: { loadJavaScript: () => Effect.succeed(handlers.functions) },
-            });
-            const graph = build(provide(application, { connect }));
-            for (const name of ["a", "b"]) yield* host.deploy(name, graph);
-            expect(sent).toEqual([]);
-            expect(JSON.stringify(graph)).not.toContain("session-a");
-            const read = Effect.fnUntraced(function* (name: string, user: string) {
-                const bound = yield* host.bind(name, app);
-                const view = yield* bound.get({ user });
-                return yield* view.backend.executeFunction("lookup", {});
-            });
-            // Bind a metadata-only view alongside a complete one. Access to
-            // the complete sibling must not widen the projected view.
-            const fields = { objectTypes: { ExternalSessionConnection: ["id"] } } as const;
-            const other = module({
-                ontology: app,
-                imports: { connect: projected(inventory, fields), mirror: inventory },
-                functions: application.functions,
-            });
-            yield* host.deploy(
-                "projected-a",
-                build(provide(other, { connect: projected(connect, fields), mirror: connect }))
-            );
-            expect(yield* read("projected-a", "alice")).toBe("projection denied");
-            expect(sent).toEqual([]);
-            expect(yield* read("a", "guest")).toBe("no access");
-            expect(yield* read("a", "alice")).toBe("profile-a");
-            expect(yield* read("b", "alice")).toBe("profile-b");
-            yield* a.store.put(source.objectType, { ...a.record, sessionId: "rotated" });
-            expect(yield* read("a", "alice")).toBe("profile-a");
-            yield* a.store.put("ServiceInstance", {
-                ...instance,
-                title: "Changed",
-                instanceUrl: "https://other.example",
-            });
-            expect(yield* Effect.isFailure(read("a", "alice"))).toBe(true);
-            yield* a.store.put("ServiceInstance", { ...instance, title: "Directory" });
-            yield* a.store.put(source.objectType, { ...a.record, status: "inactive" });
-            expect(yield* Effect.isFailure(read("a", "alice"))).toBe(true);
-            const transferred = { ...a.record, owner: "guest" };
-            yield* a.store.put(source.objectType, transferred);
-            expect(yield* read("a", "alice")).toBe("no access");
-            expect(sent).toEqual(["session-a", "session-b", "rotated"]);
-            expect(yield* read("a", "guest")).toBe("profile-a");
-            expect(sent).toEqual(["session-a", "session-b", "rotated", "session-a"]);
-        }).pipe(Effect.scoped, Effect.provide(Platform.layer(MemoryRuntime.layer)))
-    );
+for (const kind of ["function", "adapter"] as const)
+    for (const [name, connect] of [
+        ["direct", direct],
+        ["composed cached proxy", combined],
+    ] as const)
+        it.live(
+            "an imported " +
+                name +
+                " from " +
+                kind +
+                " uses the authorized tenant's current Connect credential",
+            () =>
+                Effect.gen(function* () {
+                    const sent: string[] = [];
+                    const a = yield* fixture("a", sent);
+                    const b = yield* fixture("b", sent);
+                    const resolve = ({ deployment }: { deployment: string }) =>
+                        deployment === "a" || deployment === "projected-a"
+                            ? Effect.succeed(a)
+                            : deployment === "b"
+                              ? Effect.succeed(b)
+                              : Effect.fail(
+                                    new BackendError({
+                                        operation: "scope",
+                                        kind: "NotFound",
+                                        message: "Unavailable",
+                                        retryable: false,
+                                    })
+                                );
+                    const host = yield* makeHost({
+                        adapters: {
+                            inventory: {
+                                version: "1",
+                                open: ({ deployment }) =>
+                                    Effect.map(resolve({ deployment: deployment.name }), (m) => m.backend),
+                            },
+                        },
+                        egress: { directory: connectEgress({ version: "1", source, instance, resolve }) },
+                        loadJavaScript: (artifact) =>
+                            Effect.succeed(
+                                artifact.kind === "adapter" ? { default: driver.adapter } : handlers.functions
+                            ),
+                    });
+                    const graph =
+                        kind === "adapter"
+                            ? build(
+                                  provide(adapter({ ontology: app, imports }, { javascript: "directory" }), {
+                                      connect,
+                                  })
+                              )
+                            : build(provide(application, { connect }));
+                    for (const name of ["a", "b"]) yield* host.deploy(name, graph);
+                    expect(sent).toEqual([]);
+                    expect(JSON.stringify(graph)).not.toContain("session-a");
+                    const read = Effect.fnUntraced(function* (name: string, user: string) {
+                        const bound = yield* host.bind(name, app);
+                        const view = yield* bound.get({ user });
+                        return yield* view.backend.executeFunction("lookup", {});
+                    });
+                    // Bind a metadata-only view alongside a complete one. Access to
+                    // the complete sibling must not widen the projected view.
+                    const fields = { objectTypes: { ExternalSessionConnection: ["id"] } } as const;
+                    const other = module({
+                        ontology: app,
+                        imports: { connect: projected(inventory, fields), mirror: inventory },
+                        functions: application.functions,
+                    });
+                    yield* host.deploy(
+                        "projected-a",
+                        build(provide(other, { connect: projected(connect, fields), mirror: connect }))
+                    );
+                    expect(yield* read("projected-a", "alice")).toBe("projection denied");
+                    expect(sent).toEqual([]);
+                    expect(yield* read("a", "guest")).toBe("no access");
+                    expect(yield* read("a", "alice")).toBe("profile-a");
+                    expect(yield* read("b", "alice")).toBe("profile-b");
+                    yield* a.store.put(source.objectType, { ...a.record, sessionId: "rotated" });
+                    expect(yield* read("a", "alice")).toBe("profile-a");
+                    yield* a.store.put("ServiceInstance", {
+                        ...instance,
+                        title: "Changed",
+                        instanceUrl: "https://other.example",
+                    });
+                    expect(yield* Effect.isFailure(read("a", "alice"))).toBe(true);
+                    yield* a.store.put("ServiceInstance", { ...instance, title: "Directory" });
+                    yield* a.store.put(source.objectType, { ...a.record, status: "inactive" });
+                    expect(yield* Effect.isFailure(read("a", "alice"))).toBe(true);
+                    const transferred = { ...a.record, owner: "guest" };
+                    yield* a.store.put(source.objectType, transferred);
+                    expect(yield* read("a", "alice")).toBe("no access");
+                    expect(sent).toEqual(["session-a", "session-b", "rotated"]);
+                    expect(yield* read("a", "guest")).toBe("profile-a");
+                    expect(sent).toEqual(["session-a", "session-b", "rotated", "session-a"]);
+                }).pipe(Effect.scoped, Effect.provide(Platform.layer(MemoryRuntime.layer)))
+        );
 
 for (const change of [
     "disconnect",
