@@ -11,7 +11,7 @@
 "@party-stack/connect": minor
 "@party-stack/ontology-seed": patch
 "@party-stack/ontology-devtools": patch
-"@party-stack/foundry-ontology": patch
+"@party-stack/foundry-ontology": minor
 "@party-stack/salesforce-ontology": patch
 ---
 
@@ -38,3 +38,9 @@ to run packaged JavaScript in fresh Dynamic Workers. The executor disables
 ambient networking and scopes host calls to the current invocation. Keep
 building TypeScript releases in a trusted build environment. Deployment still
 controls which imports, policies and external drivers a release can use.
+
+Use `stream(item)` for function results. Effect clients get an Effect Stream and
+Promise clients get an AsyncIterable. Scoped cancellation extends through RPC,
+Dynamic Workers and Foundry streaming execution. Functions open a fresh
+authorized snapshot on each read and can do remote work without holding a
+storage transaction. Group related backend reads with `reader.snapshot`.

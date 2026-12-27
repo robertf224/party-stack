@@ -1,7 +1,12 @@
 import { verifyRelease } from "@party-stack/ontology-storage/module";
-import { Effect, Redacted } from "effect";
+import { Effect, Redacted, Stream } from "effect";
 import { BackendError } from "./errors.js";
-import { executeModuleFunction, withFixedEgress } from "./invocation.js";
+import {
+    CurrentInvocation,
+    executeModuleFunction,
+    executeModuleStream,
+    withFixedEgress,
+} from "./invocation.js";
 import type { OwnedModuleOptions } from "./owned.js";
 import type { ModuleRelease } from "@party-stack/ontology-spec";
 
@@ -11,6 +16,7 @@ export interface FunctionResolvers {
      * only verified sources, once per distinct artifact in the bundle. */
     readonly loadJavaScript?: (artifact: {
         readonly kind: "function" | "adapter";
+        readonly stream?: true;
         readonly id: string;
         readonly source: string;
     }) => Effect.Effect<Readonly<Record<string, unknown>>, BackendError>;
@@ -68,24 +74,44 @@ export const resolveRelease = Effect.fn("Module.resolve")(function* (
         if (ref.artifact === undefined) continue;
         if (!bindings.loadJavaScript)
             return yield* invalid("No JavaScript loader was supplied for " + name + ".");
-        let exports = loaded.get(ref.artifact);
+        const streaming =
+            manifest.ontology.functions.find((fn) => fn.name === name)?.returnType.kind === "stream";
+        const key = streaming ? "stream:" + ref.artifact : ref.artifact;
+        let exports = loaded.get(key);
         if (!exports) {
             exports = yield* bindings.loadJavaScript({
                 kind: "function",
+                ...(streaming && { stream: true as const }),
                 id: ref.artifact,
                 source: artifacts[ref.artifact]!,
             });
-            loaded.set(ref.artifact, exports);
+            loaded.set(key, exports);
         }
         const run = Object.hasOwn(exports, ref.export) ? exports[ref.export] : undefined;
         if (typeof run !== "function") return yield* invalid("Missing JavaScript export for " + name + ".");
         functions.set(name, (tx, parameters) =>
-            executeModuleFunction(manifest, tx, parameters, (params, api) => run(params, api) as unknown)
+            (streaming ? executeModuleStream : executeModuleFunction)(
+                manifest,
+                tx.snapshot,
+                parameters,
+                (params, api) => run(params, api) as unknown
+            )
         );
     }
     for (const [name, handler] of functions) {
         const restrict = withFixedEgress(manifest.implementation.functions[name]!.egress);
-        functions.set(name, (tx, params) => restrict(Effect.suspend(() => handler(tx, params))));
+        functions.set(name, (reader, params) => {
+            const run = handler(reader, params);
+            return Stream.isStream(run)
+                ? Stream.unwrap(
+                      restrict(
+                          Effect.map(CurrentInvocation, (invocation) =>
+                              run.pipe(Stream.provideService(CurrentInvocation, invocation))
+                          )
+                      )
+                  )
+                : restrict(run);
+        });
     }
     return { module: manifest, functions: Object.fromEntries(functions) };
 });

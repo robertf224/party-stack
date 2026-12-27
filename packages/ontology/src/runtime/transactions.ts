@@ -7,7 +7,11 @@ import { Effect, Fiber, Semaphore } from "effect";
 import type { OntologyMutatorRegistry, OntologyMutatorTx, OntologyReadTx } from "../live/mutators/types.js";
 import type { ActionRequest } from "@party-stack/ontology-backend";
 import type { ActionMutatorRegistry } from "@party-stack/ontology-backend/actions";
-import type { OwnedReadTransaction, OwnedTransaction } from "@party-stack/ontology-backend/owned";
+import type {
+    FunctionReader,
+    OwnedReadTransaction,
+    OwnedTransaction,
+} from "@party-stack/ontology-backend/owned";
 import type { OntologyIR, QueryDocument } from "@party-stack/ontology-spec";
 
 type ExpressionReplay = NonNullable<ActionRequest["replay"]>;
@@ -23,12 +27,11 @@ const failure = (cause: unknown) =>
               cause,
           });
 
-/** SDK functions and actions share the native executor. The transaction is
- * the only reader. Close its Promise facade before releasing the transaction,
- * and invalidate read results after every write, including a failed write. */
+/** An action has one transaction and may reuse its reads until a write.
+ * A function opens a fresh snapshot per query and never reuses older reads. */
 export const withTransactionReads = <A, E, R>(
     ir: OntologyIR,
-    tx: OwnedReadTransaction,
+    tx: OwnedReadTransaction | FunctionReader,
     context: Record<string, unknown>,
     body: (
         read: OntologyReadTx,
@@ -44,6 +47,7 @@ export const withTransactionReads = <A, E, R>(
             const codec = Table.make({ name: "mutator-reads" });
             const cached = <B>(key: unknown, work: Effect.Effect<B, BackendError>) =>
                 Effect.suspend(() => {
+                    if ("snapshot" in tx) return work;
                     const encoded = codec.encode(key);
                     return cache.has(encoded)
                         ? Effect.succeed(cache.get(encoded) as B)
@@ -68,7 +72,7 @@ export const withTransactionReads = <A, E, R>(
                         ["query", type, query],
                         Effect.suspend(() => tx.loadSubset(type, query))
                     ),
-                loadGroupedSubset: tx.loadGroupedSubset?.bind(tx),
+                loadGroupedSubset: "snapshot" in tx ? undefined : tx.loadGroupedSubset?.bind(tx),
             };
             const read: OntologyReadTx = {
                 get: (type, key) =>
@@ -85,13 +89,17 @@ export const withTransactionReads = <A, E, R>(
                     const { document, unwrap } = isTypedQuery(query)
                         ? compileQuery(query, { ir })
                         : { document: query as QueryDocument, unwrap: (v: unknown) => v };
-                    const result = await run(
+                    const execute = (source: typeof reader | (OwnedReadTransaction & { ir: OntologyIR })) =>
                         executeQuery(document, {
-                            reader,
+                            reader: source,
                             context,
                             inputs: options?.inputs,
                             inputDefinitions: document.inputs,
-                        })
+                        });
+                    const result = await run(
+                        "snapshot" in tx
+                            ? tx.snapshot((active) => execute({ ...active, ir }))
+                            : execute(reader)
                     );
                     return unwrap(result.value);
                 }) as OntologyReadTx["query"],

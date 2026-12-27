@@ -1,3 +1,4 @@
+import { Queries as Functions } from "@osdk/foundry.functions";
 import { MediaSets } from "@osdk/foundry.mediasets";
 import {
     Actions,
@@ -8,6 +9,7 @@ import {
 } from "@osdk/foundry.ontologies";
 import { BackendError } from "@party-stack/ontology-backend";
 import { certain, uncertain, type OntologyIR } from "@party-stack/ontology-spec";
+import { compileEffectSchemas } from "@party-stack/ontology-spec/effect";
 import { resolveType, unwrapType } from "@party-stack/ontology-spec/utils";
 import {
     byteSource,
@@ -675,11 +677,12 @@ export const makeFoundryOntologyBackend = Effect.fn("Foundry.makeBackend")(funct
         return { result, attachmentIdMappings };
     });
 
-    const runFunction = Effect.fn("Foundry.runFunction")(function* (
+    const prepareFunction = Effect.fn("Foundry.prepareFunction")(function* (
         name: string,
         parameters: Record<string, unknown>,
+        streaming: boolean,
         attachmentUploads?: readonly AttachmentUpload[]
-    ): Effect.fn.Return<unknown, BackendError> {
+    ) {
         const fn = opts.ir.functions.find((candidate) => candidate.name === name);
         if (!fn)
             return yield* new BackendError({
@@ -687,6 +690,13 @@ export const makeFoundryOntologyBackend = Effect.fn("Foundry.makeBackend")(funct
                 kind: "InvalidRequest",
                 retryable: false,
                 message: `Unknown Foundry function "${name}".`,
+            });
+        if ((fn.returnType.kind === "stream") !== streaming)
+            return yield* new BackendError({
+                operation: "foundry.executeFunction",
+                kind: "InvalidRequest",
+                retryable: false,
+                message: "The call does not match the function result type.",
             });
         const parameterTypes = new Map(fn.parameters.map((parameter) => [parameter.name, parameter.type]));
         // Attachments the caller staged are uploaded first, as for actions, and passed by their ids.
@@ -722,6 +732,14 @@ export const makeFoundryOntologyBackend = Effect.fn("Foundry.makeBackend")(funct
                     cause: Redacted.make(cause),
                 }),
         });
+        return { fn, requestParameters };
+    });
+    const runFunction = Effect.fn("Foundry.runFunction")(function* (
+        name: string,
+        parameters: Record<string, unknown>,
+        attachmentUploads?: readonly AttachmentUpload[]
+    ) {
+        const { fn, requestParameters } = yield* prepareFunction(name, parameters, false, attachmentUploads);
         const result = yield* call(
             (client) => Queries.execute(client, client.ontologyRid, name, { parameters: requestParameters }),
             (cause) => classifyFoundryFailure("foundry.executeFunction", cause)
@@ -738,6 +756,71 @@ export const makeFoundryOntologyBackend = Effect.fn("Foundry.makeBackend")(funct
                 }),
         });
     });
+
+    const streamFunction = (name: string, parameters: Record<string, unknown>) =>
+        Stream.unwrap(
+            Effect.gen(function* () {
+                const { fn, requestParameters } = yield* prepareFunction(name, parameters, true);
+                const type = fn.returnType;
+                const invalid = (cause?: unknown) =>
+                    new BackendError({
+                        operation: "foundry.streamFunction",
+                        kind: "InvalidResponse",
+                        retryable: false,
+                        message: "Invalid streamed function result.",
+                        cause: Redacted.make(cause),
+                    });
+                if (type.kind !== "stream") return yield* invalid();
+                const schema = Schema.decodeUnknownSync(
+                    Schema.toEncoded(compileEffectSchemas(opts.ir).functionReturnSchemas[name]!)
+                );
+                const error = (cause: unknown) => classifyFoundryFailure("foundry.streamFunction", cause);
+                const controller = new AbortController();
+                const response = yield* Effect.acquireRelease(
+                    call(
+                        (client) =>
+                            Functions.streamingExecute(
+                                client,
+                                name,
+                                { ontology: client.ontologyRid, parameters: requestParameters },
+                                { preview: true }
+                            ),
+                        error,
+                        controller.signal
+                    ),
+                    (iterator) =>
+                        Effect.promise(async () => {
+                            // Cancel fetch before returning the iterator. An SSE read can be
+                            // waiting for its next event indefinitely.
+                            controller.abort();
+                            await iterator.return().catch(() => undefined);
+                        }),
+                    { interruptible: true }
+                );
+                return Stream.unfold(0, () =>
+                    Effect.gen(function* () {
+                        const event = yield* Effect.tryPromise({ try: () => response.next(), catch: error });
+                        if (event.done) return undefined;
+                        return [event.value, 0] as const;
+                    })
+                ).pipe(
+                    Stream.mapEffect((event) =>
+                        Effect.try({
+                            try: () => {
+                                if (event?.type !== "data" || !Object.hasOwn(event, "value"))
+                                    throw new Error("Expected a data event.");
+                                const batch: unknown = event.value;
+                                return (Array.isArray(batch) ? batch : [batch]).map((value) =>
+                                    schema(codec.decodeValue(type.value.elementType, value))
+                                );
+                            },
+                            catch: invalid,
+                        })
+                    ),
+                    Stream.flattenIterable
+                );
+            })
+        );
     const validateAction = Effect.fn("Foundry.validateAction")(function* (
         name: string,
         parameters: Record<string, unknown>
@@ -872,6 +955,7 @@ export const makeFoundryOntologyBackend = Effect.fn("Foundry.makeBackend")(funct
         decodeObject: (objectType, value) => codec.decodeObject(objectType, value),
         decodeValue: (type, value) => codec.decodeValue(type, value),
         executeFunction: runFunction,
+        streamFunction,
         attachments: {
             stage: (value, blob, settings) =>
                 Effect.gen(function* () {

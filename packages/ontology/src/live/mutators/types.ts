@@ -6,8 +6,8 @@ export interface OntologyPropertyChange {
     value: unknown;
 }
 
-/** Reads share the action or function's snapshot, including writes already made
- * by this handler. They cannot open a connection or acquire replica demand. */
+/** Actions see their own writes in one transaction. Each function query
+ * gets a new snapshot. Neither acquires replica demand. */
 export interface OntologyReadTx {
     get(objectType: string, key: string | number): Promise<OntologyObject | undefined>;
     query<const Q extends AnyTypedQuery | Readonly<Record<string, AnyTypedQuery>>>(

@@ -269,6 +269,7 @@ export const makeFoundryBackend = Effect.fn("FoundryBackend.make")(function* (op
         | { alreadyCompleted: { providerOperationId?: string } },
         BackendError
     >;
+    streamFunction?: OntologyBackendService["streamFunction"];
     executeFunction?: (
         name: string,
         parameters: Record<string, unknown>,
@@ -365,6 +366,7 @@ export const makeFoundryBackend = Effect.fn("FoundryBackend.make")(function* (op
         // Actions are applied with their request ID as Foundry's idempotency key.
         supportsIdempotency: true,
         readLimits: limits,
+        streamFunction: options.streamFunction,
         executeFunction: (
             ...call: [
                 name: string,

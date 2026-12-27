@@ -73,8 +73,9 @@ export function typeIdentity(ir: OntologyIR, value: TypeDef, seen = new Set<stri
                     .map((f) => [f.name, visit(f.type)] as const)
                     .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
             };
+        case "stream":
         case "list":
-            return { list: { ...value.value, elementType: visit(value.value.elementType) } };
+            return { [value.kind]: { ...value.value, elementType: visit(value.value.elementType) } };
         case "optional":
         case "encrypted":
             return { kind: value.kind, type: visit(value.value.type) };

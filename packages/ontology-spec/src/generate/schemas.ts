@@ -64,6 +64,8 @@ export function generateEffectSchemas(ir: OntologyIR, opts: GenerateEffectSchema
                 ]);
             case "unknown":
                 return "__Schema.Unknown";
+            case "stream":
+                return render(type.value.elementType, references);
             case "list":
                 return `__Schema.mutable(__Schema.Array(${render(type.value.elementType, references)}))`;
             case "map":

@@ -20,6 +20,8 @@ export interface OntologyDefinition {
             parameters: Record<string, unknown>;
             /** SDK callers may supply files while handlers and the protocol use handles. */
             inputParameters?: Record<string, unknown>;
+            /** Stream functions use the item type for returnType. */
+            stream?: true;
             returnType: unknown;
         }
     >;

@@ -68,5 +68,11 @@ export const board = s.ontology({
             program: ({ task }) => [deleteObject(task)],
         }),
     }),
-    functions: { upload: s.functionSignature({ parameters: { files: s.list(image) }, returnType: image }) },
+    functions: {
+        updates: s.functionSignature({
+            parameters: { id: s.integer() },
+            returnType: s.stream(s.struct({ text: s.string() })),
+        }),
+        upload: s.functionSignature({ parameters: { files: s.list(image) }, returnType: image }),
+    },
 });

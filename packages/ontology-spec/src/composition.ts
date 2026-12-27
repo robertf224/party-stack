@@ -748,6 +748,7 @@ export function exportedOntology(ir: OntologyIR, selection?: ModuleExports): Ont
                 if (!objectTypes.some((o) => o.name === type.value.objectType))
                     throw new TypeError("Private object reference " + type.value.objectType);
                 return;
+            case "stream":
             case "list":
                 return visit(type.value.elementType);
             case "map":

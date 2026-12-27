@@ -3,7 +3,10 @@ import {
     BackendSnapshotSchema,
     ActionReceiptSchema,
     queryHandler,
+    watchObjects,
 } from "@party-stack/ontology-backend";
+import { acquireWatch, objectDocument } from "@party-stack/ontology-backend/query";
+import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { egressMethods } from "@party-stack/ontology-spec";
 import {
     QueryDocumentSchema,
@@ -12,10 +15,10 @@ import {
 } from "@party-stack/ontology-spec/effect";
 import { Table } from "@party-stack/ontology-storage/tables";
 import { ExecutionError, type Executor, type Executable } from "@party-stack/runtime";
-import { Effect, Schema, Scope } from "effect";
-import * as Base64 from "effect/encoding/Base64";
+import { Effect, Schema, Scope, Stream } from "effect";
 import { failure, identity } from "./deployments.js";
 import type { AdapterRequest, BackendAdapter, OntologyView } from "./binding.js";
+import type { OntologyBackendService } from "@party-stack/ontology-backend";
 import type { FunctionResolvers } from "@party-stack/ontology-backend/owned";
 import type {
     EgressReference,
@@ -97,9 +100,7 @@ const dispatchFor = (env: Context["env"], root: View, scope: Scope.Scope) => {
             const remote = remotes[request.handle];
             if (!remote) return yield* denied();
             const { method, headers, body, path } = request;
-            const response = yield* remote.fetch(path, { method, headers, body });
-            const data = yield* Effect.tryPromise({ try: () => readResponse(response), catch: denied });
-            return { status: response.status, body: data, headers: Object.fromEntries(response.headers) };
+            return yield* remote.fetch(path, { method, headers, body });
         }
         const view = views[request.port];
         if (!view) return yield* denied();
@@ -125,99 +126,137 @@ const dispatchFor = (env: Context["env"], root: View, scope: Scope.Scope) => {
     return (input: string) =>
         execute(input).pipe(
             Scope.provide(scope),
-            Effect.flatMap((value) => Effect.try({ try: () => wire.encode(value), catch: denied })),
+            Effect.flatMap((value) =>
+                Effect.try({
+                    try: () => (value instanceof Response ? value : wire.encode(value)),
+                    catch: denied,
+                })
+            ),
             Effect.mapError(denied),
             Effect.catchDefect(() => Effect.fail(denied()))
         );
 };
 
-// The initial port is finite. Bound streaming bodies before buffering or encoding.
-async function readResponse(response: Response) {
-    if (!response.body) return null;
-    const reader = response.body.getReader();
-    try {
-        const chunks: Uint8Array[] = [];
-        let size = 0;
-        while (true) {
-            const value = await reader.read();
-            if (value.done) break;
-            size += value.value.byteLength;
-            if (size > 512 * 1024) throw new Error("Response exceeds worker port limit.");
-            chunks.push(value.value);
-        }
-        const data = new Uint8Array(size);
-        let at = 0;
-        for (const chunk of chunks) {
-            data.set(chunk, at);
-            at += chunk.byteLength;
-        }
-        return Base64.encode(data);
-    } finally {
-        await reader.cancel().catch(() => {});
-        reader.releaseLock();
-    }
-}
-
+const executionFailure = () =>
+    new BackendError({
+        kind: "Unavailable",
+        operation: "execute",
+        message: "Isolated invocation failed.",
+        retryable: false,
+        actionOutcome: "unknown",
+    });
 function workerEntry(executor: Executor, code: Executable) {
-    const invoke = (client: View, { context, parentObject, env }: Context, params: Values) =>
+    const prepare = Effect.fnUntraced(function* (
+        client: View,
+        { context, parentObject, env }: Context,
+        params: Values
+    ) {
+        const input = yield* Effect.try({
+            try: () => wire.encode({ context, parentObject, env, ...params }),
+            catch: invalid,
+        });
+        return { input, dispatch: dispatchFor(env, client, yield* Effect.scope) };
+    });
+    const decode = (output: string) => Effect.try({ try: () => wire.decode(output), catch: invalid });
+    const invoke = (...args: Parameters<typeof prepare>) =>
         Effect.scoped(
             Effect.gen(function* () {
-                const input = yield* Effect.try({
-                    try: () => wire.encode({ context, parentObject, env, ...params }),
-                    catch: invalid,
-                });
+                const { input, dispatch } = yield* prepare(...args);
                 const output = yield* executor
-                    .invoke(code, "partyInvoke", input, dispatchFor(env, client, yield* Effect.scope))
-                    .pipe(
-                        Effect.mapError(
-                            () =>
-                                new BackendError({
-                                    kind: "Unavailable",
-                                    operation: "execute",
-                                    message: "Isolated invocation failed.",
-                                    retryable: false,
-                                    actionOutcome: "unknown",
-                                })
-                        )
-                    );
-                return yield* Effect.try({ try: () => wire.decode(output), catch: invalid });
+                    .invoke(code, "partyInvoke", input, dispatch)
+                    .pipe(Effect.mapError(executionFailure));
+                return yield* decode(output);
             })
+        );
+    const stream = (...args: Parameters<typeof prepare>) =>
+        Stream.unwrap(
+            Effect.map(prepare(...args), ({ input, dispatch }) =>
+                executor
+                    .stream(code, "partyStream", input, dispatch)
+                    .pipe(Stream.mapError(executionFailure), Stream.mapEffect(decode))
+            )
         );
     const adapter: BackendAdapter["open"] = (request: AdapterRequest) => {
         const run = (operation: Values) =>
             invoke(adapt(request), request, { ontology: request.ontology, operation });
-        return Effect.succeed({
-            sourceId: identity(["adapter", request.partition, request.node, request.deployment.release]),
-            name: request.ontology.id ?? "adapter",
-            supportsIdempotency: false,
-            query: queryHandler(
-                (document, options) =>
-                    run({ kind: "query", document, options }).pipe(
-                        Effect.flatMap(Schema.decodeUnknownEffect(fields)),
-                        Effect.catchTag("SchemaError", () => Effect.fail(invalid()))
-                    ),
-                (document, options) =>
-                    run({ kind: "query", document, options }).pipe(
-                        Effect.flatMap(Schema.decodeUnknownEffect(BackendSnapshotSchema)),
-                        Effect.catchTag("SchemaError", () => Effect.fail(invalid()))
-                    )
-            ),
-            executeFunction: (name, parameters, uploads) =>
-                uploads?.length
-                    ? Effect.fail(failure("NotImplemented", "Streaming uploads require a session."))
-                    : run({ kind: "function", name, parameters }),
-            applyAction: (invocation) =>
-                invocation.attachmentUploads?.length
-                    ? Effect.fail(failure("NotImplemented", "Streaming uploads require a session."))
-                    : run({ kind: "action", invocation }).pipe(
-                          Effect.flatMap(Schema.decodeUnknownEffect(ActionReceiptSchema)),
-                          Effect.catchTag("SchemaError", () => Effect.fail(invalid())),
-                          Effect.filterOrFail((receipt) => receipt.operationId === invocation.id, invalid)
-                      ),
+        return Effect.gen(function* () {
+            const types = request.ontology.objectTypes;
+            const documents = types.map((type) => objectDocument(objectSubset(type.name)));
+            const supported = documents.length
+                ? yield* run({ kind: "watches", documents }).pipe(
+                      Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(Schema.Boolean))),
+                      Effect.catchTag("SchemaError", () => Effect.fail(invalid()))
+                  )
+                : [];
+            if (supported.length !== types.length) return yield* invalid();
+            const observed = new Map(
+                types.flatMap(({ name }, i) => (supported[i] ? [[name, documents[i]!] as const] : []))
+            );
+            return {
+                // Probe and register the exact same type-wide document. A provider can
+                // invalidate a projection without sending its raw rows to another caller.
+                watch: observed.size
+                    ? watchObjects((selection) => {
+                          const document = observed.get(selection.from.source.objectType);
+                          if (!document) return;
+                          const events = stream(adapt(request), request, {
+                              ontology: request.ontology,
+                              operation: { kind: "watch", document },
+                          });
+                          return acquireWatch(events, "ready", "isolated.watch").pipe(
+                              Effect.map((rest) =>
+                                  rest.pipe(
+                                      Stream.mapEffect((event) =>
+                                          event === "reset"
+                                              ? Effect.succeed("reset" as const)
+                                              : event === "invalidate"
+                                                ? Effect.void
+                                                : Effect.fail(invalid())
+                                      )
+                                  )
+                              )
+                          );
+                      })
+                    : undefined,
+                sourceId: identity(["adapter", request.partition, request.node, request.deployment.release]),
+                name: request.ontology.id ?? "adapter",
+                supportsIdempotency: false,
+                query: queryHandler(
+                    (document, options) =>
+                        run({ kind: "query", document, options }).pipe(
+                            Effect.flatMap(Schema.decodeUnknownEffect(fields)),
+                            Effect.catchTag("SchemaError", () => Effect.fail(invalid()))
+                        ),
+                    (document, options) =>
+                        run({ kind: "query", document, options }).pipe(
+                            Effect.flatMap(Schema.decodeUnknownEffect(BackendSnapshotSchema)),
+                            Effect.catchTag("SchemaError", () => Effect.fail(invalid()))
+                        )
+                ),
+                executeFunction: (name, parameters, uploads) =>
+                    uploads?.length
+                        ? Effect.fail(failure("NotImplemented", "Streaming uploads require a session."))
+                        : run({ kind: "function", name, parameters }),
+                streamFunction: (name, parameters) =>
+                    stream(adapt(request), request, {
+                        ontology: request.ontology,
+                        operation: { kind: "function", name, parameters },
+                    }),
+                applyAction: (invocation) =>
+                    invocation.attachmentUploads?.length
+                        ? Effect.fail(failure("NotImplemented", "Streaming uploads require a session."))
+                        : run({ kind: "action", invocation }).pipe(
+                              Effect.flatMap(Schema.decodeUnknownEffect(ActionReceiptSchema)),
+                              Effect.catchTag("SchemaError", () => Effect.fail(invalid())),
+                              Effect.filterOrFail((receipt) => receipt.operationId === invocation.id, invalid)
+                          ),
+            } satisfies OntologyBackendService;
         });
     };
     return {
         adapter,
+        stream: (parameters: Values, api: Context & { ontology: { effect: View } }) =>
+            stream(api.ontology.effect, api, { parameters }),
         function: (parameters: Values, api: Context & { ontology: { effect: View } }) =>
             invoke(api.ontology.effect, api, { parameters }),
     };
@@ -226,7 +265,7 @@ function workerEntry(executor: Executor, code: Executable) {
 /** Only the host decides to grant code execution. A guest cannot enable a
  * fallback loader or get a caller's private principal or physical partition. */
 export const isolatedJavaScript = (executor: Executor): NonNullable<FunctionResolvers["loadJavaScript"]> =>
-    Effect.fnUntraced(function* ({ kind, source }) {
+    Effect.fnUntraced(function* ({ kind, source, stream }) {
         const names = yield* executor
             .inspect({ kind: "javascript", source })
             .pipe(
@@ -236,16 +275,19 @@ export const isolatedJavaScript = (executor: Executor): NonNullable<FunctionReso
             );
         const { guestSource } = yield* Effect.promise(() => import("./guestSource.js"));
         const bridge = kind === "adapter" ? "guestAdapter" : "guestFunction";
+        const streamed = kind === "adapter" ? "guestAdapterStream" : "guestStream";
         return Object.fromEntries(
             names.map((name) => {
                 const code: Executable = {
                     kind: "javascript",
                     modules: { "implementation.js": source, "guest.js": guestSource },
                     source: `import * as mod from "./implementation.js";
-                    import { ${bridge} } from "./guest.js";
-                    export const partyInvoke=${bridge}(mod[${JSON.stringify(name)}]);`,
+                    import { ${bridge},${streamed} } from "./guest.js";
+                    const run=mod[${JSON.stringify(name)}];
+                    export const partyStream=${streamed}(run);
+                    export const partyInvoke=${bridge}(run);`,
                 };
-                return [name, workerEntry(executor, code)[kind]];
+                return [name, workerEntry(executor, code)[stream ? "stream" : kind]];
             })
         );
     });

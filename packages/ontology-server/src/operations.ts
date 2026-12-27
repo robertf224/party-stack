@@ -131,6 +131,12 @@ const HelperRpcs = RpcGroup.make(
         success: FunctionResult,
         error: BackendError,
     }),
+    Rpc.make("StreamFunction", {
+        payload: FunctionRequest,
+        success: FunctionResult,
+        error: BackendError,
+        stream: true,
+    }),
     Rpc.make("ResolveActionParameters", {
         payload: protocolValueCodec(Schema.Struct({ name: Schema.NonEmptyString, parameters: Parameters })),
         success: protocolValueCodec(Parameters),
@@ -459,6 +465,15 @@ export const ontologyOperationHandlers = <R>(
                 }
                 return yield* missing(request.name);
             }),
+        StreamFunction: (request, context) =>
+            Stream.unwrap(
+                Effect.gen(function* () {
+                    yield* authorize({ operation: "ExecuteFunction", ...request }, context.headers);
+                    yield* options.ready ?? Effect.void;
+                    if (!options.backend?.streamFunction) return yield* missing(request.name);
+                    return options.backend.streamFunction(request.name, request.parameters);
+                })
+            ),
         ValidateAction: (request, context) =>
             Effect.gen(function* () {
                 yield* authorize({ operation: "ValidateAction", ...request }, context.headers);
@@ -591,6 +606,9 @@ export interface OntologyOperationsClient {
         options?: { cache?: boolean }
     ) => Effect.Effect<unknown, BackendError>;
     readonly executeFunction: import("@party-stack/ontology-backend").OntologyBackendService["executeFunction"];
+    readonly streamFunction: NonNullable<
+        import("@party-stack/ontology-backend").OntologyBackendService["streamFunction"]
+    >;
     readonly resolveActionParameters: (
         name: string,
         parameters: Record<string, unknown>
@@ -837,6 +855,8 @@ export const makeOntologyOperationsClient = Effect.fnUntraced(function* (
                 uploads.map((upload) => upload.blob)
             ).pipe(Effect.map((event) => event.result));
         },
+        streamFunction: (name, parameters) =>
+            client.StreamFunction({ name, parameters }).pipe(Stream.mapError(failure)),
         resolveActionParameters: (name, parameters) =>
             client.ResolveActionParameters({ name, parameters }).pipe(Effect.mapError(failure)),
         validate: (name, parameters, knownParameters) =>

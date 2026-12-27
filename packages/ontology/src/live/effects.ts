@@ -66,9 +66,11 @@ export interface OntologyEffects<O extends OntologyDefinition = OntologyDefiniti
     readonly outbox: ReplicaService["outbox"];
     readonly actions: { [N in keyof O["actionTypes"]]: Action<O["actionTypes"][N]> };
     readonly functions: {
-        [N in keyof O["functions"]]: (
-            parameters: CallInputs<O["functions"][N]>
-        ) => Operation<O["functions"][N]["returnType"]>;
+        [N in keyof O["functions"]]: O["functions"][N] extends { stream: true }
+            ? (
+                  parameters: O["functions"][N]["parameters"]
+              ) => Stream.Stream<O["functions"][N]["returnType"], BackendError>
+            : (parameters: CallInputs<O["functions"][N]>) => Operation<O["functions"][N]["returnType"]>;
     };
     readonly decrypt: <A>(value: Encrypted<A>, options?: { cache?: boolean }) => Operation<A>;
     query<Q extends Typed>(query: Q, ...settings: LiveTypedOptions<Q>): Operation<QueryResult<Q>>;
@@ -214,12 +216,14 @@ export function makeOperations(
         outbox: replica.outbox,
         actions,
         functions: Object.fromEntries(
-            ir.functions.map(({ name }) => [
+            ir.functions.map(({ name, returnType }) => [
                 name,
                 (parameters: Record<string, unknown>) =>
-                    owned(() => replica.executeFunction(name, parameters)),
+                    returnType.kind === "stream"
+                        ? replica.streamFunction(name, parameters)
+                        : owned(() => replica.executeFunction(name, parameters)),
             ])
-        ),
+        ) as OntologyEffects["functions"],
         decrypt: (value, options) =>
             owned(() => Effect.map(replica.decrypt(value, options), (result) => result.value as never)),
         query: ((query: Typed | QueryDocument, settings?: LiveQueryOptions) =>

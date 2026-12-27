@@ -425,6 +425,7 @@ function typeIcon(type: TypeDef): ComponentType<{ "aria-hidden"?: boolean; class
             return LinkIcon;
         case "optional":
             return typeIcon(type.value.type);
+        case "stream":
         case "list":
             return ListBulletIcon;
         case "map":
@@ -720,6 +721,7 @@ function defaultColumnSize(ir: OntologyIR, type: TypeDef): number {
         case "geopoint":
             return 175;
         case "attachment":
+        case "stream":
         case "list":
             return 150;
         case "egressReference":

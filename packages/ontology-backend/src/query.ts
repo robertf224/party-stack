@@ -41,6 +41,7 @@ import type {
 } from "@party-stack/ontology-storage/query";
 
 export { referenceKeyHints };
+export { acquireWatch } from "./watch.js";
 export {
     type QueryProgress,
     complete as completeProgress,

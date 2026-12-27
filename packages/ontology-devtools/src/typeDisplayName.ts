@@ -6,6 +6,8 @@ export function typeDisplayName(type: TypeDef): string {
             return type.value.name;
         case "optional":
             return `${typeDisplayName(type.value.type)} (optional)`;
+        case "stream":
+            return `Stream of ${typeDisplayName(type.value.elementType)}`;
         case "list":
             return `List of ${typeDisplayName(type.value.elementType)}`;
         case "map":

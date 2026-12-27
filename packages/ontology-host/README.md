@@ -290,8 +290,12 @@ Use `ontology.effect.egress.open` in Effect handlers. The
 [Connect example](../ontology/src/connectEgress.test.ts) scopes credentials
 to the same tenant as the inventory. The host verifies the readable source
 property on open and dispatch, including through compositions and caches.
-A function's own reads use its authorized transaction snapshot. Connect checks
-the current account before sending.
+A handler can call an external service without first opening a data transaction.
+Each ontology query uses a fresh snapshot, including any row checks required to
+authorize it. Use the backend reader's `snapshot` to group dependent reads.
+Connect checks the current account before each outbound request. A streamed
+function checks invocation access at entry and rechecks on protected operations.
+Already computed values may still arrive after a permission change.
 
 For sockets, opt in on the binding and supply a driver with `createWebSocket`.
 A socket-only binding is `egress("events", { methods: [], webSocket: true })`.
@@ -310,9 +314,9 @@ try {
 }
 ```
 
-The socket closes with the invocation. Keep reads finite inside a function's
-transaction. Access is checked on send and before and after each receive.
-When a function borrows a transaction, its row checks use that snapshot.
+The socket closes with the invocation. Access is checked on send and before
+and after each receive. Packaged functions running inside a Dynamic Worker
+can stream HTTP responses. The isolated bridge does not expose raw sockets.
 A clean peer disconnect delivers preceding messages and then returns `null`.
 Closing locally, releasing the scope or losing permission discards buffered
 messages. An overflow closes the socket and returns an error.

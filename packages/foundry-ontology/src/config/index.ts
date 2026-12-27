@@ -24,6 +24,8 @@ export interface FoundryPullBackendOptions {
     baseUrl: string;
     ontologyRid: string;
     connection: FoundryOntologyPullConnectionOptions;
+    /** API names known to return streamed values. Ordinary lists remain lists. */
+    streamingFunctions?: readonly string[];
 }
 
 /** Acquire an authenticated metadata backend for the duration of the pull. */
@@ -78,6 +80,7 @@ export const makeFoundryPullBackend = Effect.fn("Foundry.makePullBackend")(funct
         baseUrl: options.baseUrl,
         ontologyId: options.ontologyRid,
         egress: access.egress,
+        ...(options.streamingFunctions && { streamingFunctions: options.streamingFunctions }),
     });
 });
 

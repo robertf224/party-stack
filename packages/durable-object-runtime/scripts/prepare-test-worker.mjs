@@ -33,6 +33,11 @@ for (const file of result.files) {
     await writeFile(resolve(packageRoot, "temp", file.path), file.content);
 }
 
-const graph = await Effect.runPromise(bundleDeployment(resolve(packageRoot, "test/isolatedFixture.ts")));
-if (!("nodes" in graph)) throw new Error("Expected a deployment graph.");
-await writeFile(resolve(packageRoot, "temp/isolated.graph"), encodeGraph(graph));
+for (const [entry, name] of [
+    ["isolatedFixture", "isolated"],
+    ["isolatedDirectory", "directory"],
+]) {
+    const graph = await Effect.runPromise(bundleDeployment(resolve(packageRoot, "test/" + entry + ".ts")));
+    if (!("nodes" in graph)) throw new Error("Expected a deployment graph.");
+    await writeFile(resolve(packageRoot, "temp/" + name + ".graph"), encodeGraph(graph));
+}

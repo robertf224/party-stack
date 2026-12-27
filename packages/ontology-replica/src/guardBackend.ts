@@ -1,6 +1,6 @@
 import { queryHandler } from "@party-stack/ontology-backend";
 import { BackendError } from "@party-stack/ontology-backend";
-import { Effect } from "effect";
+import { Effect, Stream } from "effect";
 import type { OntologyBackendService } from "@party-stack/ontology-backend";
 
 // A backend that throws (a defect) instead of failing with a `BackendError` would
@@ -47,6 +47,12 @@ export const guardBackend = (backend: OntologyBackendService): OntologyBackendSe
     }),
     applyAction: (invocation) => guard("applyAction", () => backend.applyAction(invocation), "unknown"),
     executeFunction: (...call) => guard("executeFunction", () => backend.executeFunction(...call)),
+    ...(backend.streamFunction && {
+        streamFunction: (...args) =>
+            Stream.suspend(() => backend.streamFunction!(...args)).pipe(
+                Stream.catchDefect((defect) => Stream.fail(crashed("streamFunction", defect)))
+            ),
+    }),
     ...(backend.changes && {
         changes: {
             ...backend.changes,

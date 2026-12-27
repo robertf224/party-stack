@@ -2,12 +2,12 @@
  * message. The guest can replace this entire module. */
 import { compileQuery, isTypedQuery } from "@party-stack/ontology-spec/query";
 import { Table } from "@party-stack/ontology-storage/tables";
-import { Effect, type Scope } from "effect";
+import { Effect, Scope, Stream } from "effect";
 import type { OntologyBackendService } from "@party-stack/ontology-backend";
 import type { EgressRequest, QueryDocument } from "@party-stack/ontology-spec";
 
 type Values = Record<string, unknown>;
-type Callback = (message: string) => Promise<string>;
+type Callback = (message: string) => Promise<string | Response>;
 type Run = (...args: never[]) => unknown;
 const wire = Table.make<unknown>({ name: "ontology-worker" });
 const finish = (value: unknown) =>
@@ -46,11 +46,17 @@ function bridge(body: string, dispatch: Callback) {
         ontology: unknown;
         parameters: Values;
         operation:
+            | { kind: "watches"; documents: QueryDocument[] }
+            | { kind: "watch"; document: QueryDocument }
             | { kind: "query"; document: QueryDocument; options?: Values }
             | { kind: "action"; invocation: Parameters<OntologyBackendService["applyAction"]>[0] }
             | { kind: "function"; name: string; parameters: Values };
     };
-    const call = async <A>(value: Values) => wire.decode(await dispatch(wire.encode(value))) as A;
+    const call = async <A>(value: Values) => {
+        const result = await dispatch(wire.encode(value));
+        if (typeof result !== "string") throw new Error("Unexpected response.");
+        return wire.decode(result) as A;
+    };
     const fixed = new Map(Object.entries(env).map(([k, v]) => [v, k]));
     const locate = (ref: unknown) => (fixed.has(ref) ? { slot: fixed.get(ref) } : { reference: ref });
     const view = (port: number): GuestView => {
@@ -73,24 +79,18 @@ function bridge(body: string, dispatch: Callback) {
                     if (init?.body !== undefined && init.body !== null && typeof init.body !== "string")
                         throw new Error("Expected a text request body.");
                     if (init?.signal?.aborted) throw new Error("Aborted.");
-                    const response = await call<{
-                        status: number;
-                        headers: Record<string, string>;
-                        body: string | null;
-                    }>({
-                        kind: "fetch",
-                        handle,
-                        path,
-                        method: init?.method ?? "GET",
-                        headers: Object.fromEntries(new Headers(init?.headers)),
-                        body: init?.body ?? null,
-                    });
-                    return new Response(
-                        response.body === null
-                            ? null
-                            : Uint8Array.from(atob(response.body), (ch) => ch.charCodeAt(0)),
-                        { status: response.status, headers: response.headers }
+                    const response = await dispatch(
+                        wire.encode({
+                            kind: "fetch",
+                            handle,
+                            path,
+                            method: init?.method ?? "GET",
+                            headers: Object.fromEntries(new Headers(init?.headers)),
+                            body: init?.body ?? null,
+                        })
                     );
+                    if (typeof response === "string") throw new Error("Expected an HTTP response.");
+                    return response;
                 },
             };
         };
@@ -150,6 +150,11 @@ export function guestAdapter(handler: Run) {
                 Effect.gen(function* () {
                     const backend = yield* create(adapter);
                     switch (operation.kind) {
+                        case "watches":
+                            // Probe only. Acquiring the registration is a separate scoped effect.
+                            return wire.encode(
+                                operation.documents.map((doc) => backend.watch?.(doc) !== undefined)
+                            );
                         case "query":
                             return wire.encode(yield* backend.query(operation.document, operation.options));
                         case "action":
@@ -163,4 +168,50 @@ export function guestAdapter(handler: Run) {
             )
         );
     };
+}
+
+// The iterator owns the guest scope. In particular we must not run a scoped
+// Effect to completion and then return a stream that borrows its resources.
+const outbound = (start: Effect.Effect<Stream.Stream<unknown, unknown>, unknown, Scope.Scope>) =>
+    Stream.toAsyncIterable(Stream.unwrap(start).pipe(Stream.map((item) => wire.encode(item))));
+
+export function guestStream(handler: Run) {
+    return (input: string, port: Callback) =>
+        outbound(
+            Effect.gen(function* () {
+                const { parameters, fn } = bridge(input, port);
+                const result = (handler as (parameters: Values, api: unknown) => unknown)(parameters, fn);
+                if (Stream.isStream(result))
+                    return (result as Stream.Stream<unknown, unknown, Scope.Scope>).pipe(
+                        Stream.provideService(Scope.Scope, yield* Effect.scope)
+                    );
+                return Stream.fromAsyncIterable(result as AsyncIterable<unknown>, (cause) => cause);
+            })
+        );
+}
+
+export function guestAdapterStream(handler: Run) {
+    return (input: string, port: Callback) =>
+        outbound(
+            Effect.gen(function* () {
+                const { operation, adapter } = bridge(input, port);
+                const backend = yield* (
+                    handler as (api: unknown) => Effect.Effect<OntologyBackendService, unknown, Scope.Scope>
+                )(adapter);
+                if (operation.kind === "function" && backend.streamFunction)
+                    return backend.streamFunction(operation.name, operation.parameters);
+                if (operation.kind === "watch") {
+                    const acquire = backend.watch?.(operation.document);
+                    if (!acquire) return Stream.make("unsupported");
+                    const events = yield* acquire;
+                    // Registration is complete before yielding readiness. Raw upstream
+                    // rows never become the host's query result or enter its cache.
+                    return Stream.concat(
+                        Stream.make("ready"),
+                        events.pipe(Stream.map((event) => (event === "reset" ? "reset" : "invalidate")))
+                    );
+                }
+                return yield* Effect.fail(new Error("Unsupported adapter stream."));
+            })
+        );
 }

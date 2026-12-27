@@ -1,5 +1,6 @@
 import { BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
 import { objectDocument } from "@party-stack/ontology-backend/query";
+import { acquireWatch } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { Type } from "@party-stack/ontology-spec";
@@ -10,7 +11,6 @@ import { RpcTest } from "effect/rpc";
 import { expect, test } from "vite-plus/test";
 import { makeReplica } from "../../ontology-replica/lib/service.js";
 import { makeOntologyProtocolClient, ontologyRpcHandlers, OntologyRpcs } from "./rpc.js";
-import { acquireRpcWatch } from "./rpcWatch.js";
 import type { OntologyBackendService } from "@party-stack/ontology-backend";
 import type { OntologyIR } from "@party-stack/ontology-spec";
 
@@ -259,7 +259,7 @@ test("RPC watch keeps trailing events in its readiness chunk and the subsequent 
                     retryable: true,
                     message: "Disconnected",
                 });
-                const stream = yield* acquireRpcWatch(
+                const stream = yield* acquireWatch(
                     Stream.concat(Stream.make("reset", "invalidate"), Stream.fail(failure)),
                     "reset",
                     "test.watch"
@@ -288,7 +288,7 @@ test("RPC watch acquisition rejects EOF or the wrong readiness frame and release
                 ] as const) {
                     let active = 0;
                     const result = yield* Effect.result(
-                        acquireRpcWatch(
+                        acquireWatch(
                             Stream.unwrap(
                                 Effect.acquireRelease(
                                     Effect.sync(() => {

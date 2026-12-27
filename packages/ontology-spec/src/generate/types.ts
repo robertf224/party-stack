@@ -131,6 +131,8 @@ export function generateForTypeDef(type: TypeDef, ctx: GenerateTypeContext = {})
         case "unknown":
             return "unknown";
 
+        case "stream":
+            return generateForTypeDef(type.value.elementType, ctx);
         case "list":
             return `Array<${generateForTypeDef(type.value.elementType, ctx)}>`;
 
@@ -372,6 +374,9 @@ function addOntologyAggregateType(
                                   type: Writers.objectType({
                                       properties: [
                                           { name: "parameters", type: alias.parameters },
+                                          ...(call.returnType?.kind === "stream"
+                                              ? [{ name: "stream", type: "true" }]
+                                              : []),
                                           ...(input ? [{ name: "inputParameters", type: input }] : []),
                                           {
                                               name: "returnType",

@@ -47,10 +47,12 @@ export const makeFoundryMetadataBackend = Effect.fnUntraced(function* (options: 
     ontologyId: string;
     egress: ConnectionEgress;
     refetchInterval?: number | false;
+    streamingFunctions?: readonly string[];
 }) {
     return makeMetadataBackend({
         client: yield* makeFoundryConnectionClient(options),
         refetchInterval: options.refetchInterval,
+        streamingFunctions: options.streamingFunctions,
     });
 });
 

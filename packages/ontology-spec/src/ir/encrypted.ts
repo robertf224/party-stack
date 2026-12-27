@@ -7,6 +7,7 @@ function containsEncrypted(type: TypeDef): boolean {
             return true;
         case "optional":
             return containsEncrypted(type.value.type);
+        case "stream":
         case "list":
             return containsEncrypted(type.value.elementType);
         case "map":
@@ -70,6 +71,7 @@ export function nestedEncryptedIssues(ir: OntologyIR, fields?: readonly FieldDef
             case "optional":
                 child(type.value.type, "type");
                 break;
+            case "stream":
             case "list":
                 child(type.value.elementType, "elementType");
                 break;

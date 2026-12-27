@@ -1,10 +1,10 @@
-import { BackendError } from "@party-stack/ontology-backend";
 import { Effect, Exit, Pull, Scope, Stream } from "effect";
+import { BackendError } from "./errors.js";
 
 /** Keep the same scoped RPC pull alive after its first readiness frame. Reading
  * a head in a separate scope would close the upstream watch before the snapshot.
  */
-export const acquireRpcWatch = Effect.fnUntraced(function* <A>(
+export const acquireWatch = Effect.fnUntraced(function* <A>(
     stream: Stream.Stream<A, BackendError>,
     ready: A,
     operation: string

@@ -27,6 +27,9 @@ export function objectTypesWithAttachments(ir: OntologyIR): ReadonlySet<string> 
                 case "optional":
                     pending.push(type.value.type);
                     break;
+                case "stream":
+                    // Invalid for properties. Do not enable a metadata-only skip.
+                    return true;
                 case "list":
                     pending.push(type.value.elementType);
                     break;

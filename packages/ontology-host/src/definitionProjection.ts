@@ -467,6 +467,7 @@ function typeReferencesObjectTypes(type: TypeDef, ir: OntologyIR, seen = new Set
             return new Set([type.value.objectType]);
         case "optional":
             return typeReferencesObjectTypes(type.value.type, ir, seen);
+        case "stream":
         case "list":
             return typeReferencesObjectTypes(type.value.elementType, ir, seen);
         case "map": {
@@ -516,6 +517,7 @@ function collectReferencedNamedTypes(
         case "optional":
             collectReferencedNamedTypes(type.value.type, ir, into, seen);
             break;
+        case "stream":
         case "list":
             collectReferencedNamedTypes(type.value.elementType, ir, into, seen);
             break;

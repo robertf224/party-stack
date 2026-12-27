@@ -1,7 +1,7 @@
 import { queryHandler, liveQueryHandler } from "@party-stack/ontology-backend";
 import { BackendError, classifyBackendFailure } from "@party-stack/ontology-backend";
+import { acquireWatch } from "@party-stack/ontology-backend/query";
 import { Effect, Stream } from "effect";
-import { acquireRpcWatch } from "./rpcWatch.js";
 import type { OntologyOperationsClient } from "./operations.js";
 import type { OntologyDescription, OntologyRpcClient } from "./rpc.js";
 import type { OntologyBackendService } from "@party-stack/ontology-backend";
@@ -81,7 +81,7 @@ export function makeRpcBackend(
                               Effect.mapError((cause) => classifyBackendFailure("remote.pullChanges", cause))
                           ),
                   watch: description.changes.watch
-                      ? acquireRpcWatch(
+                      ? acquireWatch(
                             client
                                 .WatchChanges()
                                 .pipe(
@@ -97,7 +97,7 @@ export function makeRpcBackend(
             : undefined,
         watch: description.watch
             ? (document) =>
-                  acquireRpcWatch(
+                  acquireWatch(
                       client
                           .Watch(document)
                           .pipe(Stream.mapError((cause) => classifyBackendFailure("remote.watch", cause))),
@@ -195,6 +195,7 @@ export function makeRpcBackend(
                 .pipe(Effect.mapError((cause) => classifyBackendFailure("remote.applyAction", cause)));
         }),
         executeFunction: operations.executeFunction,
+        streamFunction: operations.streamFunction,
         validateAction: (name, parameters, settings) =>
             client
                 .ValidateAction({ name, parameters, knownParameters: settings?.knownParameters })

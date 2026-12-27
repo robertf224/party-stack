@@ -71,6 +71,10 @@ export const TypeDef = {
         "list",
         "elementType"
     ),
+    stream: singleVariant<"stream", "elementType", Extract<t.TypeDef, { kind: "stream" }>["value"]>(
+        "stream",
+        "elementType"
+    ),
     map: <const Value extends Extract<t.TypeDef, { kind: "map" }>["value"]>(value: Value) => ({
         kind: "map" as const,
         value,

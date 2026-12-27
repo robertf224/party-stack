@@ -54,11 +54,16 @@ export const CurrentActionAuthorization = Context.Reference<ActionAuthorization 
     { defaultValue: () => undefined }
 );
 export const CurrentQueryAuthorization = Context.Reference<
-    | ((
-          tx: OwnedReadTransaction,
-          name: string,
-          parameters: Record<string, unknown>
-      ) => Effect.Effect<OwnedReadTransaction, BackendError>)
+    | {
+          /** Verify the rule and produce the function's reader in the same snapshot. */
+          readonly read: (
+              tx: OwnedReadTransaction,
+              name: string,
+              parameters: Record<string, unknown>
+          ) => Effect.Effect<OwnedReadTransaction, BackendError>;
+          /** A new external operation must still be allowed to use this function's capabilities. */
+          readonly check: Effect.Effect<void, BackendError>;
+      }
     | undefined
 >("@party-stack/ontology-backend/CurrentQueryAuthorization", { defaultValue: () => undefined });
 export { policyProperties } from "./policy/view.js";

@@ -7,7 +7,7 @@ import type { FunctionEgress } from "./egress.js";
 import type { OntologyIR, Expression } from "./ir/index.js";
 import type { OntologyDefinition } from "./model.js";
 import type { RecordExpression } from "./records.js";
-import type { Effect, Scope } from "effect";
+import type { Effect, Scope, Stream } from "effect";
 
 /** One immutable, named contract. Versions may be names or content IDs. */
 export interface OntologyRevision {
@@ -169,7 +169,10 @@ export type FunctionHandlers<
     readonly [K in keyof IR["Type"]["functions"]]: (
         parameters: IR["Type"]["functions"][K]["parameters"],
         invocation: FunctionContext<IR, I, K extends keyof E ? E[K] : []>
-    ) => FunctionResult<IR["Type"]["functions"][K]["returnType"]>;
+    ) => IR["Type"]["functions"][K] extends { stream: true }
+        ? | AsyncIterable<IR["Type"]["functions"][K]["returnType"]>
+          | Stream.Stream<IR["Type"]["functions"][K]["returnType"], unknown, Scope.Scope>
+        : FunctionResult<IR["Type"]["functions"][K]["returnType"]>;
 };
 
 type Sources<IR extends OntologyIR, I extends ModuleImports, E extends FunctionEgress> =

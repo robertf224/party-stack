@@ -87,6 +87,12 @@ export const revalidateOnMismatch = (
                 )
             ),
         executeFunction: (...call) => check([])(backend.executeFunction(...call)),
+        ...(backend.streamFunction && {
+            streamFunction: (...args) =>
+                backend.streamFunction!(...args).pipe(
+                    Stream.catch((error) => Stream.fromEffect(check([])(Effect.fail(error))))
+                ),
+        }),
         ...(backend.validateAction && {
             validateAction: (name, parameters, settings) =>
                 check([])(backend.validateAction!(name, parameters, settings)),
@@ -446,6 +452,29 @@ export const followReplicaDefinition = Effect.fnUntraced(function* (options: {
             metadata: (value, settings) => read((service) => service.attachments.metadata(value, settings)),
         },
         executeFunction: (...call) => read((service) => service.executeFunction(...call)),
+        // Repeating a function call can incur costs or duplicate earlier deltas.
+        // Never automatically start a second invocation after a schema change.
+        streamFunction: (...args) =>
+            Stream.unwrap(
+                Effect.map(ready, (generation) =>
+                    generation.service.streamFunction(...args).pipe(
+                        Stream.interruptWhen(
+                            Deferred.await(generation.closing).pipe(
+                                Effect.andThen(
+                                    Effect.fail(
+                                        new BackendError({
+                                            operation: "streamFunction",
+                                            kind: "SchemaMismatch",
+                                            retryable: false,
+                                            message: "The definition changed during the stream.",
+                                        })
+                                    )
+                                )
+                            )
+                        )
+                    )
+                )
+            ),
         query: (document, settings) => read((service) => service.query(document, settings)),
         actions: {
             resolveParameters: (name, parameters) =>

@@ -47,7 +47,13 @@ import {
 import { attachmentByteSource, collectAttachments } from "@party-stack/ontology-storage/blobs";
 import { Table } from "@party-stack/ontology-storage/tables";
 import { Cause, Effect, Exit, Schema, Scope, Stream } from "effect";
-import { boundOntology, type BoundView, type BoundOntology, type ReferenceSnapshot } from "./binding.js";
+import {
+    CurrentInvocation,
+    boundOntology,
+    type BoundView,
+    type BoundOntology,
+    type ReferenceSnapshot,
+} from "./binding.js";
 import { projectOntologyDefinition } from "./definitionProjection.js";
 import { attempt, identity } from "./deployments.js";
 import { errorContext, projectValidationReport } from "./errorProjection.js";
@@ -364,7 +370,7 @@ const project = Effect.fnUntraced(function* (
         if (!permitted(result.check)) return yield* unavailable("applyAction");
         return { parameters: result.parameters, read: result.read };
     });
-    const functionRead = Effect.fnUntraced(function* (
+    const checkFunction = Effect.fnUntraced(function* (
         source: QueryReader,
         name: string,
         parameters: Record<string, unknown>
@@ -380,6 +386,14 @@ const project = Effect.fnUntraced(function* (
             inputDefinitions: query.parameters,
         }).evaluate(rule.check);
         if (!permitted(check)) return yield* unavailable("executeFunction");
+        return { rule, query };
+    });
+    const functionRead = Effect.fnUntraced(function* (
+        source: QueryReader,
+        name: string,
+        parameters: Record<string, unknown>
+    ) {
+        const { rule, query } = yield* checkFunction(source, name, parameters);
         const { tx } = yield* policyView(source, context, {
             additionalObjects: rule.additionalObjects,
             inputs: parameters,
@@ -402,6 +416,29 @@ const project = Effect.fnUntraced(function* (
         );
         return { ...tx, referenceRow };
     });
+    // An allowed constant grant needs no data transaction. A row-dependent
+    // rule is checked at admission, in each read snapshot and on new requests.
+    // Returning more bytes from an existing computation is not a new read.
+    const functionAccess = (name: string, parameters: Record<string, unknown>, streaming: boolean) => {
+        const visible = ir.functions.find((fn) => fn.name === name);
+        const rule = boundIr.policy?.functions?.find((q) => q.function === name);
+        if (!visible || !rule || (visible.returnType.kind === "stream") !== streaming)
+            return Effect.fail(unavailable("executeFunction"));
+        if (rule.check.kind === "literal")
+            return rule.check.value.value === true
+                ? Effect.void
+                : Effect.fail(unavailable("executeFunction"));
+        return Effect.suspend(() =>
+            Effect.asVoid(withRead((source) => checkFunction(source, name, parameters)))
+        );
+    };
+    const authorizeRead = (tx: OwnedReadTransaction, name: string, parameters: Record<string, unknown>) =>
+        functionRead(
+            { ir: boundIr, loadSubset: (type, query) => tx.loadSubset(type, query) },
+            name,
+            parameters
+        );
+    const functionContext = execution === "owned" ? context : undefined;
     // Only an unchanged, context-free schema with synthetic all-row grants can
     // delegate a validated projection. A real policy, even if the current rows
     // appear unrestricted, needs the authorized reader and its field masks.
@@ -666,27 +703,52 @@ const project = Effect.fnUntraced(function* (
                     })
                 )
             ),
-        executeFunction: (...call) =>
-            expose(
+        executeFunction: (...call) => {
+            const check = functionAccess(call[0], call[1], false);
+            return expose(
                 call[0],
-                Effect.gen(function* () {
-                    const [name, parameters] = call;
-                    if (!storage) yield* withRead((source) => functionRead(source, name, parameters));
-                    return yield* backend.executeFunction(...call).pipe(
-                        Effect.provideService(CurrentQueryAuthorization, (tx, name, parameters) =>
-                            functionRead(
-                                { ir: boundIr, loadSubset: (type, query) => tx.loadSubset(type, query) },
-                                name,
-                                parameters
-                            )
-                        ),
-                        Effect.provideService(
-                            CurrentExecutionContext,
-                            execution === "owned" ? context : undefined
+                check.pipe(
+                    Effect.andThen(() =>
+                        backend.executeFunction(...call).pipe(
+                            Effect.provideService(CurrentQueryAuthorization, {
+                                read: authorizeRead,
+                                check,
+                            }),
+                            Effect.provideService(CurrentExecutionContext, functionContext)
                         )
-                    );
-                })
-            ),
+                    )
+                )
+            );
+        },
+        streamFunction: backend.streamFunction
+            ? (name, parameters) =>
+                  Stream.unwrap(
+                      expose(
+                          name,
+                          Effect.gen(function* () {
+                              const check = functionAccess(name, parameters, true);
+                              yield* check;
+                              const invocation = yield* CurrentInvocation;
+                              const decode = Schema.decodeUnknownEffect(
+                                  Schema.toEncoded(publicSchemas.functionReturnSchemas[name]!)
+                              );
+                              return backend.streamFunction!(name, parameters).pipe(
+                                  Stream.provideService(CurrentInvocation, invocation),
+                                  Stream.provideService(CurrentQueryAuthorization, {
+                                      read: authorizeRead,
+                                      check,
+                                  }),
+                                  Stream.provideService(CurrentExecutionContext, functionContext),
+                                  Stream.mapEffect((item) =>
+                                      decode(item).pipe(Effect.mapError(() => unavailable("executeFunction")))
+                                  ),
+                                  recheck,
+                                  Stream.mapError((error) => projectFailure(name, error))
+                              );
+                          })
+                      )
+                  )
+            : undefined,
         watch:
             backend.watch || backend.changes?.watch || backend.check
                 ? watchObjects((subset) => {
@@ -696,8 +758,16 @@ const project = Effect.fnUntraced(function* (
                           const scope = yield* Scope.fork(yield* Effect.scope);
                           return yield* Scope.provide(
                               Effect.gen(function* () {
-                                  if (input.guard) yield* input.guard.check;
-                                  const stream = yield* watched;
+                                  // Adapter registration can open imports. Carry the captured
+                                  // invocation into later pulls without pinning the deployment lock.
+                                  const acquire = Effect.gen(function* () {
+                                      const invocation = yield* CurrentInvocation;
+                                      const events = yield* watched;
+                                      return events.pipe(
+                                          Stream.provideService(CurrentInvocation, invocation)
+                                      );
+                                  });
+                                  const stream = yield* input.guard ? input.guard.run(acquire) : acquire;
                                   yield* projected.query(subset);
                                   return recheck(stream).pipe(
                                       Stream.mapError((error) => projectFailure("watchSubset", error))

@@ -3,7 +3,7 @@ import { objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { makeReplicaMonitor } from "@party-stack/ontology-replica";
 import { Runtime } from "@party-stack/runtime";
-import { Effect, Scope, Fiber } from "effect";
+import { Effect, Scope, Fiber, Stream } from "effect";
 import { createOntologyReplicaAction } from "../live/actions/createOntologyReplicaAction.js";
 import { makeOperations, actionResult } from "../live/effects.js";
 import { makeLiveQuery, makeQueryHandle } from "../live/liveQuery.js";
@@ -21,6 +21,13 @@ import type { PendingAction, ReplicaService } from "@party-stack/ontology-replic
 import type { OntologyIR, QueryDocument } from "@party-stack/ontology-spec";
 import type { AnyTypedQuery } from "@party-stack/ontology-spec/query";
 import type { TraceStore } from "@party-stack/runtime/tracing";
+const aborted = (signal: AbortSignal) =>
+    Effect.callback<never>((resume) => {
+        const abort = () => resume(Effect.interrupt);
+        signal.addEventListener("abort", abort, { once: true });
+        if (signal.aborted) abort();
+        return Effect.sync(() => signal.removeEventListener("abort", abort));
+    });
 const toEntry = (entry: PendingAction, forwarding = false): OntologyOutboxEntry => ({
     id: entry.invocation.id,
     sequence: entry.sequence,
@@ -212,10 +219,27 @@ export const makeReplicaOntologyView = Effect.fn("Ontology.view")(function* (
         functions: Object.fromEntries(
             Object.entries(effect.functions).map(([name, call]) => [
                 name,
-                (parameters: Record<string, unknown>, settings?: OntologyReplicaCallOptions) =>
-                    execute(call(parameters), { signal: settings?.signal }),
+                (parameters: Record<string, unknown>, settings?: OntologyReplicaCallOptions) => {
+                    const result: unknown = call(parameters);
+                    if (!Stream.isStream(result))
+                        return execute(result as Effect.Effect<unknown, BackendError>, {
+                            signal: settings?.signal,
+                        });
+                    const source = result as Stream.Stream<unknown, BackendError>;
+                    const signal = settings?.signal;
+                    return Stream.toAsyncIterableWith(
+                        signal
+                            ? Stream.suspend(() =>
+                                  signal.aborted
+                                      ? Stream.fromEffect(Effect.interrupt)
+                                      : source.pipe(Stream.interruptWhen(aborted(signal)))
+                              )
+                            : source,
+                        captured
+                    );
+                },
             ])
-        ),
+        ) as OntologyReplica["functions"],
         traces: options.traces,
         diagnostics: {
             label: options.diagnosticLabel,

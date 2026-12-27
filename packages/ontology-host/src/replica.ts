@@ -29,6 +29,7 @@ export const replicaBackend = (
         },
         // Reusable handles may have been staged here. Keep call-supplied uploads transient.
         executeFunction: (...call) => replica.executeFunction(...call),
+        streamFunction: (...call) => replica.streamFunction(...call),
         applyAction: (invocation) =>
             Effect.gen(function* () {
                 for (const upload of invocation.attachmentUploads ?? [])

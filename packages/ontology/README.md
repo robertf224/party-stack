@@ -58,6 +58,29 @@ Effect `liveQuery` stream shares the Promise view's producer and delivers the la
 materialized snapshot. Slow consumers can skip intermediate snapshots. Use
 `replica.replica.liveQuery` at the service level for ordered change batches.
 
+## Streamed functions
+
+Use `s.stream(s.string())` as the return type of a function signature. A handler
+can implement it with an async generator or an Effect `Stream`. The SDK starts
+one invocation per consumer. Reading a stream a second time starts a new call.
+
+```ts
+const tokens = replica.effect.functions.answer({ prompt }); // Stream.Stream<string, BackendError>
+yield * Stream.runForEach(tokens, (token) => Effect.sync(() => append(token)));
+```
+
+```ts
+for await (const token of replica.functions.answer({ prompt }, { signal })) {
+    append(token);
+}
+```
+
+Breaking out of the loop, interrupting the Effect or closing the replica releases
+the producer. A failure preserves the prefix already delivered and ends the call.
+Use a live query over stored objects if a consumer needs to resume after reconnecting.
+Pass attachment handles as inputs to streams. Uploading inline files is supported
+on single-result calls only.
+
 ## Pull, build and deploy
 
 `ontology pull` writes `src/ontology/ontology.ts` as IR and

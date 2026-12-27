@@ -11,7 +11,9 @@ export interface Executor {
         code: Executable,
         name: string,
         input: string,
-        dispatch?: (message: string) => Effect.Effect<string, ExecutionError>
+        /** The host can return a sanitized HTTP response. Its body is pulled
+         * within this invocation and cancelled when the caller stops. */
+        dispatch?: (message: string) => Effect.Effect<string | Response, ExecutionError>
     ) => Effect.Effect<string, ExecutionError>;
     /** Demand drives one pull at a time. Closing the stream releases the guest and its port. */
     readonly stream: (...args: Parameters<Executor["invoke"]>) => Stream.Stream<string, ExecutionError>;

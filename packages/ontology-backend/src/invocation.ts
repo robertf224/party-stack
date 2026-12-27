@@ -3,9 +3,9 @@ import { SourcedEgressReference, SourcedOntologyReference } from "@party-stack/o
 import { compileQuery, isTypedQuery } from "@party-stack/ontology-spec/query";
 import { referenceTargets } from "@party-stack/ontology-spec/utils";
 import { satisfiesModuleVersion } from "@party-stack/ontology-storage/module";
-import { Context, Effect, FiberSet, Semaphore, Schema, type Scope } from "effect";
+import { Context, Effect, FiberSet, Semaphore, Schema, Stream, Scope } from "effect";
 import { BackendError, classifyBackendFailure } from "./errors.js";
-import { CurrentExecutionContext } from "./policy.js";
+import { CurrentExecutionContext, CurrentQueryAuthorization } from "./policy.js";
 import { executeQuery } from "./query.js";
 import type { OntologyBackendService } from "./index.js";
 import type { OwnedReadTransaction } from "./owned.js";
@@ -214,152 +214,175 @@ const execution = Context.Reference<object | undefined>("@party-stack/ontology-b
     defaultValue: () => undefined,
 });
 
-/** The promise bridge owns its fibers. Both entry points expire before the
- * storage transaction ends, including imports opened in nested callbacks. */
-export const executeModuleFunction = (
+/** One function invocation owns a port and all borrowed clients. Each query
+ * gets one authorized snapshot. Idle generators and network requests hold no database locks. */
+export type InvocationRead = <A>(
+    body: (tx: OwnedReadTransaction) => Effect.Effect<A, BackendError>
+) => Effect.Effect<A, BackendError>;
+type ModuleHandler = (parameters: Values, client: unknown) => unknown;
+const prepare = (
     manifest: ReleaseManifest,
-    tx: OwnedReadTransaction,
+    read: InvocationRead,
     parameters: Values,
-    handler: (params: Values, api: unknown) => unknown
-) => {
-    const token = {};
-    return Effect.scoped(
-        Effect.gen(function* () {
-            const invocation = yield* CurrentInvocation;
-            const context = invocation?.context ?? (yield* CurrentExecutionContext) ?? {};
-            const ir = manifest.ontology;
-            const lock = yield* Semaphore.make(1);
-            const { env, open, egress } = yield* bindInvocation(invocation, manifest.imports, ir, (ref) => {
-                const source = ref.source;
-                return source
-                    ? (policy) =>
-                          lock.withPermits(1)(
+    handler: ModuleHandler,
+    token: object
+) =>
+    Effect.gen(function* () {
+        const invocation = yield* CurrentInvocation;
+        const context = invocation?.context ?? (yield* CurrentExecutionContext) ?? {};
+        const ir = manifest.ontology;
+        const accessCheck = (yield* CurrentQueryAuthorization)?.check ?? Effect.void;
+        const lock = yield* Semaphore.make(1);
+        const { env, open, egress } = yield* bindInvocation(invocation, manifest.imports, ir, (ref) => {
+            const source = ref.source;
+            return source
+                ? (policy) =>
+                      lock.withPermits(1)(
+                          read((tx) =>
                               tx.referenceRow
                                   ? tx.referenceRow(source.objectType, source.primaryKey, policy)
                                   : tx.get(source.objectType, source.primaryKey)
                           )
-                    : undefined;
-            });
-            const run = yield* FiberSet.makeRuntimePromise<Scope.Scope>();
-            let active = true;
-            yield* Effect.addFinalizer(() =>
-                Effect.sync(() => {
-                    active = false;
-                })
+                      )
+                : undefined;
+        });
+        const run = yield* FiberSet.makeRuntimePromise<Scope.Scope>();
+        let active = true;
+        yield* Effect.addFinalizer(() =>
+            Effect.sync(() => {
+                active = false;
+            })
+        );
+        const borrow = <A, R>(effect: Effect.Effect<A, BackendError, R>) =>
+            Effect.flatMap(execution, (current) =>
+                active && current === token ? effect : Effect.fail(expired())
             );
-            const borrow = <A, R>(effect: Effect.Effect<A, BackendError, R>) =>
-                Effect.flatMap(execution, (current) =>
-                    active && current === token ? effect : Effect.fail(expired())
+        const request = <A, R>(effect: Effect.Effect<A, BackendError, R>) =>
+            borrow(Effect.andThen(accessCheck, effect));
+        const client = (
+            schema: OntologyIR,
+            caller: Values,
+            read: Read,
+            follow: OntologyView["open"],
+            access: OntologyView["egress"]
+        ): FunctionClient => {
+            const query = (q: Selection, settings?: Settings) =>
+                borrow(
+                    Effect.gen(function* () {
+                        const typed = yield* Effect.try({
+                            try: () => (isTypedQuery(q) ? compileQuery(q, { ir: schema }) : undefined),
+                            catch: classify,
+                        });
+                        const data = yield* read(typed?.document ?? (q as QueryDocument), settings);
+                        return typed ? typed.unwrap(data) : data;
+                    })
                 );
-            const client = (
-                schema: OntologyIR,
-                caller: Values,
-                read: Read,
-                follow: OntologyView["open"],
-                access: OntologyView["egress"]
-            ): FunctionClient => {
-                const query = (q: Selection, settings?: Settings) =>
-                    borrow(
-                        Effect.gen(function* () {
-                            const typed = yield* Effect.try({
-                                try: () => (isTypedQuery(q) ? compileQuery(q, { ir: schema }) : undefined),
-                                catch: classify,
-                            });
-                            const data = yield* read(typed?.document ?? (q as QueryDocument), settings);
-                            return typed ? typed.unwrap(data) : data;
-                        })
-                    );
-                const child = (ref: OntologyReference) =>
-                    borrow(
-                        Effect.map(follow(ref), (view) =>
-                            client(
-                                view.ir,
-                                view.context,
-                                (doc, options) => view.backend.query(doc, options),
-                                view.open,
-                                view.egress
-                            )
+            const child = (ref: OntologyReference) =>
+                request(
+                    Effect.map(follow(ref), (view) =>
+                        client(
+                            view.ir,
+                            view.context,
+                            (doc, options) => Effect.andThen(accessCheck, view.backend.query(doc, options)),
+                            view.open,
+                            view.egress
                         )
-                    );
-                const connect = (ref: EgressReference) =>
-                    borrow(
-                        Effect.map(
-                            access?.open(ref) ?? Effect.fail(failure("NotFound", "Resource not found.")),
-                            (remote) =>
+                    )
+                );
+            const connect = (ref: EgressReference) =>
+                request(
+                    Effect.map(
+                        access?.open(ref) ?? Effect.fail(failure("NotFound", "Resource not found.")),
+                        (remote) =>
+                            Object.freeze({
+                                fetch: (path: string, options?: EgressRequest) =>
+                                    request(remote.fetch(path, options)),
+                                webSocket: (path: string) =>
+                                    request(
+                                        Effect.map(remote.webSocket(path), (socket) =>
+                                            Object.freeze({
+                                                send: (message: EgressMessage) =>
+                                                    request(socket.send(message)),
+                                                receive: () => request(socket.receive()),
+                                                close: () => borrow(socket.close()),
+                                            })
+                                        )
+                                    ),
+                            })
+                    )
+                );
+            return Object.freeze({
+                context: caller,
+                egress: Object.freeze({
+                    open: (ref: EgressReference) =>
+                        run(
+                            Effect.map(connect(ref), (remote) =>
                                 Object.freeze({
                                     fetch: (path: string, options?: EgressRequest) =>
-                                        borrow(remote.fetch(path, options)),
+                                        run(remote.fetch(path, options)),
                                     webSocket: (path: string) =>
-                                        borrow(
+                                        run(
                                             Effect.map(remote.webSocket(path), (socket) =>
                                                 Object.freeze({
                                                     send: (message: EgressMessage) =>
-                                                        borrow(socket.send(message)),
-                                                    receive: () => borrow(socket.receive()),
-                                                    close: () => borrow(socket.close()),
+                                                        run(socket.send(message)),
+                                                    receive: () => run(socket.receive()),
+                                                    close: () => run(socket.close()),
                                                 })
                                             )
                                         ),
                                 })
-                        )
-                    );
-                return Object.freeze({
-                    context: caller,
-                    egress: Object.freeze({
-                        open: (ref: EgressReference) =>
-                            run(
-                                Effect.map(connect(ref), (remote) =>
-                                    Object.freeze({
-                                        fetch: (path: string, options?: EgressRequest) =>
-                                            run(remote.fetch(path, options)),
-                                        webSocket: (path: string) =>
-                                            run(
-                                                Effect.map(remote.webSocket(path), (socket) =>
-                                                    Object.freeze({
-                                                        send: (message: EgressMessage) =>
-                                                            run(socket.send(message)),
-                                                        receive: () => run(socket.receive()),
-                                                        close: () => run(socket.close()),
-                                                    })
-                                                )
-                                            ),
-                                    })
-                                )
-                            ),
-                    }),
-                    effect: Object.freeze({
-                        query,
-                        egress: Object.freeze({ open: connect }),
-                        open: (ref: OntologyReference) => Effect.map(child(ref), (next) => next.effect),
-                    }),
-                    query: (q: Selection, o?: Settings) => run(query(q, o)),
-                    open: (ref: OntologyReference) => run(child(ref)),
-                });
-            };
-            const ontology = client(
-                ir,
-                context,
-                (document, options) =>
-                    lock.withPermits(1)(
+                            )
+                        ),
+                }),
+                effect: Object.freeze({
+                    query,
+                    egress: Object.freeze({ open: connect }),
+                    open: (ref: OntologyReference) => Effect.map(child(ref), (next) => next.effect),
+                }),
+                query: (q: Selection, o?: Settings) => run(query(q, o)),
+                open: (ref: OntologyReference) => run(child(ref)),
+            });
+        };
+        const ontology = client(
+            ir,
+            context,
+            (document, options) =>
+                lock.withPermits(1)(
+                    read((tx) =>
                         executeQuery(document, {
                             reader: { ...tx, ir },
                             context,
                             inputs: options?.inputs,
                         }).pipe(Effect.map((r) => r.value))
-                    ),
-                open,
-                egress
-            );
-            const value = yield* Effect.try({
-                try: () =>
-                    handler(parameters, {
-                        context,
-                        env,
-                        ontology,
-                        parentObject: invocation?.parentObject ?? null,
-                    }),
-                catch: classify,
-            });
+                    )
+                ),
+            open,
+            egress
+        );
+        const value = yield* Effect.try({
+            try: () =>
+                handler(parameters, {
+                    context,
+                    env,
+                    ontology,
+                    parentObject: invocation?.parentObject ?? null,
+                }),
+            catch: classify,
+        });
+
+        return value;
+    });
+export const executeModuleFunction = (
+    manifest: ReleaseManifest,
+    read: InvocationRead,
+    parameters: Values,
+    handler: ModuleHandler
+) => {
+    const token = {};
+    return Effect.scoped(
+        Effect.gen(function* () {
+            const value = yield* prepare(manifest, read, parameters, handler, token);
             if (Effect.isEffect(value))
                 return yield* Effect.mapError(
                     value as Effect.Effect<unknown, unknown, Scope.Scope>,
@@ -367,6 +390,39 @@ export const executeModuleFunction = (
                 );
             return yield* Effect.tryPromise({ try: () => Promise.resolve(value), catch: classify });
         }).pipe(Effect.provideService(execution, token))
+    );
+};
+
+export const executeModuleStream = (
+    manifest: ReleaseManifest,
+    read: InvocationRead,
+    parameters: Values,
+    handler: ModuleHandler
+) => {
+    const token = {};
+    return Stream.unwrap(
+        Effect.gen(function* () {
+            const value = yield* prepare(manifest, read, parameters, handler, token);
+            if (Stream.isStream(value))
+                return (value as Stream.Stream<unknown, unknown, Scope.Scope>).pipe(
+                    Stream.mapError(classify),
+                    Stream.provideService(Scope.Scope, yield* Effect.scope)
+                );
+            if (
+                typeof value === "object" &&
+                value !== null &&
+                Symbol.asyncIterator in value &&
+                typeof value[Symbol.asyncIterator] === "function"
+            )
+                return Stream.fromAsyncIterable(value as AsyncIterable<unknown>, classify);
+            return yield* failure(
+                "InvalidConfiguration",
+                "A streaming function must return a Stream or AsyncIterable."
+            );
+        })
+    ).pipe(
+        Stream.provideService(execution, token),
+        Stream.catchDefect((defect) => Stream.fail(classify(defect)))
     );
 };
 

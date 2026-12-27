@@ -18,6 +18,7 @@ import type { Scope } from "effect";
 
 function getValueTypes(type: TypeDef): string[] {
     switch (type.kind) {
+        case "stream":
         case "list":
             return getValueTypes(type.value.elementType);
         case "map":

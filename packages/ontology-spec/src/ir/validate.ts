@@ -122,6 +122,8 @@ function validateTypeDef(
                       },
                   ];
 
+        case "stream":
+            return [{ message: "A stream must be the outermost return type of a function.", path }];
         case "list":
             return validateTypeDef(
                 type.value.elementType,
@@ -700,7 +702,17 @@ function validateFunction(
         );
     }
 
-    errors.push(...validateTypeDef(fn.returnType, [...path, "returnType"], valueTypeNames, objectTypeNames));
+    const result = fn.returnType;
+    errors.push(
+        ...(result.kind === "stream"
+            ? validateTypeDef(
+                  result.value.elementType,
+                  [...path, "returnType", "elementType"],
+                  valueTypeNames,
+                  objectTypeNames
+              )
+            : validateTypeDef(result, [...path, "returnType"], valueTypeNames, objectTypeNames))
+    );
 
     return errors;
 }

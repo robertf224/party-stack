@@ -488,7 +488,12 @@ test("owned checks share the mutation snapshot and handlers only receive their g
             } satisfies OwnedBackendService;
             const view = yield* projectOntologyBackend({ backend, ir, context: principal });
             expect(yield* view.backend.executeFunction("peek", { item: "a" })).toBeUndefined();
+            expect(preflightReads).toBe(1);
             expect(yield* view.backend.executeFunction("privileged", { item: "a" })).toBe("private");
+            // Each row-dependent function has one admission check even if
+            // its handler never reads. Actions must still check inside the write.
+            expect(preflightReads).toBe(2);
+            preflightReads = 0;
             const action = {
                 id: "one",
                 name: "edit",

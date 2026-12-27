@@ -99,6 +99,17 @@ export function objectReference(
     return { ...value<string | number>(IRType.objectReference(object)), dependencies: [{ object, key }] };
 }
 
+/** A stream describes the lifetime of a call. Only a function can return one. */
+export interface StreamResult<A> {
+    readonly ir: TypeDef;
+    readonly dependencies: readonly Dependency[];
+    readonly Item: A;
+}
+export const stream = <A>(item: Value<A, unknown>): StreamResult<A> =>
+    ({
+        ir: IRType.stream(item.ir),
+        dependencies: item.dependencies,
+    }) as StreamResult<A>;
 export const list = <A, I>(item: Value<A, I>) => value<A[], I[]>(IRType.list(item.ir), [item]);
 export const map = <A, I>(item: Value<A, I>, key: Value<string> = string()) =>
     value<Record<string, A>, Record<string, I>>(IRType.map({ keyType: key.ir, valueType: item.ir }), [
@@ -262,7 +273,7 @@ type ActionOptions = Partial<Omit<ActionTypeDef, "name" | "parameters" | "return
     returnType?: Value;
 };
 type FunctionOptions = Partial<Omit<FunctionDef, "name" | "parameters" | "returnType">> & {
-    returnType: Value;
+    returnType: Value | StreamResult<unknown>;
 };
 type Inputs<F extends Fields> = {
     [K in keyof F]: Ref<F[K]["Type"]> &
@@ -290,10 +301,15 @@ type Calls<O> = Record<string, { fields: Fields; options: O }>;
 type Signature<C extends Calls<ActionOptions | FunctionOptions>, A extends boolean> = {
     -readonly [K in keyof C]: {
         parameters: Shape<C[K]["fields"], "Type", A>;
-        returnType: C[K]["options"] extends { returnType: Value<infer R, unknown> } ? R : void;
-    } & (Shape<C[K]["fields"], "Input", A> extends Shape<C[K]["fields"], "Type", A>
-        ? {}
-        : { inputParameters: Shape<C[K]["fields"], "Input", A> });
+        returnType: C[K]["options"] extends { returnType: StreamResult<infer R> }
+            ? R
+            : C[K]["options"] extends { returnType: Value<infer R, unknown> }
+              ? R
+              : void;
+    } & (C[K]["options"] extends { returnType: StreamResult<unknown> } ? { stream: true } : {}) &
+        (Shape<C[K]["fields"], "Input", A> extends Shape<C[K]["fields"], "Type", A>
+            ? {}
+            : { inputParameters: Shape<C[K]["fields"], "Input", A> });
 };
 type Objects = Record<string, ObjectSchema>;
 type Links<L extends readonly LinkTypeDef[], K> = {

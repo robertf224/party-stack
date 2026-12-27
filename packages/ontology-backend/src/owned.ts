@@ -140,6 +140,11 @@ export interface OwnedReadTransaction {
         columns?: readonly string[]
     ): Effect.Effect<readonly { readonly key: Key; readonly value: Record<string, unknown> }[], BackendError>;
 }
+/** Each operation takes its own short snapshot. Group dependent reads with
+ * snapshot. Never hold a snapshot across an external request or a stream. */
+export interface FunctionReader extends Pick<OwnedReadTransaction, "get" | "loadSubset" | "referenceRow"> {
+    readonly snapshot: import("./invocation.js").InvocationRead;
+}
 export interface OwnedTransaction extends OwnedReadTransaction {
     put(objectType: string, value: Record<string, unknown>): Effect.Effect<void, BackendError>;
     /** Update explicit paths without reading or replacing unrelated private fields. */
@@ -257,9 +262,9 @@ interface OwnedCoreOptions {
         Record<
             string,
             (
-                tx: OwnedReadTransaction,
+                reader: FunctionReader,
                 parameters: Record<string, unknown>
-            ) => Effect.Effect<unknown, BackendError>
+            ) => Effect.Effect<unknown, BackendError> | Stream.Stream<unknown, BackendError>
         >
     >;
     readonly attachments?: OntologyBackendService["attachments"];
@@ -1018,6 +1023,81 @@ const makeOwnedCore = Effect.fnUntraced(function* (
         Effect.andThen(replay ? projections.collectGarbage : Effect.void),
         Effect.asVoid
     );
+    // Construct a reader without starting storage. Authorization that depends
+    // on a row runs in the same snapshot as every query that needs the row.
+    const prepareFunction = Effect.fnUntraced(function* (
+        name: string,
+        parameters: Record<string, unknown>,
+        streaming: boolean
+    ) {
+        const handler = options.functions?.[name];
+        const definition = options.ir.functions.find((candidate) => candidate.name === name);
+        if (!definition) return yield* fault("query", "InvalidRequest", "Unknown function.");
+        if ((definition.returnType.kind === "stream") !== streaming)
+            return yield* fault(
+                "executeFunction",
+                "InvalidRequest",
+                streaming ? "Expected a streaming function." : "Use a stream to call this function."
+            );
+        if (!handler || !Object.hasOwn(options.functions!, name))
+            return yield* fault(
+                "query",
+                "NotImplemented",
+                `No query implementation for ${JSON.stringify(name)}.`
+            );
+        const parsed = yield* Schema.decodeUnknownEffect(
+            Schema.toEncoded(schemas.functionParameterSchemas[name]!)
+        )(parameters).pipe(
+            Effect.mapError(() =>
+                fault("query", "ValidationFailed", "Query parameters do not match their definition.")
+            )
+        );
+        // Installed code can be superseded without changing its schema. Check the
+        // generation before running any handler, including pure HTTP calls. The
+        // short metadata read ends before the handler starts.
+        if (options.installation) yield* boundary(storage.read(() => Effect.void));
+        const authorize = yield* CurrentQueryAuthorization;
+
+        let active = true;
+        yield* Effect.addFinalizer(() =>
+            Effect.sync(() => {
+                active = false;
+            })
+        );
+        const snapshot: FunctionReader["snapshot"] = (body) =>
+            Effect.suspend(() => {
+                if (!active)
+                    return Effect.fail(
+                        fault("executeFunction", "SessionExpired", "This function has returned.")
+                    );
+                return boundary(
+                    storage.read((native) => {
+                        const reader = read(native);
+                        return authorize
+                            ? Effect.flatMap(authorize.read(reader, name, parsed), body)
+                            : body(reader);
+                    })
+                );
+            });
+        const reader: FunctionReader = {
+            snapshot,
+            get: (type, key) => snapshot((tx) => tx.get(type, key)),
+            loadSubset: (...args) => snapshot((tx) => tx.loadSubset(...args)),
+            referenceRow: (type, key, policy) =>
+                snapshot((tx) => (tx.referenceRow ? tx.referenceRow(type, key, policy) : tx.get(type, key))),
+        };
+        const run = yield* Effect.try({
+            try: () => handler(reader, parsed),
+            catch: (error) => classifyBackendFailure("executeFunction", error),
+        });
+        const validate = (value: unknown) =>
+            Schema.decodeUnknownEffect(Schema.toEncoded(schemas.functionReturnSchemas[name]!))(value).pipe(
+                Effect.mapError(() =>
+                    fault("executeFunction", "Internal", "Function result does not match its definition.")
+                )
+            );
+        return { run, validate };
+    });
     return {
         name: "owned",
         networks: [],
@@ -1208,43 +1288,34 @@ const makeOwnedCore = Effect.fnUntraced(function* (
                 return { certain: false as const };
             }),
         executeFunction: (name, parameters) =>
-            boundary(
-                storage.read((native) =>
-                    Effect.gen(function* () {
-                        const handler = options.functions?.[name];
-                        const definition = options.ir.functions.find((candidate) => candidate.name === name);
-                        if (!definition) return yield* fault("query", "InvalidRequest", "Unknown function.");
-                        if (!handler)
-                            return yield* fault(
-                                "query",
-                                "NotImplemented",
-                                `No query implementation for ${JSON.stringify(name)}.`
-                            );
-                        const parsed = yield* Schema.decodeUnknownEffect(
-                            Schema.toEncoded(schemas.functionParameterSchemas[name]!)
-                        )(parameters).pipe(
-                            Effect.mapError(() =>
-                                fault(
-                                    "query",
-                                    "ValidationFailed",
-                                    "Query parameters do not match their definition."
-                                )
-                            )
+            Effect.scoped(
+                Effect.gen(function* () {
+                    const { run, validate } = yield* prepareFunction(name, parameters, false);
+                    if (Stream.isStream(run))
+                        return yield* fault(
+                            "executeFunction",
+                            "InvalidConfiguration",
+                            "A scalar function returned a stream."
                         );
-                        const authorize = yield* CurrentQueryAuthorization;
-                        const permittedRead = authorize
-                            ? yield* authorize(read(native), name, parsed)
-                            : read(native);
-                        const result = yield* withHandlerContext(handler(permittedRead, parsed));
-                        return yield* Schema.decodeUnknownEffect(
-                            Schema.toEncoded(schemas.functionReturnSchemas[name]!)
-                        )(result).pipe(
-                            Effect.mapError(() =>
-                                fault("query", "Internal", "Query result does not match its definition.")
-                            )
+                    return yield* withHandlerContext(run).pipe(Effect.flatMap(validate));
+                })
+            ),
+        streamFunction: (name, parameters) =>
+            Stream.unwrap(
+                Effect.gen(function* () {
+                    const { run, validate } = yield* prepareFunction(name, parameters, true);
+                    if (!Stream.isStream(run))
+                        return yield* fault(
+                            "executeFunction",
+                            "InvalidConfiguration",
+                            "A streaming function must return a stream."
                         );
-                    })
-                )
+                    const context = (yield* CurrentExecutionContext) ?? options.context;
+                    return run.pipe(
+                        Stream.mapEffect(validate),
+                        Stream.provideService(CurrentExecutionContext, context)
+                    );
+                })
             ),
         changes: !replay
             ? undefined

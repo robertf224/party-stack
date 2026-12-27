@@ -25,6 +25,7 @@ export function* handleTypes(
         }
         case "optional":
             return yield* handleTypes(type.value.type, types, seen);
+        case "stream":
         case "list":
             return yield* handleTypes(type.value.elementType, types, seen);
         case "map":

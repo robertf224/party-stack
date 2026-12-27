@@ -398,6 +398,12 @@ export interface OntologyBackendService {
         parameters: Record<string, unknown>,
         attachmentUploads?: readonly AttachmentUpload[]
     ) => Effect.Effect<unknown, BackendError>;
+    /** A cold finite-lifetime invocation. Each item matches the stream's declared
+     * element type. Stopping the consumer releases the invocation. */
+    readonly streamFunction?: (
+        name: string,
+        parameters: Record<string, unknown>
+    ) => Stream.Stream<unknown, BackendError>;
     readonly changes?: {
         /** A journal replays commits in order up to its retention bound. A projection catches up to
          * today's authorized state in one coalesced batch. Its opaque cursor

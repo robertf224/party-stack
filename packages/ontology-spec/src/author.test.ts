@@ -427,3 +427,35 @@ it("requires a stable target and restricts allocation to assignments of the righ
         expect.objectContaining({ message: expect.stringContaining("Only action assignments") })
     );
 });
+
+it("restricts streams to function results and infers the element, never an iterable value", () => {
+    const updates = s.stream(s.struct({ text: s.string() }));
+    const model = s.ontology({
+        objectTypes: { Note: s.objectType({ primaryKey: "id", properties: { id: s.integer() } }) },
+        functions: {
+            complete: s.functionSignature({ parameters: { prompt: s.string() }, returnType: updates }),
+        },
+    });
+    expect(validate(model).kind).toBe("ok");
+    expectTypeOf<typeof model.Type.functions.complete.stream>().toEqualTypeOf<true>();
+    expectTypeOf<typeof model.Type.functions.complete.returnType>().toEqualTypeOf<{ text: string }>();
+    const item = IRType.stream(IRType.string());
+    expect(validate({ ...model, types: [{ name: "Saved", type: item }] }).kind).toBe("err");
+    for (const type of [item, IRType.list(item), IRType.optional(item)]) {
+        const fn = model.functions[0]!;
+        expect(
+            validate({ ...model, functions: [{ ...fn, parameters: [{ ...fn.parameters[0]!, type }] }] }).kind
+        ).toBe("err");
+        expect(validate({ ...model, functions: [{ ...fn, returnType: IRType.stream(type) }] }).kind).toBe(
+            "err"
+        );
+    }
+    if (false) {
+        // @ts-expect-error Stream results cannot be embedded in a value.
+        s.list(updates);
+        // @ts-expect-error An action needs a persistable return type for receipts.
+        s.actionType({ parameters: {}, returnType: updates });
+        // @ts-expect-error A stream is not a parameter.
+        s.functionSignature({ parameters: { events: updates }, returnType: s.string() });
+    }
+});

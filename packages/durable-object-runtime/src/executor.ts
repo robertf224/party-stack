@@ -2,7 +2,7 @@ import { ExecutionError, type Executor, type Executable } from "@party-stack/run
 import { Effect, FiberSet, Scope, Exit, Stream } from "effect";
 import type { WorkerEntrypoint, RpcTarget } from "cloudflare:workers";
 
-type Port = (message: string) => Promise<string | null>;
+type Port = (message: string) => Promise<string | Response | null>;
 declare class Channel extends RpcTarget {
     pull(): Promise<string | false | null>;
     close(): Promise<void>;
@@ -10,11 +10,7 @@ declare class Channel extends RpcTarget {
 declare class Entry extends WorkerEntrypoint {
     stream(name: string, input: string, dispatch: Port): Promise<Channel | null>;
     inspect(): Promise<string>;
-    invoke(
-        name: string,
-        input: string,
-        dispatch: (message: string) => Promise<string | null>
-    ): Promise<string | null>;
+    invoke(name: string, input: string, dispatch: Port): Promise<string | null>;
 }
 
 // The worker receives a single RPC callback. In particular, it never sees the
@@ -76,6 +72,8 @@ export interface WorkerExecutorOptions {
     readonly loader: WorkerLoader;
     readonly compatibilityDate: string;
     readonly cpuMs?: number;
+    /** Time to open or close a call and to run a finite function. Waiting for
+     * the next event can legitimately take much longer, e.g. an idle watch. */
     readonly timeoutMs?: number;
     readonly maxCalls?: number;
     readonly maxBytes?: number;
@@ -122,8 +120,11 @@ export function workerExecutor({
         const run = yield* FiberSet.makeRuntimePromise().pipe(Scope.provide(lifetime));
         let remaining = maxCalls;
         let active = true;
+        const readers = new Set<ReadableStreamDefaultReader<Uint8Array>>();
         const close = Effect.suspend(() => {
             active = false;
+            for (const reader of readers) void reader.cancel().catch(() => {});
+            readers.clear();
             return Scope.close(lifetime, Exit.void);
         });
         yield* Effect.addFinalizer(() => close);
@@ -131,7 +132,43 @@ export function workerExecutor({
             if (!active || !dispatch || --remaining < 0 || !valid(message)) return null;
             try {
                 const value = await run(Effect.suspend(() => dispatch(message)));
-                return active && valid(value) ? value : null;
+                if (typeof value === "string") return active && valid(value) ? value : null;
+                if (!active || !valid(JSON.stringify(Object.fromEntries(value.headers)))) {
+                    void value.body?.cancel().catch(() => {});
+                    return null;
+                }
+                const { headers, status } = value;
+                if (!value.body) return new Response(null, { headers, status });
+                const reader = value.body.getReader();
+                readers.add(reader);
+                // RPC transfers byte streams. Keep the original reader here so
+                // closing the invocation also cancels a partially read response.
+                let bytes = 0;
+                const body = new ReadableStream<Uint8Array>({
+                    type: "bytes",
+                    async pull(sink) {
+                        try {
+                            const chunk = await reader.read();
+                            if (chunk.done) {
+                                readers.delete(reader);
+                                sink.close();
+                                return;
+                            }
+                            bytes += chunk.value.byteLength;
+                            if (!active || bytes > maxBytes) throw new Error();
+                            sink.enqueue(chunk.value.slice());
+                        } catch {
+                            readers.delete(reader);
+                            void reader.cancel().catch(() => {});
+                            sink.error(new Error("Response unavailable."));
+                        }
+                    },
+                    cancel() {
+                        readers.delete(reader);
+                        return reader.cancel().catch(() => {});
+                    },
+                });
+                return new Response(body, { headers, status });
             } catch {
                 return null;
             }
@@ -192,7 +229,10 @@ export function workerExecutor({
                     if (!channel) return yield* error("Failed");
                     return Stream.unfold(0, () =>
                         Effect.gen(function* () {
-                            const next = yield* rpc<string | false | null>(() => channel.pull());
+                            const next = yield* Effect.tryPromise({
+                                try: async () => await channel.pull(),
+                                catch: () => error("Failed"),
+                            });
                             if (next === null) return undefined;
                             return [yield* check(next), 0] as const;
                         })

@@ -18,7 +18,7 @@ import {
     type NetworkConnectivity,
     type ResourceCapacity,
 } from "@party-stack/runtime";
-import { Effect, Stream, Scope, RcMap, Data } from "effect";
+import { Effect, Fiber, Stream, Scope, RcMap, Data } from "effect";
 import { makeActionAttachmentInputs } from "./attachments/inputs.js";
 import { makeBlobManagerFromStorage } from "./attachments/manager.js";
 import {
@@ -241,6 +241,7 @@ export interface ReplicaService extends ReplicaReads {
     ) => Effect.Effect<{ readonly value: unknown; readonly ciphertext?: string }, BackendError>;
     readonly attachments: ReplicaAttachments;
     readonly executeFunction: OntologyBackendService["executeFunction"];
+    readonly streamFunction: NonNullable<OntologyBackendService["streamFunction"]>;
     /** One result. Defaults to a direct source query. Use replica to pull missing rows
      * into the cache, or local to inspect only resident rows. */
     readonly query: (
@@ -847,6 +848,52 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
                             ? backend.executeFunction(name, normalized, uploads)
                             : backend.executeFunction(name, normalized)
                 )
+            ),
+        // A stream belongs to both its consumer and this replica. Closing
+        // either releases the remote call even between pulls.
+        streamFunction: (name, parameters) =>
+            Stream.unwrap(
+                Effect.gen(function* () {
+                    if (!backend.streamFunction)
+                        return yield* new BackendError({
+                            operation: "streamFunction",
+                            kind: "NotImplemented",
+                            message: "The backend cannot stream functions.",
+                            retryable: false,
+                        });
+                    if (pinOwner.state._tag === "Closed") return yield* Effect.interrupt;
+                    const lease = yield* Effect.acquireRelease(Scope.fork(pinOwner), (scope, exit) =>
+                        Scope.close(scope, exit)
+                    );
+                    const { parameters: normalized, attachmentUploads } = yield* prepareFunctionParameters({
+                        ir: options.ir,
+                        functionName: name,
+                        parameters,
+                        blobManager: manager,
+                    });
+                    if (attachmentUploads.length)
+                        return yield* new BackendError({
+                            operation: "streamFunction",
+                            kind: "NotImplemented",
+                            message: "Stream arguments must use uploaded attachment handles.",
+                            retryable: false,
+                        });
+                    const pull = yield* Scope.provide(
+                        Stream.toPull(backend.streamFunction(name, normalized)),
+                        lease
+                    );
+                    return Stream.fromPull(
+                        Effect.succeed(
+                            // Scope.provide releases acquired resources. Also stop a pull
+                            // already suspended inside the producer when the replica closes.
+                            Effect.suspend(() =>
+                                lease.state._tag === "Closed"
+                                    ? Effect.interrupt
+                                    : Effect.flatMap(Effect.forkIn(pull, lease), Fiber.join)
+                            )
+                        )
+                    );
+                })
             ),
         confirmed: reads(true),
         demand: {

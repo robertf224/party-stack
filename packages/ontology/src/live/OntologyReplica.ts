@@ -80,10 +80,12 @@ export type OntologyReplicaActions<ActionTypes extends OntologyDefinition["actio
 };
 
 export type OntologyReplicaFunctions<Functions extends OntologyDefinition["functions"]> = {
-    [FunctionName in keyof Functions]: OntologyReplicaFunction<
-        CallInputs<Functions[FunctionName]>,
-        Functions[FunctionName]["returnType"]
-    >;
+    [FunctionName in keyof Functions]: Functions[FunctionName] extends { stream: true }
+        ? (
+              parameters: Functions[FunctionName]["parameters"],
+              options?: OntologyReplicaCallOptions
+          ) => AsyncIterable<Functions[FunctionName]["returnType"]>
+        : OntologyReplicaFunction<CallInputs<Functions[FunctionName]>, Functions[FunctionName]["returnType"]>;
 };
 
 export interface LiveQueryPlan {

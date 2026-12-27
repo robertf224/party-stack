@@ -30,7 +30,10 @@ const failure = (operation: string, cause: unknown) => classifyBackendFailure(op
 export function makeFoundryMetadataBackend(options: {
     client: OntologyClient;
     refetchInterval?: number | false;
+    /** Public query metadata does not distinguish a streamed array from an ordinary list. */
+    streamingFunctions?: readonly string[];
 }): OntologyBackendService {
+    const streams = new Set(options.streamingFunctions);
     const unsupported = (operation: string) =>
         Effect.fail(
             new BackendError({
@@ -45,7 +48,9 @@ export function makeFoundryMetadataBackend(options: {
     return makeOntologyBackend({
         ir: metaOntology,
         name: "foundry-metadata",
-        sourceId: `foundry-metadata:${options.client.baseUrl}:${options.client.ontologyRid}`,
+        sourceId:
+            `foundry-metadata:${options.client.baseUrl}:${options.client.ontologyRid}` +
+            (streams.size ? `:streams=${JSON.stringify([...streams].sort())}` : ""),
         supportsIdempotency: false,
         applyAction: () => unsupported("applyAction"),
         executeFunction: () => unsupported("executeFunction"),
@@ -152,7 +157,11 @@ export function makeFoundryMetadataBackend(options: {
                         const types = candidates
                             ? await getFunctions({ client }, candidates)
                             : await listFunctions({ client });
-                        return { values: types.map(convertFoundryMetaFunction) };
+                        return {
+                            values: types.map((type) =>
+                                convertFoundryMetaFunction(type, streams.has(type.apiName))
+                            ),
+                        };
                     }
                     return {
                         values: await (subset.objectType === "ObjectType"

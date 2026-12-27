@@ -151,6 +151,8 @@ function compile(source: OntologyIR): CompiledEffectSchemas {
                 return Schema.Struct({ lat: Schema.Finite, lon: Schema.Finite });
             case "unknown":
                 return Schema.Unknown;
+            case "stream":
+                throw new TypeError("A stream cannot be encoded as a value.");
             case "list":
                 return Schema.mutable(Schema.Array(render(type.value.elementType)));
             case "map": {
@@ -259,7 +261,17 @@ function compile(source: OntologyIR): CompiledEffectSchemas {
             ir.functions.map((query) => [query.name, struct(query.parameters)] as const)
         ),
         functionReturnSchemas: uniqueRegistry(
-            ir.functions.map((query) => [query.name, render(query.returnType)] as const)
+            ir.functions.map(
+                (query) =>
+                    [
+                        query.name,
+                        render(
+                            query.returnType.kind === "stream"
+                                ? query.returnType.value.elementType
+                                : query.returnType
+                        ),
+                    ] as const
+            )
         ),
     });
 }

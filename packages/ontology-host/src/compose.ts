@@ -161,6 +161,13 @@ export function composeBackend(
                 ? source.executeFunction(localName(plan.originals.functions, name), params, uploads)
                 : Effect.fail(unavailable());
         },
+        streamFunction: (name, params) => {
+            const slot = lookup(plan.functions, name);
+            const source = slot && inputs.get(slot)?.view.backend;
+            return source && source.streamFunction
+                ? source.streamFunction(localName(plan.originals.functions, name), params)
+                : Stream.fail(unavailable());
+        },
         attachments: backends.some((b) => b.attachments)
             ? {
                   read: (value, options) =>

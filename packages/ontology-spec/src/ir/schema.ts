@@ -188,6 +188,20 @@ export default {
             }),
         },
         {
+            name: "StreamTypeDef",
+            description: "An ordered stream of function results, scoped to one invocation.",
+            type: IRType.struct({
+                fields: [
+                    {
+                        name: "elementType",
+                        displayName: "Element type",
+                        type: IRType.reference({ name: "TypeDef" }),
+                        description: "The type of each item.",
+                    },
+                ],
+            }),
+        },
+        {
             name: "MapTypeDef",
             description: "A map/record type.",
             type: IRType.struct({
@@ -368,6 +382,7 @@ export default {
                     { name: "timestamp", type: IRType.reference({ name: "TimestampTypeDef" }) },
                     { name: "geopoint", type: IRType.reference({ name: "GeopointTypeDef" }) },
                     { name: "list", type: IRType.reference({ name: "ListTypeDef" }) },
+                    { name: "stream", type: IRType.reference({ name: "StreamTypeDef" }) },
                     { name: "map", type: IRType.reference({ name: "MapTypeDef" }) },
                     { name: "struct", type: IRType.reference({ name: "StructTypeDef" }) },
                     { name: "union", type: IRType.reference({ name: "UnionTypeDef" }) },

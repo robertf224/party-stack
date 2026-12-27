@@ -394,6 +394,12 @@ export type ListTypeDef = {
     elementType: TypeDef;
 };
 
+/** An ordered stream of function results, scoped to one invocation. */
+export type StreamTypeDef = {
+    /** The type of each item. */
+    elementType: TypeDef;
+};
+
 /** A map/record type. */
 export type MapTypeDef = {
     /** The type of keys (must be string right now). */
@@ -470,6 +476,7 @@ export type TypeDef = v.Union<{
     timestamp: TimestampTypeDef;
     geopoint: GeopointTypeDef;
     list: ListTypeDef;
+    stream: StreamTypeDef;
     map: MapTypeDef;
     struct: StructTypeDef;
     union: UnionTypeDef;

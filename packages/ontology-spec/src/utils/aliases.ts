@@ -48,6 +48,7 @@ export function aliasSurface(ir: OntologyIR, aliases: ContractAliases): Ontology
                     ...t,
                     value: { ...t.value, keyType: type(t.value.keyType), valueType: type(t.value.valueType) },
                 };
+            case "stream":
             case "list":
                 return { ...t, value: { ...t.value, elementType: type(t.value.elementType) } };
             case "struct":

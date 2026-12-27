@@ -433,3 +433,36 @@ test("SDK handlers share declarative writes and use the request context before t
         )
     );
 });
+
+test("a function sees a fresh snapshot on each query, including repeated reads of the same document", async () => {
+    let revision = 0;
+    const unavailable = () => Effect.die("A statement must use the supplied snapshot");
+    await Effect.runPromise(
+        withTransactionReads(
+            ir,
+            {
+                get: unavailable,
+                loadSubset: unavailable,
+                snapshot: (run) =>
+                    Effect.suspend(() => {
+                        const count = ++revision;
+                        return run({
+                            get: unavailable,
+                            loadSubset: () => Effect.succeed([{ key: "one", value: { id: "one", count } }]),
+                        });
+                    }),
+            },
+            {},
+            (tx) =>
+                Effect.promise(async () => {
+                    const q = query
+                        .from({ counter: "Counter" })
+                        .select(({ counter }) => ({ count: counter.count }));
+                    expect(revision).toBe(0);
+                    expect(await tx.query(q)).toEqual([{ count: 1 }]);
+                    expect(await tx.query(q)).toEqual([{ count: 2 }]);
+                    expect(revision).toBe(2);
+                })
+        )
+    );
+});
