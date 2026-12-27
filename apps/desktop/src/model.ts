@@ -1,7 +1,7 @@
 import { definePin } from "@party-stack/ontology";
 import { schema as s, type ObjectOf } from "@party-stack/ontology-spec";
 import { createOntology, deleteObject, updateObject } from "@party-stack/ontology-spec/program";
-import { ensureContent, eq, inArray, queryBuilder } from "@party-stack/ontology-spec/query";
+import { and, ensureContent, eq, exists, queryBuilder } from "@party-stack/ontology-spec/query";
 import { context, eq as equal, literal, field, selectField, sub } from "@party-stack/ontology-spec/query/ir";
 
 const id = s.string();
@@ -151,12 +151,14 @@ export const documentById = data(args)
     .from({ d: "Document" })
     .where(({ d, $inputs }) => eq(d.id, $inputs.id))
     .select(({ d }) => ({ title: d.title, body: d.body }));
-// One local selection produces one remote content demand, independent
-// of the number or order of the device's saved tracks.
-export const selectedTracks = data({ inputs: { ids: s.list(id) } })
-    .from({ t: "Track" })
-    .where(({ t, $inputs }) => inArray(t.id, $inputs.ids));
-export const savedAudio = selectedTracks.select(({ t }) => ({ audio: ensureContent(t.audio) }));
+// App data and device choices have different authorities. Keep their
+// relationship in the query, including which bytes to keep offline.
+const deviceChoices = queryBuilder<Device>("device").from({ choice: "Download" });
+export const savedAudio = tracks
+    .where(({ track }) =>
+        exists(deviceChoices.where(({ choice }) => and(eq(choice.app, "music"), eq(choice.track, track.id))))
+    )
+    .select(({ track }) => ({ audio: ensureContent(track.audio) }));
 
 export const libraryPin = definePin("catalog", { query: apps });
 export const installedPin = definePin("installed", {

@@ -9,6 +9,7 @@ import { compileQuery, isTypedQuery } from "@party-stack/ontology-spec/query";
 import { Table } from "@party-stack/ontology-storage/tables";
 import { Cause, Effect, Fiber, Stream } from "effect";
 import { fragmentPlan } from "./fragments.js";
+import { bindQuerySources } from "./querySources.js";
 import type {
     OntologyReplica,
     LiveQuery,
@@ -44,10 +45,13 @@ export function makeLiveQuery(
         query: QueryDocument | AnyTypedQuery | Readonly<Record<string, AnyTypedQuery>>,
         settings: LiveQueryOptions & { fragments?: readonly string[] } = {}
     ): LiveQuery<Result> {
-        const typed = isTypedQuery(query) ? compileQuery(query, { ir: ir() }) : undefined;
+        const { fragments, ...rest } = settings;
+        const { options, definitions, key: sourceKey } = bindQuerySources(rest);
+        const typed = isTypedQuery(query)
+            ? compileQuery(query, { ir: ir(), sources: definitions })
+            : undefined;
         const document = typed?.document ?? (query as QueryDocument);
         const unwrap = typed?.unwrap ?? ((result: unknown) => result);
-        const { fragments, ...options } = settings;
         const open = (
             doc: QueryDocument,
             single: boolean,
@@ -59,6 +63,7 @@ export function makeLiveQuery(
                 doc,
                 {
                     inputs: options.inputs,
+                    sources: sourceKey,
                     readFrom: options.readFrom,
                     waitFor: options.waitFor,
                     checkpoint: options.checkpoint ?? false,
@@ -68,7 +73,14 @@ export function makeLiveQuery(
             const held = active.get(key);
             if (held) return held;
             const plan = fields?.length
-                ? fragmentPlan(ir(), doc, fields, select, (branch, extract) => open(branch, true, extract))
+                ? fragmentPlan(
+                      ir(),
+                      doc,
+                      fields,
+                      select,
+                      (branch, extract) => open(branch, true, extract),
+                      definitions
+                  )
                 : undefined;
             return makeQueryHandle(
                 view,

@@ -1,19 +1,12 @@
 import { type EffectOntologyReplica, type OntologyReplica } from "@party-stack/ontology";
 import { automate, ownedQuery, type AutomationHandle } from "@party-stack/ontology-automations";
+import { reconcilePin, type PinWrite, type ReplicaPins } from "@party-stack/ontology-replica";
 import { Runtime } from "@party-stack/runtime";
 import { Effect, Exit, Fiber, Schedule, Scope, Semaphore, Stream } from "effect";
 import { appId, grants, verify, type AppId, type Intent, type Manifest } from "./artifact";
 import { group, makeConnections, partition, type Connect, type Profile } from "./connections";
-import {
-    downloads,
-    installations,
-    selectedTracks,
-    releaseById,
-    type Installation,
-    type Workspace,
-} from "./model";
+import { downloads, installations, releaseById, type Installation, type Workspace } from "./model";
 import { appDemand, audioPin, catalogDemand, packagePin, retain } from "./retain";
-import type { PinWrite, ReplicaPins } from "@party-stack/ontology-replica";
 
 export interface RunningApp {
     manifest: Manifest;
@@ -123,11 +116,6 @@ export const makeDesktop = Effect.fn("Desktop.open")(function* (
             };
             const demand: PinWrite[] = [];
             const candidates = new Map<AppId, Manifest>();
-            const requested = state.downloads.filter((d) =>
-                rows.some((row) => row.id === d.app && row.desired)
-            );
-            const audioSelection = audioPin(requested.map((d) => d.track));
-            if (requested.length) demand.push(audioSelection);
             for (const row of rows) {
                 if (!row.desired) continue;
                 const id = appId(row.id);
@@ -151,28 +139,20 @@ export const makeDesktop = Effect.fn("Desktop.open")(function* (
                     else candidates.set(id, manifest);
                 }
             }
-            const { status: pinned, saved } = team
+            const { status: pinned } = team
                 ? yield* retain(team.replica.demand.pins, demand)
-                : { status: () => undefined, saved: new Set<string>() };
-            if (team && requested.length) {
-                const pin = pinned(audioSelection);
-                // An empty query can be complete. It does not prove that a
-                // track with a missing or revoked key has been downloaded.
-                const available = new Set(
-                    (yield* team.query(selectedTracks, {
-                        inputs: audioSelection.inputs,
-                        readFrom: "local",
-                    })).map((t) => t.id)
-                );
-                for (const id of audioSelection.inputs.ids)
-                    audio.set(
-                        id,
-                        saved.has(id) && available.has(id)
-                            ? "saved"
-                            : pin?.error || pin?.ready
-                              ? "failed"
-                              : "saving"
-                    );
+                : { status: () => undefined };
+            if (team && rows.some((row) => row.id === "music")) {
+                if (rows.some((row) => row.id === "music" && row.desired)) {
+                    const selection = yield* reconcilePin(team.replica, audioPin, { device: local.replica });
+                    for (const [key, status] of selection.keys)
+                        audio.set(
+                            String(key),
+                            status === "ready" ? "saved" : status === "pending" ? "saving" : "failed"
+                        );
+                } else if ((yield* team.replica.demand.pins.list).some((pin) => pin.name === audioPin.name)) {
+                    yield* team.replica.demand.pins.clear(audioPin.name);
+                }
             }
             for (const row of rows) {
                 const id = appId(row.id);

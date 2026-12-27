@@ -2,6 +2,9 @@ import type { ReplicaService } from "./engine.js";
 import type { ReplicaService as PublicReplica } from "./service.js";
 /** Infrastructure composition only; never serialized or used as an authorization boundary. */
 export const kernel = Symbol("Replica.kernel");
+export const content = Symbol("Replica.content");
+export const replicaContent = (replica: PublicReplica) =>
+    (replica as unknown as { readonly [content]?: import("./attachments/content.js").ContentCache })[content];
 /** The backend the replica's current engine syncs with. */
 export const upstream = Symbol("Replica.upstream");
 interface ReplicaHandle {

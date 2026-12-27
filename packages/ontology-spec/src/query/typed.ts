@@ -731,12 +731,14 @@ interface Compiled {
 // A query built outside an SDK has no runtime primary-key information.
 // Lower a row to a cursor only where a definition is available. The rest
 // of the row (potentially a large object) never becomes part of the IR.
+type Definitions = Readonly<Record<string, OntologyIR>>;
 const rowCursor = (
     state: State,
     row: Record<string, unknown>,
     orderBy: QueryOrder[],
     scope: Aliases,
-    ir?: OntologyIR
+    ir?: OntologyIR,
+    sources?: Definitions
 ) => {
     if (!ir)
         throw new TypeError(
@@ -745,10 +747,16 @@ const rowCursor = (
     const parents = new Map<string, ObjectQuerySource>();
     if (state.source.related)
         for (const [binding, source] of scope)
-            if (source) parents.set(binding, resolveQuerySource(ir, { binding, source }, parents).source);
-    const type = resolveQuerySource(ir, { binding: state.alias, source: state.source }, parents).source
-        .objectType;
-    const primaryKey = ir.objectTypes.find((object) => object.name === type)?.primaryKey;
+            if (source)
+                parents.set(binding, resolveQuerySource(ir, { binding, source }, parents, sources).source);
+    const { objectType: type, ontology } = resolveQuerySource(
+        ir,
+        { binding: state.alias, source: state.source },
+        parents,
+        sources
+    ).source;
+    const schema = ontology ? sources?.[ontology] : ir;
+    const primaryKey = schema?.objectTypes.find((object) => object.name === type)?.primaryKey;
     const key = primaryKey !== undefined && Object.hasOwn(row, primaryKey) ? row[primaryKey] : undefined;
     if (typeof key !== "string" && !(typeof key === "number" && Number.isFinite(key)))
         throw new TypeError(
@@ -778,7 +786,8 @@ const compile = (
     state: State,
     select: Callback<Selection<ExprScope>>,
     scope: Aliases,
-    ir?: OntologyIR
+    ir?: OntologyIR,
+    sources?: Definitions
 ): Compiled => {
     const { alias } = state;
     // The IR binds a group by name; typed queries read its keys by their own names instead.
@@ -828,7 +837,9 @@ const compile = (
         ...(order.direction ? { direction: order.direction } : {}),
         ...(order.nulls ? { nulls: order.nulls } : {}),
     }));
-    const after = state.afterRow ? rowCursor(state, state.afterRow(), orderBy, scope, ir) : state.after;
+    const after = state.afterRow
+        ? rowCursor(state, state.afterRow(), orderBy, scope, ir, sources)
+        : state.after;
     if (after) {
         if (group) throw new TypeError("Cursor windows require source rows, before grouping.");
         if (state.offset !== undefined) throw new TypeError("Cursor and offset windows cannot be combined.");
@@ -842,7 +853,7 @@ const compile = (
     };
     const nested = new Map(scope).set(alias, state.source);
     if (group) nested.set(group, undefined);
-    const select$ = selections(select(refs), nested, inputs, ir);
+    const select$ = selections(select(refs), nested, inputs, ir, sources);
     return {
         query: {
             from: { source: state.source, binding: alias },
@@ -906,11 +917,12 @@ const selections = (
     selection: Record<string, unknown>,
     scope: Aliases,
     inputs: Map<string, FieldDef>,
-    ir?: OntologyIR
+    ir?: OntologyIR,
+    sources?: Definitions
 ): QuerySelection[] => {
     const fields = Object.entries(selection).map(([name, value]): QuerySelection => {
         if (isBuilder(value)) {
-            const compiled = value.compile(scope, ir);
+            const compiled = value.compile(scope, ir, sources);
             for (const [input, definition] of compiled.inputs) mergeInput(inputs, input, definition);
             return IRQuerySelection.sub({
                 name,
@@ -945,9 +957,12 @@ const selections = (
                 branches: value.branches.map(([condition, select]) => {
                     for (const [input, definition] of inputsOf(condition))
                         mergeInput(inputs, input, definition);
-                    return { condition: lower(condition), select: selections(select, scope, inputs, ir) };
+                    return {
+                        condition: lower(condition),
+                        select: selections(select, scope, inputs, ir, sources),
+                    };
                 }),
-                ...(value.otherwise ? { else: selections(value.otherwise, scope, inputs, ir) } : {}),
+                ...(value.otherwise ? { else: selections(value.otherwise, scope, inputs, ir, sources) } : {}),
             })
         );
     return fields;
@@ -1137,13 +1152,19 @@ class Builder {
             this.cardinality === "many" ? "one" : this.cardinality
         );
     }
-    compile(scope: Aliases = new Map(), ir?: OntologyIR): Compiled {
+    compile(scope: Aliases = new Map(), ir?: OntologyIR, sources?: Definitions): Compiled {
         if (!this.selection && this.state.groupBy)
             throw new Error("A grouped query selects what it returns: call select after groupBy.");
         // Without a selection, each row is the whole object, selected under one hidden name.
         const alias = this.state.alias;
         const whole = (refs: never) => ({ [wholeRow]: (refs as Record<string, unknown>)[alias] });
-        return compile(this.state, (this.selection ?? whole) as Callback<Selection<ExprScope>>, scope, ir);
+        return compile(
+            this.state,
+            (this.selection ?? whole) as Callback<Selection<ExprScope>>,
+            scope,
+            ir,
+            sources
+        );
     }
     get ir(): Query {
         return this.compile().query;
@@ -1257,6 +1278,8 @@ export const compileQuery = (
         readonly entityMode?: boolean;
         /** Resolve after(row) against the actual primary key. The SDK supplies this. */
         readonly ir?: OntologyIR;
+        /** Primary keys for after(row) in named sources. */
+        readonly sources?: Definitions;
     }
 ): {
     readonly document: QueryDocument;
@@ -1269,7 +1292,8 @@ export const compileQuery = (
         (single ? { [resultName]: query } : query) as Record<string, unknown>,
         new Map(),
         inputs,
-        options?.ir
+        options?.ir,
+        options?.sources
     );
     const select = options?.entityMode ? compiled.map(withoutWholeRows) : compiled;
     // Rows only need unwrapping when some query in the document is unselected.
@@ -1369,7 +1393,9 @@ export interface QueryBuilder<O extends OntologyDefinition> extends QueryStart<O
  * // rows: { status: string | undefined; count: number }[]
  * ```
  */
-export function queryBuilder<O extends OntologyDefinition>(): QueryBuilder<O> {
+export function queryBuilder<O extends OntologyDefinition>(ontology?: string): QueryBuilder<O> {
+    if (ontology !== undefined && (!ontology.trim() || ontology !== ontology.trim()))
+        throw new TypeError("Choose a non-empty name for the query source.");
     const from =
         (inputs: State["inputs"]): QueryStart<O, unknown, unknown>["from"] =>
         (sources) => {
@@ -1377,7 +1403,10 @@ export function queryBuilder<O extends OntologyDefinition>(): QueryBuilder<O> {
             if (reserved.has(alias)) throw new Error(`A row can't be named ${JSON.stringify(alias)}.`);
             return new Builder({
                 alias,
-                source: typeof source === "string" ? { objectType: source } : { related: source.related },
+                source:
+                    typeof source === "string"
+                        ? { ...(ontology && { ontology }), objectType: source }
+                        : { related: source.related },
                 where: [],
                 orderBy: [],
                 inputs,

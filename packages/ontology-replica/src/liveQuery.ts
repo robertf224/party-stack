@@ -19,18 +19,13 @@ import { planTemporalQuery, type TemporalQueryPlan } from "@party-stack/ontology
 import { evaluateQuery } from "@party-stack/ontology-storage";
 import { Table } from "@party-stack/ontology-storage/tables";
 import { Clock, Effect, Exit, Fiber, Option, Predicate, Queue, Scope, Stream } from "effect";
-import {
-    planContent,
-    contentError,
-    loadContent,
-    contentLifetime,
-    type ContentCache,
-} from "./attachments/content.js";
+import { planContent, contentError, contentLifetime, type ContentCache } from "./attachments/content.js";
 import { correlatedQuery } from "./correlatedQuery.js";
 import { flatQuery } from "./flatQuery.js";
 import { groupedQuery } from "./groupedQuery.js";
 import { QueryInput } from "./queryInput.js";
 import { queryRows } from "./queryRows.js";
+import { querySources, type ReplicaSources, type QuerySources } from "./sources.js";
 import { outboxOntology, pendingActionRecord } from "./systemOntology.js";
 import type { ReplicaService as KernelService } from "./engine.js";
 import type { BoundedInput } from "./inputPlan.js";
@@ -41,6 +36,7 @@ import type { Key } from "@party-stack/ontology-storage";
 
 /** One subset the query reads, held and kept current for as long as it reads it. */
 interface Dependency {
+    readonly source: number;
     readonly scope: Scope.Closeable;
     /** Its rows once loaded, replaced only when they change, so evaluations compare it by identity. */
     answer?: Exit.Exit<QueryInput, BackendError>;
@@ -68,6 +64,9 @@ function hasGroup(node: unknown): boolean {
 }
 
 export interface LiveQueryOptions {
+    /** Bind queryBuilder("alias") to an already authorized replica in this process.
+     * Each input maintains independent coverage and a separate revision clock. */
+    readonly sources?: ReplicaSources;
     readonly inputs?: Record<string, unknown>;
     /** Committed reads the source directly. Replica acquires coverage for visible rows,
      * including pending edits. Local evaluates over resident rows only, even if incomplete.
@@ -137,18 +136,22 @@ export function queryOnce(
         );
     if (!options.readFrom || options.readFrom === "committed")
         return Effect.gen(function* () {
-            const plan = yield* Effect.try({
-                try: () => planContent(replica.ir, document),
+            const sources = yield* Effect.try({
+                try: () => querySources(replica, backend, options.sources, cache),
                 catch: contentError,
             });
-            const result = yield* backend.query(plan?.query ?? document, { inputs: options.inputs });
+            const plan = yield* Effect.try({
+                try: () => planContent(replica.ir, document, false, sources.definitions),
+                catch: contentError,
+            });
+            const result = yield* sources.read(plan?.query ?? document, options.inputs);
             if (!plan) return result;
             const demand = plan.collect();
             const value = yield* Effect.try({ try: () => demand.snapshot(result), catch: contentError });
             yield* Effect.scoped(
                 Effect.gen(function* () {
-                    if (cache) for (const request of demand.requests.values()) yield* cache.hold(request);
-                    yield* loadContent(demand.requests.values(), cache?.blobs, replica.attachments);
+                    for (const request of demand.requests.values()) yield* sources.hold(request);
+                    yield* sources.load(demand.requests.values(), false);
                 })
             );
             return value;
@@ -168,13 +171,17 @@ export function liveQuery(
 ): Stream.Stream<LiveQueryBatch, BackendError> {
     return Stream.unwrap(
         Effect.gen(function* () {
-            const plan = yield* Effect.try({
-                try: () => planContent(replica.ir, document),
+            const sources = yield* Effect.try({
+                try: () => querySources(replica, backend, options.sources, cache),
                 catch: contentError,
             });
-            const changes = observeChanges(replica, backend, plan?.query ?? document, options);
+            const plan = yield* Effect.try({
+                try: () => planContent(replica.ir, document, false, sources.definitions),
+                catch: contentError,
+            });
+            const changes = observeChanges(sources, plan?.query ?? document, options);
             if (!plan) return changes;
-            const hold = cache && contentLifetime(yield* Effect.scope, cache);
+            const hold = contentLifetime(yield* Effect.scope, sources);
             return changes.pipe(
                 Stream.mapEffect((batch) =>
                     Effect.gen(function* () {
@@ -183,13 +190,8 @@ export function liveQuery(
                             try: () => demand.update(batch),
                             catch: contentError,
                         });
-                        const release = hold ? yield* hold(demand.members, batch.reset) : Effect.void;
-                        yield* loadContent(
-                            demand.requests.values(),
-                            cache?.blobs,
-                            replica.attachments,
-                            options.readFrom === "local"
-                        );
+                        const release = yield* hold(demand.members, batch.reset);
+                        yield* sources.load(demand.requests.values(), options.readFrom === "local");
                         yield* release;
                         return update;
                     })
@@ -200,11 +202,24 @@ export function liveQuery(
 }
 
 function observeChanges(
-    replica: ReplicaService,
-    backend: OntologyBackendService,
+    sources: QuerySources,
     document: QueryDocument,
     options: LiveQueryOptions
 ): Stream.Stream<LiveQueryBatch, BackendError> {
+    const { replica, backend } = sources.primary;
+    if (
+        sources.named &&
+        (options.readFrom === "committed" || (!options.readFrom && hasGroup(document.select)))
+    )
+        return Stream.fail(
+            new BackendError({
+                operation: "liveQuery",
+                kind: "NotImplemented",
+                retryable: false,
+                message:
+                    "A committed live view requires a single authority. Use replica for cross-ontology reads or local to group resident rows.",
+            })
+        );
     if (options.readFrom === "local" && options.waitFor && options.waitFor !== "local")
         return Stream.fail(
             new BackendError({
@@ -230,9 +245,9 @@ function observeChanges(
             })
         );
     const temporal = planTemporalQuery(document);
-    if (temporal)
+    if (temporal || sources.named)
         return Stream.callback<LiveQueryBatch, BackendError>((queue) =>
-            observe(replica, backend, document, options, (result) => Queue.offer(queue, result), temporal)
+            observe(sources, document, options, (result) => Queue.offer(queue, result), temporal)
         );
     return Stream.unwrap(
         Effect.map(
@@ -240,20 +255,20 @@ function observeChanges(
             (direct) =>
                 direct ??
                 Stream.callback<LiveQueryBatch, BackendError>((queue) =>
-                    observe(replica, backend, document, options, (result) => Queue.offer(queue, result))
+                    observe(sources, document, options, (result) => Queue.offer(queue, result))
                 )
         )
     );
 }
 
 const observe = Effect.fnUntraced(function* (
-    replica: ReplicaService,
-    backend: OntologyBackendService,
+    sources: QuerySources,
     document: QueryDocument,
     options: LiveQueryOptions,
     publish: (result: LiveQueryBatch) => Effect.Effect<boolean>,
     temporal?: TemporalQueryPlan
 ) {
+    const { replica, backend } = sources.primary;
     const localOnly = options.readFrom === "local";
     // Reuse the same bound subsets across edits until a clock boundary.
     // Rebinding every millisecond creates fresh demand during a slow load.
@@ -264,14 +279,20 @@ const observe = Effect.fnUntraced(function* (
         asOf = yield* Clock.currentTimeMillis;
         bound = temporal!.at(asOf);
     });
-    const incremental = temporal
-        ? undefined
-        : ((localOnly ? yield* groupedQuery(replica, document, options) : undefined) ??
-          (yield* correlatedQuery(replica, document, options, backend.readLimits)));
+    const incremental =
+        temporal || sources.named
+            ? undefined
+            : ((localOnly ? yield* groupedQuery(replica, document, options) : undefined) ??
+              (yield* correlatedQuery(replica, document, options, backend.readLimits)));
     const owner = yield* Effect.scope;
     const context = yield* Effect.context<never>();
-    const hints = localOnly ? undefined : referenceKeyHints(replica.query);
-    const primaryKeys = new Map(replica.ir.objectTypes.map((type) => [type.name, type.primaryKey]));
+    const plans = sources.list.map(({ id, replica, backend }) => ({
+        id,
+        replica,
+        limits: localOnly ? undefined : backend.readLimits,
+        hints: localOnly ? undefined : referenceKeyHints(replica.query),
+        primaryKeys: new Map(replica.ir.objectTypes.map((type) => [type.name, type.primaryKey])),
+    }));
     let published: QueryProgress | undefined;
     const dependencies = new Map<string, Dependency>();
     const waiters = new Set<() => void>();
@@ -304,16 +325,16 @@ const observe = Effect.fnUntraced(function* (
         queued.clear();
     };
     const scanKeys = new WeakMap<CompiledSubset, string>();
-    const depend = (scan: CompiledSubset, probe?: number): Dependency => {
+    const depend = (source: number, scan: CompiledSubset, probe?: number): Dependency => {
         const { query } = scan;
-        const key = scanKeys.get(scan) ?? subsets.encode(scan);
+        const key = scanKeys.get(scan) ?? source + ":" + subsets.encode(scan);
         if (incremental) scanKeys.set(scan, key);
         const held = dependencies.get(key);
         if (held) return held;
-        const dependency: Dependency = { scope: Scope.forkUnsafe(owner), revision: -1 };
+        const dependency: Dependency = { source, scope: Scope.forkUnsafe(owner), revision: -1 };
         dependencies.set(key, dependency);
         const input = new QueryInput(query);
-        Stream.runForEach(queryRows(replica, scan, options, probe), (batch) => {
+        Stream.runForEach(queryRows(plans[source]!.replica, scan, options, probe), (batch) => {
             const apply = () => {
                 const touched = input.apply(batch);
                 const covered = input.covered(batch.evidence);
@@ -368,12 +389,16 @@ const observe = Effect.fnUntraced(function* (
     const stale = () =>
         queued.size > 0 || [...used].some(([dependency, answer]) => dependency.answer !== answer);
     const settled = () => {
-        const revisions = new Set<number>();
-        for (const { answer, revision } of used.keys()) {
+        // Revisions are local to an authority. Two distinct replicas at
+        // different revisions can each be internally consistent.
+        const revisions = new Map<number, number>();
+        for (const { source, answer, revision } of used.keys()) {
             if (Exit.isFailure(answer!)) return true;
-            revisions.add(revision);
+            const previous = revisions.get(source);
+            if (previous !== undefined && previous !== revision) return false;
+            revisions.set(source, revision);
         }
-        return revisions.size < 2;
+        return true;
     };
     for (;;) {
         let overdue = false;
@@ -394,8 +419,8 @@ const observe = Effect.fnUntraced(function* (
             used = new Map();
             holding = !!incremental;
             const requested = new Set<Dependency>();
-            const input = Effect.fnUntraced(function* ({ scan, probe, check }: BoundedInput) {
-                const dependency = depend(scan, probe);
+            const input = Effect.fnUntraced(function* ({ scan, probe, check }: BoundedInput, source = 0) {
+                const dependency = depend(source, scan, probe);
                 requested.add(dependency);
                 yield* until(() => dependency.answer !== undefined);
                 const answer = used.get(dependency) ?? dependency.answer!;
@@ -409,37 +434,42 @@ const observe = Effect.fnUntraced(function* (
             // retry opens a new set. Incremental operators consume only keys
             // touched since the last successfully published evaluation.
             const snapshots = new Map<QueryInput, ReturnType<QueryInput["snapshot"]>>();
-            const read: QueryReader["loadSubset"] = Effect.fnUntraced(
-                function* (objectType, query, _select, probe) {
-                    const state = yield* input({ scan: { objectType, query }, probe });
-                    const rows = snapshots.get(state) ?? state.snapshot();
-                    snapshots.set(state, rows);
-                    return rows;
-                }
-            );
+            const readers: QueryReader[] = [];
+            for (const { id, replica, hints, primaryKeys, limits } of plans) {
+                const read: QueryReader["loadSubset"] = Effect.fnUntraced(
+                    function* (objectType, query, _select, probe) {
+                        const state = yield* input({ scan: { objectType, query }, probe }, id);
+                        const rows = snapshots.get(state) ?? state.snapshot();
+                        snapshots.set(state, rows);
+                        return rows;
+                    }
+                );
+                readers.push(
+                    boundedReader(
+                        {
+                            ir: replica.ir,
+                            // Offline, only the hints already fetched can help choose a plan.
+                            ...((yield* replica.network.online) ? hints : hints?.cached),
+                            loadSubset: read,
+                            // A primary key names one row, so a window for each key is all of their rows. A
+                            // list reads the objects its rows link to together instead of one by one.
+                            loadGroupedSubset: (
+                                objectType,
+                                { path: [name, ...rest] },
+                                { where, limit, offset }
+                            ) =>
+                                !rest.length && name === primaryKeys.get(objectType) && limit !== 0 && !offset
+                                    ? read(objectType, { where })
+                                    : Effect.succeed(undefined),
+                        },
+                        limits
+                    )
+                );
+            }
             const identities = new WeakMap<object, readonly Key[]>();
             const execution: QueryExecutionOptions = {
                 onRows: (values, keys) => identities.set(values, keys),
-                reader: boundedReader(
-                    {
-                        ir: replica.ir,
-                        // Offline, only the hints already fetched can help choose a plan.
-                        ...((yield* replica.network.online) ? hints : hints?.cached),
-                        loadSubset: read,
-                        // A primary key names one row, so a window for each key is all of their rows. A
-                        // list reads the objects its rows link to together instead of one by one.
-                        loadGroupedSubset: (
-                            objectType,
-                            { path: [name, ...rest] },
-                            { where, limit, offset }
-                        ) =>
-                            !rest.length && name === primaryKeys.get(objectType) && limit !== 0 && !offset
-                                ? read(objectType, { where })
-                                : Effect.succeed(undefined),
-                    },
-                    localOnly ? undefined : backend.readLimits
-                ),
-                context: replica.context,
+                ...sources.execution(readers),
                 inputs: options.inputs,
                 inputDefinitions: document.inputs,
                 // Grouping upstream rows here would first download every row the query matches.
@@ -496,7 +526,7 @@ const observe = Effect.fnUntraced(function* (
                 continue;
             }
             mixed = !settled() || stale();
-            const revision = !mixed ? used.keys().next().value?.revision : undefined;
+            const revision = !mixed && !sources.named ? used.keys().next().value?.revision : undefined;
             // A prefix on one input doesn't imply a prefix after a join,
             // aggregate, custom order or correlated predicate.
             const evidence =

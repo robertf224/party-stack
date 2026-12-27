@@ -171,6 +171,19 @@ describe("typed queries", () => {
             .after(row)
             .limit(4);
         const { document } = compileQuery(page, { ir: schema });
+        const remote = queryBuilder<Directory>("directory").from({ team: "Team" }).after(row);
+        expect(compileQuery(remote, { ir, sources: { directory: schema } }).document.select[0]).toMatchObject(
+            {
+                value: {
+                    query: {
+                        from: { source: { ontology: "directory", objectType: "Team" } },
+                        page: { after: { key: 42 } },
+                    },
+                },
+            }
+        );
+        expect(() => compileQuery(remote, { ir: schema })).toThrow(/primary key/);
+        expect(() => queryBuilder(" ")).toThrow(/non-empty/);
         expect(document.select[0]).toMatchObject({
             value: { query: { page: { after: { key: 42, values: ["Broad"] }, limit: 4 } } },
         });

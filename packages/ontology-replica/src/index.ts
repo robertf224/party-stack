@@ -80,3 +80,4 @@ export class Replica extends Context.Service<Replica, ReplicaService>()(
             })
         );
 }
+export { reconcilePin, followPin, type PinSelection, type DownloadState } from "./joinedPin.js";

@@ -1597,3 +1597,115 @@ test("closing a view ends active and future Effect streams even outside its scop
     expect(await Effect.runPromise(Stream.runCollect(stream))).toEqual([]);
     expect(f.watches.size).toBe(0);
 });
+
+test("named reads join visible snapshots and let each replica advance on its own clock", async () => {
+    const a = await open([task("a", "p"), task("b", "q"), project("p", "Wrong")]);
+    const b = await open([project("p", "West"), project("q", "East")]);
+    const c = await open([project("p", "Other")]);
+    const named = queryBuilder<Tracker>("directory");
+    const linked = query.from({ t: "Task" }).select(({ t }) => ({
+        id: t.id,
+        region: named
+            .from({ p: "Project" })
+            .where(({ p }) => eq(p.id, t.projectId))
+            .select(({ p }) => ({ label: p.region }))
+            .first(),
+    }));
+    const bound = { sources: { directory: b.live } };
+    const start = [
+        { id: "a", region: { label: "West" } },
+        { id: "b", region: { label: "East" } },
+    ];
+    try {
+        expect(await a.live.query(linked, bound)).toEqual(start);
+        expect(await a.live.query(linked, { ...bound, readFrom: "local" })).toEqual([]);
+        expect(a.watches.size + b.watches.size).toBe(0);
+        const handle = a.live.liveQuery(linked, { ...bound, waitFor: "complete" });
+        const other = a.live.liveQuery(linked, { sources: { directory: c.live }, waitFor: "complete" });
+        const stop = handle.subscribe(() => {});
+        const stopOther = other.subscribe(() => {});
+        // All three source IDs, object types and entity keys can collide.
+        expect(a.live.liveQuery(linked, { ...bound, waitFor: "complete" })).toBe(handle);
+        expect(a.live.liveQuery(linked, { sources: { directory: c.live }, waitFor: "complete" })).toBe(other);
+        expect(handle).not.toBe(other);
+        await expect
+            .poll(() => handle.getSnapshot())
+            .toEqual({ status: "ready", data: start, completeness: "complete" });
+        await expect
+            .poll(() => other.getSnapshot())
+            .toMatchObject({
+                status: "ready",
+                data: [
+                    { id: "a", region: { label: "Other" } },
+                    { id: "b", region: undefined },
+                ],
+            });
+        expect(await a.live.query(linked, { ...bound, readFrom: "local" })).toEqual(start);
+        b.change(project("p", "Updated"));
+        await expect
+            .poll(() => handle.getSnapshot())
+            .toMatchObject({ data: [{ id: "a", region: { label: "Updated" } }, start[1]] });
+        expect(other.getSnapshot()).toMatchObject({
+            data: [{ id: "a", region: { label: "Other" } }, { id: "b" }],
+        });
+        a.source.apply = Effect.never;
+        a.save(task("b", "p"));
+        await expect
+            .poll(() => handle.getSnapshot())
+            .toMatchObject({
+                data: [
+                    { id: "a", region: { label: "Updated" } },
+                    { id: "b", region: { label: "Updated" } },
+                ],
+            });
+        stopOther();
+        await expect.poll(() => c.watches.size).toBe(0);
+        expect(b.watches.size).toBeGreaterThan(0);
+        stop();
+        await expect.poll(() => a.watches.size + b.watches.size).toBe(0);
+    } finally {
+        await Promise.all([a.live.cleanup(), b.live.cleanup(), c.live.cleanup()]);
+    }
+});
+
+test("cross-replica EXISTS derives a bounded remote key demand and releases it on exit", async () => {
+    const remote = await open(Array.from({ length: 1000 }, (_, i) => project("p" + i, "North")));
+    const local = await open([task("t", "p1"), task("u", "p1")]);
+    const choices = queryBuilder<Tracker>("choices");
+    const selected = query
+        .from({ p: "Project" })
+        .where(({ p }) =>
+            exists(
+                choices.from({ t: "Task" }).where(({ t }) => eq(p.id, t.projectId)),
+                { flip: true }
+            )
+        )
+        .select(({ p }) => ({ selected: p.id }));
+    try {
+        const bound = { sources: { choices: local.live }, waitFor: "complete" as const };
+        const handle = remote.live.liveQuery(selected, bound);
+        const stop = handle.subscribe(() => {});
+        await expect
+            .poll(() => handle.getSnapshot())
+            .toMatchObject({ status: "ready", data: [{ selected: "p1" }] });
+        expect(remote.scans).toHaveLength(1);
+        expect(remote.scans[0]!.query?.where).toBeDefined();
+        local.change(task("u", "p9"));
+        await expect
+            .poll(() => handle.getSnapshot())
+            .toMatchObject({ data: [{ selected: "p1" }, { selected: "p9" }] });
+        local.change(task("u"));
+        local.change(task("t"));
+        await expect.poll(() => handle.getSnapshot()).toMatchObject({ data: [] });
+        await expect.poll(() => remote.watches.size).toBe(0);
+        expect(local.watches.size).toBeGreaterThan(0);
+        stop();
+        await expect.poll(() => local.watches.size).toBe(0);
+        await expect(remote.live.query(selected, { readFrom: "replica" })).rejects.toMatchObject({
+            kind: "InvalidRequest",
+        });
+    } finally {
+        await remote.live.cleanup();
+        await local.live.cleanup();
+    }
+});

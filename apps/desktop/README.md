@@ -46,9 +46,10 @@ The process uses a single demo visitor and a local SQLite directory in
   only after package verification and data acquisition. The old release stays
   active during download, even after restarting offline.
   Pins own demand independently even when apps share a replica. The publisher,
-  host and installation must all agree on sharing. Music uses one query over
-  the local download list and keeps the previous successful selection until
-  its replacement is ready.
+  host and installation must all agree on sharing. Music joins workspace tracks
+  with device download choices through a named `EXISTS` query. The planner
+  sends selected keys to the workspace. The previous successful selection
+  stays available until its replacement is ready.
 - [artifact.ts](src/artifact.ts) verifies data-only packages against the catalog
   checksum and the known renderer contract. [surface.ts](src/surface.ts) binds
   document fields to a small view tree. Each entry lists supported runtime

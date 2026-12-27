@@ -29,7 +29,7 @@ import {
 import { makeReplicaAttachments } from "./attachments/service.js";
 import { makeReplicaDecryption } from "./decrypt.js";
 import { DEFAULT_IDLE_RETENTION_MS, makeReplicaKernel } from "./engine.js";
-import { kernel, upstream } from "./internal.js";
+import { content, kernel, upstream } from "./internal.js";
 import { liveQuery, outboxQuery, queryOnce, type LiveQueryOptions } from "./liveQuery.js";
 import { makeQueryPin } from "./pins.js";
 import { makeSystemControl } from "./systemControl.js";
@@ -787,9 +787,11 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
     const service: ReplicaService & {
         readonly [kernel]: KernelService;
         readonly [upstream]?: OntologyBackendService;
+        readonly [content]?: typeof contentCache;
     } = {
         [kernel]: engine,
         [upstream]: backend,
+        [content]: contentCache,
         ...reads(false),
         ir: engine.ir,
         definition: {
@@ -974,6 +976,7 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
     } satisfies ReplicaService & {
         readonly [kernel]: KernelService;
         readonly [upstream]?: OntologyBackendService;
+        readonly [content]?: typeof contentCache;
     };
     return service;
 });

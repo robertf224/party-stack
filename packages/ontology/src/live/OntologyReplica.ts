@@ -138,7 +138,14 @@ export type OntologyReplicaTypedQueryOptions<Q> = [QueryInputs<Q>] extends [neve
     ? [options?: Omit<OntologyReplicaQueryOptions, "inputs">]
     : [options: Omit<OntologyReplicaQueryOptions, "inputs"> & { readonly inputs: QueryInputs<Q> }];
 export type QueryProgress = import("@party-stack/ontology-replica").QueryProgress;
-export type LiveQueryOptions = import("@party-stack/ontology-replica").ReplicaLiveQueryOptions;
+export type LiveQueryOptions = Omit<
+    import("@party-stack/ontology-replica").ReplicaLiveQueryOptions,
+    "sources"
+> & {
+    /** Explicit per-query bindings for named sources, e.g. { choices: device }.
+     * Correlation values can become key filters on the other source. */
+    readonly sources?: Readonly<Record<string, { readonly replica: ReplicaService }>>;
+};
 export type LiveQuerySnapshot<Result> =
     | { readonly status: "loading" }
     | ({ readonly status: "ready"; readonly data: Result } & QueryProgress)

@@ -22,22 +22,34 @@ interface Relationship {
 /** The equality itself proves a semijoin if one operand is a required
  * primary key and the other has the same scalar representation. Related
  * object queries still need link metadata to resolve their correlation. */
-function scalarJoin(ir: OntologyIR, primary: ObjectTypeDef, foreign: ObjectTypeDef, field: string) {
+function scalarJoin(
+    ir: OntologyIR,
+    primary: ObjectTypeDef,
+    other: OntologyIR,
+    foreign: ObjectTypeDef,
+    field: string
+) {
     const pk = primary.properties.find((p) => p.name === primary.primaryKey);
     const fk = foreign.properties.find((p) => p.name === field);
     if (!pk || !fk) return false;
     const kind = resolveType(ir, pk.type).kind;
     if (kind !== "string" && kind !== "integer") return false;
-    return resolveType(ir, unwrapType(resolveType(ir, fk.type)).type).kind === kind;
+    return resolveType(other, unwrapType(resolveType(other, fk.type)).type).kind === kind;
 }
 
 /** A positive conjunct with a single key correlation is a semijoin. A forward
  * link compares the related primary key with the root's foreign key, so each root row has at most
  * one related row. An inverse link compares a related foreign key with the root's primary key, so
  * a root row can have many. Anything else keeps ordinary evaluation. */
-export function relationships(ir: OntologyIR, query: Query) {
+export function relationships(
+    defaultIR: OntologyIR,
+    query: Query,
+    sources?: Readonly<Record<string, OntologyIR>>
+) {
     const { source, binding } = query.from;
-    if (!query.where || source.ontology || !source.objectType) return;
+    if (!query.where || !source.objectType) return;
+    const ir = source.ontology ? sources?.[source.ontology] : defaultIR;
+    if (!ir) return;
     const objectType = source.objectType;
     const root = ir.objectTypes.find((t) => t.name === objectType);
     if (!root) return;
@@ -52,13 +64,17 @@ export function relationships(ir: OntologyIR, query: Query) {
         const relation = inner.from.source.related;
         if (
             inner.groupBy ||
-            inner.from.source.ontology ||
             inner.from.binding === binding ||
             (relation &&
                 (relation.source.kind !== "localReference" || relation.source.value.name !== binding))
         )
             return;
-        const resolved = resolveQuerySource(ir, inner.from, new Map([[binding, { objectType }]]));
+        const resolved = resolveQuerySource(
+            defaultIR,
+            inner.from,
+            new Map([[binding, { objectType, ontology: source.ontology }]]),
+            sources
+        );
         const from = { ...inner.from, source: resolved.source };
         const correlation = batchCorrelation({
             ...inner,
@@ -68,7 +84,9 @@ export function relationships(ir: OntologyIR, query: Query) {
                     ? conjunction(resolved.correlation, inner.where)
                     : (resolved.correlation ?? inner.where),
         });
-        const target = ir.objectTypes.find((t) => t.name === resolved.source.objectType);
+        const other = resolved.source.ontology ? sources?.[resolved.source.ontology] : defaultIR;
+        if (!other) return;
+        const target = other.objectTypes.find((t) => t.name === resolved.source.objectType);
         if (!target || !correlation || correlation.path.length !== 1 || correlation.parent.kind !== "getAt")
             return;
         const parent = correlation.parent.value;
@@ -81,6 +99,7 @@ export function relationships(ir: OntologyIR, query: Query) {
         const relatedKey = correlation.path[0]!;
         const rootKey = parent.path[0]!;
         const declared = (from: string, to: string, foreignKey: string) =>
+            resolved.source.ontology === source.ontology &&
             ir.linkTypes.some(
                 (link) =>
                     link.source.objectType === from &&
@@ -89,10 +108,11 @@ export function relationships(ir: OntologyIR, query: Query) {
             );
         const forward =
             relatedKey === target.primaryKey &&
-            (declared(objectType, target.name, rootKey) || scalarJoin(ir, target, root, rootKey));
+            (declared(objectType, target.name, rootKey) || scalarJoin(other, target, ir, root, rootKey));
         const inverse =
             rootKey === root.primaryKey &&
-            (declared(target.name, objectType, relatedKey) || scalarJoin(ir, root, target, relatedKey));
+            (declared(target.name, objectType, relatedKey) ||
+                scalarJoin(ir, root, other, target, relatedKey));
         if (!forward && !inverse) return;
         links.push({
             from,
@@ -172,11 +192,14 @@ export const readRelationships = Effect.fnUntraced(function* <E>(
     root: { readonly objectType: string; readonly primaryKey: string },
     scan: Scan,
     targets: readonly Target[],
-    error: QueryExecutionOptions<E>["error"]
+    error: QueryExecutionOptions<E>["error"],
+    relatedReader: (target: Target) => QueryReader<E> = () => reader
 ): Effect.fn.Return<readonly ObjectRow[], E> {
     if (scan.limit === 0) return [];
     const { objectType } = root;
-    if (reader.semijoin) {
+    // An adapter only owns the rows visible through its particular reader.
+    // Matching logical names or schemas give it no rights to another source.
+    if (reader.semijoin && targets.every((target) => relatedReader(target) === reader)) {
         const result = yield* reader.semijoin(objectType, scan, targets);
         if (result !== undefined) return result;
     }
@@ -202,7 +225,7 @@ export const readRelationships = Effect.fnUntraced(function* <E>(
         return true;
     };
     const related = (target: Target, name: string, values: readonly Key[], limit = values.length) =>
-        reader.loadSubset(target.objectType, {
+        relatedReader(target).loadSubset(target.objectType, {
             where: restrict(target.where, keysIn(name, values)),
             limit,
         });
@@ -246,7 +269,7 @@ export const readRelationships = Effect.fnUntraced(function* <E>(
         single(target) ? target.where : restrict(target.where, ne(field(target.relatedKey), undefined));
     /** The root keys of every matching related row, if at most `limit` related rows match. */
     const probe = Effect.fnUntraced(function* (target: Target, limit: number) {
-        const rows = yield* reader.loadSubset(target.objectType, {
+        const rows = yield* relatedReader(target).loadSubset(target.objectType, {
             where: relatedWhere(target),
             limit: limit + 1,
         });
@@ -264,7 +287,7 @@ export const readRelationships = Effect.fnUntraced(function* <E>(
         const keys = new Set<Key>();
         let after: Scan["after"];
         for (;;) {
-            const rows = yield* reader.loadSubset(target.objectType, {
+            const rows = yield* relatedReader(target).loadSubset(target.objectType, {
                 where: relatedWhere(target),
                 after,
                 limit: batch,
@@ -366,8 +389,8 @@ export const readRelationships = Effect.fnUntraced(function* <E>(
     }
     // The root's own filter on its primary key bounds the roots, so they are read first.
     const roots = allowedKeys(scan.where, root.primaryKey);
-    const estimate = (type: string, predicate: Filter | undefined) => {
-        const rows = reader.estimateRows?.(type, { where: predicate });
+    const estimate = (type: string, predicate: Filter | undefined, source = reader) => {
+        const rows = source.estimateRows?.(type, { where: predicate });
         return rows !== undefined && Number.isFinite(rows) && rows >= 0 ? rows : Infinity;
     };
     const rootRows =
@@ -380,7 +403,7 @@ export const readRelationships = Effect.fnUntraced(function* <E>(
         else {
             // Avoid a speculative read of the broad side when one side is
             // predicted to fit in a probe. A stale estimate only costs reads.
-            const relatedRows = estimate(target.objectType, relatedWhere(target));
+            const relatedRows = estimate(target.objectType, relatedWhere(target), relatedReader(target));
             if (rootRows <= small && rootRows <= relatedRows) pending.push(target);
             else if (relatedRows <= small) {
                 const keys = yield* probe(target, small);

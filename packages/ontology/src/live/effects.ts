@@ -2,6 +2,7 @@ import { BackendError, classifyBackendFailure } from "@party-stack/ontology-back
 import { compileEffectSchemas } from "@party-stack/ontology-spec/effect";
 import { compileQuery, isTypedQuery } from "@party-stack/ontology-spec/query";
 import { Cause, Effect, Exit, Fiber, Queue, Redacted, Schema, Scope, Stream } from "effect";
+import { bindQuerySources } from "./querySources.js";
 import type {
     OntologyReplicaActionOptions,
     OntologyReplicaActionDraftValidationOptions,
@@ -229,12 +230,18 @@ export function makeOperations(
         query: ((query: Typed | QueryDocument, settings?: LiveQueryOptions) =>
             owned(() =>
                 Effect.gen(function* () {
+                    const bound = bindQuerySources(settings);
                     const typed = yield* Effect.try({
                         try: () =>
-                            isTypedQuery(query) ? compileQuery(query, { ir: replica.ir }) : undefined,
+                            isTypedQuery(query)
+                                ? compileQuery(query, { ir: replica.ir, sources: bound.definitions })
+                                : undefined,
                         catch: (cause) => classifyBackendFailure("ontology.query", cause),
                     });
-                    const data = yield* replica.query(typed?.document ?? (query as QueryDocument), settings);
+                    const data = yield* replica.query(
+                        typed?.document ?? (query as QueryDocument),
+                        bound.options
+                    );
                     return typed ? typed.unwrap(data) : data;
                 })
             )) as OntologyEffects["query"],

@@ -157,6 +157,9 @@ export function queryExecutor<E>(options: QueryExecutionOptions<E>) {
             catch: (cause) => failure(cause instanceof Error ? cause.message : "Query evaluation failed."),
         });
     const ir = options.reader.ir;
+    const definitions =
+        options.sources &&
+        Object.fromEntries(Object.entries(options.sources).map(([name, reader]) => [name, reader.ir]));
     const input = options.inputs ?? {},
         context = options.context ?? {};
     const rowEntities = new WeakMap<object, QueryEntity>();
@@ -587,13 +590,7 @@ export function queryExecutor<E>(options: QueryExecutionOptions<E>) {
             const entity = value && typeof value === "object" ? rowEntities.get(value) : undefined;
             if (entity) bindings.set(binding, { objectType: entity.objectType, ontology: entity.source });
         }
-        const resolved = resolveQuerySource(
-            ir,
-            query.from,
-            bindings,
-            options.sources &&
-                Object.fromEntries(Object.entries(options.sources).map(([name, reader]) => [name, reader.ir]))
-        );
+        const resolved = resolveQuerySource(ir, query.from, bindings, definitions);
         return {
             ...query,
             from: { ...query.from, source: resolved.source },
@@ -639,30 +636,34 @@ export function queryExecutor<E>(options: QueryExecutionOptions<E>) {
         return visit([q.select, q.where, q.orderBy]) ? [...fields] : undefined;
     };
     const relatedRows = Effect.fnUntraced(function* (q: Query, parent: Scope, scan: Scan) {
-        const plan = yield* attempt(() => relationships(ir, q));
+        const plan = yield* attempt(() => relationships(ir, q, definitions));
         if (!plan) return;
         const root = plan.where ? yield* lower(plan.where, q.from, parent) : { exact: true };
         if (!root.exact) return;
-        const targets: Target[] = [];
+        const targets = new Map<Target, QueryReader<E>>();
         for (const link of plan.links) {
             const predicate = link.where ? yield* lower(link.where, link.from, parent) : { exact: true };
             if (!predicate.exact) return;
-            targets.push({
-                objectType: objectType(link.from.source),
-                primaryKey: link.primaryKey,
-                relatedKey: link.relatedKey,
-                rootKey: link.rootKey,
-                where: predicate.where,
-                flip: link.flip,
-            });
+            targets.set(
+                {
+                    objectType: objectType(link.from.source),
+                    primaryKey: link.primaryKey,
+                    relatedKey: link.relatedKey,
+                    rootKey: link.rootKey,
+                    where: predicate.where,
+                    flip: link.flip,
+                },
+                source(link.from.source)
+            );
         }
         const reader = source(q.from.source);
         const rows = yield* readRelationships(
             reader,
             plan,
             Object.assign({ ...scan, where: root.where }, q.page),
-            targets,
-            options.error
+            [...targets.keys()],
+            options.error,
+            (target) => targets.get(target)!
         );
         return install(q.from.source, reader, rows);
     });
@@ -1337,9 +1338,7 @@ export function queryExecutor<E>(options: QueryExecutionOptions<E>) {
                 untypedContext: options.reader.untypedSources !== undefined,
                 mode: options.mode,
                 inputs: options.inputDefinitions,
-                sources:
-                    options.sources &&
-                    Object.fromEntries(Object.entries(options.sources).map(([k, v]) => [k, v.ir])),
+                sources: definitions,
             })
         );
         if (issues.length)

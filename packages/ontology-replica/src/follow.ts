@@ -14,7 +14,7 @@ import {
     Stream,
     SubscriptionRef,
 } from "effect";
-import { kernel, upstream } from "./internal.js";
+import { content, kernel, upstream, replicaContent } from "./internal.js";
 import type { ReplicaService as KernelService } from "./engine.js";
 import type { ReplicaService } from "./service.js";
 import type { ReplicaStatus } from "./status.js";
@@ -546,6 +546,7 @@ export const followReplicaDefinition = Effect.fnUntraced(function* (options: {
             (service) => (service as unknown as { readonly [kernel]: KernelService })[kernel]
         ),
     });
+    Object.defineProperty(handle, content, { get: generationValue(replicaContent) });
     Object.defineProperty(handle, upstream, {
         get: generationValue(
             (service) => (service as unknown as { readonly [upstream]?: unknown })[upstream]

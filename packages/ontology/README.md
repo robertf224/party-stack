@@ -58,6 +58,47 @@ Effect `liveQuery` stream shares the Promise view's producer and delivers the la
 materialized snapshot. Slow consumers can skip intermediate snapshots. Use
 `replica.replica.liveQuery` at the service level for ordered change batches.
 
+## Queries across replicas
+
+Bind a named query source to another open replica for this read. For example,
+the device owns download choices and a workspace owns recordings.
+
+```ts
+import { definePin } from "@party-stack/ontology";
+import { followPin } from "@party-stack/ontology-replica";
+import { ensureContent, eq, exists, queryBuilder } from "@party-stack/ontology/query";
+
+const choices = queryBuilder<Device>("device").from({ d: "Download" });
+const selected = queryBuilder<Workspace>()
+    .from({ t: "Track" })
+    .where(({ t }) => exists(choices.where(({ d }) => eq(d.track, t.id))))
+    .select(({ t }) => ({ id: t.id, audio: ensureContent(t.audio) }));
+
+const view = workspace.liveQuery(selected, { sources: { device }, waitFor: "complete" });
+const pin = definePin("music/audio", { query: selected });
+const status = followPin(workspace.replica, pin, { device: device.replica });
+```
+
+Each reader enforces its own policy. Join keys can travel to the other reader
+as filter values, so bind only sources the application may combine. Expressions
+see the root context. Each replica advances independently. A complete view
+requires coverage of every contributing read. It has no global revision.
+Finite reads consult each source by default. Live cross-ontology reads use
+replicas. Use `readFrom: "local"` for resident rows only, including grouping.
+
+Consuming the Effect stream `status` maintains one named pin family. Its
+`keys` map distinguishes pending, ready, missing and failed downloads.
+Closing the scope pauses updates and preserves the installed selection.
+Reopen it at startup. To uninstall, stop the stream and call
+`workspace.replica.demand.pins.clear(pin.name)`. An existing automation
+watching both choices and pin changes can call `reconcilePin` once per
+invalidation instead. Use one writer for each family.
+
+Joined pins currently require an unwindowed target list with one positive
+`exists` equality on its primary key and no external inputs. The driving
+filter must be independent of the target context. Extra projections and
+nested selections on the target remain ordinary pin queries.
+
 ## Streamed functions
 
 Use `s.stream(s.string())` as the return type of a function signature. A handler

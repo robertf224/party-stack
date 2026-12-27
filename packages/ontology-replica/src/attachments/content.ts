@@ -9,10 +9,11 @@ import type { ByteRange, OntologyIR, QueryDocument, QuerySelection } from "@part
 import type { attachment } from "@party-stack/ontology-spec/values";
 import type { BlobStorageService } from "@party-stack/ontology-storage/blobs";
 
-export type Request = { attachment: attachment; range?: ByteRange };
+export type Request = { source?: string; attachment: attachment; range?: ByteRange };
 type Row = Record<string, unknown>;
 type Members<T> = Map<string, Map<string | number | null, T>>;
-type Fields = Map<string, { name: string; children?: Fields; sliced?: boolean }>;
+type Field = { name: string; children?: Fields; sliced?: boolean; source?: string };
+type Fields = Map<string, Field>;
 
 const invalid = (message: string) =>
     new BackendError({ operation: "query.ensureContent", kind: "InvalidRequest", message, retryable: false });
@@ -31,10 +32,15 @@ function hasContent(items: readonly QuerySelection[]): boolean {
  * objects inside arbitrary user values. A conditional can use the same output
  * name in two arms with different demand. Give the marked arm a private alias
  * and restore it at delivery, so the provider's branch decision is definitive. */
-export function planContent(ir: OntologyIR, document: QueryDocument, pin = false) {
+export function planContent(
+    ir: OntologyIR,
+    document: QueryDocument,
+    pin = false,
+    sources?: Readonly<Record<string, OntologyIR>>
+) {
     if (!hasContent(document.select)) return;
     const resolved = pin ? document : (planTemporalQuery(document)?.snapshot(0) ?? document);
-    const issues = validateQueryDocument(ir, resolved, { mode: pin ? "pin" : "projection" });
+    const issues = validateQueryDocument(ir, resolved, { mode: pin ? "pin" : "projection", sources });
     if (issues.length) throw invalid(issues[0]!.message);
     const names = new Set<string>();
     function reserve(items: readonly QuerySelection[]) {
@@ -50,7 +56,12 @@ export function planContent(ir: OntologyIR, document: QueryDocument, pin = false
     }
     reserve(document.select);
     let counter = 0;
-    function compile(items: QuerySelection[], fields: Fields, conditional = false): QuerySelection[] {
+    function compile(
+        items: QuerySelection[],
+        fields: Fields,
+        scope: Map<string, string | undefined>,
+        conditional = false
+    ): QuerySelection[] {
         return items.map((item) => {
             if (item.kind === "selectCase")
                 return {
@@ -58,9 +69,9 @@ export function planContent(ir: OntologyIR, document: QueryDocument, pin = false
                     value: {
                         branches: item.value.branches.map((b) => ({
                             ...b,
-                            select: compile(b.select, fields, true),
+                            select: compile(b.select, fields, scope, true),
                         })),
-                        ...(item.value.else ? { else: compile(item.value.else, fields, true) } : {}),
+                        ...(item.value.else ? { else: compile(item.value.else, fields, scope, true) } : {}),
                     },
                 };
             if (item.kind === "field" && !item.value.ensureContent) return item;
@@ -73,7 +84,15 @@ export function planContent(ir: OntologyIR, document: QueryDocument, pin = false
             }
             if (item.kind === "sub") {
                 const children: Fields = new Map();
-                const select = compile(item.value.query.select, children);
+                const { source, binding } = item.value.query.from;
+                const target = source.related?.source;
+                const origin =
+                    target?.kind === "localReference" ? scope.get(target.value.name) : source.ontology;
+                const select = compile(
+                    item.value.query.select,
+                    children,
+                    new Map(scope).set(binding, origin)
+                );
                 if (!children.size) return item;
                 fields.set(key, { name, children });
                 return {
@@ -81,12 +100,26 @@ export function planContent(ir: OntologyIR, document: QueryDocument, pin = false
                     value: { ...item.value, name: key, query: { ...item.value.query, select } },
                 };
             }
-            fields.set(key, { name, sliced: item.value.expression.kind === "struct" });
+            const expression = item.value.expression;
+            let source: string | undefined;
+            if (sources) {
+                // A handle's ID can exist in more than one replica. Select the
+                // store from the query binding, never from response bytes.
+                let file =
+                    expression.kind === "struct"
+                        ? expression.value.fields.find((f) => f.name === "attachment")?.value
+                        : expression;
+                while (file?.kind === "getAt") file = file.value.source;
+                if (file?.kind !== "localReference" || !scope.has(file.value.name))
+                    throw invalid("Content across replicas must select an attachment property.");
+                source = scope.get(file.value.name);
+            }
+            fields.set(key, { name, sliced: expression.kind === "struct", source });
             return conditional ? { ...item, value: { ...item.value, name: key } } : item;
         });
     }
     const roots: Fields = new Map();
-    const query = { ...document, select: compile(document.select, roots) };
+    const query = { ...document, select: compile(document.select, roots, new Map()) };
     function collect() {
         const requests = new Map<string, Request>();
         const members: Members<Map<string, Request>> = new Map();
@@ -103,7 +136,7 @@ export function planContent(ir: OntologyIR, document: QueryDocument, pin = false
             }
             return result;
         }
-        function visit(value: unknown, field: { children?: Fields; sliced?: boolean }): unknown {
+        function visit(value: unknown, field: Field): unknown {
             if (value == null) return value;
             const children = field.children;
             if (children) {
@@ -118,7 +151,11 @@ export function planContent(ir: OntologyIR, document: QueryDocument, pin = false
                 }
                 return result;
             }
-            const request = field.sliced ? (value as Request) : { attachment: value as attachment };
+            const request: Request = {
+                attachment: field.sliced ? (value as Request).attachment : (value as attachment),
+                ...(field.sliced && { range: (value as Request).range }),
+                ...(field.source && { source: field.source }),
+            };
             if (request.attachment == null) return value;
             if (
                 typeof request.attachment.id !== "string" ||
@@ -134,7 +171,7 @@ export function planContent(ir: OntologyIR, document: QueryDocument, pin = false
             entries: Map<string | number | null, Map<string, Request>>,
             key: string | number | null,
             value: unknown,
-            field: { children?: Fields; sliced?: boolean }
+            field: Field
         ) {
             current = new Map();
             entries.set(key, current);
@@ -172,8 +209,8 @@ export function planContent(ir: OntologyIR, document: QueryDocument, pin = false
     return { query, collect };
 }
 
-export const contentKey = ({ attachment, range }: Request) =>
-    JSON.stringify([attachment.id, range?.offset ?? 0, range?.length ?? null]);
+export const contentKey = ({ attachment, range, source }: Request) =>
+    JSON.stringify([attachment.id, range?.offset ?? 0, range?.length ?? null, ...(source ? [source] : [])]);
 
 /** Finish the cache write before publishing a result. Local reads never call
  * the provider. Process each file's ranges in turn so overlaps reuse coverage. */
@@ -244,7 +281,7 @@ export interface ContentCache {
     blobs: BlobStorageService;
     hold: (request: Request) => Effect.Effect<void, BackendError, Scope.Scope>;
 }
-export function contentLifetime(owner: Scope.Scope, cache: ContentCache) {
+export function contentLifetime(owner: Scope.Scope, cache: Pick<ContentCache, "hold">) {
     const held: Members<Scope.Closeable> = new Map();
     return Effect.fnUntraced(function* (members: Members<Map<string, Request>>, reset: boolean) {
         const retired: Scope.Closeable[] = [];

@@ -2513,3 +2513,93 @@ it("point queries with and without inputs do not recompile unrelated types", asy
         expect(visits).toBe(0);
     }
 });
+
+describe("named ontology joins", () => {
+    const joined = (flip?: boolean, outer?: string): QueryDocument => ({
+        select: [
+            sub("projects", {
+                from: { source: { objectType: "Project", ontology: outer }, binding: "p" },
+                where: exists(
+                    {
+                        from: { source: { objectType: "Issue", ontology: "queue" }, binding: "q" },
+                        where: and(
+                            eq(field("q", "projectId"), field("p", "id")),
+                            gt(field("q", "rank"), literal(0))
+                        ),
+                    },
+                    { flip }
+                ),
+                select: [selectField("id", field("p", "id"))],
+            }),
+        ],
+    });
+    it.effect("semijoins push matching keys into a different authority without delegating that join", () =>
+        Effect.gen(function* () {
+            const Project = Array.from({ length: 10000 }, (_, i) => ({ id: "p" + i }));
+            const local = reader({ Project, Issue: [{ id: "hidden", rank: 3, projectId: "p4" }] });
+            const remote = reader({
+                Issue: [
+                    { id: "i", projectId: "p37", rank: 1 },
+                    { id: "j", projectId: "p7", rank: 3 },
+                    { id: "k", projectId: "p4", rank: 0 },
+                ],
+            });
+            const result = yield* executeQuery(joined(), {
+                reader: { ...local.source, semijoin: () => Effect.die("wrong planner") },
+                sources: { queue: remote.source },
+            });
+            expect(result.value).toEqual({ projects: [{ id: "p37" }, { id: "p7" }] });
+            expect(local.calls.map((c) => c.objectType)).toEqual(["Project"]);
+            expect(remote.calls.map((c) => c.objectType)).toEqual(["Issue"]);
+            expect(
+                evaluateQuery(
+                    Project.map((value) => ({ key: value.id, value })),
+                    local.calls[0]!.query!
+                )
+            ).toHaveLength(2);
+        })
+    );
+    it.effect.prop(
+        "matches separate reads across same-named objects, aliases, flips and missing keys",
+        [
+            Schema.Array(
+                Schema.Struct({
+                    project: Schema.Literals(["a", "b", "c"]),
+                    rank: Schema.Literals([-1, 0, 1]),
+                })
+            ),
+            Schema.Literals(["auto", "forward", "reverse"]),
+            Schema.Boolean,
+        ],
+        ([values, direction, namedRoot]) =>
+            Effect.gen(function* () {
+                const Issue = values.map(({ project, rank }, i) => ({
+                    id: "i" + i,
+                    projectId: project,
+                    rank,
+                }));
+                const directory = reader({
+                    Project: projects,
+                    Issue: [{ id: "other", projectId: "c", rank: 5 }],
+                });
+                const queue = reader({ Issue, Project: [{ id: "c" }] });
+                const expected = {
+                    projects: projects
+                        .filter((p) => Issue.some((i) => i.projectId === p.id && i.rank > 0))
+                        .map(({ id }) => ({ id })),
+                };
+                const document = joined(
+                    direction === "auto" ? undefined : direction === "reverse",
+                    namedRoot ? "directory" : undefined
+                );
+                for (const strategy of ["planned", "reference"] as const) {
+                    const { value } = yield* executeQuery(document, {
+                        reader: namedRoot ? reader({}).source : directory.source,
+                        sources: { directory: directory.source, queue: queue.source },
+                        strategy,
+                    });
+                    expect(value).toEqual(expected);
+                }
+            })
+    );
+});

@@ -6,7 +6,7 @@ import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { Type, type OntologyIR } from "@party-stack/ontology-spec";
-import { compileQuery, ensureContent, slice, queryBuilder } from "@party-stack/ontology-spec/query";
+import { compileQuery, eq, ensureContent, slice, queryBuilder } from "@party-stack/ontology-spec/query";
 import * as q from "@party-stack/ontology-spec/query/ir";
 import { evaluateQuery } from "@party-stack/ontology-storage";
 import { makeBlobStorage, byteSource } from "@party-stack/ontology-storage/blobs";
@@ -17,6 +17,7 @@ import { Effect, Exit, Scope, Stream, Deferred, Schema, PubSub } from "effect";
 import { TestClock } from "effect/testing";
 import { expect, test } from "vitest";
 import { makeReplicaKernel } from "./engine.js";
+import { reconcilePin, followPin } from "./joinedPin.js";
 import { makeQueryPin } from "./pins.js";
 import { makeReplica } from "./service.js";
 import { pinRecordKey } from "./systemOntology.js";
@@ -1559,5 +1560,106 @@ it.effect("a pin and a live view retain only their union, then give back the exp
         yield* TestClock.adjust(101);
         yield* evict;
         expect(yield* blobs.usage).toBe(0);
+    })
+);
+
+it.effect("named sources scope identical attachment IDs to the selecting replica", () =>
+    Effect.gen(function* () {
+        const a = yield* contentFixture();
+        const b = yield* contentFixture();
+        const named = queryBuilder<{
+            objectTypes: { Issue: { primaryKey: "id"; properties: { id: string; file?: attachment } } };
+            functions: {};
+            actionTypes: {};
+        }>("other");
+        const projection = compileQuery(
+            issues
+                .from({ i: "Issue" })
+                .limit(1)
+                .select(({ i }) => ({
+                    header: ensureContent(slice(i.file, { offset: 2, length: 3 })),
+                    match: named
+                        .from({ j: "Issue" })
+                        .where(({ j }) => eq(j.id, i.id))
+                        .select(({ j }) => ({
+                            header: ensureContent(slice(j.file, { offset: 2, length: 3 })),
+                            original: ensureContent(slice(i.file, { offset: 2, length: 3 })),
+                        }))
+                        .first(),
+                }))
+        ).document;
+        const sources = { other: b.replica };
+        const expected = [["file-a", { offset: 2, length: 3 }]];
+        const result = yield* a.replica.query(projection, {
+            sources,
+            readFrom: "replica",
+            waitFor: "complete",
+        });
+        expect(a.calls).toEqual(expected);
+        expect(b.calls).toEqual(expected);
+        expect(yield* a.blobs.usage).toBe(3);
+        expect(yield* b.blobs.usage).toBe(3);
+        expect(yield* a.replica.query(projection, { sources })).toEqual(result);
+        expect(yield* a.replica.query(projection, { sources, readFrom: "local" })).toEqual(result);
+        expect(a.calls).toEqual(expected);
+        expect(b.calls).toEqual(expected);
+    })
+);
+
+const crossPin: import("./systemOntology.js").PinWrite = {
+    name: "saved",
+    query: {
+        select: [
+            q.sub("projects", {
+                from: { source: { objectType: "Project" }, binding: "p" },
+                where: q.exists({
+                    from: { source: { objectType: "Issue", ontology: "local" }, binding: "i" },
+                    where: q.eq(q.field("i", "project"), q.field("p", "id")),
+                }),
+                select: [q.selectField("id", q.field("p", "id"))],
+            }),
+        ],
+    },
+};
+it.effect("a durable pin follows another replica's complete selection and resumes without its process", () =>
+    Effect.gen(function* () {
+        const a = yield* contentFixture();
+        const b = yield* contentFixture();
+        const sources = { local: b.replica };
+        const pin = followPin(a.replica, crossPin, sources);
+        const ready = yield* Stream.runHead(
+            Stream.filter(pin, (s) => s.keys.get("a") === "ready" && s.keys.get("b") === "ready")
+        );
+        expect(ready._tag).toBe("Some");
+        const records = a.replica.demand.pins.list;
+        const before = yield* records;
+        expect(before).toHaveLength(1);
+        expect(before[0]!.inputs).toEqual({ ids: ["a", "b"] });
+        expect(JSON.stringify(before)).not.toContain('"Issue"');
+        // A fresh process can derive a different set from regular local objects.
+        b.data.Issue = [
+            { id: "one", project: "a" },
+            { id: "two", project: "missing" },
+            { id: "three", project: "a" },
+        ];
+        const next = yield* reconcilePin(a.replica, crossPin, sources);
+        expect([...next.keys]).toEqual([
+            ["a", "ready"],
+            ["missing", "pending"],
+        ]);
+        const settled = yield* reconcilePin(a.replica, crossPin, sources);
+        expect([...settled.keys]).toEqual([
+            ["a", "ready"],
+            ["missing", "missing"],
+        ]);
+        expect(yield* records).toHaveLength(1);
+        expect(yield* Effect.isFailure(reconcilePin(a.replica, crossPin, {}))).toBe(true);
+        expect(
+            yield* Effect.isFailure(reconcilePin(a.replica, { ...crossPin, query: document("a") }, sources))
+        ).toBe(true);
+        expect(yield* records).toHaveLength(1);
+        b.data.Issue = [];
+        expect((yield* reconcilePin(a.replica, crossPin, sources)).keys.size).toBe(0);
+        expect(yield* records).toEqual([]);
     })
 );

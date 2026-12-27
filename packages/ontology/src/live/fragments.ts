@@ -52,9 +52,10 @@ export function fragmentPlan(
     document: QueryDocument,
     fields: readonly string[],
     unwrap: (result: Value) => unknown,
-    read: Read
+    read: Read,
+    sources?: Readonly<Record<string, OntologyIR>>
 ) {
-    const item = resolveQuerySources(ir, document).select[0];
+    const item = resolveQuerySources(ir, document, sources).select[0];
     if (
         document.select.length !== 1 ||
         item?.kind !== "sub" ||
@@ -63,7 +64,8 @@ export function fragmentPlan(
     )
         throw new TypeError("Fragments require one list of entity rows.");
     const { name, query: parent } = item.value;
-    const pk = ir.objectTypes.find((t) => t.name === parent.from.source.objectType)?.primaryKey;
+    const schema = parent.from.source.ontology ? sources?.[parent.from.source.ontology] : ir;
+    const pk = schema?.objectTypes.find((t) => t.name === parent.from.source.objectType)?.primaryKey;
     const unbox = (value: Value) => (unwrap({ [name]: [value] }) as Value[])[0]!;
     const columns = new Set(fields);
     const lists = new Map<string, (key: Key) => Expansion>();
