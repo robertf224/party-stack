@@ -1,6 +1,7 @@
 import { verifyGraph, verifyRelease, type ReleaseGraph } from "@party-stack/ontology-storage/module";
 import { Effect } from "effect";
 import { planFoundryAutomations } from "./automations.js";
+import { planObjectPolicies } from "./objectPolicies.js";
 import { plan as planFunctions, type FoundryDeployment, type Publication } from "./plan.js";
 import type { ModuleRelease } from "@party-stack/ontology-spec";
 
@@ -28,6 +29,25 @@ export const prepareFoundryDeployment = Effect.fn("Foundry.plan")(function* (
         blockers.push(
             "Foundry monitor plans can be inspected as drafts. Publishing monitors is not implemented."
         );
+    const objectPolicies = releases.flatMap((r) => planObjectPolicies(r, ontologyRid));
+    for (const policy of objectPolicies)
+        if (policy.kind === "unsupported")
+            blockers.push(
+                "Unsupported Foundry object policy for " + policy.objectType + " (" + policy.reason + ")."
+            );
+    if (releases.some((r) => r.manifest.ontology.policy)) {
+        blockers.push(
+            "Object security policies can be inspected as drafts only. Deployment requires reviewing backing data access, markings and object permissions."
+        );
+        if (
+            releases.some(
+                (r) =>
+                    r.manifest.ontology.policy &&
+                    (r.manifest.ontology.actionTypes.length || r.manifest.ontology.functions.length)
+            )
+        )
+            blockers.push("Object security does not implement action or function authorization.");
+    }
     if (!target) blockers.push("Configure a Foundry deployment destination.");
     let publication: Publication | undefined;
     if (target) {
@@ -42,6 +62,7 @@ export const prepareFoundryDeployment = Effect.fn("Foundry.plan")(function* (
         ontologyRid,
         functions: releases.flatMap((r) => r.manifest.ontology.functions.map((f) => f.name)),
         automations,
+        objectPolicies,
         blockers,
     };
     return { plan, publication: blockers.length ? undefined : publication };

@@ -185,3 +185,23 @@ When a Party Stack runtime owns the deployment and reads Foundry as an
 upstream, it can run the [portable observer](../ontology-automations/README.md)
 with its own durable state. That is an explicit deployment choice. Never
 enable both executors for one rule.
+
+## Preview object security
+
+Inspect `(yield* target.plan(release)).objectPolicies`. A `rowFilter`
+candidate grants entire objects through positive equality tests against
+string or boolean constants or the current user's string ID. Multiple
+complete grants combine with OR. An incomplete grant, a correlated read,
+an unsupported condition or a hidden object type blocks the translation.
+
+`draftFoundryObjectPolicy(candidate, { ontologyRid, object, user: "foundryUserId", additionalMandatory })`
+produces a single proposed primary-key group for a new data source. Supply
+the full ontology metadata service object and both mandatory marking lists.
+The compiler checks the property RIDs, resolves their separate modification
+IDs and rejects redacted metadata or changed comparison types.
+
+This draft has no publishing path. Before installing native security, review
+[Foundry object permissions](https://www.palantir.com/docs/foundry/object-permissioning/object-security-policies)
+including access to backing data, existing property groups and mandatory
+controls. Applying a policy can remove the need for viewer access to
+backing data. Action and function permissions require separate review.

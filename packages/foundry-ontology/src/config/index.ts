@@ -12,6 +12,7 @@ import type { OntologyPullConfig, OntologyTarget } from "@party-stack/ontology";
 import type { ModuleRelease } from "@party-stack/ontology-spec";
 import type { ReleaseGraph } from "@party-stack/ontology-storage/module";
 
+export { draftFoundryObjectPolicy, type FoundryObjectPolicyPlan } from "./objectPolicies.js";
 export { draftFoundryMonitor, type FoundryAutomationPlan } from "./automations.js";
 export type { FoundryDeployment, FoundrySource } from "./plan.js";
 
