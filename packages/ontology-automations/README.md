@@ -13,11 +13,12 @@ that the task is still active with that deadline before sending a reminder.
 
 ```ts
 import { automate, ownedQuery } from "@party-stack/ontology-automations";
+import { Effect } from "effect";
 
-const reminders =
-    yield *
-    automate({
+const install = Effect.gen(function* () {
+    const reminders = yield* automate({
         name: "task-reminders",
+        includeExisting: true, // Existing tasks also need reminders.
         query: ownedQuery(backend, ready),
         key: "id",
         revision: (task) => String(task.dueAt),
@@ -30,7 +31,16 @@ const reminders =
             }),
         retryable: (error) => error.retryable,
     });
+    return reminders;
+});
 ```
+
+By default, the first successful installation records matching keys and
+revisions without running any actions for them. An installation fails if it
+cannot read that baseline. Changes that arrive during the read are queued.
+Reopening the same name compares the new result with persisted membership,
+including when the baseline was empty. It also resumes outstanding attempts.
+Use `includeExisting: true` for maintenance that must cover preexisting rows.
 
 Omit `at` for immediate delivery. Omit `revision` to run once per observed
 entry. Change the revision whenever the operation or its arguments change.

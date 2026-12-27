@@ -89,6 +89,7 @@ export const maintainConnect = Effect.fn("Connect.schedule")(function* (
                 ? undefined
                 : yield* automate({
                       name: name("expiry"),
+                      includeExisting: true,
                       query: ownedQuery(persistence, expiry, (heads) =>
                           Object.entries(heads)
                               .flatMap(([type, rows]) => {
@@ -115,6 +116,7 @@ export const maintainConnect = Effect.fn("Connect.schedule")(function* (
                 ? undefined
                 : yield* automate({
                       name: name("refresh"),
+                      includeExisting: true,
                       query: ownedQuery(persistence, renewable),
                       key: "id",
                       // The selection above excludes connections without a deadline.

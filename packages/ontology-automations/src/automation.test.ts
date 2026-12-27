@@ -105,6 +105,7 @@ it.effect("a lost acknowledgement replays the same invocation after reopening bo
             const runtime = yield* open;
             const handle = yield* automate({
                 name: "deliver",
+                includeExisting: true,
                 query: Effect.succeed([{ id: "item", revision: 3 }]),
                 key: (row) => row.id,
                 revision: (row) => String(row.revision),
@@ -149,6 +150,7 @@ it.effect("retry backoff survives restart and a terminal rejection requires expl
             const runtime = yield* open;
             const handle = yield* automate({
                 name: "retry",
+                includeExisting: true,
                 query: Effect.succeed(["one"]),
                 key: (s) => s,
                 run: (_, occurrence) =>
@@ -193,6 +195,7 @@ it.effect(
             let rows = ["first"];
             const handle = yield* automate({
                 name: "progress",
+                includeExisting: true,
                 query: Effect.gen(function* () {
                     const snapshot = rows;
                     yield* Effect.sleep(20);
@@ -516,8 +519,129 @@ it.effect("a failed installation releases its observer before retrying in the sa
         expect((yield* Effect.result(install))._tag).toBe("Failure");
         expect(openObservers).toBe(1);
         yield* runtime.scheduler.wake;
-        expect((yield* state("item"))?.status).toBe("completed");
+        expect(yield* state("item")).toBeUndefined();
         yield* Scope.close(live, Exit.void);
         expect(openObservers).toBe(0);
     })
+);
+
+it.effect(
+    "activation suppresses existing matches and starts observing before the scheduler runs",
+    ({ expect }) =>
+        Effect.gen(function* () {
+            const { open } = yield* fixture();
+            const runtime = yield* open;
+            const backend = yield* makeOwnedBackend({ ir }).pipe(Effect.provideService(Runtime, runtime));
+            const put = (id: string, ready = true, at = 0) =>
+                backend.storage.transaction((tx) => tx.put("Task", { id, ready, at }));
+            yield* put("old");
+            yield* put("returning");
+            const fired: string[] = [];
+            const handle = yield* automate({
+                name: "activate",
+                query: ownedQuery(backend, ready),
+                key: "id",
+                revision: (row) => String(row.at),
+                run: (row) => Effect.sync(() => fired.push(row.id)),
+            }).pipe(Effect.provideService(Runtime, runtime));
+            expect(yield* handle.state("old")).toBeUndefined();
+            expect(yield* handle.retry("old")).toBe(false);
+            yield* put("new");
+            yield* put("old");
+            yield* runtime.scheduler.start;
+            yield* runtime.scheduler.wake;
+            expect(fired).toEqual(["new"]);
+            yield* put("returning", false);
+            yield* runtime.scheduler.wake;
+            yield* put("returning");
+            yield* runtime.scheduler.wake;
+            yield* put("old", true, 1);
+            yield* runtime.scheduler.wake;
+            yield* handle.invalidate;
+            yield* runtime.scheduler.wake;
+            expect(fired).toEqual(["new", "returning", "old"]);
+        })
+);
+
+it.effect.prop(
+    "even an empty first snapshot survives restarts and a changed revision starts one occurrence",
+    [Schema.Boolean],
+    ([empty], { expect }) =>
+        Effect.gen(function* () {
+            const { open } = yield* fixture();
+            const delivered: string[] = [];
+            const rows = empty ? [] : [{ id: "old", revision: "1" }];
+            const boot = Effect.scoped(
+                Effect.gen(function* () {
+                    const runtime = yield* open;
+                    yield* automate({
+                        name: "baseline",
+                        query: Effect.sync(() => rows),
+                        key: "id",
+                        revision: (row) => row.revision,
+                        run: (row) => Effect.sync(() => delivered.push(row.id + row.revision)),
+                    }).pipe(Effect.provideService(Runtime, runtime));
+                    yield* runtime.scheduler.start;
+                    yield* runtime.scheduler.wake;
+                })
+            );
+            yield* boot;
+            expect(delivered).toEqual([]);
+            rows.push({ id: "new", revision: "1" });
+            yield* boot;
+            yield* boot;
+            expect(delivered).toEqual(["new1"]);
+            rows[0]!.revision = "2";
+            yield* boot;
+            yield* boot;
+            expect(delivered).toEqual(["new1", empty ? "new2" : "old2"]);
+        })
+);
+
+it.effect(
+    "a failed baseline with an in-flight invalidation cannot turn a retry into a backfill",
+    ({ expect }) =>
+        Effect.gen(function* () {
+            const { open, slot } = yield* fixture();
+            const runtime = yield* open;
+            yield* runtime.scheduler.start;
+            const fired: string[] = [];
+            let fail = true;
+            let rows = ["baseline"];
+            let notify = Effect.void as Effect.Effect<void, unknown>;
+            const install = automate({
+                name: "failed baseline",
+                query: {
+                    observe: (invalidate) =>
+                        Effect.sync(() => {
+                            notify = invalidate;
+                        }),
+                    read: Effect.gen(function* () {
+                        const snapshot = rows;
+                        if (fail) {
+                            yield* notify;
+                            return yield* Effect.fail("offline");
+                        }
+                        if (rows.length === 1) {
+                            rows = [...rows, "late"];
+                            yield* notify;
+                            yield* runtime.scheduler.wake;
+                            expect(fired).toEqual([]);
+                        }
+                        return snapshot;
+                    }),
+                },
+                key: (row) => row,
+                run: (row) => Effect.sync(() => fired.push(row)),
+            }).pipe(Effect.provideService(Runtime, runtime));
+            expect((yield* Effect.result(install))._tag).toBe("Failure");
+            expect(slot.at).toBeNull();
+            fail = false;
+            const handle = yield* install;
+            expect(slot.at).toBe(0);
+            yield* runtime.scheduler.wake;
+            expect(fired).toEqual(["late"]);
+            expect(yield* handle.state("baseline")).toBeUndefined();
+            expect(slot.at).toBeNull();
+        })
 );

@@ -15,6 +15,8 @@ export { ownedQuery } from "./owned.js";
 // Keep new invalidations separate until the current query and actions finish.
 type Changes = readonly string[] | null | undefined;
 interface Signal {
+    /** Changes may arrive while the initial query is still reading. */
+    seeding?: boolean;
     at: number | null;
     pending?: Changes;
     claimed?: Changes;
@@ -36,6 +38,8 @@ const stored = (state: RunState) => ({
     deadline: state.status === "completed" || state.status === "failed" ? undefined : due(state),
 });
 type Progress = ReturnType<typeof stored>;
+// Baseline membership has no occurrence, idempotency key, or deadline.
+type Membership = Progress | { key: string; revision: string; status: "baseline"; deadline?: never };
 const delay = (attempt: number) => Math.min(300_000, 1000 * 2 ** Math.min(9, attempt - 1));
 
 /** One owner per runtime partition. A single alarm can dispatch all automations.
@@ -58,7 +62,7 @@ export const automate = Effect.fn("Automation.install")(function* <Row, E>(
     if (!name || !Number.isSafeInteger(batchSize) || batchSize < 1 || batchSize > 1000)
         return yield* invalid("Choose a stable name and a batch size between 1 and 1000.");
     const { tables, scheduler } = yield* Runtime;
-    const runs = Table.make<Progress>({
+    const runs = Table.make<Membership>({
         name: JSON.stringify(["party-stack:automation:runs", name]),
         keyField: "key",
     });
@@ -67,19 +71,24 @@ export const automate = Effect.fn("Automation.install")(function* <Row, E>(
     const read = (key: string) =>
         tables.get(runs, key).pipe(
             Effect.map((value) => {
-                if (!value) return;
+                if (!value || value.status === "baseline") return;
                 const { deadline: _, ...state } = value;
                 return state;
             })
         );
     const next = tables.get(checkpoints, name).pipe(Effect.map((row) => row?.at ?? null));
+    const recheckAt = Effect.map(Clock.currentTimeMillis, (now) =>
+        interval === undefined ? undefined : Math.min(Number.MAX_SAFE_INTEGER, now + interval)
+    );
 
     // Neither the query nor any action runs in the notifying transaction.
     const mark = Effect.fnUntraced(function* (keys?: readonly string[]) {
         const previous = yield* tables.get(checkpoints, name, { forUpdate: true });
-        if (previous?.pending === null) return;
+        const seeding = !definition.includeExisting && (!previous || previous.seeding) ? true : undefined;
+        if (previous?.pending === null && previous.seeding === seeding) return;
         yield* checkpoint({
-            at: 0,
+            seeding,
+            at: seeding ? null : 0,
             pending: merge(previous?.pending, keys ?? null),
             claimed: previous?.claimed,
         });
@@ -142,11 +151,7 @@ export const automate = Effect.fn("Automation.install")(function* <Row, E>(
             return { keys: Array.from(new Set([...(claimed ?? []), ...due.map((item) => item.value.key)])) };
         })
     );
-    const runDue = Effect.gen(function* () {
-        const pass = yield* claim;
-        if (!pass) return;
-        const { keys } = pass;
-        const rows = yield* keys && plan ? plan.read(keys) : readQuery;
+    const membership = Effect.fnUntraced(function* (rows: readonly Row[]) {
         const desired = new Map<string, { row: Row; revision: string }>();
         for (const row of rows) {
             const id = typeof key === "function" ? key(row) : row[key];
@@ -155,6 +160,37 @@ export const automate = Effect.fn("Automation.install")(function* <Row, E>(
                 return yield* invalid("Automation rows require unique nonempty keys and string revisions.");
             desired.set(id, { row, revision });
         }
+        return desired;
+    });
+    const seed = Effect.gen(function* () {
+        const rows = yield* readQuery.pipe(
+            Effect.mapError((cause) => new RuntimeError({ operation: "automation.baseline", cause }))
+        );
+        const desired = yield* membership(rows);
+        // Persist even an empty baseline. Keep invalidations that arrived during
+        // the read. Until both writes commit there is no source due to dispatch.
+        yield* tables.withTransaction(
+            Effect.gen(function* () {
+                const signal = yield* tables.get(checkpoints, name, { forUpdate: true });
+                if (signal && !signal.seeding) return;
+                if (desired.size)
+                    yield* tables.putMany(
+                        runs,
+                        Array.from(desired, ([key, { revision }]) => ({
+                            key,
+                            value: { key, revision, status: "baseline" as const },
+                        }))
+                    );
+                const pending = signal?.pending;
+                yield* checkpoint({ at: pending === undefined ? ((yield* recheckAt) ?? null) : 0, pending });
+            })
+        );
+    });
+    const runDue = Effect.gen(function* () {
+        const pass = yield* claim;
+        if (!pass) return;
+        const { keys } = pass;
+        const desired = yield* membership(yield* keys && plan ? plan.read(keys) : readQuery);
         const now = yield* Clock.currentTimeMillis;
         const candidates = yield* tables.transaction((tx) =>
             Effect.gen(function* () {
@@ -167,7 +203,9 @@ export const automate = Effect.fn("Automation.install")(function* <Row, E>(
                 if (exited.length && tx.deleteMany) yield* tx.deleteMany(runs, exited);
                 else for (const key of exited) yield* tx.delete(runs, key);
                 for (const [key, { row, revision }] of desired) {
-                    const last = states.get(key);
+                    const previous = states.get(key);
+                    if (previous?.status === "baseline" && previous.revision === revision) continue;
+                    const last = previous?.status === "baseline" ? undefined : previous;
                     const enteredAt = last?.revision === revision ? last.enteredAt : now;
                     const at = definition.at?.(row, enteredAt) ?? enteredAt;
                     if (!Number.isSafeInteger(at) || at < 0)
@@ -203,10 +241,7 @@ export const automate = Effect.fn("Automation.install")(function* <Row, E>(
                     return yield* checkpoint({ at: 0, pending: signal.pending });
                 const [head] = yield* tables.query(runs, { where: gte(deadline, 0), orderBy, limit: 1 });
                 const nextDeadline = head?.value.deadline;
-                const recheck =
-                    interval === undefined
-                        ? undefined
-                        : Math.min(Number.MAX_SAFE_INTEGER, (yield* Clock.currentTimeMillis) + interval);
+                const recheck = yield* recheckAt;
                 yield* checkpoint({
                     at:
                         recheck === undefined
@@ -224,8 +259,12 @@ export const automate = Effect.fn("Automation.install")(function* <Row, E>(
         if (plan) yield* plan.observe(mark);
         else if (source) yield* source.observe(invalidate);
         yield* scheduler.register(JSON.stringify(["automation", name]), { next, runDue });
-        // A cold owner always reconciles the current snapshot, including changes
-        // made without this listener or while the application was not installed.
+        // First activation has a concrete boundary, even before scheduler.start.
+        // A cold owner instead picks up matches that appeared while it was down.
+        if (!definition.includeExisting) {
+            const signal = yield* tables.get(checkpoints, name);
+            if (!signal || signal.seeding) return yield* seed;
+        }
         yield* invalidate;
     }).pipe(
         Scope.provide(scope),

@@ -74,6 +74,7 @@ const bench = Effect.gen(function* () {
     const delivered = [];
     yield* automate({
         name: "bench",
+        includeExisting: true,
         query: ownedQuery(owner, tasks),
         key: snapshot ? (row) => row.id : "id",
         revision: (row) => String(row.at),

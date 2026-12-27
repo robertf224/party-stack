@@ -204,6 +204,7 @@ export const makeDesktop = Effect.fn("Desktop.open")(function* (
     const report = (error: unknown) => Effect.sync(() => publish({ ...snapshot, error: message(error) }));
     const updates = yield* automate({
         name: "desktop.installations",
+        includeExisting: true,
         query: {
             observe: choices.observe,
             read: gate.withPermit(reconcile()).pipe(Effect.tapError(report)),

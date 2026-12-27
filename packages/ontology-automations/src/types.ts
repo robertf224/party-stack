@@ -33,6 +33,9 @@ export interface Automation<Row, E = unknown> {
     readonly key:
         | { [K in keyof Row & string]: Row[K] extends string ? K : never }[keyof Row & string]
         | ((row: Row) => string);
+    /** Also dispatch for rows already present when first installed. A restart
+     * always resumes the previous membership, pending work and retry timers. */
+    readonly includeExisting?: boolean;
     /** One occurrence on entry, and another when this value changes. */
     readonly revision?: (row: Row) => string;
     /** Epoch milliseconds. Omit for immediate delivery. */
