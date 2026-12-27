@@ -1,0 +1,133 @@
+import { httpClient } from "@party-stack/ontology/http";
+import { MemoryRuntime, Platform } from "@party-stack/runtime";
+import { Effect, Layer } from "effect";
+import { expect, test, vi } from "vite-plus/test";
+import { makeCloud } from "./cloud";
+import { partition, type Connect } from "./connections";
+import { makeDesktop, type Desktop, handler } from "./desktop";
+import { issues, tracks } from "./model";
+
+const profile = { site: "sample", user: "reader" };
+const memory = () => Platform.layer(MemoryRuntime.layer);
+test("a group is an explicit choice of each allowed app within one account and deployment", () => {
+    const key = (id: string, group = "", account = profile) => partition(account, { id, group });
+    expect(key("documents")).not.toBe(key("issues"));
+    expect(key("issues", "writers")).not.toBe(key("documents"));
+    expect(key("issues", "writers")).toBe(key("documents", "writers"));
+    expect(key("issues", "writers")).not.toBe(key("documents", "writers", { ...profile, user: "someone" }));
+    expect(key("issues", "writers")).not.toBe(key("documents", "writers", { ...profile, site: "other" }));
+    expect(() => key("music", "writers")).toThrow("Unapproved");
+    expect(() => key("documents", "anything")).toThrow("Unapproved");
+});
+
+const wait = (d: Desktop, check: (s: ReturnType<Desktop["getSnapshot"]>) => void) =>
+    vi.waitFor(
+        () => {
+            const s = d.getSnapshot();
+            expect(s.error).toBeUndefined();
+            check(s);
+        },
+        { timeout: 4500, interval: 15 }
+    );
+const setup = Effect.fnUntraced(function* (connection = { online: true }) {
+    const cloud = yield* makeCloud();
+    const platform = yield* Layer.build(memory());
+    const connect: Connect = (name, opts) =>
+        Effect.flatMap(
+            httpClient("https://example.test/" + name, {
+                fetch: async (input, init) => {
+                    if (!connection.online) throw new TypeError("Offline");
+                    return cloud.api.fetch(new Request(input, init));
+                },
+            }),
+            (client) => client.ontology(undefined, opts)
+        );
+    return yield* makeDesktop(profile, connect).pipe(Effect.provideContext(platform));
+});
+
+test.each([false, true])(
+    "overlapping apps share only by agreement and always retain independent pins (opted in %s)",
+    (shared) =>
+        Effect.gen(function* () {
+            const desktop = yield* setup();
+            yield* Effect.promise(async () => {
+                await Promise.all([
+                    desktop.install("issues", "issues@1", shared),
+                    desktop.install("documents", "documents@1", shared),
+                ]);
+                await wait(desktop, ({ apps }) => {
+                    expect(apps.issues?.error ?? apps.documents?.error).toBeUndefined();
+                    expect(apps.issues?.current).toBeDefined();
+                    expect(apps.documents?.current).toBeDefined();
+                });
+                const { apps } = desktop.getSnapshot();
+                const docs = apps.documents!.current!;
+                const team = apps.issues!.current!.data;
+                expect(team === docs.data).toBe(shared);
+                expect(handler(desktop.getSnapshot(), { type: "Document", id: "notes" })).toBe(docs);
+                expect((await team.query(issues, { readFrom: "local" })).length).toBe(4);
+                expect((await docs.data.query(issues, { readFrom: "local" })).length).toBe(shared ? 4 : 0);
+                await desktop.uninstall("documents");
+                await wait(desktop, (s) => expect(s.apps.documents).toBeUndefined());
+                const pins = await Effect.runPromise(team.replica.demand.pins.list);
+                expect(pins.map((p) => p.name).sort()).toEqual([
+                    "daybreak/issues/documents",
+                    "daybreak/issues/issues",
+                ]);
+            });
+        }).pipe(Effect.provide(memory()), Effect.scoped, Effect.runPromise),
+    15000
+);
+
+test(
+    "downloaded tracks add content demand and a failed revision never evicts the active one",
+    () =>
+        Effect.gen(function* () {
+            const desktop = yield* setup();
+            yield* Effect.promise(async () => {
+                await desktop.install("music", "music@1");
+                await wait(desktop, (s) => expect(s.apps.music?.current).toBeDefined());
+                const player = desktop.getSnapshot().apps.music!.current!;
+                const [track] = await player.data.query(tracks, { readFrom: "local" });
+                await desktop.download(track!.id);
+                await wait(desktop, (s) => expect(s.audio.get(track!.id)).toBe("saved"));
+                expect((await player.data.attachments.blob(track!.audio)).size).toBeGreaterThan(500000);
+                await desktop.request("music", "issues@2");
+                await wait(desktop, (s) => expect(s.apps.music?.error).toBeDefined());
+                expect(desktop.getSnapshot().apps.music?.current?.manifest.version).toBe(1);
+                await desktop.request("music", "music@2");
+                await wait(desktop, (s) => expect(s.apps.music?.current?.manifest.version).toBe(2));
+                expect(desktop.getSnapshot().apps.music?.current?.data).toBe(player.data);
+                await desktop.remove(track!.id);
+                await wait(desktop, (s) => expect(s.audio.size).toBe(0));
+            });
+        }).pipe(Effect.provide(memory()), Effect.scoped, Effect.runPromise),
+    15000
+);
+
+test(
+    "only the final owner of a replica with pending edits must stay installed",
+    () =>
+        Effect.gen(function* () {
+            const connection = { online: true };
+            const desktop = yield* setup(connection);
+            yield* Effect.promise(async () => {
+                await desktop.install("issues", "issues@1", true);
+                await desktop.install("documents", "documents@1", true);
+                await wait(desktop, (s) => {
+                    expect(s.apps.issues?.current).toBeDefined();
+                    expect(s.apps.documents?.current).toBeDefined();
+                });
+                const files = desktop.getSnapshot().apps.documents!.current!.data;
+                connection.online = false;
+                await files.actions.edit.enqueue({ id: "notes", body: "Unsent edits" });
+                await desktop.uninstall("documents");
+                await wait(desktop, (s) => expect(s.apps.documents).toBeUndefined());
+                await expect(desktop.uninstall("issues")).rejects.toThrow("pending edits");
+                await expect(desktop.request("issues", "")).rejects.toThrow("release");
+                expect(desktop.getSnapshot().apps.issues?.current?.data).toBe(files);
+                expect(await Effect.runPromise(files.replica.outbox.entries)).toHaveLength(1);
+            });
+        }).pipe(Effect.provide(memory()), Effect.scoped, Effect.runPromise),
+    15000
+);

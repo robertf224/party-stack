@@ -1,0 +1,213 @@
+import { type EffectOntologyReplica, type OntologyReplica } from "@party-stack/ontology";
+import { Effect, Exit, Fiber, Queue, Scope, Semaphore, Stream } from "effect";
+import { appId, verify, type AppId, type Intent, type Manifest } from "./artifact";
+import { group, makeConnections, partition, type Connect, type Profile } from "./connections";
+import { downloads, installations, releaseById, type Installation, type Workspace } from "./model";
+import { appDemand, audioPin, catalogDemand, packagePin, retain } from "./retain";
+import type { PinWrite, ReplicaPins } from "@party-stack/ontology-replica";
+
+export interface RunningApp {
+    manifest: Manifest;
+    data: OntologyReplica<Workspace>;
+}
+export interface Slot {
+    installation: Installation;
+    current?: RunningApp;
+    error?: string;
+}
+export interface Snapshot {
+    apps: Partial<Record<AppId, Slot>>;
+    audio: ReadonlyMap<string, "saving" | "saved" | "failed">;
+    error?: string;
+}
+export const initial: Snapshot = { apps: {}, audio: new Map() };
+export function handler(snapshot: Snapshot, intent: Intent) {
+    return Object.values(snapshot.apps).find(({ current }) => current?.manifest.open.includes(intent.type))
+        ?.current;
+}
+const message = (cause: unknown) => (cause instanceof Error ? cause.message : "Installation failed.");
+
+interface Session {
+    scope: Scope.Closeable;
+    replica: EffectOntologyReplica<Workspace>;
+}
+
+// One author for local choices, one coalesced reconciliation pass. No work
+// depends on a component being mounted or on a particular event being delivered.
+export const makeDesktop = Effect.fn("Desktop.open")(function* (profile: Profile, connect: Connect) {
+    const { local, store, workspace } = yield* makeConnections(profile, connect);
+    const owner = yield* Effect.scope;
+    const gate = yield* Semaphore.make(1);
+    const events = yield* Queue.sliding<void>(1);
+    const wake = Queue.offer(events, undefined);
+    const sessions = new Map<string, Session>();
+    const packages = new Map<string, Manifest>();
+    const listeners = new Set<() => void>();
+    let snapshot = initial;
+    const publish = (next: Snapshot) => {
+        snapshot = next;
+        for (const notify of listeners) notify();
+    };
+    const watch = (pins: ReplicaPins, scope: Scope.Scope) =>
+        Stream.runForEach(pins.changes, () => wake).pipe(Effect.forkIn(scope));
+    yield* watch(store.replica.demand.pins, owner);
+    const session = Effect.fn("Desktop.session")(function* (key: string) {
+        const current = sessions.get(key);
+        if (current) return current.replica;
+        const scope = yield* Scope.fork(owner);
+        const replica = yield* workspace(key).pipe(
+            Scope.provide(scope),
+            Effect.onError(() => Scope.close(scope, Exit.void))
+        );
+        yield* watch(replica.replica.demand.pins, scope);
+        sessions.set(key, { scope, replica });
+        return replica;
+    });
+    const read = Effect.fn("Desktop.readPackage")(function* (app: AppId, id: string) {
+        const [release] = yield* store.query(releaseById, { readFrom: "local", inputs: { id } });
+        if (!release || release.app !== app) return yield* Effect.fail(new Error("Package unavailable."));
+        const cached = packages.get(id);
+        if (cached) return cached;
+        const artifact = yield* Effect.tryPromise({
+            try: async (signal) =>
+                verify(release, await store.view.attachments.blob(release.artifact, { signal })),
+            catch: (cause) => new Error("Cannot open " + id + ". " + message(cause)),
+        });
+        packages.set(id, artifact);
+        return artifact;
+    });
+
+    const reconcile = Effect.fn("Desktop.reconcile")(function* () {
+        const state = yield* local.query({ installations, downloads });
+        const status = yield* retain(store.replica.demand.pins, catalogDemand(state.installations));
+        const apps: Snapshot["apps"] = {};
+        const audio = new Map<string, "saving" | "saved" | "failed">();
+        const keep = new Set<string>();
+        const groups = Map.groupBy(state.installations, (row) => partition(profile, row));
+        for (const [key, rows] of groups) {
+            const team = yield* session(key);
+            const demand: PinWrite[] = [];
+            const candidates = new Map<AppId, Manifest>();
+            const requested = state.downloads.filter((d) =>
+                rows.some((row) => row.id === d.app && row.desired)
+            );
+            for (const d of requested) demand.push(audioPin(d.app, d.track));
+            for (const row of rows) {
+                if (!row.desired) continue;
+                const id = appId(row.id);
+                const slot: Slot = { installation: row };
+                apps[id] = slot;
+                // Both revisions own their data until the new version is usable.
+                for (const revision of new Set([row.active, row.desired])) {
+                    if (!revision) continue;
+                    keep.add(revision);
+                    const pin = status(packagePin(revision));
+                    if (pin?.error) slot.error = pin.error.message;
+                    if (!pin?.ready && revision !== row.active) continue;
+                    const result = yield* Effect.result(read(id, revision));
+                    if (result._tag === "Failure") {
+                        slot.error = message(result.failure);
+                        continue;
+                    }
+                    const manifest = result.success;
+                    demand.push(...appDemand(manifest));
+                    if (revision === row.active) slot.current = { manifest, data: team.view };
+                    else candidates.set(id, manifest);
+                }
+            }
+            const pinned = yield* retain(team.replica.demand.pins, demand);
+            for (const d of requested) {
+                const pin = pinned(audioPin(d.app, d.track));
+                audio.set(d.track, pin?.error ? "failed" : pin?.ready ? "saved" : "saving");
+            }
+            for (const row of rows) {
+                const id = appId(row.id);
+                if (!row.desired) {
+                    // A removal is resumable across interruption. Clear only this
+                    // application's choices, never the group's cached rows or outbox.
+                    for (const d of state.downloads.filter((d) => d.app === id))
+                        yield* local.actions.remove({ id: d.id });
+                    yield* local.actions.uninstall({ id });
+                    yield* wake;
+                    continue;
+                }
+                const next = candidates.get(id);
+                if (!next) continue;
+                const progress = appDemand(next).map(pinned);
+                const failed = progress.find((s) => s?.error);
+                if (failed?.error) apps[id]!.error = failed.error.message;
+                if (!progress.every((p) => p?.ready)) continue;
+                yield* local.actions.activate({ id, active: row.desired });
+                apps[id] = {
+                    installation: { ...row, active: row.desired },
+                    current: { manifest: next, data: team.view },
+                };
+                yield* wake;
+            }
+        }
+        for (const id of packages.keys()) if (!keep.has(id)) packages.delete(id);
+        for (const [key, entry] of sessions) {
+            if (groups.has(key)) continue;
+            if ((yield* entry.replica.outbox.entries).length) continue;
+            yield* Scope.close(entry.scope, Exit.void);
+            sessions.delete(key);
+        }
+        publish({ apps, audio });
+    });
+
+    const update = Effect.forever(
+        Queue.take(events).pipe(
+            Effect.andThen(gate.withPermit(reconcile())),
+            Effect.catch((error) => Effect.sync(() => publish({ ...snapshot, error: message(error) })))
+        )
+    );
+    yield* update.pipe(Effect.forkScoped);
+    yield* wake;
+
+    const run = <A, E>(work: Effect.Effect<A, E>) =>
+        Effect.runPromise(
+            Effect.flatMap(
+                Effect.forkIn(gate.withPermit(work.pipe(Effect.tap(() => wake))), owner),
+                Fiber.join
+            )
+        );
+    const uninstall = Effect.fn("Desktop.uninstall")(function* (id: AppId) {
+        const rows = yield* local.query(installations);
+        const app = rows.find((row) => row.id === id);
+        if (!app?.desired) return;
+        const key = partition(profile, app);
+        // Another app in this group can still sync the same outbox after a restart.
+        // Never retire the last route back to pending or blocked changes.
+        if (!rows.some((row) => row.id !== id && row.desired && partition(profile, row) === key)) {
+            const client = yield* session(key);
+            if ((yield* client.outbox.entries).length)
+                return yield* Effect.fail(new Error("Sync pending edits before removing this app."));
+        }
+        yield* local.actions.request({ id, desired: "" });
+    });
+    return {
+        getSnapshot: () => snapshot,
+        subscribe: (notify: () => void) => {
+            listeners.add(notify);
+            return () => {
+                listeners.delete(notify);
+            };
+        },
+        catalog: store.view,
+        install: (id: AppId, desired: string, shared = false) => {
+            if (!desired) return Promise.reject(new Error("Choose an app release."));
+            const target = { id, desired, group: shared ? group : "" };
+            partition(profile, target);
+            return run(local.actions.install(target));
+        },
+        request: (id: AppId, desired: string) =>
+            desired
+                ? run(local.actions.request({ id, desired }))
+                : Promise.reject(new Error("Choose an app release.")),
+        uninstall: (id: AppId) => run(uninstall(id)),
+        download: (id: string) => run(local.actions.download({ id, app: "music", track: id })),
+        remove: (id: string) => run(local.actions.remove({ id })),
+        retry: () => Queue.offerUnsafe(events, undefined),
+    };
+});
+export type Desktop = Effect.Success<ReturnType<typeof makeDesktop>>;

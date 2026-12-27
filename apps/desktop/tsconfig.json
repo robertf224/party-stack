@@ -1,0 +1,8 @@
+{
+    "extends": [
+        "@party-stack/build-config/app/tsconfig.json",
+        "@party-stack/build-config/mixins/react/tsconfig.json",
+        "@party-stack/build-config/mixins/effect/tsconfig.json"
+    ],
+    "compilerOptions": { "noUncheckedIndexedAccess": true }
+}

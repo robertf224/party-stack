@@ -1,0 +1,16 @@
+import { defineAppConfig } from "@party-stack/build-config";
+import { withEffect } from "@party-stack/build-config/mixins/effect";
+
+export default defineAppConfig(
+    withEffect({
+        build: { outDir: "dist/client" },
+        ssr: { external: true },
+        run: {
+            tasks: {
+                build: { command: "vp build && vp build --ssr src/serve.ts --outDir dist/server" },
+                dev: { command: "node dist/server/serve.js", dependsOn: ["build"] },
+                e2e: { command: "node scripts/browser.mjs", dependsOn: ["build"], cache: false },
+            },
+        },
+    })
+);

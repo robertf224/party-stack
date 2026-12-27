@@ -1,0 +1,73 @@
+# Daybreak
+
+A local desktop experiment built from Party Stack ontologies. A React shell runs
+Issues, Documents and Music. The server renders the public catalog, and browser
+replicas keep installed releases, chosen data and pending edits available offline.
+
+## Try it
+
+Run these from the workspace root with Node 24 and the workspace dependencies installed.
+
+```sh
+vp run -t @party-stack/desktop#build
+vp run @party-stack/desktop#dev
+```
+
+Open the printed loopback URL in Chromium. The default is
+[http://127.0.0.1:4317](http://127.0.0.1:4317). Keep the same origin when reopening.
+The process uses a single demo visitor and a local SQLite directory in
+`apps/desktop/temp/daybreak`. Use `DAYBREAK_DATA` to choose another directory and
+`PORT` to choose another port.
+
+1. Install Issues and Documents. Each has a private replica by default.
+   To share pending edits and cached rows, opt both into Writers during installation.
+2. Open a linked document from Issues. Start a discussion, then open a second
+   document. Each discussion has its own ontology reference.
+3. In App Library, manage Documents and update to v2. Its package adds a reading
+   view. Restore v1 to remove it.
+4. Install Music and save one of the synthetic soundscapes. The other tracks
+   retain their metadata. Disconnect, save a document edit, close the browser
+   and reopen the same URL. Check the edit and play the downloaded track.
+5. Reconnect to send the edit. Open the page in a fresh browser profile to see
+   the committed result independently of the original outbox.
+
+## How it fits together
+
+- [model.ts](src/model.ts) defines the catalog, workspace, discussion and device
+  ontologies. [cloud.ts](src/cloud.ts) deploys them and seeds synthetic fixtures.
+- [page.tsx](src/page.tsx) collects public query snapshots during one React server
+  render. The client replaces each answer with live data from its own replica.
+  [offline.js](public/offline.js) caches only the static shell.
+- [desktop.ts](src/desktop.ts) reconciles device choices to [query pins](src/retain.ts).
+  Old and requested releases coexist through verification and data acquisition.
+  Pins own demand independently even when apps share a replica.
+- [artifact.ts](src/artifact.ts) verifies data-only packages against the catalog
+  checksum and the known renderer contract. [surface.ts](src/surface.ts) binds
+  document fields to a small view tree. React and plain text use the same tree.
+
+This example trusts its built-in renderers and the local catalog. The checksum
+checks byte integrity. It does not authenticate an external publisher. There is
+no downloaded executable code or sandbox for third-party apps. Run one shell per
+storage profile. The demo uses local HTTP, a fixed visitor and public sample data.
+
+## Tests
+
+```sh
+vp run @party-stack/desktop#test
+vp run @party-stack/desktop#e2e
+```
+
+The browser task needs Playwright Chromium. Install it once with
+`pnpm --filter @party-stack/desktop exec playwright install chromium` if needed.
+It starts a temporary server and browser profiles, closes them, and removes their
+data. Set `CAPTURE` to an existing directory to keep screenshots.
+
+The [storage experiment](src/storage.test.ts) is separate from the desktop UI.
+It queries transactional projects and telemetry in one composed ontology. By
+default it runs with SQLite and DuckDB. To exercise PostgreSQL and DuckLake
+locally, set `PARTY_STACK_TEST_POSTGRES_URL` to a disposable test database with
+permission to provision roles and schemas and `DAYBREAK_DUCKLAKE` to the path of a
+signed DuckLake extension matching the installed DuckDB build. Then run
+`vp test run src/storage.test.ts` inside this directory. The test writes local
+Parquet data under a temporary directory and verifies it again after reattaching.
+Each backend owns its writes. The query makes no cross-database snapshot guarantee.
