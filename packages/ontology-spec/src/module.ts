@@ -1,6 +1,7 @@
 import { automationScope, type AutomationFactory, type ModuleAutomations } from "./automations.js";
 import { cloneDefinition } from "./ir/clone.js";
 import { inputReferences, exprIr, type Expr, type Ref } from "./query/typed.js";
+import { buildProgram, type ProgramScope, type WorkflowProgram } from "./workflow.js";
 import type { TypedOntology } from "./author.js";
 import type { FunctionContext, OntologyClient, EffectOntologyClient } from "./client.js";
 import type { ModuleComposition, ModuleImports, PackagedModule } from "./composition.js";
@@ -90,11 +91,12 @@ export type FunctionSource =
           readonly export?: never;
       };
 
-export type ActionSource = Extract<FunctionSource, { readonly javascript: string }>;
-export interface ActionBinding {
-    readonly artifact: string;
-    readonly export: string;
-}
+type JavaScriptAction = Extract<FunctionSource, { readonly javascript: string }>;
+export type ActionSource = JavaScriptAction | { readonly program: WorkflowProgram };
+export type ActionBinding = { readonly artifact: string } & (
+    | { readonly export: string; readonly kind?: never }
+    | { readonly kind: "workflow"; readonly export?: never }
+);
 
 export interface OntologyModule<IR extends OntologyIR = OntologyIR> {
     readonly imports?: ModuleImports;
@@ -219,7 +221,18 @@ export type ActionHandlers<O extends OntologyDefinition> = {
 };
 type Actions<IR extends OntologyIR> =
     IR extends TypedOntology<infer O extends OntologyDefinition>
-        ? { readonly [K in keyof O["actionTypes"]]?: ActionSource | ActionHandlers<O>[K] }
+        ? {
+              readonly [K in keyof O["actionTypes"]]?:
+                  | ActionSource
+                  | ActionHandlers<O>[K]
+                  | (O["actionTypes"][K]["returnType"] extends { runId: string }
+                        ? {
+                              readonly workflow: (
+                                  scope: ProgramScope<O, O["actionTypes"][K]["parameters"]>
+                              ) => Record<string, unknown> | void;
+                          }
+                        : never);
+          }
         : Readonly<Record<string, ActionSource>>;
 
 type Sources<IR extends OntologyIR, I extends ModuleImports, E extends FunctionEgress> =
@@ -252,7 +265,13 @@ type DefinedModule<M> = {
         ? readonly ModuleIndex[]
         : K extends "automations"
           ? ModuleAutomations
-          : M[K];
+          : K extends "actions"
+            ? {
+                  [A in keyof M[K]]: M[K][A] extends { workflow: unknown }
+                      ? { readonly program: WorkflowProgram }
+                      : M[K][A];
+              }
+            : M[K];
 };
 /** Snapshot authored data before signatures, compatibility proofs or storage can depend on it. */
 export function module<const IR extends OntologyIR, const M extends PackagedModule<NoInfer<IR>>>(
@@ -284,7 +303,36 @@ export function module<
 ): DefinedModule<M> & { readonly ontology: IR };
 export function module<IR extends OntologyIR>(module: ModuleInput<IR>) {
     if ("release" in module) return immutableDefinition(module);
-    const { indexes, automations, ...rest } = module;
+    const { indexes, automations, actions, ...rest } = module;
+    const implementations =
+        actions &&
+        Object.fromEntries(
+            Object.entries(actions).map(([name, handler]) => {
+                if (!handler || typeof handler !== "object" || !("workflow" in handler))
+                    return [name, handler];
+                const type = module.ontology.actionTypes.find((a) => a.name === name);
+                if (!type) throw new TypeError("Unknown durable action " + name + ".");
+                const parameters = type.parameters.map(({ name, displayName, type }) => ({
+                    name,
+                    displayName,
+                    type,
+                }));
+                if (typeof handler.workflow !== "function")
+                    throw new TypeError("Expected a durable program builder.");
+                return [
+                    name,
+                    {
+                        program: buildProgram(
+                            module.ontology,
+                            parameters,
+                            handler.workflow as (
+                                scope: ProgramScope<OntologyDefinition, unknown>
+                            ) => Record<string, unknown> | void
+                        ),
+                    },
+                ];
+            })
+        );
     const rules =
         typeof automations === "function" ? automations(automationScope(module.ontology)) : automations;
     const normalized =
@@ -295,6 +343,7 @@ export function module<IR extends OntologyIR>(module: ModuleInput<IR>) {
         ...rest,
         ...(normalized && { indexes: normalized }),
         ...(rules && { automations: rules }),
+        ...(implementations && { actions: implementations }),
     });
 }
 

@@ -36,7 +36,9 @@ function prepare(manifest: ReleaseManifest, source: Source, name: string, rule: 
     const { root, action, keyType } = analyzeAutomation(ir, rule);
     if (!supportsActionRetry(backend, action.name))
         throw invalid("The action must accept idempotent retries.");
-    if (!source.identity || (owner === backend && (ir.policy || ir.context)))
+    if (owner && backend.sourceId !== owner.sourceId)
+        throw invalid("Automation reads and notifications must share an authority.");
+    if (!source.identity.trim() || (owner === backend && (ir.policy || ir.context)))
         throw invalid("Provide a stable, authorized automation principal.");
     const project = (result: Row) => {
         const rows = result[root.name];

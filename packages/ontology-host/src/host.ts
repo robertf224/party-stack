@@ -1,5 +1,7 @@
 import {
     deploy as install,
+    hasWorkflowActions,
+    preparePrograms,
     bindInvocation,
     preflightRelease,
     resolveRelease,
@@ -262,7 +264,10 @@ export const makeHost = Effect.fn("Host.make")(function* (
                 );
             if (node.implementation.kind === "owned") {
                 const { manifest } = graph.releases[node.implementation.release]!;
-                if (manifest.automations && node.implementation.storage === "memory")
+                if (
+                    (manifest.automations || hasWorkflowActions(manifest)) &&
+                    node.implementation.storage === "memory"
+                )
                     return yield* failure(
                         "InvalidConfiguration",
                         "A scheduled action needs persistent storage."
@@ -514,8 +519,10 @@ export const makeHost = Effect.fn("Host.make")(function* (
                         // process cannot replace a newer physical installation.
                         const current = yield* protect(readModuleState(runtime.tables, runtime.namespace));
                         yield* catalog.check(deployment);
+                        const programs = preparePrograms(graph.releases[impl.release]!);
                         const installed = yield* install(graph.releases[impl.release]!, {
                             ...execution,
+                            mutators: programs.mutators,
                             history: impl.storage === "memory" ? { maxCommits: 0 } : impl.history,
                             expected: current ? revisionGuard(current) : null,
                         });
@@ -524,6 +531,7 @@ export const makeHost = Effect.fn("Host.make")(function* (
                         yield* activateAutomations(
                             graph.releases[impl.release]!.manifest,
                             backend,
+                            programs,
                             automationContext,
                             {
                                 check: active,

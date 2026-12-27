@@ -1,4 +1,5 @@
 import { objectRead } from "@party-stack/ontology-backend/query";
+import { planScheduledRead as planRead } from "@party-stack/ontology-backend/query";
 import {
     compileQuery,
     type AnyTypedQuery,
@@ -7,7 +8,6 @@ import {
 } from "@party-stack/ontology-spec/query";
 import { and, inArray, field, literal } from "@party-stack/ontology-spec/query/ir";
 import { Effect } from "effect";
-import { planRead } from "./temporal.js";
 import type { AutomationHandle, AutomationQuery } from "./types.js";
 import type { OntologyBackendService } from "@party-stack/ontology-backend";
 import type { OwnedBackendService } from "@party-stack/ontology-backend/owned";

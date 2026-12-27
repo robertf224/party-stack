@@ -25,6 +25,7 @@ export interface PlannedModule {
     readonly functionEgress?: FunctionEgress;
     readonly revision?: string;
     readonly automations?: readonly string[];
+    readonly workflows?: readonly string[];
     readonly imports: Readonly<
         Record<string, { readonly node: string; readonly via: "reference" | "import" | "lexical" }>
     >;
@@ -70,12 +71,15 @@ export function describePlan(
                   identity([node, adapter, targets(node, target)])
                 ? "keep"
                 : "update";
-        const permissions =
-            impl.kind === "owned"
-                ? declaredEgress(source.releases[impl.release]!.manifest.implementation.functions)
-                : {};
-        const rules = impl.kind === "owned" ? source.releases[impl.release]!.manifest.automations : undefined;
+        const manifest = impl.kind === "owned" ? source.releases[impl.release]!.manifest : undefined;
+        const permissions = manifest ? declaredEgress(manifest.implementation.functions) : {};
+        const rules = manifest?.automations;
+        const workflows = Object.entries(manifest?.implementation.actions ?? {})
+            .filter(([, action]) => action.kind === "workflow")
+            .map(([name]) => name)
+            .sort();
         nodes.push({
+            ...(workflows.length > 0 && { workflows }),
             ...(rules && { automations: Object.keys(rules).sort() }),
             ...(Object.keys(permissions).length > 0 && { functionEgress: permissions }),
             id,

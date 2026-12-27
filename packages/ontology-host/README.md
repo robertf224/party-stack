@@ -128,6 +128,65 @@ executors when a new release becomes active.
 See [query-driven actions](../ontology-automations/README.md) for a full
 example, baseline behavior and the storage and wake requirements.
 
+## Workflows
+
+An action can acknowledge a durable run. Give it the return type
+`s.runReference()` (a record with a string `runId`) and implement it in
+the module. Here `process`, `assign` and `archive` each accept `{ ticket }`.
+`process` gets its parameter types from the action declaration.
+
+```ts
+import { module } from "@party-stack/ontology-spec";
+import { and, eq } from "@party-stack/ontology-spec/query";
+
+const support = module({
+    ontology,
+    actions: {
+        process: {
+            workflow: ({ query, parameters, invoke, waitFor }) => {
+                invoke("assign", parameters);
+                waitFor(
+                    query
+                        .from({ t: "Ticket" })
+                        .where(({ t }) => and(eq(t.id, parameters.ticket), eq(t.ready, true)))
+                        .select(({ t }) => ({ id: t.id })),
+                    { timeoutMs: 86_400_000 }
+                );
+                invoke("archive", parameters);
+            },
+        },
+    },
+});
+
+const { result } = await app.actions.process({ ticket: "123" });
+```
+
+The callback builds a portable program at authoring time. The host lists the
+actions in `plan.nodes[i].workflows`. Normal policy checks control who may
+start one. Treat that permission as a grant to start **all** its steps with
+the configured service identity. Gate sensitive parameters at submission.
+The receipt and run are written in one transaction. A retry with the same
+action key returns the same `result.runId`. Use the ticket itself to track
+business progress. The private checkpoint can contain action inputs and
+intermediate results.
+
+Each `invoke` calls a normal action and commits independently. A later step
+can use its result. Calling another workflow returns that run's acceptance.
+A cycle of workflow submissions is rejected when packaging. `waitFor` checks
+current query membership, including on entry, then sleeps until a write,
+time boundary or timeout. Recheck critical preconditions inside the action.
+`forEach(selection, { action: "archive" })` freezes one keyed selection before
+the first call. A retry continues with the saved items. No transaction stays
+open during a wait.
+
+Run state, program bytes, inputs and step receipts live in runtime Tables.
+The runtime scheduler resumes pending work after eviction on a platform with
+durable wakes. Running programs keep their control flow across a redeploy.
+They use currently installed action handlers and policy. Incompatible
+contracts stop a run and changing the service identity isolates its state.
+An acknowledged receipt can expire. The runner stops an ambiguous
+dispatch as uncertain once its safe retry period ends.
+
 ## Private dependencies in handlers
 
 A fixed dependency has no row selecting an instance. Declare it in `imports`,

@@ -75,6 +75,14 @@ import {
     type RevisionBinding,
 } from "./revision.js";
 export { resolveRelease, type FunctionResolvers };
+export { hasWorkflowActions, preparePrograms } from "./programs.js";
+export {
+    hasActiveWorkflows,
+    makeWorkflowRunner,
+    type WorkflowRunner,
+    type WorkflowOptions,
+} from "./workflows.js";
+export type { WorkflowState } from "./workflowStore.js";
 export { preflightRelease } from "./resolveModule.js";
 import { openUpgrade } from "./upgradeSchedule.js";
 export type { RevisionBinding } from "./revision.js";
@@ -186,6 +194,8 @@ export interface OwnedStorageTransaction extends OwnedWriteTransaction {
     ensureIndex(objectType: string, index: Index): Effect.Effect<void, BackendError>;
 }
 export interface OwnedStorageService {
+    /** Upper bound on how long a dispatched action can safely be replayed. */
+    readonly resultRetentionMs: number;
     readonly ir: OntologyIR;
     /** Attach a transaction-local invalidation for the document's dependencies.
      * Only write scheduling state in this same store. A callback may run
@@ -636,6 +646,7 @@ const makeOwnedCore = Effect.fnUntraced(function* (
         }
     });
     const trustedStorage: OwnedStorageService = {
+        resultRetentionMs,
         invalidateOnWrite: (document, invalidate) =>
             Effect.gen(function* () {
                 if ((yield* Runtime).tables !== tables)

@@ -15,6 +15,8 @@ const ontology = s.ontology({
         assign: s.actionType({ parameters: { ticket: objectReference("Ticket") } }),
         archive: s.actionType({ parameters: { ticket: objectReference("Ticket") } }),
         toggle: s.actionType({ parameters: { enabled: s.boolean() } }),
+        verify: s.actionType({ parameters: { ticket: s.string() }, returnType: s.runReference() }),
+        process: s.actionType({ parameters: { ticket: s.string() }, returnType: s.runReference() }),
     }),
 });
 const tickets = queryBuilder<typeof ontology.Type>().from({ t: "Ticket" });
@@ -51,6 +53,7 @@ test("a portable rule changes a release independently of its schema and survives
 
 test("release validation rejects a source, key or destination that no longer fits", () => {
     const dispatch = queue.automations.dispatch!;
+    if (!dispatch.action) throw new Error("Expected an action automation.");
     for (const invalid of [
         { ...dispatch, query: { select: [] } },
         { ...dispatch, key: "missing" },
@@ -80,3 +83,68 @@ export function typeTests() {
         }),
     });
 }
+
+test("a durable program backs a regular action and ships as one verified artifact", () => {
+    const definition = module({
+        ontology,
+        actions: {
+            process: {
+                workflow: ({ query, parameters, invoke, waitFor }) => {
+                    invoke("assign", parameters);
+                    waitFor(
+                        query
+                            .from({ t: "Ticket" })
+                            .where(({ t }) => eq(t.id, parameters.ticket))
+                            .select(({ t }) => ({ id: t.id })),
+                        { timeoutMs: 5_000 }
+                    );
+                    invoke("archive", parameters);
+                },
+            },
+        },
+        automations: ({ onEnter }) => ({ dispatch: onEnter(pending, { action: "process" }) }),
+    });
+    const release = buildModule(definition);
+    const copy = decodeRelease(encodeRelease(release), release.id);
+    const binding = copy.manifest.implementation.actions!.process!;
+    expect(binding.kind).toBe("workflow");
+    expect(Object.keys(copy.artifacts)).toEqual([binding.artifact]);
+    expect(copy.manifest.automations?.dispatch?.action).toBe("process");
+    expect(release.id).not.toEqual(buildModule(queue).id);
+    const program = definition.actions.process.program;
+    expect(() =>
+        buildModule({ ontology, actions: { process: { program: { ...program, steps: [] } } } })
+    ).toThrow(/steps/);
+    expect(() => buildModule({ ontology, actions: { assign: { program } } })).toThrow(/run reference/);
+    expect(() => verifyRelease({ ...copy, artifacts: { [binding.artifact]: "{}" } })).toThrow(/artifact/);
+});
+
+test("durable submissions cannot recurse through invoke or through a selected batch", () => {
+    const verify = module({
+        ontology,
+        actions: {
+            verify: {
+                workflow: ({ parameters, invoke }) => {
+                    invoke("process", parameters);
+                },
+            },
+        },
+    });
+    const process = module({
+        ontology,
+        actions: {
+            process: {
+                workflow: ({ forEach }) => {
+                    forEach(pending, { action: "verify" });
+                },
+            },
+        },
+    });
+    expect(() => buildModule(verify)).not.toThrow();
+    expect(() => buildModule({ ...verify, actions: { ...verify.actions, ...process.actions } })).toThrow(
+        /Recursive durable/
+    );
+    expect(() => buildModule({ ...verify, actions: { process: verify.actions.verify } })).toThrow(
+        /Recursive durable/
+    );
+});

@@ -40,12 +40,14 @@ export const contract = s.ontology({
     ...schema,
     actionTypes: {
         append: s.actionType({ parameters: input }),
+        review: s.actionType({ parameters: { run: s.objectReference("Run") }, returnType: s.runReference() }),
         acknowledge: s.actionType({ parameters: { run: s.objectReference("Run") } }),
     },
 });
 const owned = s.ontology({
     ...schema,
     actionTypes: (scope) => ({
+        review: s.actionType({ parameters: { run: s.objectReference("Run") }, returnType: s.runReference() }),
         acknowledge: s.actionType({
             parameters: { run: scope.objectReference("Run") },
             program: ({ run }) => [updateObject(run, { text: "acknowledged" })],
@@ -73,6 +75,7 @@ const owned = s.ontology({
             ],
         },
         actions: [
+            { actionType: "review", check: eq(context("user"), literal("service")) },
             { actionType: "acknowledge", check: eq(context("user"), literal("service")) },
             {
                 actionType: "append",
@@ -86,10 +89,30 @@ const waiting = queryBuilder<typeof owned.Type>()
     .from({ r: "Run" })
     .where(({ r }) => equal(r.text, "gold"))
     .select(({ r }) => ({ run: r.id }));
+const held = queryBuilder<typeof owned.Type>()
+    .from({ r: "Run" })
+    .where(({ r }) => equal(r.text, "hold"))
+    .select(({ r }) => ({ run: r.id }));
 export const release = buildModule(
     module({
         ontology: owned,
-        automations: ({ onEnter }) => ({ respond: onEnter(waiting, { action: "acknowledge" }) }),
+        actions: {
+            review: {
+                workflow: ({ query, waitFor, invoke, parameters }) => {
+                    waitFor(
+                        query
+                            .from({ c: "Credit" })
+                            .where(({ c }) => equal(c.id, "approval"))
+                            .select(({ c }) => ({ id: c.id }))
+                    );
+                    invoke("acknowledge", parameters);
+                },
+            },
+        },
+        automations: ({ onEnter }) => ({
+            respond: onEnter(waiting, { action: "acknowledge" }),
+            review: onEnter(held, { action: "review" }),
+        }),
         imports: { ...imports, notes: { ontology: notes, version: "^3.0.0" } },
         functions: { preview: { external: "preview", version: "1" } },
     })

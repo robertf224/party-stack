@@ -1,5 +1,5 @@
 import { BackendError } from "@party-stack/ontology-backend";
-import { deploy, type FunctionResolvers } from "@party-stack/ontology-backend/owned";
+import { deploy, preparePrograms, type FunctionResolvers } from "@party-stack/ontology-backend/owned";
 import {
     activateAutomations,
     checkAutomationContext,
@@ -125,12 +125,14 @@ export const makeDurableObjectEndpoint = Effect.fn("DurableObject.endpoint")(fun
     });
     yield* claimDurableObjectOntology(runtime.tables, ir.id);
     yield* checkAutomationContext(release.manifest, options.automationContext);
+    const programs = yield* Effect.try({ try: () => preparePrograms(release), catch: mismatch });
     const installed = yield* deploy(release, {
+        mutators: programs.mutators,
         ...options.functions,
         ownerLiveness: exclusiveOwnerLiveness(options.storage),
     }).pipe(Effect.provideService(Runtime, runtime));
     const backend = yield* installed.open;
-    yield* activateAutomations(release.manifest, backend, options.automationContext).pipe(
+    yield* activateAutomations(release.manifest, backend, programs, options.automationContext).pipe(
         Effect.provideService(Runtime, runtime)
     );
     const server = yield* makeOntologyServer({

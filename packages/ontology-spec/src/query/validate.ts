@@ -25,6 +25,8 @@ export interface QueryValidationOptions {
     mode?: "projection" | "entity" | "pin";
     sources?: Readonly<Record<string, OntologyIR>>;
     inputs?: readonly FieldDef[];
+    /** Collect lexical dependencies without sending unrelated values to an external reader. */
+    onInput?: (name: string) => void;
     /** Schema-free table sources still validate names, lexical scope and query structure. */
     untypedSources?: ReadonlySet<string>;
     untypedContext?: boolean;
@@ -192,6 +194,7 @@ export function analyzeQueryDocument(
                               : unknown;
             }
             case "inputReference": {
+                options.onInput?.(e.value.name);
                 const type = inputs.get(e.value.name);
                 if (!type) issue(`Unknown query input ${JSON.stringify(e.value.name)}.`, path);
                 return type ?? unknown;

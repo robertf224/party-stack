@@ -16,7 +16,8 @@ import {
     prepareQuery,
     queryExecutor as executor,
 } from "@party-stack/ontology-storage/query";
-import { Context, Effect, Exit, Scope, Stream, Predicate } from "effect";
+import { RuntimeError } from "@party-stack/runtime";
+import { Clock, Context, Effect, Exit, Scope, Stream, Predicate } from "effect";
 import { BackendError } from "./errors.js";
 import { acquirePoll } from "./poll.js";
 import { checkedResults, waitForProgress, resultChanges, type LiveQueryBatch } from "./queryChanges.js";
@@ -969,5 +970,39 @@ export function makeOntologyBackend(
             };
         },
         query: queryHandler(run, (subset, settings) => read(subset, undefined, settings?.readLimits)),
+    };
+}
+
+/** Resolve now exactly once per read. Watches cover the underlying objects,
+ * including future matches that are absent from today's answer. */
+export function planScheduledRead<Row>(
+    backend: OntologyBackendService,
+    ir: OntologyIR,
+    document: QueryDocument,
+    project: (value: Record<string, unknown>) => readonly Row[],
+    inputs?: Record<string, unknown>
+) {
+    const temporal = planTemporalQuery(document);
+    const read = (
+        query: QueryDocument
+    ): Effect.Effect<{ rows: readonly Row[]; next?: number }, BackendError | RuntimeError> =>
+        backend
+            .query(query, inputs ? { inputs } : undefined)
+            .pipe(Effect.map((value) => ({ rows: project(value) })));
+    if (!temporal) return { read: read(document), targeted: read, watch: document };
+    const dependencies = queryObjectTypes(ir, temporal.at(0));
+    return {
+        read: Effect.gen(function* () {
+            const ms = yield* Clock.currentTimeMillis;
+            const result = yield* backend.query(temporal.at(ms), inputs ? { inputs } : undefined);
+            const { visible, next } = yield* Effect.try({
+                try: () => temporal.unpack(result, ms),
+                catch: (cause) => new RuntimeError({ operation: "query.boundary", cause }),
+            });
+            return { rows: project(visible), next };
+        }),
+        watch: dependencies?.length
+            ? objectDocument(dependencies.map((type) => objectSubset(type)))
+            : undefined,
     };
 }

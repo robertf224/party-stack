@@ -58,3 +58,5 @@ export {
 } from "./graph.js";
 
 export type { CompositionPlan } from "./composition.js";
+
+export { readProgram } from "./release.js";

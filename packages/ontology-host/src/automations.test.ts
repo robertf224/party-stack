@@ -18,6 +18,10 @@ const ontology = s.ontology({
     objectTypes: { Task: s.objectType({ primaryKey: "id", properties: fields }) },
     actionTypes: (scope) => ({
         add: s.actionType({ parameters: fields, program: (input) => [scope.createObject("Task", input)] }),
+        schedule: s.actionType({
+            parameters: { task: scope.objectReference("Task") },
+            returnType: s.runReference(),
+        }),
         finish: s.actionType({
             parameters: { task: scope.objectReference("Task") },
             program: ({ task }) => [updateObject(task, { sent: true })],
@@ -38,6 +42,10 @@ const ontology = s.ontology({
         },
         actions: [
             { actionType: "add", check: is(context("user"), literal("editor")) },
+            {
+                actionType: "schedule",
+                check: or(is(context("user"), literal("editor")), is(context("user"), literal("robot"))),
+            },
             { actionType: "finish", check: is(context("user"), literal("robot")) },
         ],
     },
@@ -51,6 +59,22 @@ const example = module({
     automations: ({ onEnter }) => ({ send: onEnter(due, { action: "finish" }) }),
 });
 const graph = build(example);
+const scheduled = module({
+    ontology,
+    actions: {
+        schedule: {
+            workflow: ({ parameters, waitFor, invoke, query }) => {
+                waitFor(
+                    query
+                        .from({ t: "Task" })
+                        .where(({ t }) => and(eq(t.id, parameters.task), lte(t.at, now())))
+                        .select(({ t }) => ({ id: t.id }))
+                );
+                invoke("finish", parameters);
+            },
+        },
+    },
+});
 const platform = Platform.layer(MemoryRuntime.layer);
 
 it.effect("the host requires a service context before installing a protected rule", ({ expect }) =>
@@ -101,5 +125,92 @@ it.effect("time wakes an idle automation with its own authority and respects a r
         yield* TestClock.adjust(150);
         const after = yield* binding.get({ user: "editor" });
         expect(yield* rows(after)).toEqual(["a"]);
+    }).pipe(Effect.provide(platform))
+);
+
+it.effect(
+    "the service finishes accepted work after removing the trigger and ignores new rows",
+    ({ expect }) =>
+        Effect.gen(function* () {
+            const host = yield* makeHost({ automationContext: { user: "robot" } });
+            const selection = queryBuilder<typeof ontology.Type>()
+                .from({ t: "Task" })
+                .where(({ t }) => eq(t.sent, false))
+                .select(({ t }) => ({ task: t.id }));
+            yield* host.deploy(
+                "cases",
+                build(
+                    module({
+                        ...scheduled,
+                        automations: ({ onEnter }) => ({
+                            process: onEnter(selection, { action: "schedule" }),
+                        }),
+                    })
+                )
+            );
+            const binding = yield* host.bind("cases", ontology);
+            const open = binding.get({ user: "editor" });
+            const insert = (id: string, owner: string) =>
+                Effect.flatMap(open, (view) =>
+                    view.backend.applyAction({
+                        name: "add",
+                        id,
+                        parameters: {
+                            id,
+                            owner,
+                            at: Temporal.Instant.fromEpochMilliseconds(500),
+                            sent: false,
+                        },
+                    })
+                );
+            yield* insert("one", "robot");
+            yield* insert("two", "editor");
+            yield* TestClock.adjust(100);
+            yield* host.deploy("cases", build(module({ ontology })));
+            yield* insert("three", "robot");
+            yield* TestClock.adjust(501);
+            const { backend } = yield* open;
+            expect(
+                (yield* backend.query(objectSubset("Task"))).rows
+                    .filter((r) => r.value.sent)
+                    .map((r) => r.key)
+            ).toEqual(["one"]);
+        }).pipe(Effect.provide(platform))
+);
+
+it.effect("a manual submission is authorized and deduplicated before work starts", ({ expect }) =>
+    Effect.gen(function* () {
+        const input = build(scheduled);
+        const unconfigured = yield* makeHost();
+        expect(yield* Effect.isFailure(unconfigured.plan("pending", input))).toBe(true);
+        const host = yield* makeHost({ automationContext: { user: "robot" } });
+        const plan = yield* host.plan("manual", input);
+        expect(plan.nodes[0]?.automations).toBeUndefined();
+        expect(plan.nodes[0]?.workflows).toEqual(["schedule"]);
+        yield* host.deploy(plan);
+        const binding = yield* host.bind("manual", ontology);
+        const { backend } = yield* binding.get({ user: "editor" });
+        const guest = yield* binding.get({ user: "guest" });
+        yield* backend.applyAction({
+            name: "add",
+            id: "new",
+            parameters: {
+                id: "a",
+                owner: "robot",
+                at: Temporal.Instant.fromEpochMilliseconds(500),
+                sent: false,
+            },
+        });
+        const request = { id: "user-request", name: "schedule", parameters: { task: "a" } };
+        expect(yield* Effect.isFailure(guest.backend.applyAction(request))).toBe(true);
+        const receipt = yield* backend.applyAction(request);
+        expect(receipt).toMatchObject({ outcome: "committed", result: { runId: expect.any(String) } });
+        expect(yield* backend.applyAction(request)).toEqual(receipt);
+        const sent = backend.query(objectSubset("Task")).pipe(Effect.map((r) => r.rows[0]?.value.sent));
+        yield* TestClock.adjust(499);
+        expect(yield* sent).toBe(false);
+        yield* TestClock.adjust(1);
+        expect(yield* sent).toBe(true);
+        expect(yield* backend.applyAction(request)).toEqual(receipt);
     }).pipe(Effect.provide(platform))
 );

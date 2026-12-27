@@ -320,11 +320,11 @@ const packageNode = Effect.fnUntraced(function* (
     if ("adapter" in input && typeof input.adapter === "function")
         return { ...input, adapter: { javascript: yield* bundle(), export: "default" } };
     if (!("functions" in input || "actions" in input)) return input as Compiled;
-    const compiled: Record<string, Record<string, FunctionSource>> = Object.create(null);
+    const compiled: Record<string, Record<string, FunctionSource | ActionSource>> = Object.create(null);
     for (const kind of ["functions", "actions"] as const) {
         const entries = input[kind];
         if (!entries) continue;
-        const sources: Record<string, FunctionSource> = Object.create(null);
+        const sources: Record<string, FunctionSource | ActionSource> = Object.create(null);
         for (const [name, value] of Object.entries(entries)) {
             sources[name] =
                 typeof value === "function"

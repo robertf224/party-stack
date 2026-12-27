@@ -189,6 +189,23 @@ it("hosts one object per tenant and document, including after eviction and alarm
                     // This write can only come from the service user on a cold alarm wake.
                     { value: { text: "acknowledged", author: "bob" } },
                 ]);
+                const append = (id: string, text: string) =>
+                    again.backend.applyAction({ id, name: "append", parameters: { id, text } });
+                const coldWake = Effect.promise(async () => {
+                    await evictDurableObject(stub);
+                    expect(await runDurableObjectAlarm(stub)).toBe(true);
+                });
+                yield* append("3", "hold");
+                yield* coldWake;
+                yield* coldWake;
+                const third = Effect.map(
+                    again.backend.query(rows),
+                    ({ rows }) => rows.find((r) => r.key === "3")?.value.text
+                );
+                expect(yield* third).toEqual("hold");
+                yield* append("approval", "accept");
+                yield* coldWake;
+                expect(yield* third).toEqual("acknowledged");
             })
         ).pipe(Effect.provide(Platform.layer(MemoryRuntime.layer)))
     );

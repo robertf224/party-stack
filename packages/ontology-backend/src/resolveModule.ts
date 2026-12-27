@@ -48,7 +48,10 @@ export const preflightRelease = Effect.fn("Module.preflight")(function* (
     });
     const functions = new Map<string, Handler>();
 
-    if (Object.keys(manifest.implementation.actions ?? {}).length && !bindings.loadJavaScript)
+    if (
+        Object.values(manifest.implementation.actions ?? {}).some((ref) => ref.kind !== "workflow") &&
+        !bindings.loadJavaScript
+    )
         return yield* invalid("No JavaScript loader was supplied for module actions.");
     const references = Object.entries(manifest.implementation.functions);
     for (const [name, ref] of references) {
@@ -97,6 +100,7 @@ export const resolveRelease = Effect.fn("Module.resolve")(function* (
     });
     const actions = new Map<string, ReturnType<typeof moduleAction>>();
     for (const [name, ref] of Object.entries(manifest.implementation.actions ?? {})) {
+        if (ref.kind === "workflow") continue;
         const action = manifest.ontology.actionTypes.find((a) => a.name === name)!;
         actions.set(name, moduleAction(manifest, action, yield* load(name, ref, false)));
     }

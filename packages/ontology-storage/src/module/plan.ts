@@ -72,7 +72,7 @@ function checkRequirements(module: ReleaseManifest) {
                 !ir.actionTypes.some((action) => action.name === name) ||
                 !binding ||
                 !specified(binding.artifact) ||
-                !specified(binding.export)
+                (binding.kind !== "workflow" && !specified(binding.export))
             )
                 throw new Error("Unknown or invalid action implementation " + name + ".");
         }

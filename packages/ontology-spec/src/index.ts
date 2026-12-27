@@ -3,6 +3,7 @@ export * from "./definition.js";
 export * from "./lenses.js";
 export * from "./records.js";
 export * from "./module.js";
+export * from "./workflow.js";
 export { analyzeAutomation, type ModuleAutomation, type ModuleAutomations } from "./automations.js";
 export * from "./composition.js";
 export * from "./egress.js";

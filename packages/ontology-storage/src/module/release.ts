@@ -1,10 +1,16 @@
 import {
+    analyzeWorkflow,
     declaredEgress,
     exportedOntology,
     functionId,
     immutableDefinition,
 } from "@party-stack/ontology-spec";
-import { OntologyIRSchema, ExpressionSchema, QueryDocumentSchema } from "@party-stack/ontology-spec/effect";
+import {
+    OntologyIRSchema,
+    TypeDefSchema,
+    ExpressionSchema,
+    QueryDocumentSchema,
+} from "@party-stack/ontology-spec/effect";
 import { egressTargets, referenceTargets } from "@party-stack/ontology-spec/utils";
 import { Schema } from "effect";
 import { satisfies, valid, validRange } from "semver";
@@ -19,6 +25,7 @@ import { compileUpgradePlan } from "./plan.js";
 import type {
     ModuleContract,
     ActionBinding,
+    WorkflowProgram,
     FunctionEgress,
     FunctionBinding,
     FunctionDef,
@@ -55,7 +62,13 @@ const external = Schema.Struct({ external: text, version: text });
 const uses = Schema.Array(text);
 const egress = Schema.optional(uses);
 const source = Schema.Struct({ javascript: text, export: Schema.optional(text) });
-const actions = Schema.Record(Schema.String, Schema.Struct({ artifact: text, export: text }));
+const actions = Schema.Record(
+    Schema.String,
+    Schema.Union([
+        Schema.Struct({ artifact: text, export: text }),
+        Schema.Struct({ artifact: text, kind: Schema.Literal("workflow") }),
+    ])
+);
 const functions = Schema.Record(
     Schema.String,
     Schema.Union([
@@ -103,6 +116,26 @@ export function contractId(contract: ModuleContract) {
     if (frozenData(ir)) contracts.set(ir, id);
     return id;
 }
+const workflow = Schema.Struct({
+    parameters: Schema.Array(Schema.Struct({ name: text, displayName: Schema.String, type: TypeDefSchema })),
+    steps: Schema.Array(
+        Schema.Union([
+            Schema.Struct({ kind: Schema.Literal("invoke"), action: text, parameters: ExpressionSchema }),
+            Schema.Struct({
+                kind: Schema.Literal("waitFor"),
+                query: QueryDocumentSchema,
+                timeoutMs: Schema.optional(Schema.Int),
+            }),
+            Schema.Struct({
+                kind: Schema.Literal("forEach"),
+                query: QueryDocumentSchema,
+                key: text,
+                action: text,
+            }),
+        ])
+    ),
+    result: Schema.optional(ExpressionSchema),
+});
 const common = {
     automations: Schema.optional(
         Schema.Record(
@@ -160,7 +193,9 @@ const moduleSchema = Schema.Struct({
     ...common,
     ontology: OntologyIRSchema,
     revision: Schema.optional(text),
-    actions: Schema.optional(Schema.Record(Schema.String, source)),
+    actions: Schema.optional(
+        Schema.Record(Schema.String, Schema.Union([source, Schema.Struct({ program: workflow })]))
+    ),
     functions: Schema.optional(Schema.Record(Schema.String, Schema.Union([external, source]))),
 });
 const releaseSchema = Schema.Struct({
@@ -224,6 +259,43 @@ function validateEgress(ir: OntologyIR, imports: object | undefined, permissions
     }
 }
 
+/** Decode only the hashed, data-only program, never a JavaScript export. */
+export function readProgram(ir: OntologyIR, name: string, source: string): WorkflowProgram {
+    const program = Schema.decodeUnknownSync(workflow, strict)(decodeValue(source)) as WorkflowProgram;
+    const action = ir.actionTypes.find((a) => a.name === name);
+    const result = action?.returnType;
+    const parameters = action?.parameters.map(({ name, displayName, type }) => ({ name, displayName, type }));
+    if (
+        !action ||
+        result?.kind !== "struct" ||
+        result.value.fields.length !== 1 ||
+        result.value.fields[0]?.name !== "runId" ||
+        result.value.fields[0].type.kind !== "string" ||
+        fingerprint(parameters) !== fingerprint(program.parameters)
+    )
+        throw new TypeError("A durable implementation needs matching parameters and a run reference result.");
+    analyzeWorkflow(ir, program);
+    return program;
+}
+
+// A durable invocation submits a new run. A static cycle would keep
+// submitting fresh work with no stopping condition. Recurring work should
+// observe a change in data before starting the next run.
+function rejectCycles(programs: ReadonlyMap<string, WorkflowProgram>) {
+    const visited = new Set<string>();
+    const path = new Set<string>();
+    const visit = (action: string) => {
+        if (path.has(action)) throw new TypeError("Recursive durable action " + action + ".");
+        const program = programs.get(action);
+        if (!program || visited.has(action)) return;
+        path.add(action);
+        for (const step of program.steps) if (step.kind !== "waitFor") visit(step.action);
+        path.delete(action);
+        visited.add(action);
+    };
+    for (const action of programs.keys()) visit(action);
+}
+
 /** Compile a portable manifest and a deduplicated source bundle. No files, host
  * resolvers, or application code are evaluated during compilation. */
 export function buildModule<IR extends OntologyIR>(input: OntologyModule<IR>): ModuleRelease<IR> {
@@ -255,13 +327,22 @@ export function buildModule<IR extends OntologyIR>(input: OntologyModule<IR>): M
         }
     }
     const functions = Object.fromEntries(bindings);
+    const programs = new Map<string, WorkflowProgram>();
     const actions: Record<string, ActionBinding> = Object.fromEntries(
         Object.entries(module.actions ?? {}).map(([name, handler]) => {
+            if ("program" in handler) {
+                const source = encodeValue(handler.program);
+                programs.set(name, readProgram(ontology, name, source));
+                const artifact = contentId(source);
+                artifacts.set(artifact, source);
+                return [name, { artifact, kind: "workflow" as const }];
+            }
             const artifact = contentId(handler.javascript);
             artifacts.set(artifact, handler.javascript);
             return [name, { artifact, export: handler.export ?? name }];
         })
     );
+    rejectCycles(programs);
     const manifest = {
         ...revisionOf(module),
         ...(module.version && { version: module.version }),
@@ -320,6 +401,7 @@ export function verifyRelease(value: unknown, expectedId?: string): ModuleReleas
             throw new TypeError("Function version mismatch for " + fn.name + ".");
     }
     const actions = manifest.implementation.actions;
+    const programs = new Map<string, WorkflowProgram>();
     for (const [name, binding] of Object.entries(actions ?? {})) {
         if (
             !Object.hasOwn(artifacts, binding.artifact) ||
@@ -327,8 +409,11 @@ export function verifyRelease(value: unknown, expectedId?: string): ModuleReleas
                 contentId(artifacts[binding.artifact]!) !== binding.artifact)
         )
             throw new TypeError("Invalid action artifact for " + name + ".");
+        if ("kind" in binding && binding.kind === "workflow")
+            programs.set(name, readProgram(manifest.ontology, name, artifacts[binding.artifact]!));
         referenced.add(binding.artifact);
     }
+    rejectCycles(programs);
     if (referenced.size !== Object.keys(artifacts).length) throw new TypeError("Unexpected artifact.");
     if (manifest.implementation.id !== fingerprint(actions ? { functions: bindings, actions } : bindings))
         throw new TypeError("Implementation digest mismatch.");

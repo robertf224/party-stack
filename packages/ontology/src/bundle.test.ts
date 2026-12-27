@@ -248,3 +248,31 @@ test("a packaged app resolves each nested module's inline functions from their o
         await rm(directory, { recursive: true, force: true });
     }
 }, 30_000);
+
+test("bundleDeployment compiles a workflow alongside an inline action", async () => {
+    const directory = await mkdtemp(resolve(import.meta.dirname, "../.test-workflow-"));
+    try {
+        const path = resolve(directory, "module.ts");
+        await writeFile(
+            path,
+            [
+                'import {module} from "@party-stack/ontology/module";',
+                'import * as s from "@party-stack/ontology/schema";',
+                "const parameters={ticket:s.string()};",
+                'const ontology=s.ontology({id:"queue",actionTypes:{process:s.actionType({parameters, returnType:s.runReference()}),assign:s.actionType({parameters})}});',
+                'export default module({ontology,actions:{assign:()=>({edits:[]}),process:{workflow:({parameters,invoke})=>{invoke("assign",parameters)}}}});',
+            ].join("\n")
+        );
+        const first = await Effect.runPromise(bundleModule(path));
+        const graph = await Effect.runPromise(bundleDeployment(path, "update"));
+        if (!("releases" in graph)) throw new Error("Expected a locked deployment.");
+        expect(graph.releases[first.id]).toEqual(first);
+        const actions = first.manifest.implementation.actions!;
+        expect(actions.process!.kind).toBe("workflow");
+        expect(actions.assign!.export).toBe("default");
+        expect(Object.values(first.artifacts)).toHaveLength(2);
+        expect(first.artifacts[actions.assign!.artifact]).not.toContain("process:");
+    } finally {
+        await rm(directory, { recursive: true, force: true });
+    }
+});

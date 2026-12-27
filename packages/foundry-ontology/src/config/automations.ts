@@ -10,7 +10,7 @@ import { structFields } from "../adapter/structFields.js";
 import { arrayProperties, exactSubsetFilter, nullFreeProperties } from "../adapter/subsetFilter.js";
 import type { ObjectSet } from "@osdk/foundry.ontologies";
 
-type UnsupportedReason = "policy" | "clock" | "shape" | "filter" | "action" | "identity";
+type UnsupportedReason = "workflow" | "policy" | "clock" | "shape" | "filter" | "action" | "identity";
 export type FoundryAutomationPlan = {
     readonly name: string;
     readonly release: string;
@@ -51,6 +51,8 @@ export const planFoundryAutomations = Effect.fn("Foundry.planAutomations")(funct
             if (ir.context || ir.policy) return unsupported("policy");
             if (planTemporalQuery(rule.query)) return unsupported("clock");
             const { action, root } = analyzeAutomation(ir, rule);
+            if (manifest.implementation.actions?.[action.name]?.kind === "workflow")
+                return unsupported("workflow");
             const read = objectRead(rule.query);
             if (!read || read.subset.page || root.query.select.length !== 1) return unsupported("shape");
             const object = ir.objectTypes.find((o) => o.name === read.subset.from.source.objectType);
