@@ -47,8 +47,12 @@ interface Session {
 
 // One author for local choices, one coalesced reconciliation pass. No work
 // depends on a component being mounted or on a particular event being delivered.
-export const makeDesktop = Effect.fn("Desktop.open")(function* (profile: Profile, connect: Connect) {
-    const { local, store, workspace } = yield* makeConnections(profile, connect);
+export const makeDesktop = Effect.fn("Desktop.open")(function* (
+    profile: Profile,
+    connect: Connect,
+    hydrate?: string
+) {
+    const { local, store, workspace } = yield* makeConnections(profile, connect, hydrate);
     const owner = yield* Effect.scope;
     const gate = yield* Semaphore.make(1);
     const events = yield* Queue.sliding<void>(1);

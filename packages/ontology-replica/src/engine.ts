@@ -15,6 +15,7 @@ import {
 } from "@party-stack/ontology-storage";
 import { tableUsage, indexSweep } from "@party-stack/ontology-storage/tables";
 import { alwaysOnlineConnectivity } from "@party-stack/runtime";
+import { decodeHydration, encodeHydration, hydrationBinding } from "./hydration.js";
 import { pendingActionRecord, sessionOntology } from "./systemOntology.js";
 import type { ConnectionLifecycle, ConnectionMonitor } from "@party-stack/connect";
 import type { DeliveryManager, DeliveryPosition } from "@party-stack/ontology-backend/delivery";
@@ -289,6 +290,7 @@ export interface ReplicaService extends OwnedReadTransaction {
     readonly sourceId: string;
     /** Reads the confirmed baseline without optimistic overrides. Neither read path acquires remote demand. */
     readonly confirmed: OwnedReadTransaction;
+    readonly dehydrate: (subset: CompiledSubset) => Effect.Effect<string | undefined, BackendError>;
     readonly snapshotSubset: (
         subset: CompiledSubset,
         confirmed?: boolean
@@ -473,6 +475,7 @@ export interface ReplicaService extends OwnedReadTransaction {
     readonly wake: Effect.Effect<void>;
 }
 interface ReplicaCommonOptions {
+    readonly hydrate?: string;
     readonly namespace: string;
     readonly ir: OntologyIR;
     /** Children's delivery state, kept by a replica that reopens under a new definition so its
@@ -1760,8 +1763,11 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
         while (yield* options.tables.transaction((tx) => positions.advance(tx, previous.progressKey!, prior)))
             yield* Effect.yieldNow;
     });
+    let pristine = false;
+    const binding = () => hydrationBinding(sourceId, signature, accessDigest, changeScope);
     const openPosition = Effect.fnUntraced(function* (tx: Transaction) {
         const stored = yield* positions.open(tx);
+        pristine = !stored;
         let current: Position = stored?.position ?? {
             sequence: 0,
             source: sourceId,
@@ -2542,11 +2548,20 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
         keys?: readonly Key[],
         requireComplete = false,
         reason: ReplicaLoad["reason"] = "demand",
-        reuseWindow = false
+        reuseWindow = false,
+        initial?: Effect.Success<ReturnType<typeof loadSubset>>
     ) =>
         Effect.suspend(() => {
             const sequences = [beginFetch()];
-            return prepareSnapshotIn(sequences, subset, keys, requireComplete, reason, reuseWindow).pipe(
+            return prepareSnapshotIn(
+                sequences,
+                subset,
+                keys,
+                requireComplete,
+                reason,
+                reuseWindow,
+                initial
+            ).pipe(
                 Effect.onExit((exit) =>
                     Exit.isSuccess(exit)
                         ? Effect.void
@@ -2562,7 +2577,8 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
         keys: readonly Key[] | undefined,
         requireComplete: boolean,
         reason: ReplicaLoad["reason"],
-        reuseWindow: boolean
+        reuseWindow: boolean,
+        initial?: Effect.Success<ReturnType<typeof loadSubset>>
     ) {
         const sequence = sequences[0]!;
         const backend = adapter;
@@ -2576,7 +2592,10 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
         // invalidated, so it proves nothing, and the load that refetches writes the coverage
         // (see `runLoad`). Earlier confirmed coverage keeps serving cached reads meanwhile.
         let provisional = false;
+        // A page did not establish a watch on this device. Its rows can
+        // render offline, but only a journal can close the handoff gap.
         const invalidated = () =>
+            (!!initial && !journalFor(subset.objectType)) ||
             coverageGenerations.get(subset.objectType) !== generation ||
             demands.get(demandKey) !== capturedDemand ||
             capturedDemand?.revision !== demandRevision;
@@ -2606,7 +2625,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
             ? { ...subset, query: headroom ? { ...prefix, limit: prefix.limit! + headroom } : prefix }
             : subset;
         let extension: Effect.Success<ReturnType<typeof planWindow>>;
-        let resolved: Effect.Success<ReturnType<typeof loadSubset>> | undefined;
+        let resolved: Effect.Success<ReturnType<typeof loadSubset>> | undefined = initial;
         if (reuseWindow && reason === "demand" && windowRequest && prefix.orderBy?.length) {
             extension = yield* boundary(
                 tables.read((tx) => planWindow(tx, backend, subset.objectType, prefix, headroom))
@@ -3018,6 +3037,33 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
         }
         yield* notify;
     });
+    if (pristine && !parentSession && options.hydrate) {
+        const frame = yield* decodeHydration(options.hydrate, binding(), options.ir, options.context).pipe(
+            Effect.option
+        );
+        if (frame._tag === "Some") {
+            const initial = frame.value;
+            const { requested, snapshot } = initial;
+            const journal = journalFor(requested.objectType);
+            if (!journal || snapshot.cursor !== undefined) {
+                const write = yield* prepareSnapshot(requested, undefined, true, "demand", false, initial);
+                yield* boundary(
+                    tables.transaction((tx) =>
+                        Effect.gen(function* () {
+                            // One cursor and its baseline become visible together, before
+                            // dispatch or any subscription can race the first read.
+                            if (journal)
+                                yield* tx.put(positions.progress, progressKey, {
+                                    ...(yield* position(tx)),
+                                    cursor: snapshot.cursor,
+                                });
+                            yield* write(tx);
+                        })
+                    )
+                ).pipe(settleWrites([write]));
+            }
+        }
+    }
     // A position in a partial feed cannot confirm an edit to an uncovered type.
     // Fall back to normal read-back unless the receipt names every affected type.
     const journalConfirms = (receipt: ActionReceipt) =>
@@ -6741,6 +6787,34 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
             }
             return result;
         }),
+        dehydrate: (subset) =>
+            access(
+                tables.read((tx) =>
+                    Effect.gen(function* () {
+                        if (parentSession) return;
+                        const proof = yield* coverageFor(tx, subset);
+                        if (
+                            !proof?.complete ||
+                            proof.invalidated ||
+                            proof.revalidate ||
+                            proof.barrierCursor !== undefined
+                        )
+                            return;
+                        const journal = journalFor(subset.objectType);
+                        const cursor = journal ? (yield* position(tx)).cursor : undefined;
+                        if (journal && (cursor === undefined || proof.snapshotCursor === undefined)) return;
+                        const rows = publicRows(
+                            subset.objectType,
+                            yield* reader(tx, true).loadSubset(subset.objectType, subset.query)
+                        );
+                        return encodeHydration({
+                            binding: binding(),
+                            subset,
+                            snapshot: { complete: true, rows, cursor },
+                        });
+                    })
+                )
+            ),
         snapshotSubset: (subset, confirmed = true) =>
             access(
                 tables.read((tx) =>

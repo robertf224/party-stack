@@ -130,6 +130,7 @@ const scenario = <Op extends Schema.Top>(operation: Op, settings: Schema.Struct.
         operations: Schema.Array(operation).check(Schema.isMinLength(6), Schema.isMaxLength(24)),
     });
 const Scenario = Schema.Struct({
+    hydrate: Schema.optional(Schema.Boolean),
     stale: Schema.Boolean,
     poll: Schema.Boolean,
     // The reference: every load and install under the sync gate.
@@ -287,6 +288,7 @@ export const RestartScenario = scenario(
         ops.increment,
     ]),
     {
+        hydrate: Schema.Boolean,
         stale: Schema.Boolean,
         poll: Schema.Boolean,
         serial: Schema.Boolean,
@@ -311,6 +313,7 @@ export const LivenessScenario = scenario(
         ops.failFetch,
     ]),
     {
+        hydrate: Schema.Boolean,
         stale: Schema.Boolean,
         poll: Schema.Literal(true),
         serial: Schema.Literal(false),
@@ -561,11 +564,49 @@ const simulate = (scenario: typeof Scenario.Type, source: Clock.Clock, device: {
                         };
                     }),
             });
+            // The browser can be handed the same, increasingly old page on
+            // every reopen. Only the first, empty store can consume its rows.
+            const hydrate = scenario.hydrate
+                ? yield* Effect.scoped(
+                      Effect.gen(function* () {
+                          const request = yield* makeReplica({
+                              namespace: "page",
+                              ir,
+                              tables: yield* Memory.make(),
+                              backend: makeOntologyBackend({
+                                  ir,
+                                  name: "page",
+                                  sourceId: backend.sourceId,
+                                  supportsIdempotency: false,
+                                  executeFunction: () => Effect.void,
+                                  applyAction: () => Effect.die("unexpected"),
+                                  scan: () =>
+                                      Effect.succeed({
+                                          complete: true,
+                                          rows: [...server.values()].map((value) => ({
+                                              key: value.id,
+                                              value,
+                                          })),
+                                      }),
+                              }),
+                              startSync: false,
+                              objectCacheGc: false,
+                              execute: () => Effect.void,
+                          });
+                          yield* request.demand(subsets.whole!);
+                          yield* request.syncOnce;
+                          const frame = yield* request.dehydrate(subsets.whole!);
+                          if (!frame) return yield* Effect.die("Missing page");
+                          return frame;
+                      })
+                  )
+                : undefined;
             const tables = yield* Memory.make();
             const open = Effect.gen(function* () {
                 const scope = yield* Scope.make();
                 const replica = yield* makeReplica({
                     namespace: "stale-oracle",
+                    hydrate,
                     ir,
                     tables,
                     backend,

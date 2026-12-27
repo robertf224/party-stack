@@ -43,7 +43,8 @@ const contract = Schema.Struct({
 const contracts = Table.make<unknown>({ name: "desktop.contracts" });
 export const makeConnections = Effect.fn("Desktop.connections")(function* (
     profile: Profile,
-    connect: Connect
+    connect: Connect,
+    hydrate?: string
 ) {
     const platform = yield* Platform;
     const key = JSON.stringify(["desktop", profile.site, profile.user]);
@@ -66,6 +67,7 @@ export const makeConnections = Effect.fn("Desktop.connections")(function* (
     });
     const store = yield* makeOntologyReplica<Catalog>({
         id: key + "-store",
+        hydrate,
         client: Effect.succeed(yield* open("catalog")),
     });
     const workspace = Effect.fn("Desktop.openWorkspace")(function* (namespace: string) {

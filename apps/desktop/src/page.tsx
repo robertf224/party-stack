@@ -1,4 +1,7 @@
+import { classifyBackendFailure } from "@party-stack/ontology-backend";
+import { dehydrateReplica } from "@party-stack/ontology-replica";
 import { compileQuery, type AnyTypedQuery, type QueryResult } from "@party-stack/ontology-spec/query";
+import { Effect } from "effect";
 import { createContext, useContext, useSyncExternalStore } from "react";
 import type {
     LiveQuerySnapshot,
@@ -7,10 +10,14 @@ import type {
     OntologyDefinition,
 } from "@party-stack/ontology";
 
-// Only the public catalog opts in. This cache lives for one render and contains
-// visible query answers, never backend credentials or replica coverage proofs.
+// One request owns the immutable React answers. Only an explicit public,
+// whole-object read can additionally seed a new replica.
 type Snapshot = LiveQuerySnapshot<unknown>;
 export type Hydration = [string, Snapshot][];
+export interface PageData {
+    answers: Hydration;
+    replica?: string;
+}
 const loading = { status: "loading" } as const;
 interface PageHandle {
     rendered: () => Snapshot;
@@ -21,6 +28,7 @@ export function page<O extends OntologyDefinition>(view: OntologyReplica<O>, see
     const snapshots = new Map(seed);
     const hydrating = new Map<string, PageHandle>();
     const pending = new Map<string, Promise<void>>();
+    let replica: string | undefined;
     const handle = <Q extends AnyTypedQuery>(query: Q, ...settings: LiveTypedOptions<Q>) => {
         const { document } = compileQuery(query, { ir: view.ir });
         const key = JSON.stringify([document, settings]);
@@ -33,14 +41,20 @@ export function page<O extends OntologyDefinition>(view: OntologyReplica<O>, see
             if (seed) return loading;
             let read = pending.get(key);
             if (!read) {
-                read = view.query(query, ...settings).then(
-                    (data) => {
+                read = view
+                    .query(query, ...settings)
+                    .then(async (data) => {
+                        if (!replica && settings[0]?.readFrom === "replica") {
+                            const frame = await Effect.runPromise(
+                                dehydrateReplica(view.replica, document).pipe(Effect.option)
+                            );
+                            if (frame._tag === "Some") replica ??= frame.value;
+                        }
                         snapshots.set(key, { status: "ready", data, completeness: "complete" });
-                    },
-                    (error) => {
-                        snapshots.set(key, { status: "error", error });
-                    }
-                );
+                    })
+                    .catch((error: unknown) => {
+                        snapshots.set(key, { status: "error", error: classifyBackendFailure("page", error) });
+                    });
                 pending.set(key, read);
             }
             throw read;
@@ -71,7 +85,11 @@ export function page<O extends OntologyDefinition>(view: OntologyReplica<O>, see
         hydrating.set(key, binding);
         return binding;
     };
-    return { handle, dehydrate: (): Hydration => Array.from(snapshots) };
+    return {
+        handle,
+
+        dehydrate: (): PageData => ({ answers: Array.from(snapshots), replica }),
+    };
 }
 export const Page = createContext<ReturnType<typeof page> | null>(null);
 export function usePageQuery<Q extends AnyTypedQuery>(query: Q, ...settings: LiveTypedOptions<Q>) {
@@ -83,7 +101,7 @@ export function usePageQuery<Q extends AnyTypedQuery>(query: Q, ...settings: Liv
     return value.status === "ready" ? (value.data as QueryResult<Q>) : undefined;
 }
 
-export function encodePage(hydration: Hydration) {
+export function encodePage(hydration: PageData) {
     // HTML parses script end tags even in non-executable JSON.
     return JSON.stringify(hydration).replaceAll("<", "\\u003c");
 }

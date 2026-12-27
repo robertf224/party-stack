@@ -14,6 +14,7 @@ interface ReplicaHostCommonOptions {
     readonly live?: boolean;
     readonly ir: OntologyIR;
     readonly context: Record<string, unknown>;
+    readonly hydrate?: string;
     readonly accessRevision?: string;
     readonly writes?: OntologyReplicaWrites;
     readonly authentication?: ConnectionMonitor;
@@ -44,6 +45,7 @@ export const makeReplicaHost = Effect.fn("OntologyHost.open")(function* (
         live: options.live,
         definition: { kind: "static", ir: options.ir },
         context: options.context,
+        hydrate: options.hydrate,
         accessRevision: options.accessRevision,
         backend,
         mutators: actionMutators(options.ir, options.writes?.mutators),

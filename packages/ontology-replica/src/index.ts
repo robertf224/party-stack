@@ -15,6 +15,7 @@ export {
     materializeQuery,
 } from "@party-stack/ontology-backend/query";
 export { type QueryProgress, satisfiesQuery } from "@party-stack/ontology-backend/query";
+export { dehydrateReplica } from "./hydration.js";
 export { QueryDemandObserver } from "./queryRows.js";
 export type { LiveQueryOptions as ReplicaLiveQueryOptions } from "./liveQuery.js";
 export { makeReplica } from "./make.js";

@@ -5,11 +5,11 @@ import { Effect, Layer } from "effect";
 import { expect, test, vi } from "vite-plus/test";
 import { makeCloud } from "./cloud";
 import { apps, type Catalog } from "./model";
-import { encodePage, page, usePageQuery } from "./page";
+import { encodePage, page, usePageQuery, type PageData } from "./page";
 import { renderPage } from "./render";
 
 function Listing() {
-    const rows = usePageQuery(apps);
+    const rows = usePageQuery(apps, { readFrom: "replica" });
     return <div>{rows?.map((a) => a.title).join(" | ")}</div>;
 }
 test("nested components automatically preload only the queries read by this request", async () => {
@@ -34,6 +34,18 @@ test("nested components automatically preload only the queries read by this requ
                     )
                 );
                 expect(query).toHaveBeenCalledTimes(1);
+                const data = JSON.parse(
+                    rendered.split('id="page" type="application/json">')[1]!.split("</script>")[0]!
+                ) as PageData;
+                expect(data.replica).toBeDefined();
+                const browser = yield* makeOntologyReplica<Catalog>({
+                    id: "browser",
+                    hydrate: data.replica,
+                    client: localClient(cloud.directory),
+                    live: false,
+                }).pipe(Effect.provideContext(platform));
+                const local = yield* browser.query(apps, { readFrom: "local" });
+                expect(local).toHaveLength(4);
                 return rendered;
             }).pipe(Effect.provide(Platform.layer(MemoryRuntime.layer)))
         )
@@ -44,9 +56,9 @@ test("nested components automatically preload only the queries read by this requ
 });
 test("serialized public results cannot close the data element", () => {
     const attempt = "</script><script>alert(1)</script>";
-    const data = encodePage([[attempt, { status: "loading" }]]);
+    const data = encodePage({ answers: [[attempt, { status: "loading" }]], replica: attempt });
     expect(data).not.toContain("<");
-    expect(JSON.parse(data)[0][0]).toEqual(attempt);
+    expect(JSON.parse(data).answers[0][0]).toEqual(attempt);
 });
 
 test("a remounted component cannot resurrect the server snapshot after live data arrived", async () => {
@@ -66,7 +78,7 @@ test("a remounted component cannot resurrect the server snapshot after live data
                     } catch (read) {
                         await read;
                     }
-                    const seed = server.dehydrate();
+                    const seed = server.dehydrate().answers;
                     expect(seed).toHaveLength(1);
                     const browser = page(catalog.view, seed);
                     const first = browser.handle(apps);

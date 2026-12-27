@@ -278,6 +278,8 @@ interface OntologyReplicaSettings<Context extends Record<string, unknown>> {
     traceRecording?: TraceRecordingMode;
     demand?: DemandPolicy;
     cache?: ReplicaOptions["cache"];
+    /** Trusted whole-object cache frame for a first open. */
+    hydrate?: ReplicaOptions["hydrate"];
     writes?: OntologyReplicaWrites;
     context?: Context;
     authentication?: ConnectionMonitor;

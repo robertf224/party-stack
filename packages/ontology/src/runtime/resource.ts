@@ -137,6 +137,7 @@ export const makeOntologyResource = Effect.fn("Ontology.acquire")(function* <
                     ).pipe(Effect.provideService(Runtime, runtime)));
                 const host = yield* makeReplicaResource({
                     backend,
+                    hydrate: opts.hydrate,
                     accessRevision: client?.description.replicaIdentity?.access,
                     ir,
                     traceRecording: opts.traceRecording,

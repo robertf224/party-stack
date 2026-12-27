@@ -114,3 +114,5 @@ Use `prepareOwnedUpgrade` to deploy a versioned authority in resumable steps. A 
 A store can supply `store.migrations` to own a physical upgrade. The `@party-stack/sql-ontology-storage/postgres-migrations` entry supports concurrent PostgreSQL index builds over existing columns and verifies the resulting indexes before activation.
 
 Use the optional ontology `id` for stable contract identity across installations. It participates in contract checks and survives metadata pulls. Access named values on authored and pulled definitions with `typeof app.Types.UserId`.
+
+Use `dehydrateReplica` to seed a new replica from a trusted server page. A confirmed, unwindowed whole-object selection can resume from its journal cursor. Other sources revalidate the rows, and existing caches always win.

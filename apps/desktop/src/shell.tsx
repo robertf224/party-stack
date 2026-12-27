@@ -54,7 +54,7 @@ function Clock() {
 }
 
 export function Shell({ desktop }: { desktop?: Desktop }) {
-    const rows = usePageQuery(apps);
+    const rows = usePageQuery(apps, { readFrom: "replica" });
     const snapshot = useSyncExternalStore(
         desktop?.subscribe ?? subscribe,
         desktop?.getSnapshot ?? serverState,

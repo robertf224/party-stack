@@ -3,7 +3,7 @@ import { webPlatform } from "@party-stack/web-runtime";
 import { Effect, Exit, Layer, Scope } from "effect";
 import { createRoot, hydrateRoot } from "react-dom/client";
 import { makeDesktop } from "./desktop";
-import { Page, page, type Hydration } from "./page";
+import { Page, page, type PageData } from "./page";
 import { Shell } from "./shell";
 import "./style.css";
 
@@ -11,13 +11,17 @@ const root = document.getElementById("root")!;
 const scope = Effect.runSync(Scope.make());
 const start = Effect.gen(function* () {
     const context = yield* Layer.build(webPlatform());
-    const desktop = yield* makeDesktop({ site: location.origin, user: "visitor" }, (name, options) =>
-        Effect.flatMap(httpClient(location.origin + "/api/" + name), (client) =>
-            client.ontology(undefined, options)
-        )
-    ).pipe(Effect.provideContext(context));
     const seed = document.getElementById("page");
-    const data = page(desktop.catalog, seed ? (JSON.parse(seed.textContent!) as Hydration) : []);
+    const payload = seed ? (JSON.parse(seed.textContent!) as PageData) : undefined;
+    const desktop = yield* makeDesktop(
+        { site: location.origin, user: "visitor" },
+        (name, options) =>
+            Effect.flatMap(httpClient(location.origin + "/api/" + name), (client) =>
+                client.ontology(undefined, options)
+            ),
+        payload?.replica
+    ).pipe(Effect.provideContext(context));
+    const data = page(desktop.catalog, payload?.answers ?? []);
     const tree = (
         <Page value={data}>
             <Shell desktop={desktop} />

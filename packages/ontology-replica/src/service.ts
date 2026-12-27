@@ -88,6 +88,9 @@ export interface ReplicaDefinitionState {
     readonly changes: Stream.Stream<OntologyIR, BackendError>;
 }
 export interface ReplicaConfiguration {
+    /** Trusted server frame from dehydrateReplica. Applies only to a new namespace
+     * with a matching source, definition and access scope. */
+    readonly hydrate?: string;
     readonly ir: OntologyIR;
     /**
      * What to do when the stored cache was written under a different definition contract.
