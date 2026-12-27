@@ -4,19 +4,15 @@ import {
     type OntologyBackendService,
 } from "@party-stack/ontology-backend";
 import { analyzeAutomation, type ModuleAutomation, type ReleaseManifest } from "@party-stack/ontology-spec";
-import { digestBytesSync } from "@party-stack/ontology-storage/blobs";
-import { Table } from "@party-stack/ontology-storage/tables";
 import { Effect, Exit, Scope } from "effect";
 import { backendDocument } from "./backend.js";
+import { fingerprint } from "./identity.js";
 import { ownedDocument } from "./owned.js";
 import { installRule } from "./runner.js";
 import type { AutomationHandle } from "./types.js";
 import type { OwnedBackendService } from "@party-stack/ontology-backend/owned";
 
 type Row = Record<string, unknown>;
-const codec = Table.make<unknown>({ name: "automation.identity" });
-const bytes = new TextEncoder();
-const fingerprint = (value: unknown) => digestBytesSync(bytes.encode(codec.encode(value)));
 
 type Source = {
     /** The service principal's authorized backend, for both reads and actions. */

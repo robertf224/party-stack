@@ -38,7 +38,13 @@ import {
     type RevisionGuard,
     type UpgradeRequest,
 } from "@party-stack/ontology-storage/module";
-import { Table, transactionMode, indexSweep, afterCommit } from "@party-stack/ontology-storage/tables";
+import {
+    Table,
+    transactionMode,
+    indexSweep,
+    afterCommit,
+    beforeCommit,
+} from "@party-stack/ontology-storage/tables";
 import { Runtime } from "@party-stack/runtime";
 import { Clock, Effect, PubSub, Redacted, Schema, Semaphore, Stream } from "effect";
 import { Temporal } from "temporal-polyfill";
@@ -75,21 +81,6 @@ import {
     type RevisionBinding,
 } from "./revision.js";
 export { resolveRelease, type FunctionResolvers };
-export { hasWorkflowActions, preparePrograms } from "./programs.js";
-export {
-    hasActiveWorkflows,
-    hasWorkflowHistory,
-    makeWorkflowRunner,
-    type WorkflowRunner,
-    type WorkflowOptions,
-} from "./workflows.js";
-export {
-    workflowOntology,
-    type WorkflowRun,
-    type WorkflowReporting,
-    type Submission as WorkflowSubmission,
-} from "./workflowOntology.js";
-export type { WorkflowState } from "./workflowStore.js";
 export { preflightRelease } from "./resolveModule.js";
 import { openUpgrade } from "./upgradeSchedule.js";
 export type { RevisionBinding } from "./revision.js";
@@ -196,6 +187,12 @@ export interface OwnedWriteTransaction extends OwnedTransaction {
     append(objectType: string, values: readonly Record<string, unknown>[]): Effect.Effect<void, BackendError>;
 }
 export interface OwnedStorageTransaction extends OwnedWriteTransaction {
+    /** Declare write intent before reading a contended shared object. */
+    get(
+        objectType: string,
+        key: Key,
+        options?: { readonly forUpdate?: boolean }
+    ): Effect.Effect<Record<string, unknown> | undefined, BackendError>;
     /** Retention is privileged. Custom action code only receives append. */
     expire(objectType: string, request: Expiration): Effect.Effect<readonly Key[], BackendError>;
     ensureIndex(objectType: string, index: Index): Effect.Effect<void, BackendError>;
@@ -209,7 +206,7 @@ export interface OwnedStorageService {
      * more than once if a transaction retries, or be rolled back entirely. */
     readonly invalidateOnWrite: (
         document: QueryDocument,
-        invalidate: (changedKeys?: readonly Key[]) => Effect.Effect<void, OntologyStorageError>
+        invalidate: (changedKeys?: readonly Key[]) => Effect.Effect<void, OntologyStorageError | BackendError>
     ) => Effect.Effect<void, BackendError, Scope.Scope | Runtime>;
     readonly projectReplication?: (
         projection: Projection
@@ -219,9 +216,10 @@ export interface OwnedStorageService {
         /** Optional public query to index before opening the read snapshot. */
         plan?: { ir: OntologyIR; document: QueryDocument }
     ) => Effect.Effect<A, E | BackendError, R>;
-    /** Stage one object and its journal entry inside the caller's Tables write.
-     * It never opens a second transaction or publishes an uncommitted change. */
-    readonly putInTransaction: OwnedStorageTransaction["put"];
+    /** Join an active write on this runtime. The batch, its journal and any
+     * dependent invalidations commit with the caller. Failure marks the
+     * entire transaction rollback-only, including when caught by the caller. */
+    readonly inTransaction: OwnedStorageService["transaction"];
     /** Data changes and their journal batch commit in the same native transaction. */
     readonly transaction: <A, E, R>(
         body: (tx: OwnedStorageTransaction) => Effect.Effect<A, E, R>
@@ -539,11 +537,13 @@ const makeOwnedCore = Effect.fnUntraced(function* (
             ensureIndex: (name, index) =>
                 boundary(Effect.flatMap(object(name), (store) => native.ensureIndex(store, index))),
             ...read(native),
+            get: (name, key, options) =>
+                boundary(Effect.flatMap(object(name), (store) => native.get(store, key, options))),
             patch: (name, key, patches) =>
                 boundary(
                     Effect.gen(function* () {
                         const store = yield* object(name);
-                        let value = yield* native.get(store, key);
+                        let value = yield* native.get(store, key, { forUpdate: true });
                         if (!value) return yield* fault("patch", "NotFound", "Object not found.");
                         for (const patch of patches) {
                             if (!patch.path.length)
@@ -595,26 +595,33 @@ const makeOwnedCore = Effect.fnUntraced(function* (
     const prepareIndexes = Effect.fnUntraced(function* (
         requests: readonly { objectType: string; index: Index }[]
     ) {
-        const missing = new Map<string, { objectType: string; index: Index }>();
+        const groups = new Map<string, Map<string, Index>>();
         for (const { objectType, index } of requests) {
             if (!model.objects[objectType]) continue;
             const id = JSON.stringify([objectType, index.name]);
-            if (!preparedIndexes.has(id)) missing.set(id, { objectType, index });
+            if (preparedIndexes.has(id)) continue;
+            const group = groups.get(objectType) ?? new Map<string, Index>();
+            group.set(id, index);
+            groups.set(objectType, group);
         }
         // A nested read (for example an earlier revision) must share the parent
         // snapshot. Optional physical work can wait until the next top-level read.
-        if (!missing.size || (yield* transactionMode(tables))) return;
-        yield* boundary(
-            storage.transaction((tx) =>
-                Effect.forEach(
-                    missing.values(),
-                    ({ objectType, index }) =>
-                        tx.ensureIndex(model.objects[objectType]!, index, { automatic: true }),
-                    { discard: true }
+        if (!groups.size || (yield* transactionMode(tables))) return;
+        // Automatic indexes are independent hints. Keep the table-wide
+        // lock for backfill local to one object type. A concurrent writer
+        // can touch the same tables in the reverse of query traversal.
+        for (const [objectType, group] of groups) {
+            yield* boundary(
+                storage.transaction((tx) =>
+                    Effect.forEach(
+                        group.values(),
+                        (index) => tx.ensureIndex(model.objects[objectType]!, index, { automatic: true }),
+                        { discard: true }
+                    )
                 )
-            )
-        );
-        for (const id of missing.keys()) preparedIndexes.add(id);
+            );
+            for (const id of group.keys()) preparedIndexes.add(id);
+        }
     });
     const prepareSubsets = (subsets: readonly import("./subset.js").CompiledSubset[]) =>
         prepareIndexes(
@@ -656,21 +663,40 @@ const makeOwnedCore = Effect.fnUntraced(function* (
         }
     });
     const notifyWrites = Effect.asVoid(PubSub.publish(wakes, undefined));
+    const write = <A, E, R>(
+        native: StorageTransaction,
+        body: (tx: OwnedStorageTransaction) => Effect.Effect<A, E, R>
+    ) =>
+        Effect.gen(function* () {
+            const { tx, changes } = mutation(native);
+            const value = yield* body(tx);
+            if (changes.size) {
+                if (replay) yield* boundary(append(native, changes));
+                if (observers.size) yield* invalidateWrites(changes);
+                yield* afterCommit(tables, notifyWrites);
+            }
+            return value;
+        });
+
     const trustedStorage: OwnedStorageService = {
-        putInTransaction: (name, value) =>
+        inTransaction: (body) =>
             Effect.gen(function* () {
                 if ((yield* transactionMode(tables)) !== "readwrite")
                     return yield* fault(
-                        "putInTransaction",
+                        "inTransaction",
                         "InvalidConfiguration",
                         "An active write in the same runtime is required."
                     );
-                const { tx, changes } = mutation(storage);
-                yield* tx.put(name, value);
-                if (replay) yield* boundary(append(storage, changes));
-                if (observers.size) yield* invalidateWrites(changes);
-                yield* afterCommit(tables, notifyWrites);
-            }),
+                return yield* write(storage, body).pipe(
+                    // The outer action can catch typed failures. Its writes may no
+                    // longer commit once a participant failed halfway through.
+                    Effect.onError(() => beforeCommit(tables, Effect.fail("Joined ontology write failed.")))
+                );
+            }).pipe(
+                Effect.mapError((error) =>
+                    error instanceof OntologyStorageError ? classifyBackendFailure("storage", error) : error
+                )
+            ),
         resultRetentionMs,
         invalidateOnWrite: (document, invalidate) =>
             Effect.gen(function* () {
@@ -740,27 +766,15 @@ const makeOwnedCore = Effect.fnUntraced(function* (
                 )
             ),
         transaction: (body) =>
-            Effect.gen(function* () {
-                const result = yield* storage
-                    .transaction((native) =>
-                        Effect.gen(function* () {
-                            const { tx, changes } = mutation(native);
-                            const value = yield* body(tx);
-                            if (replay && changes.size) yield* append(native, changes);
-                            if (observers.size) yield* invalidateWrites(changes);
-                            return { value, changed: changes.size > 0 };
-                        })
+            storage
+                .transaction((native) => write(native, body))
+                .pipe(
+                    Effect.mapError((error) =>
+                        error instanceof OntologyStorageError
+                            ? classifyBackendFailure("storage", error)
+                            : error
                     )
-                    .pipe(
-                        Effect.mapError((error) =>
-                            error instanceof OntologyStorageError
-                                ? classifyBackendFailure("storage", error)
-                                : error
-                        )
-                    );
-                if (result.changed) yield* notifyWrites;
-                return result.value;
-            }),
+                ),
     };
     const prepare = Effect.fn("OwnedBackend.prepare")(function* (invocation: ActionRequest) {
         const authorization = yield* CurrentActionAuthorization;

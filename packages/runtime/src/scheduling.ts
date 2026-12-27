@@ -1,5 +1,5 @@
 import { afterCommit, beforeCommit } from "@party-stack/ontology-storage/tables";
-import { Cause, Clock, Effect, Exit, FiberHandle, Schedule, Scope, Semaphore } from "effect";
+import { Cause, Clock, Context, Effect, Exit, FiberHandle, Schedule, Scope, Semaphore } from "effect";
 import { makeProcessAlarm, type Alarm, type MakeAlarm } from "./Alarm.js";
 import { RuntimeError } from "./RuntimeError.js";
 import type { DeadlineSource, SchedulerService } from "./Scheduler.js";
@@ -135,7 +135,17 @@ export const makeScheduler = Effect.fnUntraced(function* (
                     if (closed) return yield* failure("Closed runtime.");
                     if (!name || sources.has(name))
                         return yield* failure("Expected a unique nonempty source name.");
-                    sources.set(name, { name, source, retryAt: 0 });
+                    // The writer arming a timer and the request delivering a wake
+                    // can be different principals. A merge retains request-only
+                    // grants. Replace services for dispatch. Keep next inside the
+                    // writer's transaction during deadline reconciliation.
+                    const owner = yield* Effect.context<never>();
+                    // Use the same clock for eligibility and execution, even if
+                    // the host supplies a scoped clock only when delivering a wake.
+                    const runDue: DeadlineSource["runDue"] = Effect.updateContext(source.runDue, (delivery) =>
+                        Context.add(owner, Clock.Clock, Context.get(delivery, Clock.Clock))
+                    );
+                    sources.set(name, { name, source: { next: source.next, runDue }, retryAt: 0 });
                     yield* arm.pipe(
                         Effect.onError(() =>
                             Effect.sync(() => {

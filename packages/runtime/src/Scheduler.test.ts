@@ -1,7 +1,7 @@
 import { makeOntologyStorage, makeStorageModel } from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Table, type TablesService } from "@party-stack/ontology-storage/tables";
-import { Deferred, Effect, Fiber, Scope } from "effect";
+import { Context, Clock, Deferred, Effect, Fiber, Scope } from "effect";
 import { TestClock } from "effect/testing";
 import { expect, test } from "vite-plus/test";
 import { MemoryBlobBytesStore } from "./memory/MemoryBlobBytesStore.js";
@@ -499,5 +499,76 @@ test("alarm uses final state and a failed alarm rolls back the writer", () =>
                 tables.delete(pending, "item").pipe(Effect.andThen(scheduler.refresh))
             );
             expect(yield* tables.get(slot, "at")).toBeUndefined();
+        })
+    ));
+
+const actor = Context.Reference<string | undefined>("test/AlarmActor", { defaultValue: () => undefined });
+const requestOnly = Context.Reference<string | undefined>("test/AlarmRequest", {
+    defaultValue: () => undefined,
+});
+test.each(["native", "process"])(
+    "%s wakes dispatch with the registered services, never the initiating request",
+    (kind) =>
+        run(
+            Effect.gen(function* () {
+                const native = kind === "native" ? platform() : undefined;
+                const tables = yield* Memory.make();
+                const { scheduler } = yield* make(tables, native?.bind);
+                const observed: unknown[] = [];
+                yield* scheduler
+                    .register("task", {
+                        next: read(tables),
+                        runDue: Effect.gen(function* () {
+                            observed.push([yield* actor, yield* requestOnly]);
+                            yield* tables.delete(pending, "item");
+                        }),
+                    })
+                    .pipe(Effect.provideService(actor, "worker"));
+                yield* scheduler.start;
+                for (const request of ["reader", "admin"]) {
+                    yield* Effect.gen(function* () {
+                        const at = yield* Clock.currentTimeMillis;
+                        yield* tables.withTransaction(
+                            tables.put(pending, "item", at).pipe(Effect.andThen(scheduler.refresh))
+                        );
+                        if (native) yield* native.fire;
+                        else yield* advance(1);
+                        expect(yield* actor).toBe(request);
+                        expect(yield* requestOnly).toBe(request);
+                    }).pipe(
+                        Effect.provideService(actor, request),
+                        Effect.provideService(requestOnly, request)
+                    );
+                }
+                expect(observed).toEqual([
+                    ["worker", undefined],
+                    ["worker", undefined],
+                ]);
+            })
+        )
+);
+
+test("a native wake checks eligibility and runs the source on one clock", () =>
+    run(
+        Effect.gen(function* () {
+            const native = platform();
+            const tables = yield* Memory.make();
+            const { scheduler } = yield* make(tables, native.bind);
+            let observed: number | undefined;
+            yield* scheduler.register("clock", {
+                next: read(tables),
+                runDue: Effect.gen(function* () {
+                    observed = yield* Clock.currentTimeMillis;
+                    yield* tables.delete(pending, "item");
+                }),
+            });
+            yield* tables.put(pending, "item", 5_000);
+            yield* scheduler.start;
+            yield* TestClock.setTime(5_000).pipe(
+                Effect.andThen(native.fire),
+                Effect.provide(TestClock.layer())
+            );
+            expect(observed).toBe(5_000);
+            expect(native.state.at).toBeNull();
         })
     ));

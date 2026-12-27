@@ -64,6 +64,31 @@ Changing the rule starts a new baseline. Changing the package version alone
 preserves pending work. For platform-native deployment, check the target plan
 instead of starting a second worker.
 
+## Resume a workflow
+
+A workflow implements an ordinary action. The [host example](../ontology-host/README.md#workflows)
+shows how to author one. Acceptance writes the run and the calling action's
+receipt atomically. The program is pinned by digest. Opening an activity view
+projects the same run object through a policy.
+
+The host installs one `automate` rule over two queries on the private execution
+ontology. One selects deadlines at or before `now()`, including expired leases.
+The other selects waits whose observed version of the source predates a write.
+The queries share a bounded dispatch budget. A wait with a timeout can match
+both, so their union uses the run ID as its key.
+
+The interpreter claims one revision through an action and saves the source
+version before reading the wait condition. A write that races the read still
+wakes the wait. Only the current claim can advance the checkpoint. The claim
+expires after a minute. A new worker reuses the original dispatch ID within
+the receiving action's receipt window. An ambiguous write without a safe
+retry leaves the run `uncertain`.
+
+Each installation has one runtime owner. A local `waitFor` currently rechecks
+on writes anywhere in its source ontology. A remote source needs a recheck
+interval. A wait observes current membership, so model a short-lived event
+as a persistent object when every occurrence matters.
+
 ## Schedule a task at its due time
 
 Assume `ready` is a typed query for active tasks. It selects the string primary

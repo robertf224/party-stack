@@ -197,14 +197,15 @@ time boundary or timeout. Recheck critical preconditions inside the action.
 the first call. A retry continues with the saved items. No transaction stays
 open during a wait.
 
-Each accepted run also has a read-only `WorkflowRun` object. Its key is the
+The durable checkpoint is a `WorkflowRun` object. Readers get a read-only
+projection of that same object. Its key is the
 `runId` in the receipt. An authenticated requester sees their own submissions.
 The execution account sees every run it owns. Open this separate ontology
 explicitly to serve an activity page. A projected app receives no implicit
 right to it.
 
 ```ts
-import { workflowOntology } from "@party-stack/ontology-backend/owned";
+import { workflowOntology } from "@party-stack/ontology-automations";
 import { compileQuery, count, queryBuilder } from "@party-stack/ontology-spec/query";
 
 const view = yield * binding.get({ user: "alice" });
@@ -221,13 +222,15 @@ if (view.workflows) {
 Ordinary replicas can follow that binding with a live query. `step` is the
 zero-based current step, equal to `steps` after success. `attempts` counts action
 dispatch attempts including retries. `wakeAt` reports a scheduled delay, retry
-or query timeout. `failure` is a code. The row and its journal entry commit
-with the checkpoint. Raw arguments, intermediate results, private lease
-deadlines and failure messages stay out of the published view.
+or query timeout. `failure` is a code. Raw arguments, intermediate results,
+private lease deadlines and failure messages stay out of the published view.
+The store disables journal retention to avoid copying inputs into past versions.
+Activity readers use a snapshot and watch, so they see current progress and
+can miss intermediate states.
 
-Run state, program bytes, inputs and step receipts live in runtime Tables.
-The runtime scheduler resumes pending work after eviction on a platform with
-durable wakes. Running programs keep their control flow across a redeploy.
+A temporal automation reads the execution ontology and resumes eligible runs.
+With a durable platform wake it can continue after eviction. Running programs
+keep their control flow across a redeploy.
 They use currently installed action handlers and policy. Incompatible
 contracts stop a run and changing the service identity isolates its state.
 An acknowledged receipt can expire. The runner stops an ambiguous

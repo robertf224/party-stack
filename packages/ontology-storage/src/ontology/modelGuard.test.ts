@@ -109,3 +109,25 @@ it.effect.prop(
         }),
     { arbitrary: { runs: 60, seed: "model-guard-v1" } }
 );
+
+it.effect("object reads with write intent join a writer and reject a read-only snapshot", () =>
+    Effect.gen(function* () {
+        const model = yield* makeStorageModel({
+            namespace: "locking",
+            ir,
+            schemas: { Item: Schema.Struct({ id: Schema.String }) },
+        });
+        const storage = makeOntologyStorage(model, yield* Memory.make());
+        const item = model.objects.Item;
+        const lock = storage.get(item, "shared", { forUpdate: true });
+        yield* storage.transaction((tx) =>
+            Effect.gen(function* () {
+                expect(yield* tx.get(item, "shared", { forUpdate: true })).toBeUndefined();
+                yield* tx.put(item, { id: "shared" });
+                expect(yield* lock).toEqual({ id: "shared" });
+            })
+        );
+        expect(yield* Effect.isFailure(storage.withReadTransaction(lock))).toBe(true);
+        expect(yield* storage.withReadTransaction(storage.get(item, "shared"))).toEqual({ id: "shared" });
+    })
+);

@@ -9,6 +9,7 @@
 "@party-stack/ontology-replica": minor
 "@party-stack/connect": minor
 "@party-stack/sql-ontology-storage": patch
+"@party-stack/runtime": patch
 "@party-stack/durable-object-runtime": minor
 ---
 
@@ -19,3 +20,7 @@ Run query-driven actions on the runtime scheduler. Start with new entries by def
 Bundle typed `onEnter` rules in a release, infer query keys, and activate on the host under a pinned execution account with freshly resolved permissions. Check Foundry compatibility and build disabled monitor drafts locally. Unsupported resources block native deployment.
 
 Implement actions with a typed workflow. Validate portable programs during packaging, accept runs in the action transaction and resume from checkpoints after eviction. A workflow can invoke actions, sleep for a duration or until an instant, wait on queries and process a stable selection by key. Foreground calls and automation submissions use the same action and receipt. Query and replicate the read-only WorkflowRun ontology as the requester or execution account.
+
+Workflow execution now uses the same temporal automations as other scheduled work. Import the workflow helpers and dashboard contract from `@party-stack/ontology-automations`. The host issues a fresh policy projection for the installation account. Scheduler dispatch uses the registered context and keeps caller permissions out of later wakes.
+
+Use `storage.inTransaction` for a second owned ontology participating in an active write on the same store. A joined failure aborts the entire write. Declare write intent with `get(type, key, { forUpdate: true })` on the trusted transaction. Automatic index backfills release each object type's locks before starting the next.

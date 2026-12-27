@@ -1,7 +1,6 @@
+import { hasWorkflowActions, preparePrograms } from "@party-stack/ontology-automations";
 import {
     deploy as install,
-    hasWorkflowActions,
-    preparePrograms,
     bindInvocation,
     preflightRelease,
     resolveRelease,

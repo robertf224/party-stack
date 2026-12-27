@@ -1,40 +1,16 @@
 import { it } from "@effect/vitest";
+import { BackendError, type ActionRequest, type OntologyBackendService } from "@party-stack/ontology-backend";
+import { queryHandler } from "@party-stack/ontology-backend";
+import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
 import { schema as s, workflow } from "@party-stack/ontology-spec";
 import { and, eq, lte, now } from "@party-stack/ontology-spec/query";
-import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Runtime } from "@party-stack/runtime";
-import { RuntimeError, type MakeAlarm } from "@party-stack/runtime";
-import { makeTestRuntime, memoryRuntimeFixture } from "@party-stack/runtime/testing";
 import { Fiber, Deferred, Effect, Exit, Schema, Scope } from "effect";
 import { TestClock } from "effect/testing";
 import { Temporal } from "temporal-polyfill";
-import { makeOwnedBackend } from "./owned.js";
-import { workflowOntology } from "./workflowOntology.js";
-import { BackendError, type ActionRequest, type OntologyBackendService } from "./index.js";
-import { queryHandler } from "./index.js";
-
-const fixture = Effect.fnUntraced(function* () {
-    const tables = yield* Memory.make();
-    const slot = { at: null as number | null, fail: false };
-    const alarm: MakeAlarm = () =>
-        Effect.succeed({
-            guarantee: "at-least-once",
-            get: Effect.sync(() => slot.at),
-            set: (at) =>
-                Effect.gen(function* () {
-                    if (slot.fail) return yield* new RuntimeError({ operation: "set", cause: "unavailable" });
-                    slot.at = at;
-                }),
-        });
-    const open = makeTestRuntime({
-        ...memoryRuntimeFixture("test", "jobs"),
-        alarm,
-        tables: Effect.succeed(tables),
-    });
-    return { open, slot };
-});
-
-import { makeWorkflowRunner } from "./workflows.js";
+import { fixture } from "./fixture.js";
+import { activateWorkflows, makeWorkflowRunner, workflowScope } from "./workflows.js";
+import { workflowStore } from "./workflowStore.js";
 
 const ontology = s.ontology({
     id: "recruiting",
@@ -313,7 +289,8 @@ it.effect.prop(
             yield* Deferred.await(committed);
             expect(slot.at).toBe(60_000);
             yield* Scope.close(first, Exit.void);
-            yield* TestClock.adjust(60_000);
+            // Reopening before expiry may recheck the query but cannot steal the lease.
+            yield* TestClock.adjust(59_999);
             const next = yield* host(retention);
             const resumed = yield* next.start({
                 ...next.owner,
@@ -323,6 +300,11 @@ it.effect.prop(
                 },
             });
             yield* next.runtime.scheduler.start;
+            yield* next.wake;
+            expect(slot.at).toBe(60_000);
+            expect(sent).toHaveLength(1);
+            expect(yield* resumed.state(input.id)).toMatchObject({ status: "running" });
+            yield* TestClock.adjust(1);
             yield* next.wake;
             expect(calls()).toBe(1);
             if (retention > 60_000) {
@@ -410,24 +392,21 @@ it.effect("creating a durable run joins its caller's transaction including rollb
     Effect.gen(function* () {
         const { host, slot, calls } = yield* setup;
         const { owner, runtime, wake } = yield* host();
-        const dashboard = yield* makeOwnedBackend({ namespace: "activity", ir: workflowOntology }).pipe(
+        const store = yield* workflowStore(workflowScope("staff", ontology), "robot").pipe(
             Effect.provideService(Runtime, runtime)
         );
-        const reporting = { runAs: "robot", storage: dashboard.storage };
-        const runner = yield* makeWorkflowRunner({
-            ir: ontology,
-            identity: "staff",
-            backend: owner,
-            owner,
-            reporting,
-        }).pipe(Effect.provideService(Runtime, runtime));
+        const dashboard = store.database;
+        const runner = yield* activateWorkflows(
+            { ir: ontology, identity: "staff", owner, backend: owner },
+            store
+        ).pipe(Effect.provideService(Runtime, runtime));
         const row = dashboard.storage.read((tx) => tx.get("WorkflowRun", input.id));
         yield* runtime.scheduler.start;
         const create = runner.start(review("a"), {
             ...input,
             submission: { action: "schedule", requestedBy: "editor" },
         });
-        expect(yield* Effect.isFailure(dashboard.storage.putInTransaction("WorkflowRun", {}))).toBe(true);
+
         const before = slot.at;
         expect(
             yield* Effect.isFailure(
@@ -437,15 +416,13 @@ it.effect("creating a durable run joins its caller's transaction including rollb
         expect(slot.at).toEqual(before);
         expect(yield* runner.state(input.id)).toBeUndefined();
         expect(yield* row).toBeUndefined();
-        expect((yield* dashboard.changes!.pull({})).commits).toHaveLength(0);
+        expect(dashboard.changes).toBeUndefined();
         yield* runtime.tables.withTransaction(create);
         expect(yield* row).toMatchObject({ status: "pending", requestedBy: "editor" });
         yield* wake;
         expect(calls()).toBe(1);
         expect(yield* row).toMatchObject({ status: "waiting", step: 1, attempts: 1 });
-        const journal = yield* dashboard.changes!.pull({});
-        expect(journal.commits.length).toBeGreaterThan(1);
-        expect(JSON.stringify(journal)).not.toContain("report-ada");
+        expect((yield* row)?.continuation).toMatchObject({ values: expect.anything() });
     })
 );
 it.effect("a later rejection cannot clear the ambiguity of an earlier dispatch", ({ expect }) =>
@@ -554,5 +531,73 @@ it.effect("bad dynamic delays stop the run, and never fire the next action", ({ 
             failure: "InvalidProgram",
         });
         expect(yield* ready.decision()).toBeUndefined();
+    })
+);
+
+it.effect("a competing or expired worker cannot claim or finish a newer instruction", ({ expect }) =>
+    Effect.gen(function* () {
+        const { owner, runtime } = yield* provide();
+        const store = yield* workflowStore(workflowScope("staff", ontology), "robot").pipe(
+            Effect.provideService(Runtime, runtime)
+        );
+        const runner = yield* activateWorkflows(
+            { ir: ontology, identity: "staff", owner, backend: owner },
+            store
+        ).pipe(Effect.provideService(Runtime, runtime));
+        yield* runner.start(review("first"), input);
+        const read = store.ready.read.pipe(Effect.orDie);
+        const [row] = (yield* read).rows;
+        expect(row).toEqual({ id: input.id, version: 0 });
+        const claims = yield* Effect.all([store.claim(row!), store.claim(row!)], {
+            concurrency: "unbounded",
+        });
+        const first = claims.find((x) => x);
+        expect(claims.filter(Boolean)).toHaveLength(1);
+        const version = first!.run.version;
+        expect(yield* store.claim({ id: input.id, version })).toBeUndefined();
+        expect((yield* read).rows).toEqual([]);
+        yield* TestClock.adjust(60_000);
+        const next = yield* store.claim({ id: input.id, version });
+        expect(next?.run.version).toBe(version + 1);
+        expect(yield* store.update({ ...first!.run, status: "failed", failure: "Timeout" })).toBe(false);
+        expect(yield* store.state(input.id)).toMatchObject({ status: "running" });
+        expect(
+            yield* store.update({ ...next!.run, status: "completed", result: { clearance: "redacted" } })
+        ).toBe(true);
+        expect(yield* store.update({ ...next!.run, status: "failed" })).toBe(false);
+        const lookup = store.database.storage.read((tx) => tx.get("WorkflowRun", input.id));
+        expect(yield* lookup).toMatchObject({
+            status: "completed",
+            continuation: { values: {}, result: { clearance: "redacted" } },
+        });
+        expect((yield* lookup)?.dueAt).toBeUndefined();
+        expect(yield* store.database.storage.read((tx) => tx.get("WorkflowSource", "domain"))).toMatchObject({
+            active: 0,
+        });
+    })
+);
+
+it.effect("a full clock window cannot starve a wait woken by a domain write", ({ expect }) =>
+    Effect.gen(function* () {
+        const { start, approve, wake, runtime } = yield* provide();
+        const runner = yield* start();
+        yield* runtime.scheduler.start;
+        yield* runner.start(review("waiting"), input);
+        yield* wake;
+        expect(yield* runner.state(input.id)).toMatchObject({ status: "waiting", step: 1 });
+        const delay = workflow({
+            ontology,
+            parameters: {},
+            steps: ({ sleep }) => {
+                sleep(100_000);
+            },
+        });
+        for (let i = 0; i < 36; i++) yield* runner.start(delay, { id: "timer" + i, parameters: {} });
+        yield* approve();
+        yield* wake;
+        expect((yield* runner.state(input.id))?.step).toBeGreaterThan(1);
+        for (let i = 0; i < 4; i++) yield* wake;
+        expect((yield* runner.state(input.id))?.status).toBe("completed");
+        for (let i = 0; i < 36; i++) expect((yield* runner.state("timer" + i))?.status).toBe("sleeping");
     })
 );

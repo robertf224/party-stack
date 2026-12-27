@@ -1,5 +1,6 @@
 import { it } from "@effect/vitest";
-import { workflowOntology } from "@party-stack/ontology-backend/owned";
+import { workflowOntology } from "@party-stack/ontology-automations";
+import { CurrentExecutionContext } from "@party-stack/ontology-backend/policy";
 import { materializeQuery } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { makeReplica } from "@party-stack/ontology-replica";
@@ -283,7 +284,8 @@ it.effect("installation identity is separate from the caller, release and fresh 
         const seen: string[] = [];
         const host = yield* makeHost({
             resolvePrincipal: ({ user, deployment }) =>
-                Effect.sync(() => {
+                Effect.map(CurrentExecutionContext, (ambient) => {
+                    if (ambient) throw new Error("An invocation leaked into scheduled work.");
                     seen.push(deployment + ":" + String(user));
                     return current ? { user: current, secret: "only in the host" } : undefined;
                 }),
@@ -298,12 +300,19 @@ it.effect("installation identity is separate from the caller, release and fresh 
             release: plan.release,
         });
         const binding = yield* host.bind("accounts", ontology);
-        const editor = yield* binding.get({ user: "editor" });
+        const editor = yield* binding
+            .get({ user: "editor" })
+            .pipe(Effect.provideService(CurrentExecutionContext, { user: "editor" }));
         const guest = yield* binding.get({ user: "guest" });
         const robot = yield* binding.get({ user: "robot" });
         const dashboard = yield* editor.workflows!;
         const unrelated = yield* guest.workflows!;
         const service = yield* robot.workflows!;
+        expect(dashboard.ir.objectTypes.map((type) => type.name)).toEqual(["WorkflowRun"]);
+        expect(dashboard.ir.actionTypes).toEqual([]);
+        expect(dashboard.ir.objectTypes[0]!.properties.map((field) => field.name).sort()).toEqual(
+            workflowOntology.objectTypes[0]!.properties.map((field) => field.name).sort()
+        );
         const privateId = "sensitive-ticket";
         yield* editor.backend.applyAction(add(privateId));
         const request = schedule(privateId);
@@ -314,6 +323,22 @@ it.effect("installation identity is separate from the caller, release and fresh 
         ]);
         expect((yield* unrelated.backend.query(listed)).rows).toEqual([]);
         expect((yield* service.backend.query(listed)).rows).toHaveLength(1);
+        for (const view of [dashboard, service]) {
+            expect(yield* Effect.isFailure(view.backend.query(objectSubset("WorkflowProgram")))).toBe(true);
+            expect(
+                yield* Effect.isFailure(
+                    view.backend.applyAction({
+                        id: "takeover",
+                        name: "claim",
+                        parameters: { id, version: 0 },
+                    })
+                )
+            ).toBe(true);
+            const run = (yield* view.backend.query(listed)).rows[0]!.value;
+            expect(run).not.toHaveProperty("continuation");
+            expect(run).not.toHaveProperty("input");
+            expect(run).not.toHaveProperty("program");
+        }
         yield* TestClock.adjust(99);
         const first = (yield* settled(
             dashboard.backend.query(listed),

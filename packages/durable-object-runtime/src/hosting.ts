@@ -1,5 +1,6 @@
+import { preparePrograms } from "@party-stack/ontology-automations";
 import { BackendError } from "@party-stack/ontology-backend";
-import { deploy, preparePrograms, type FunctionResolvers } from "@party-stack/ontology-backend/owned";
+import { deploy, type FunctionResolvers } from "@party-stack/ontology-backend/owned";
 import {
     activateAutomations,
     openWorkflows,

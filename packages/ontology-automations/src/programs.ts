@@ -1,14 +1,18 @@
+import { BackendError } from "@party-stack/ontology-backend";
+import { actionExpressions } from "@party-stack/ontology-backend/actions";
+import {
+    CurrentActionAuthorization,
+    CurrentExecutionContext,
+    receiptScope,
+} from "@party-stack/ontology-backend/policy";
 import { replicaOwner } from "@party-stack/ontology-spec/utils";
 import { readProgram, verifyRelease } from "@party-stack/ontology-storage/module";
 import { Effect } from "effect";
-import { actionExpressions } from "./actions.js";
-import { BackendError } from "./errors.js";
 import { fingerprint } from "./identity.js";
-import { CurrentActionAuthorization, CurrentExecutionContext, receiptScope } from "./policy.js";
-import { makeWorkflowRunner, hasActiveWorkflows, type WorkflowRunner } from "./workflows.js";
-import type { OntologyBackendService } from "./index.js";
-import type { OwnedBackendService, OwnedModuleOptions } from "./owned.js";
-import type { WorkflowReporting } from "./workflowOntology.js";
+import { activateWorkflows, workflowScope, type WorkflowRunner } from "./workflows.js";
+import { workflowStore } from "./workflowStore.js";
+import type { OntologyBackendService } from "@party-stack/ontology-backend";
+import type { OwnedBackendService, OwnedModuleOptions } from "@party-stack/ontology-backend/owned";
 import type { ModuleRelease, ReleaseManifest } from "@party-stack/ontology-spec";
 
 const unbound = () =>
@@ -61,24 +65,28 @@ export function preparePrograms(input: ModuleRelease) {
             return { runId };
         });
     }
-    const activate = Effect.fn("Program.activate")(function* (source: {
-        readonly identity: string;
-        readonly reporting?: WorkflowReporting;
-        readonly backend: OntologyBackendService;
-        readonly owner: OwnedBackendService;
-    }) {
-        if (!programs && !(yield* hasActiveWorkflows(source.identity, ir))) return;
-        const runner = yield* makeWorkflowRunner({ ...source, ir });
-        yield* Effect.acquireRelease(
-            Effect.sync(() => {
-                active = runner;
-            }),
-            () =>
+    const open = Effect.fn("Program.open")(function* (identity: string, runAs: string) {
+        const store = yield* workflowStore(workflowScope(identity, ir), runAs);
+        if (!programs && !store.initial) return;
+        const dashboard = store.database;
+        if (!programs && !store.initial?.active) return { dashboard };
+        const activate = Effect.fn("Program.activate")(function* (source: {
+            readonly backend: OntologyBackendService;
+            readonly owner: OwnedBackendService;
+        }) {
+            const runner = yield* activateWorkflows({ ...source, ir, identity, runAs }, store);
+            yield* Effect.acquireRelease(
                 Effect.sync(() => {
-                    if (active === runner) active = undefined;
-                })
-        );
-        return runner;
+                    active = runner;
+                }),
+                () =>
+                    Effect.sync(() => {
+                        if (active === runner) active = undefined;
+                    })
+            );
+            return runner;
+        });
+        return { dashboard, activate };
     });
-    return { mutators, activate };
+    return { mutators, open };
 }

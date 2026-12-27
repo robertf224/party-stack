@@ -109,6 +109,9 @@ export const maintainConnect = Effect.fn("Connect.schedule")(function* (
                               row.at.round({ smallestUnit: "millisecond", roundingMode: "ceil" })
                                   .epochMilliseconds
                           ),
+                      // One call already sweeps a full batch. Let the next
+                      // wake take the next head, even if it is overdue.
+                      batchSize: 1,
                       run: () => connect.collectExpired(),
                   });
         const refresh =

@@ -1,6 +1,3 @@
-import { installRule } from "./runner.js";
-import type { Automation } from "./types.js";
-
 export type {
     Automation,
     AutomationQuery,
@@ -12,6 +9,14 @@ export type {
 export { backendQuery } from "./backend.js";
 export { ownedQuery } from "./owned.js";
 
-/** Run a local Effect when a key enters the query. */
-export const automate = <Row, E>(definition: Automation<Row, E>) => installRule(definition);
+export { automate } from "./runner.js";
 export { runAutomations } from "./release.js";
+
+export { hasWorkflowActions, preparePrograms } from "./programs.js";
+export { makeWorkflowRunner, type WorkflowRunner, type WorkflowOptions } from "./workflows.js";
+export {
+    workflowOntology,
+    type WorkflowRun,
+    type Submission as WorkflowSubmission,
+} from "./workflowOntology.js";
+export type { WorkflowState } from "./workflowStore.js";

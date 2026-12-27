@@ -5,9 +5,11 @@ import type { Scope } from "effect";
 
 /** A subsystem that owns its deadlines, progress and recovery state. */
 export interface DeadlineSource {
-    /** Read the earliest deadline in epoch milliseconds, or null for no work. */
+    /** Read the earliest deadline in epoch milliseconds, or null for no work.
+     * May join an active writer. Read scheduling data without relying on request identity. */
     readonly next: Effect.Effect<number | null, unknown>;
-    /** Recheck eligibility and make one bounded pass. Safe on late or repeated delivery. */
+    /** Recheck eligibility and make one bounded pass. Safe on late or repeated delivery.
+     * Uses the registered services and the delivery clock, independent of who woke the host. */
     readonly runDue: Effect.Effect<void, unknown>;
 }
 

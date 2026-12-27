@@ -623,3 +623,36 @@ it.effect(
             expect(slot.at).toBeNull();
         })
 );
+
+it.effect("one wake shares its budget across revisions caused by the automation itself", ({ expect }) =>
+    Effect.gen(function* () {
+        const { open, slot } = yield* fixture();
+        const runtime = yield* open;
+        const backend = yield* makeOwnedBackend({ ir }).pipe(Effect.provideService(Runtime, runtime));
+        const replace = (at: number) =>
+            backend.storage.transaction((tx) => tx.put("Task", { id: "chain", ready: true, at }));
+        const seen: number[] = [];
+        yield* automate({
+            name: "chain",
+            query: ownedQuery(backend, ready),
+            key: "id",
+            revision: (row) => String(row.at),
+            batchSize: 3,
+            run: (row) =>
+                Effect.gen(function* () {
+                    seen.push(row.at);
+                    if (row.at < 6) yield* replace(row.at + 1);
+                }),
+        }).pipe(Effect.provideService(Runtime, runtime));
+        yield* runtime.scheduler.start;
+        yield* replace(0);
+        yield* runtime.scheduler.wake;
+        expect(seen).toEqual([0, 1, 2]);
+        expect(slot.at).toBe(0);
+        yield* runtime.scheduler.wake;
+        expect(seen).toEqual([0, 1, 2, 3, 4, 5]);
+        yield* runtime.scheduler.wake;
+        expect(seen).toEqual([0, 1, 2, 3, 4, 5, 6]);
+        expect(slot.at).not.toBe(0);
+    })
+);

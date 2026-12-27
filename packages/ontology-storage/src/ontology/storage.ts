@@ -57,6 +57,13 @@ export interface ReadStorageTransaction {
     ) => Effect.Effect<Row<A>[] | undefined, OntologyStorageError>;
 }
 export interface StorageTransaction extends ReadStorageTransaction {
+    /** Request write intent on the first read, including a missing key.
+     * Avoids competing shared-lock upgrades on read/modify/write paths. */
+    readonly get: <A, K extends Key>(
+        object: ObjectStore<A, K>,
+        key: NoInfer<K>,
+        options?: { readonly forUpdate?: boolean }
+    ) => Effect.Effect<A | undefined, OntologyStorageError>;
     /** Insert a batch of new objects. Return the canonical values for publication. */
     readonly append: <A>(
         object: ObjectStore<A>,
@@ -321,10 +328,14 @@ export function makeOntologyStorage(
                 mutation(Effect.flatMap(binding(object), (b) => appendObjects(b, values))),
             expire: (object, request) =>
                 mutation(Effect.flatMap(binding(object), (b) => expireObjects(b, request))),
-            get: Effect.fnUntraced(function* <A, K extends Key>(object: ObjectStore<A, K>, input: K) {
+            get: Effect.fnUntraced(function* <A, K extends Key>(
+                object: ObjectStore<A, K>,
+                input: K,
+                options?: { readonly forUpdate?: boolean }
+            ) {
                 const definition = yield* store(object);
                 yield* guard;
-                const value = yield* tx.get(definition.table, yield* key(object, input));
+                const value = yield* tx.get(definition.table, yield* key(object, input), options);
                 return value === undefined
                     ? undefined
                     : ((yield* convert("decode", () => definition.decode(value))) as A);
@@ -441,7 +452,7 @@ export function makeOntologyStorage(
             : operation(false, (tx) => tx.query(request, options as Query));
     }
     return {
-        get: (object, key) => operation(false, (tx) => tx.get(object, key)),
+        get: (object, key, options) => operation(!!options?.forUpdate, (tx) => tx.get(object, key, options)),
         query,
         append: (object, values) => operation(true, (tx) => tx.append(object, values)),
         expire: (object, request) => operation(true, (tx) => tx.expire(object, request)),

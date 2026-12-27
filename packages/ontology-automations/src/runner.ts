@@ -91,14 +91,19 @@ export const installRule = Effect.fn("Automation.install")(function* <Row, E>(
             return at === Infinity ? null : at;
         });
 
-    // Neither the query nor any action runs in the notifying transaction.
+    // The firing action's own writes are rechecked before returning. Preserve
+    // the recovery alarm until then. An independent writer always requests
+    // an immediate wake, even if our own write already dirtied this source.
+    let executing: number | undefined;
     const mark = Effect.fnUntraced(function* (keys?: readonly string[]) {
         const previous = yield* tables.get(checkpoints, name, { forUpdate: true });
         const seeding = !definition.includeExisting && (!previous || previous.seeding) ? true : undefined;
-        if (previous?.pending === null && previous.seeding === seeding) return;
+        const own = executing !== undefined && executing === (yield* Effect.fiberId);
+        const at = seeding ? (previous?.at ?? null) : own ? (previous?.at ?? 0) : 0;
+        if (previous?.pending === null && previous.seeding === seeding && previous.at === at) return;
         yield* checkpoint({
             seeding,
-            at: seeding ? (previous?.at ?? null) : 0,
+            at,
             pending: merge(previous?.pending, keys ?? null),
             claimed: previous?.claimed,
         });
@@ -133,12 +138,20 @@ export const installRule = Effect.fn("Automation.install")(function* <Row, E>(
         };
         // An interruption between dispatch and acknowledgement reuses this id.
         yield* tables.put(runs, running.key, stored(running));
-        const result = yield* Effect.result(
+        executing = yield* Effect.fiberId;
+        const result = yield* Effect.suspend(() =>
             definition.run(row, {
                 id: running.id,
                 key: running.key,
                 attempt: running.attempt,
             })
+        ).pipe(
+            Effect.ensuring(
+                Effect.sync(() => {
+                    executing = undefined;
+                })
+            ),
+            Effect.result
         );
         let state: Attempt;
         if (result._tag === "Success") state = { ...running, status: "completed", signature: undefined };
@@ -232,7 +245,7 @@ export const installRule = Effect.fn("Automation.install")(function* <Row, E>(
             })
         );
     });
-    const runDue = Effect.gen(function* () {
+    const passOnce = Effect.fnUntraced(function* (available: number) {
         const pass = yield* claim;
         if (!pass) return;
         if (pass.seeding) return yield* seed;
@@ -280,17 +293,30 @@ export const installRule = Effect.fn("Automation.install")(function* <Row, E>(
             })
         );
         candidates.sort((a, b) => due(a) - due(b));
-        for (const state of candidates.slice(0, batchSize))
-            yield* execute(desired.get(state.key)!.row, state);
-        yield* tables.withTransaction(
+        const dispatch = candidates.slice(0, available);
+        for (const state of dispatch) yield* execute(desired.get(state.key)!.row, state);
+        return yield* tables.withTransaction(
             Effect.gen(function* () {
                 const signal = yield* tables.get(checkpoints, name, { forUpdate: true });
-                if (signal?.pending !== undefined)
-                    return yield* checkpoint({ at: 0, pending: signal.pending });
+                if (signal?.pending !== undefined) {
+                    yield* checkpoint({ at: 0, pending: signal.pending });
+                    return dispatch.length;
+                }
                 const [head] = yield* tables.query(runs, { where: gte(deadline, 0), orderBy, limit: 1 });
                 yield* checkpoint({ at: yield* nextWake(snapshot.next, head?.value.deadline) });
             })
         );
+    });
+    // Actions can immediately enable more work, including a new revision
+    // of their own row. Re-read after progress, sharing ONE budget across
+    // passes. Continuous unrelated invalidation cannot keep this fiber busy.
+    const runDue = Effect.gen(function* () {
+        let remaining = batchSize;
+        while (remaining > 0) {
+            const dispatched = yield* passOnce(remaining);
+            if (!dispatched) return;
+            remaining -= dispatched;
+        }
     });
     yield* tables.ensureIndex(runs, { name: "deadline", field: deadline });
     // The host can catch installation failures and try again in the same
@@ -313,3 +339,6 @@ export const installRule = Effect.fn("Automation.install")(function* <Row, E>(
     );
     return { invalidate, retry, state: read };
 });
+
+/** Run a local Effect when a key enters the query. */
+export const automate = <Row, E>(definition: Automation<Row, E>) => installRule(definition);

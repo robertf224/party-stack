@@ -7,6 +7,7 @@ import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Effect, Result, Deferred, Fiber, Scope, Exit, Stream } from "effect";
 import { Temporal } from "temporal-polyfill";
 import { expect, test } from "vitest";
+import { objectDocument } from "./query.js";
 import { objectSubset } from "./subset.js";
 import { ownedFixture } from "./testing.js";
 import { BackendError } from "./index.js";
@@ -552,6 +553,81 @@ test("acquired owned watches buffer commits before stream consumption", async ()
                     parameters: { id: "one", amount: 4 },
                 });
                 expect((yield* backend.query(objectSubset("Counter"))).rows[0]?.value.count).toBe(4);
+            })
+        )
+    );
+});
+
+test("a second ontology joins one write and never publishes partial state when an inner failure is caught", async () => {
+    await Effect.runPromise(
+        Effect.gen(function* () {
+            const tables = yield* Memory.make();
+            const owner = yield* ownedFixture({ namespace: "parent", ir, tables, mutators: {} });
+            const ledger = yield* ownedFixture({ namespace: "activity", ir, tables, mutators: {} });
+            const get = (store: typeof ledger) => store.storage.read((tx) => tx.get("Counter", "one"));
+            const persist = ledger.storage.inTransaction((tx) =>
+                Effect.gen(function* () {
+                    yield* tx.put("Counter", { id: "one", count: 2 });
+                    yield* tx.put("Other", { id: "two", count: 3 });
+                    return "committed";
+                })
+            );
+            expect(yield* Effect.isFailure(persist)).toBe(true);
+            expect(yield* tables.withReadTransaction(Effect.isFailure(persist))).toBe(true);
+            const bad = owner.storage.transaction((tx) =>
+                Effect.gen(function* () {
+                    yield* tx.put("Counter", { id: "one", count: 1 });
+                    const failed = ledger.storage.inTransaction((other) =>
+                        other
+                            .put("Counter", { id: "one", count: 9 })
+                            .pipe(Effect.andThen(Effect.fail("interrupted")))
+                    );
+                    expect(yield* Effect.isFailure(failed)).toBe(true);
+                })
+            );
+            expect(yield* Effect.isFailure(bad)).toBe(true);
+            expect(yield* get(owner)).toBeUndefined();
+            expect(yield* get(ledger)).toBeUndefined();
+            expect((yield* ledger.changes!.pull({})).commits).toHaveLength(0);
+            const result = yield* owner.storage.transaction((tx) =>
+                tx.put("Counter", { id: "one", count: 1 }).pipe(Effect.andThen(persist))
+            );
+            expect(result).toBe("committed");
+            expect(yield* get(owner)).toMatchObject({ count: 1 });
+            expect(yield* get(ledger)).toMatchObject({ count: 2 });
+            const changes = yield* ledger.changes!.pull({});
+            expect(changes.commits).toHaveLength(1);
+            expect(changes.commits[0]?.changes).toHaveLength(2);
+        }).pipe(Effect.scoped)
+    );
+});
+
+test("cold query indexes never hold backfill locks on two object types together", async () => {
+    await Effect.runPromise(
+        Effect.scoped(
+            Effect.gen(function* () {
+                const db = yield* Memory.make();
+                let writers = 0;
+                const tables: typeof db = {
+                    ...db,
+                    transaction: (body) =>
+                        db.transaction((tx) => {
+                            writers++;
+                            return body(tx);
+                        }),
+                };
+                const owner = yield* ownedFixture({ namespace: "plan", ir, tables, mutators: {} });
+                const document = objectDocument(
+                    ["Other", "Counter"].map((name) =>
+                        objectSubset(name, { orderBy: [{ field: { _tag: "Field", path: ["count"] } }] })
+                    )
+                );
+                const read = owner.storage.read(() => Effect.void, { ir, document });
+                writers = 0;
+                yield* read;
+                expect(writers).toBe(2);
+                yield* read;
+                expect(writers).toBe(2);
             })
         )
     );

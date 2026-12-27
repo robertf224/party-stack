@@ -1327,6 +1327,9 @@ importers:
 
   packages/durable-object-runtime:
     dependencies:
+      '@party-stack/ontology-automations':
+        specifier: workspace:*
+        version: link:../ontology-automations
       '@party-stack/ontology-backend':
         specifier: workspace:*
         version: link:../ontology-backend
@@ -1367,9 +1370,6 @@ importers:
       '@party-stack/ontology':
         specifier: workspace:*
         version: link:../ontology
-      '@party-stack/ontology-automations':
-        specifier: workspace:*
-        version: link:../ontology-automations
       '@party-stack/ontology-replica':
         specifier: workspace:*
         version: link:../ontology-replica

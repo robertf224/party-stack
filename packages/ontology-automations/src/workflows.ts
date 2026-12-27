@@ -1,3 +1,6 @@
+import { BackendError, isUnknownActionOutcome, supportsActionRetry } from "@party-stack/ontology-backend";
+import { objectDocument, planScheduledRead as planRead } from "@party-stack/ontology-backend/query";
+import { objectSubset } from "@party-stack/ontology-backend/subset";
 import {
     analyzeWorkflow,
     cloneDefinition,
@@ -12,20 +15,18 @@ import {
 import { Runtime, type RuntimeError } from "@party-stack/runtime";
 import { Clock, Effect, Exit, Schema, Scope } from "effect";
 import { fingerprint } from "./identity.js";
-import { objectDocument, planScheduledRead as planRead } from "./query.js";
-import { objectSubset } from "./subset.js";
+import { automate } from "./runner.js";
 import {
     invalid,
-    workflowSignal,
+    type WorkflowStore,
     workflowStore,
     type Run,
     type WorkflowState,
     type WorkItem,
 } from "./workflowStore.js";
-import { BackendError, isUnknownActionOutcome, supportsActionRetry } from "./index.js";
-import type { OntologyBackendService } from "./index.js";
-import type { OwnedBackendService } from "./owned.js";
-import type { WorkflowReporting, Submission } from "./workflowOntology.js";
+import type { Submission } from "./workflowOntology.js";
+import type { OntologyBackendService } from "@party-stack/ontology-backend";
+import type { OwnedBackendService } from "@party-stack/ontology-backend/owned";
 
 type Values = Record<string, unknown>;
 type Plan = ReturnType<typeof analyzeWorkflow>;
@@ -43,7 +44,7 @@ export type WorkflowOptions = (
 ) & {
     readonly backend: OntologyBackendService;
     readonly identity: string;
-    readonly reporting?: WorkflowReporting;
+    readonly runAs?: string;
     readonly resultRetentionMs?: number;
     readonly ir: OntologyIR;
 };
@@ -51,8 +52,8 @@ export interface WorkflowRunner {
     readonly start: <P extends Values>(
         program: WorkflowProgram<P>,
         request: { readonly id: string; readonly parameters: NoInfer<P>; readonly submission?: Submission }
-    ) => Effect.Effect<WorkflowState, RuntimeError | OntologyStorageError>;
-    readonly state: (id: string) => Effect.Effect<WorkflowState | undefined, OntologyStorageError>;
+    ) => Effect.Effect<WorkflowState, BackendError | RuntimeError | OntologyStorageError>;
+    readonly state: (id: string) => Effect.Effect<WorkflowState | undefined, BackendError>;
 }
 
 const delay = (attempt: number, hint = 0) =>
@@ -85,17 +86,14 @@ const inputsFor = (step: Waiting | Batch, values: Values) =>
           )
         : undefined;
 
-const workflowScope = (identity: string, ir: OntologyIR) => fingerprint([identity, ir.id]);
-/** Check for previously accepted runs, including after trigger removal. */
-export const hasActiveWorkflows = (identity: string, ir: OntologyIR) =>
-    Effect.map(workflowSignal(workflowScope(identity, ir)), (signal) => !!signal?.active);
-export const hasWorkflowHistory = (identity: string, ir: OntologyIR) =>
-    Effect.map(workflowSignal(workflowScope(identity, ir)), (signal) => signal !== undefined);
+export const workflowScope = (identity: string, ir: OntologyIR) => fingerprint([identity, ir.id]);
 
-/** One active owner per service identity and runtime partition. The runner
- * persists the data program, never the closure that originally built it. */
-export const makeWorkflowRunner = Effect.fn("Workflow.activate")(function* (
-    options: WorkflowOptions
+/** The scheduling authority is an automation over the private execution ontology.
+ * A caller can close this scope at any instruction and reopen from durable state. */
+export const makeWorkflowRunner = (options: WorkflowOptions) => activateWorkflows(options);
+export const activateWorkflows = Effect.fn("Workflow.activate")(function* (
+    options: WorkflowOptions,
+    existing?: WorkflowStore
 ): Effect.fn.Return<
     WorkflowRunner,
     BackendError | RuntimeError | OntologyStorageError,
@@ -115,8 +113,7 @@ export const makeWorkflowRunner = Effect.fn("Workflow.activate")(function* (
         return yield* invalid("Invalid receipt retention.");
     const scope = workflowScope(identity, ir);
     const contract = fingerprint([backend.sourceId, ontologyDefinitionContractSignature(ir)]);
-    const { scheduler } = yield* Runtime;
-    const store = yield* workflowStore(scope, options.reporting);
+    const store = existing ?? (yield* workflowStore(scope, options.runAs ?? identity));
     const cache = new Map<string, Plan>();
     const start: WorkflowRunner["start"] = (program, request) =>
         Effect.gen(function* () {
@@ -331,22 +328,18 @@ export const makeWorkflowRunner = Effect.fn("Workflow.activate")(function* (
         if (resolved.success <= (yield* Clock.currentTimeMillis)) return yield* advance(plan, run);
         return yield* store.update({ ...run, status: "sleeping", deadline: resolved.success });
     });
-    const runDue = Effect.gen(function* () {
-        for (let i = 0; i < 32; i++) {
-            const claim = yield* store.claim;
-            if (!claim) return;
-            const { run, epoch } = claim;
-            const plan = yield* planFor(run.program);
-            const step = plan?.steps[run.step];
-            if (!plan || !step) {
-                yield* finish(run, run.dispatch ? "uncertain" : "failed", "ContractChanged");
-                continue;
-            }
-            if (step.kind === "sleep") yield* sleep(run, plan, step);
-            else if (step.kind === "waitFor" || (step.kind === "forEach" && !run.batch))
-                yield* select(run, epoch, plan, step);
-            else yield* dispatch(run, plan, step);
-        }
+    const resume = Effect.fn("Workflow.resume")(function* (row: { id: string; version: number }) {
+        const claim = yield* store.claim(row);
+        if (!claim) return;
+        const { run, epoch } = claim;
+        const plan = yield* planFor(run.program);
+        const step = plan?.steps[run.step];
+        if (!plan || !step)
+            return yield* finish(run, run.dispatch ? "uncertain" : "failed", "ContractChanged");
+        if (step.kind === "sleep") return yield* sleep(run, plan, step);
+        if (step.kind === "waitFor" || (step.kind === "forEach" && !run.batch))
+            return yield* select(run, epoch, plan, step);
+        return yield* dispatch(run, plan, step);
     });
     const session = yield* Scope.fork(yield* Effect.scope);
     yield* Effect.gen(function* () {
@@ -354,7 +347,14 @@ export const makeWorkflowRunner = Effect.fn("Workflow.activate")(function* (
             const document = objectDocument(ir.objectTypes.map((o) => objectSubset(o.name)));
             yield* owner.storage.invalidateOnWrite(document, () => store.invalidate);
         }
-        yield* scheduler.register("workflow:" + scope, { next: store.next, runDue });
+        yield* automate({
+            name: "workflow:" + store.partition,
+            query: store.ready,
+            key: "id",
+            revision: (row) => String(row.version),
+            includeExisting: true,
+            run: resume,
+        });
         yield* store.reopen;
     }).pipe(
         Scope.provide(session),
