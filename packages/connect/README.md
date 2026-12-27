@@ -215,11 +215,23 @@ The host calls `yield* runtime.scheduler.start` after installing its managers an
 deadline sources. Each manager's storage registers GC for its journal and delivery metadata.
 Close the manager's scope before reopening the same namespace on that runtime.
 
-The manager also runs a scoped credential expiry sweep for PKCE attempts, refresh secrets
-and connection state. `startMaintenance: false` disables only that sweep when the host handles
-expiry. Use `manager.connect.collectExpired()` for credentials alone or
-`manager.maintenance.run` for a manual pass over both credentials and storage.
-`maintenance.intervalMs` sets the interval for both periodic passes.
+The manager schedules the next PKCE, refresh token or API key expiry on the same alarm.
+Changes to those records update the schedule in the storage transaction. Set
+`startMaintenance: false` if the host already handles expiry. Run
+`manager.connect.collectExpired()` for credentials alone or `manager.maintenance.run`
+for a manual pass over both credentials and storage. `maintenance.intervalMs`
+only controls storage cleanup.
+
+Opt into proactive renewal with `autoRefresh: { beforeExpiryMs: 60_000 }`. A short
+grant renews halfway through its remaining lifetime. The owner checks the application
+and selected expiry again before contacting the provider. A user sign-in or manual
+renewal can supersede a queued attempt. Machine credentials can retry transient
+failures. If a rotating refresh token may already have been exchanged, unattended
+renewal stops. Verify that account or ask the user to reconnect before a manual
+exchange. For diagnostics, `yield* manager.automations.refresh.state(connectionId)`
+returns the attempt status and next retry time when automatic renewal is enabled.
+The automation saves no credential values. Background availability depends on
+the runtime's alarm guarantee.
 
 `authentication.signOut(account)` invokes the ordinary Connect disconnect actions;
 `authentication.forget(account)` removes the saved row as well. Both use

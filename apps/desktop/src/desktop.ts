@@ -1,5 +1,7 @@
 import { type EffectOntologyReplica, type OntologyReplica } from "@party-stack/ontology";
-import { Effect, Exit, Fiber, Queue, Scope, Semaphore, Stream } from "effect";
+import { automate, ownedQuery, type AutomationHandle } from "@party-stack/ontology-automations";
+import { Runtime } from "@party-stack/runtime";
+import { Effect, Exit, Fiber, Schedule, Scope, Semaphore, Stream } from "effect";
 import { appId, grants, verify, type AppId, type Intent, type Manifest } from "./artifact";
 import { group, makeConnections, partition, type Connect, type Profile } from "./connections";
 import {
@@ -52,11 +54,11 @@ export const makeDesktop = Effect.fn("Desktop.open")(function* (
     connect: Connect,
     hydrate?: string
 ) {
-    const { local, store, workspace } = yield* makeConnections(profile, connect, hydrate);
+    const { local, store, workspace, runtime, backend } = yield* makeConnections(profile, connect, hydrate);
     const owner = yield* Effect.scope;
     const gate = yield* Semaphore.make(1);
-    const events = yield* Queue.sliding<void>(1);
-    const wake = Queue.offer(events, undefined);
+    const choices = ownedQuery(backend, { installations, downloads }, (state) => [state]);
+    const wake: AutomationHandle["invalidate"] = Effect.suspend(() => updates.invalidate);
     const sessions = new Map<string, Session>();
     const packages = new Map<string, { manifest: Manifest; digest: string; group: string }>();
     const listeners = new Set<() => void>();
@@ -66,8 +68,9 @@ export const makeDesktop = Effect.fn("Desktop.open")(function* (
         for (const notify of listeners) notify();
     };
     const watch = (pins: ReplicaPins, scope: Scope.Scope) =>
-        Stream.runForEach(pins.changes, () => wake).pipe(Effect.forkIn(scope));
-    yield* watch(store.replica.demand.pins, owner);
+        Stream.runForEach(pins.changes, () =>
+            wake.pipe(Effect.tapError(report), Effect.retry({ schedule: Schedule.spaced(1000) }))
+        ).pipe(Effect.forkIn(scope));
     const session = Effect.fn("Desktop.session")(function* (key: string) {
         const current = sessions.get(key);
         if (current) return current.replica;
@@ -100,8 +103,11 @@ export const makeDesktop = Effect.fn("Desktop.open")(function* (
         return artifact;
     });
 
+    // Materialize the shell's view and select only transitions whose packages
+    // and data have been verified on this device. No release can nominate itself.
     const reconcile = Effect.fn("Desktop.reconcile")(function* () {
-        const state = yield* local.query({ installations, downloads });
+        const state = (yield* choices.read)[0]!;
+        const ready: Installation[] = [];
         const { status } = yield* retain(store.replica.demand.pins, catalogDemand(state.installations));
         const apps: Snapshot["apps"] = {};
         const audio = new Map<string, "saving" | "saved" | "failed">();
@@ -171,12 +177,7 @@ export const makeDesktop = Effect.fn("Desktop.open")(function* (
             for (const row of rows) {
                 const id = appId(row.id);
                 if (!row.desired) {
-                    // A removal is resumable across interruption. Clear only this
-                    // application's choices, never the group's cached rows or outbox.
-                    for (const d of state.downloads.filter((d) => d.app === id))
-                        yield* local.actions.remove({ id: d.id });
-                    yield* local.actions.uninstall({ id });
-                    yield* wake;
+                    ready.push(row);
                     continue;
                 }
                 const next = candidates.get(id);
@@ -185,12 +186,7 @@ export const makeDesktop = Effect.fn("Desktop.open")(function* (
                 const failed = progress.find((s) => s?.error);
                 if (failed?.error) apps[id]!.error = failed.error.message;
                 if (!progress.every((p) => p?.ready)) continue;
-                yield* local.actions.activate({ id, active: row.desired });
-                apps[id] = {
-                    installation: { ...row, active: row.desired },
-                    current: launch(next),
-                };
-                yield* wake;
+                ready.push(row);
             }
         }
         for (const id of packages.keys()) if (!keep.has(id)) packages.delete(id);
@@ -201,24 +197,49 @@ export const makeDesktop = Effect.fn("Desktop.open")(function* (
             sessions.delete(key);
         }
         publish({ apps, audio });
+        return ready;
     });
 
-    const update = Effect.forever(
-        Queue.take(events).pipe(
-            Effect.andThen(gate.withPermit(reconcile())),
-            Effect.catch((error) => Effect.sync(() => publish({ ...snapshot, error: message(error) })))
-        )
-    );
-    yield* update.pipe(Effect.forkScoped);
-    yield* wake;
+    const revision = (row: Installation) => JSON.stringify([row.active, row.desired, row.group]);
+    const report = (error: unknown) => Effect.sync(() => publish({ ...snapshot, error: message(error) }));
+    const updates = yield* automate({
+        name: "desktop.installations",
+        query: {
+            observe: choices.observe,
+            read: gate.withPermit(reconcile()).pipe(Effect.tapError(report)),
+        },
+        key: (row) => row.id,
+        revision,
+        run: (row, { id: idempotencyKey }) =>
+            gate
+                .withPermit(
+                    Effect.gen(function* () {
+                        // User intent may have changed while the runner recorded the occurrence.
+                        const state = (yield* choices.read)[0]!;
+                        const current = state.installations.find((item) => item.id === row.id);
+                        if (!current || revision(current) !== revision(row)) return;
+                        const id = appId(row.id);
+                        if (row.desired) {
+                            yield* local.actions.activate({ id, active: row.desired }, { idempotencyKey });
+                            return;
+                        }
+                        // A removal is resumable. Never delete the group's cached rows or outbox.
+                        for (const item of state.downloads.filter((item) => item.app === id)) {
+                            yield* local.actions.remove(
+                                { id: item.id },
+                                { idempotencyKey: JSON.stringify([idempotencyKey, item.id]) }
+                            );
+                        }
+                        yield* local.actions.uninstall({ id }, { idempotencyKey });
+                    })
+                )
+                .pipe(Effect.tapError(report)),
+    }).pipe(Effect.provideService(Runtime, runtime));
+    yield* watch(store.replica.demand.pins, owner);
+    yield* runtime.scheduler.start;
 
     const run = <A, E>(work: Effect.Effect<A, E>) =>
-        Effect.runPromise(
-            Effect.flatMap(
-                Effect.forkIn(gate.withPermit(work.pipe(Effect.tap(() => wake))), owner),
-                Fiber.join
-            )
-        );
+        Effect.runPromise(Effect.flatMap(Effect.forkIn(gate.withPermit(work), owner), Fiber.join));
     const uninstall = Effect.fn("Desktop.uninstall")(function* (id: AppId) {
         const rows = yield* local.query(installations);
         const app = rows.find((row) => row.id === id);
@@ -258,7 +279,9 @@ export const makeDesktop = Effect.fn("Desktop.open")(function* (
         uninstall: (id: AppId) => run(uninstall(id)),
         download: (id: string) => run(local.actions.download({ id, app: "music", track: id })),
         remove: (id: string) => run(local.actions.remove({ id })),
-        retry: () => Queue.offerUnsafe(events, undefined),
+        retry: () => {
+            void run(wake).catch((error) => publish({ ...snapshot, error: message(error) }));
+        },
     };
 });
 export type Desktop = Effect.Success<ReturnType<typeof makeDesktop>>;

@@ -56,7 +56,14 @@ import {
 } from "./policy.js";
 import { projectionCheckpoints } from "./policy/changes.js";
 import { documentIndexes } from "./policy/indexes.js";
-import { boundedReader, queryHandler, liveQueryHandler, watchObjects, type QueryReader } from "./query.js";
+import {
+    boundedReader,
+    queryHandler,
+    liveQueryHandler,
+    watchObjects,
+    queryObjectTypes,
+    type QueryReader,
+} from "./query.js";
 import { planQuery, type QueryAdapter, type DocumentQuery, type MaintainQuery } from "./query.js";
 import { queryPlanner, validateMaintenance } from "./queryPlanner.js";
 import { resolveRelease, type FunctionResolvers } from "./resolveModule.js";
@@ -180,6 +187,13 @@ export interface OwnedStorageTransaction extends OwnedWriteTransaction {
 }
 export interface OwnedStorageService {
     readonly ir: OntologyIR;
+    /** Attach a transaction-local invalidation for the document's dependencies.
+     * Only write scheduling state in this same store. A callback may run
+     * more than once if a transaction retries, or be rolled back entirely. */
+    readonly invalidateOnWrite: (
+        document: QueryDocument,
+        invalidate: (changedKeys?: readonly Key[]) => Effect.Effect<void, OntologyStorageError>
+    ) => Effect.Effect<void, BackendError, Scope.Scope | Runtime>;
     readonly projectReplication?: (
         projection: Projection
     ) => Effect.Effect<SelectedDelivery & Required<Pick<OntologyBackendService, "changes">>, BackendError>;
@@ -594,7 +608,55 @@ const makeOwnedCore = Effect.fnUntraced(function* (
                     : [];
             })
         );
+    // Keep this separate from the change log. Journal-free stores and custom
+    // capture both have the same atomic write boundary. No row values escape it.
+    const observers = new Set<{
+        types?: Set<string>;
+        invalidate: Parameters<OwnedStorageService["invalidateOnWrite"]>[1];
+    }>();
+    const invalidateWrites = Effect.fnUntraced(function* (changes: ReadonlyMap<string, ChangeTarget>) {
+        if (!changes.size || !observers.size) return;
+        const touched = new Map<string, Key[]>();
+        for (const { objectType, key } of changes.values()) {
+            const keys = touched.get(objectType);
+            if (keys) keys.push(key);
+            else touched.set(objectType, [key]);
+        }
+        for (const { types, invalidate } of observers) {
+            if (!types) yield* boundary(invalidate());
+            else
+                for (const name of types) {
+                    const keys = touched.get(name);
+                    if (!keys) continue;
+                    // Keys identify writes, not result membership. A window, relation
+                    // or aggregate may still require reevaluating the complete answer.
+                    yield* boundary(invalidate(types.size === 1 ? keys : undefined));
+                    break;
+                }
+        }
+    });
     const trustedStorage: OwnedStorageService = {
+        invalidateOnWrite: (document, invalidate) =>
+            Effect.gen(function* () {
+                if ((yield* Runtime).tables !== tables)
+                    return yield* fault(
+                        "invalidateOnWrite",
+                        "InvalidConfiguration",
+                        "The observer must share its writer's runtime."
+                    );
+                yield* Effect.acquireRelease(
+                    Effect.sync(() => {
+                        const types = queryObjectTypes(options.ir, document);
+                        const observer = { types: types && new Set(types), invalidate };
+                        observers.add(observer);
+                        return observer;
+                    }),
+                    (observer) =>
+                        Effect.sync(() => {
+                            observers.delete(observer);
+                        })
+                );
+            }),
         ir: options.ir,
         projectReplication: !replay
             ? undefined
@@ -647,6 +709,7 @@ const makeOwnedCore = Effect.fnUntraced(function* (
                             const { tx, changes } = mutation(native);
                             const value = yield* body(tx);
                             if (replay && changes.size) yield* append(native, changes);
+                            if (observers.size) yield* invalidateWrites(changes);
                             return { value, changed: changes.size > 0 };
                         })
                     )
@@ -855,6 +918,7 @@ const makeOwnedCore = Effect.fnUntraced(function* (
             ...(resultSchema ? { result } : {}),
             ...(replay && { cursor: yield* append(native, changes, invocation.id) }),
         };
+        if (observers.size) yield* invalidateWrites(changes);
         yield* tables.put(receipts, prepared.receiptKey, {
             ...prepared.identity,
             receipt,

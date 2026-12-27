@@ -100,6 +100,24 @@ export function coordination(sql: SqlClient, prefix: string, writable: boolean) 
             yield* lock(["table", table], false);
             yield* lock(["row", table, key], write);
         }),
+        points: Effect.fnUntraced(function* (table: string, keys: readonly string[]) {
+            if (!writable || !keys.length) return;
+            const scope = ["table", table];
+            if (held.get(JSON.stringify([prefix, ...scope])) === "exclusive") return;
+            // Bound advisory-lock memory for bulk loads. Like any predicate
+            // read, a large key set can lock the table once, including gaps.
+            if (keys.length > 128) return yield* lock(scope, true);
+            yield* lock(scope, false);
+            const ids = [...new Set(keys)]
+                .sort()
+                .map((key) => JSON.stringify([prefix, "row", table, key]))
+                .filter((id) => !held.has(id));
+            if (!ids.length) return;
+            // A separate statement must acquire every lock *before* the SELECT
+            // takes its READ COMMITTED snapshot, including for missing rows.
+            yield* sql`SELECT pg_advisory_xact_lock_shared(hashtextextended(id, 0)) FROM json_array_elements_text(${JSON.stringify(ids)}::json) AS keys(id)`;
+            for (const id of ids) held.set(id, "shared");
+        }),
         predicate: (table: string) => lock(["table", table], true),
         definition: (table: string) => lock(["table", table], false),
     };

@@ -1,0 +1,235 @@
+import { and, field, gte, lte } from "@party-stack/ontology-storage";
+import { Table, transactionMode } from "@party-stack/ontology-storage/tables";
+import { Runtime, RuntimeError } from "@party-stack/runtime";
+import { Clock, Effect, Exit, Scope } from "effect";
+import { keyPlan } from "./owned.js";
+import type { Automation, AutomationHandle, RunState } from "./types.js";
+import type { BackendError } from "@party-stack/ontology-backend";
+import type { OntologyStorageError } from "@party-stack/ontology-storage";
+
+export type { Automation, AutomationQuery, AutomationHandle, Occurrence, RunState } from "./types.js";
+export { backendQuery } from "./backend.js";
+export { ownedQuery } from "./owned.js";
+
+// null requires a complete read. An absent change set means only timers are due.
+// Keep new invalidations separate until the current query and actions finish.
+type Changes = readonly string[] | null | undefined;
+interface Signal {
+    at: number | null;
+    pending?: Changes;
+    claimed?: Changes;
+}
+const checkpoints = Table.make<Signal>({ name: "party-stack:automation:checkpoints" });
+function merge(a: Changes, b: Changes): Changes {
+    if (a === null || b === null) return null;
+    if (!a && !b) return;
+    if ((a?.length ?? 0) + (b?.length ?? 0) > 512) return null;
+    const keys = Array.from(new Set([...(a ?? []), ...(b ?? [])]));
+    return keys.reduce((bytes, key) => bytes + key.length, 0) > 16000 ? null : keys;
+}
+const deadline = field("deadline");
+const orderBy = [{ field: deadline }];
+const invalid = (reason: string) => new RuntimeError({ operation: "automation", cause: new Error(reason) });
+const due = (state: RunState) => Math.max(state.at, state.retryAt ?? 0);
+const stored = (state: RunState) => ({
+    ...state,
+    deadline: state.status === "completed" || state.status === "failed" ? undefined : due(state),
+});
+type Progress = ReturnType<typeof stored>;
+const delay = (attempt: number) => Math.min(300_000, 1000 * 2 ** Math.min(9, attempt - 1));
+
+/** One owner per runtime partition. A single alarm can dispatch all automations.
+ * This observes current state. A row that enters and leaves between snapshots
+ * needs an event log if every intermediate transition matters. */
+export const automate = Effect.fn("Automation.install")(function* <Row, E>(
+    definition: Automation<Row, E>
+): Effect.fn.Return<
+    AutomationHandle,
+    BackendError | RuntimeError | OntologyStorageError,
+    Runtime | Scope.Scope
+> {
+    const { name, batchSize = 32, query, key } = definition;
+    const source = Effect.isEffect(query) ? undefined : query;
+    const readQuery = Effect.isEffect(query) ? query : query.read;
+    const plan = source && keyPlan(source, key);
+    const interval = source?.recheckMs;
+    if (interval !== undefined && (!Number.isSafeInteger(interval) || interval < 100))
+        return yield* invalid("The unconditional query interval must be at least 100 milliseconds.");
+    if (!name || !Number.isSafeInteger(batchSize) || batchSize < 1 || batchSize > 1000)
+        return yield* invalid("Choose a stable name and a batch size between 1 and 1000.");
+    const { tables, scheduler } = yield* Runtime;
+    const runs = Table.make<Progress>({
+        name: JSON.stringify(["party-stack:automation:runs", name]),
+        keyField: "key",
+    });
+    const checkpoint = (signal: Signal) =>
+        tables.put(checkpoints, name, signal).pipe(Effect.andThen(scheduler.refresh));
+    const read = (key: string) =>
+        tables.get(runs, key).pipe(
+            Effect.map((value) => {
+                if (!value) return;
+                const { deadline: _, ...state } = value;
+                return state;
+            })
+        );
+    const next = tables.get(checkpoints, name).pipe(Effect.map((row) => row?.at ?? null));
+
+    // Neither the query nor any action runs in the notifying transaction.
+    const mark = Effect.fnUntraced(function* (keys?: readonly string[]) {
+        const previous = yield* tables.get(checkpoints, name, { forUpdate: true });
+        if (previous?.pending === null) return;
+        yield* checkpoint({
+            at: 0,
+            pending: merge(previous?.pending, keys ?? null),
+            claimed: previous?.claimed,
+        });
+    });
+    const invalidate = Effect.flatMap(transactionMode(tables), (mode) =>
+        mode ? mark() : tables.withTransaction(mark())
+    );
+    const retry = (key: string) =>
+        tables.withTransaction(
+            Effect.gen(function* () {
+                const state = yield* tables.get(runs, key, { forUpdate: true });
+                if (state?.status !== "failed" && state?.status !== "retrying") return false;
+                yield* tables.put(runs, key, stored({ ...state, status: "pending", retryAt: undefined }));
+                yield* mark([key]);
+                return true;
+            })
+        );
+    const execute = Effect.fnUntraced(function* (row: Row, current: RunState) {
+        const running: RunState = {
+            ...current,
+            status: "running",
+            attempt: current.attempt + 1,
+            retryAt: undefined,
+        };
+        // An interruption between dispatch and acknowledgement reuses this id.
+        yield* tables.put(runs, running.key, stored(running));
+        const result = yield* Effect.result(
+            definition.run(row, {
+                id: running.id,
+                key: running.key,
+                attempt: running.attempt,
+            })
+        );
+        let state: RunState;
+        if (result._tag === "Success") state = { ...running, status: "completed" };
+        else if (definition.retryable?.(result.failure) === false) state = { ...running, status: "failed" };
+        else
+            state = {
+                ...running,
+                status: "retrying",
+                retryAt: (yield* Clock.currentTimeMillis) + delay(running.attempt),
+            };
+        yield* tables.put(runs, running.key, stored(state));
+    });
+    const claim = tables.withTransaction(
+        Effect.gen(function* () {
+            const start = yield* Clock.currentTimeMillis;
+            const signal = yield* tables.get(checkpoints, name, { forUpdate: true });
+            if (signal?.at == null || signal.at > start) return;
+            // Arm a recovery wake before crossing an IO boundary. A later
+            // invalidation replaces this lease, even during a slow query.
+            const claimed = merge(signal.claimed, signal.pending);
+            yield* checkpoint({ at: start + Math.min(interval ?? 60_000, 60_000), claimed });
+            if (!plan || claimed === null) return { keys: undefined };
+            const due = yield* tables.query(runs, {
+                where: and(gte(deadline, 0), lte(deadline, start)),
+                orderBy,
+                limit: batchSize,
+            });
+            return { keys: Array.from(new Set([...(claimed ?? []), ...due.map((item) => item.value.key)])) };
+        })
+    );
+    const runDue = Effect.gen(function* () {
+        const pass = yield* claim;
+        if (!pass) return;
+        const { keys } = pass;
+        const rows = yield* keys && plan ? plan.read(keys) : readQuery;
+        const desired = new Map<string, { row: Row; revision: string }>();
+        for (const row of rows) {
+            const id = typeof key === "function" ? key(row) : row[key];
+            const revision = definition.revision?.(row) ?? "";
+            if (typeof id !== "string" || !id || desired.has(id) || typeof revision !== "string")
+                return yield* invalid("Automation rows require unique nonempty keys and string revisions.");
+            desired.set(id, { row, revision });
+        }
+        const now = yield* Clock.currentTimeMillis;
+        const candidates = yield* tables.transaction((tx) =>
+            Effect.gen(function* () {
+                const previous = yield* keys ? tx.getMany(runs, keys) : tx.query(runs);
+                const states = new Map(previous.map(({ value }) => [value.key, value]));
+                const pending: Progress[] = [];
+                const changes: { key: string; value: Progress }[] = [];
+                const exited: string[] = [];
+                for (const key of states.keys()) if (!desired.has(key)) exited.push(key);
+                if (exited.length && tx.deleteMany) yield* tx.deleteMany(runs, exited);
+                else for (const key of exited) yield* tx.delete(runs, key);
+                for (const [key, { row, revision }] of desired) {
+                    const last = states.get(key);
+                    const enteredAt = last?.revision === revision ? last.enteredAt : now;
+                    const at = definition.at?.(row, enteredAt) ?? enteredAt;
+                    if (!Number.isSafeInteger(at) || at < 0)
+                        return yield* invalid("Automation deadlines must be nonnegative epoch milliseconds.");
+                    const current =
+                        last?.revision === revision
+                            ? last.at === at
+                                ? last
+                                : stored({ ...last, at })
+                            : stored({
+                                  id: crypto.randomUUID(),
+                                  key,
+                                  revision,
+                                  status: "pending",
+                                  attempt: 0,
+                                  at,
+                                  enteredAt,
+                              });
+                    if (current !== last) changes.push({ key, value: current });
+                    if (current.deadline !== undefined && current.deadline <= now) pending.push(current);
+                }
+                if (changes.length) yield* tx.putMany(runs, changes);
+                return pending;
+            })
+        );
+        candidates.sort((a, b) => due(a) - due(b));
+        for (const state of candidates.slice(0, batchSize))
+            yield* execute(desired.get(state.key)!.row, state);
+        yield* tables.withTransaction(
+            Effect.gen(function* () {
+                const signal = yield* tables.get(checkpoints, name, { forUpdate: true });
+                if (signal?.pending !== undefined)
+                    return yield* checkpoint({ at: 0, pending: signal.pending });
+                const [head] = yield* tables.query(runs, { where: gte(deadline, 0), orderBy, limit: 1 });
+                const nextDeadline = head?.value.deadline;
+                const recheck =
+                    interval === undefined
+                        ? undefined
+                        : Math.min(Number.MAX_SAFE_INTEGER, (yield* Clock.currentTimeMillis) + interval);
+                yield* checkpoint({
+                    at:
+                        recheck === undefined
+                            ? (nextDeadline ?? null)
+                            : Math.min(nextDeadline ?? Infinity, recheck),
+                });
+            })
+        );
+    });
+    yield* tables.ensureIndex(runs, { name: "deadline", field: deadline });
+    // The host can catch installation failures and try again in the same
+    // scope. Release both the listener and the name on every failed attempt.
+    const scope = yield* Scope.fork(yield* Effect.scope);
+    yield* Effect.gen(function* () {
+        if (plan) yield* plan.observe(mark);
+        else if (source) yield* source.observe(invalidate);
+        yield* scheduler.register(JSON.stringify(["automation", name]), { next, runDue });
+        // A cold owner always reconciles the current snapshot, including changes
+        // made without this listener or while the application was not installed.
+        yield* invalidate;
+    }).pipe(
+        Scope.provide(scope),
+        Effect.onExit((exit) => (Exit.isFailure(exit) ? Scope.close(scope, exit) : Effect.void))
+    );
+    return { invalidate, retry, state: read };
+});

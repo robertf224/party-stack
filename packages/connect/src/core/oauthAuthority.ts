@@ -1,4 +1,4 @@
-import { and, eq, field, lte, ne } from "@party-stack/ontology-storage";
+import { and, eq, field, gt, lte, ne, or } from "@party-stack/ontology-storage";
 import { Clock, Context, Effect, Layer, Schema, Redacted } from "effect";
 import * as oauth4webapi from "oauth4webapi";
 import { Temporal } from "temporal-polyfill";
@@ -45,6 +45,10 @@ export interface BeginAuthorization {
     /** Trusted application fields; reserved attempt fields always take precedence. */
     properties?: Record<string, unknown>;
 }
+interface RefreshSelection {
+    readonly application: string;
+    readonly expiresAt: Temporal.Instant;
+}
 export interface OAuthAuthorityService {
     connectionForApplication(
         applicationId: string
@@ -59,7 +63,11 @@ export interface OAuthAuthorityService {
         connectionId?: string;
         properties?: Record<string, unknown>;
     }): Effect.Effect<OAuthConnectionRecord, ConnectError>;
-    refresh(connectionId: string): Effect.Effect<OAuthConnectionRecord, ConnectError>;
+    /** Scheduled requests compare the selected deadline while claiming the operation. */
+    refresh(
+        connectionId: string,
+        selected?: RefreshSelection
+    ): Effect.Effect<OAuthConnectionRecord, ConnectError>;
     disconnect(connectionId: string): Effect.Effect<void, ConnectError>;
     forget(connectionId: string): Effect.Effect<void, ConnectError>;
     /** Expire every credential-operation lease, so the next refresh or reconnect treats it
@@ -242,16 +250,23 @@ export const makeOAuthAuthority = (options: OAuthAuthorityOptions): Effect.Effec
                 return yield* connectError("Busy", "Connection changed during the credential operation.");
             return current;
         });
-        const refresh = Effect.fn("Connect.refresh")(function* (connectionId: string) {
+        const refresh = Effect.fn("Connect.refresh")(function* (
+            connectionId: string,
+            selected?: RefreshSelection
+        ) {
             const operationId = crypto.randomUUID();
             const record = yield* store.transaction(
                 Effect.gen(function* () {
                     const current = yield* read(connectionId);
-                    // An interrupted refresh (the app was killed, or a previous process stopped)
-                    // may have rotated the refresh token before its reply was lost. Retry with the
-                    // saved one anyway: that is never worse than giving up. A provider that accepts
-                    // a rotated token again (Foundry does) renews the session; one that rejects it
-                    // answers NeedsAuthentication below, which asks for a sign-in as before.
+                    if (
+                        selected &&
+                        (current.status !== "active" ||
+                            current.application !== selected.application ||
+                            !current.accessTokenExpiresAt?.equals(selected.expiresAt))
+                    )
+                        return current;
+                    // A foreground request may retry an interrupted exchange. An unattended
+                    // renewal cannot assume a provider accepts a rotated token twice.
                     if (
                         current.operationId &&
                         !expired(current.operationExpiresAt, yield* Clock.currentTimeMillis)
@@ -259,6 +274,17 @@ export const makeOAuthAuthority = (options: OAuthAuthorityOptions): Effect.Effec
                         return yield* connectError("Busy", "Connection operation is in progress.", true);
                     if (current.status !== "active")
                         return yield* connectError("NeedsAuthentication", "Reconnect this connection.");
+                    if (selected && (current.operationId || !current.refreshToken)) {
+                        const app = yield* store.get("OAuthApplication", current.application);
+                        if (app?.flow !== "client-credentials") {
+                            // An access-only grant is still usable up to expiry.
+                            if (!current.refreshToken) return current;
+                            return yield* connectError(
+                                "NeedsAuthentication",
+                                "Verify the interrupted credential exchange before retrying."
+                            );
+                        }
+                    }
                     const next = {
                         ...current,
                         operationId,
@@ -268,6 +294,8 @@ export const makeOAuthAuthority = (options: OAuthAuthorityOptions): Effect.Effec
                     return next;
                 })
             );
+            if (record.operationId !== operationId) return record;
+            let presentedRefreshToken = false;
             const request = Effect.gen(function* () {
                 const { application, oauth } = yield* configured(record.application);
                 let tokens: OAuthTokens;
@@ -281,11 +309,13 @@ export const makeOAuthAuthority = (options: OAuthAuthorityOptions): Effect.Effec
                             "NeedsAuthentication",
                             "Refresh credentials are unavailable or expired."
                         );
-                    tokens = yield* oauth.refresh(Redacted.value(yield* decrypt(record.refreshToken)));
+                    const refreshToken = yield* decrypt(record.refreshToken);
+                    presentedRefreshToken = true;
+                    tokens = yield* oauth.refresh(Redacted.value(refreshToken));
                     if (!tokens.refreshToken)
                         tokens = {
                             ...tokens,
-                            refreshToken: Redacted.value(yield* decrypt(record.refreshToken)),
+                            refreshToken: Redacted.value(refreshToken),
                             refreshTokenExpiresAt: record.refreshTokenExpiresAt,
                         };
                 }
@@ -319,6 +349,14 @@ export const makeOAuthAuthority = (options: OAuthAuthorityOptions): Effect.Effec
                                         operationId: undefined,
                                         operationExpiresAt: undefined,
                                     });
+                                } else if (selected && presentedRefreshToken) {
+                                    // The provider may already have rotated the credential.
+                                    // Keep the interrupted marker across crashes, including a
+                                    // crash before the automation saves its failed attempt.
+                                    yield* store.put("OAuthConnection", {
+                                        ...current,
+                                        operationExpiresAt: instant(0),
+                                    });
                                 } else if (error.kind !== "Storage")
                                     yield* store.put("OAuthConnection", {
                                         ...current,
@@ -339,7 +377,13 @@ export const makeOAuthAuthority = (options: OAuthAuthorityOptions): Effect.Effec
                                           reason: error.message,
                                       })
                             ),
-                            Effect.andThen(Effect.fail(error))
+                            Effect.andThen(
+                                Effect.fail(
+                                    selected && presentedRefreshToken && error.retryable
+                                        ? connectError(error.kind, error.message, false)
+                                        : error
+                                )
+                            )
                         )
                 )
             );
@@ -697,15 +741,39 @@ export const makeOAuthAuthority = (options: OAuthAuthorityOptions): Effect.Effec
                             yield* evict(attempt.codeVerifier);
                             yield* store.delete("OAuthAuthorizationAttempt", attempt.id);
                         }
-                        const connections = yield* store.load("OAuthConnection", {
+                        // Match the scheduler's two heads. A late delivery
+                        // must drain its triggering row even if a full batch
+                        // of older tokens was blocked behind later leases.
+                        const token = field("refreshTokenExpiresAt");
+                        const lease = field("operationExpiresAt");
+                        const operation = field("operationId");
+                        const expired = yield* store.load("OAuthConnection", {
                             where: and(
-                                ne(field("refreshTokenExpiresAt"), undefined),
-                                lte(field("refreshTokenExpiresAt"), now),
-                                eq(field("operationId"), undefined)
+                                ne(token, undefined),
+                                lte(token, now),
+                                or(eq(operation, undefined), and(ne(lease, undefined), lte(lease, token)))
                             ),
-                            orderBy: [{ field: field("refreshTokenExpiresAt") }],
+                            orderBy: [{ field: token }],
                             limit,
                         });
+                        const released = yield* store.load("OAuthConnection", {
+                            where: and(
+                                ne(token, undefined),
+                                ne(operation, undefined),
+                                ne(lease, undefined),
+                                gt(lease, token),
+                                lte(lease, now)
+                            ),
+                            orderBy: [{ field: lease }],
+                            limit,
+                        });
+                        const connections = [
+                            ...expired.map((record) => ({ record, at: record.refreshTokenExpiresAt! })),
+                            ...released.map((record) => ({ record, at: record.operationExpiresAt! })),
+                        ]
+                            .sort((a, b) => Temporal.Instant.compare(a.at, b.at))
+                            .slice(0, limit)
+                            .map((item) => item.record);
                         for (const record of connections) {
                             yield* evict(record.refreshToken);
                             yield* store.put("OAuthConnection", {
@@ -714,6 +782,8 @@ export const makeOAuthAuthority = (options: OAuthAuthorityOptions): Effect.Effec
                                 refreshTokenExpiresAt: undefined,
                                 status: "needs-auth",
                                 statusReason: "The saved refresh token expired.",
+                                operationId: undefined,
+                                operationExpiresAt: undefined,
                             });
                             yield* Effect.logWarning("Connection needs a sign-in", {
                                 connection: record.id,

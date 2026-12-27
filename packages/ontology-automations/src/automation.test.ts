@@ -1,0 +1,523 @@
+import { it } from "@effect/vitest";
+import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
+import { schema as s } from "@party-stack/ontology-spec";
+import { eq, queryBuilder } from "@party-stack/ontology-spec/query";
+import * as Memory from "@party-stack/ontology-storage/memory/tables";
+import { Runtime, RuntimeError, type MakeAlarm } from "@party-stack/runtime";
+import { makeTestRuntime, memoryRuntimeFixture } from "@party-stack/runtime/testing";
+import { Clock, Deferred, Effect, Exit, Fiber, Schema, Scope } from "effect";
+import { TestClock } from "effect/testing";
+import { automate, backendQuery, ownedQuery, type Occurrence } from "./index.js";
+
+const fixture = Effect.fnUntraced(function* () {
+    const tables = yield* Memory.make();
+    const slot = { at: null as number | null, fail: false };
+    const alarm: MakeAlarm = () =>
+        Effect.succeed({
+            guarantee: "at-least-once",
+            get: Effect.sync(() => slot.at),
+            set: (at) =>
+                Effect.gen(function* () {
+                    if (slot.fail) return yield* new RuntimeError({ operation: "set", cause: "unavailable" });
+                    slot.at = at;
+                }),
+        });
+    const open = makeTestRuntime({
+        ...memoryRuntimeFixture("test", "jobs"),
+        alarm,
+        tables: Effect.succeed(tables),
+    });
+    return { open, slot };
+});
+
+const properties = { id: s.string(), at: s.integer(), ready: s.boolean() };
+const ir = s.ontology({
+    id: "Tasks",
+    objectTypes: {
+        Task: s.objectType({ primaryKey: "id", properties }),
+        Note: s.objectType({ primaryKey: "id", properties: { id: s.string() } }),
+    },
+    actionTypes: ({ createObject }) => ({
+        add: s.actionType({ parameters: properties, program: (args) => [createObject("Task", args)] }),
+    }),
+});
+const ready = queryBuilder<typeof ir.Type>()
+    .from({ t: "Task" })
+    .where(({ t }) => eq(t.ready, true));
+
+it.effect("schedule invalidation shares the action and storage commit even without replay", ({ expect }) =>
+    Effect.gen(function* () {
+        const { open, slot } = yield* fixture();
+        const runtime = yield* open;
+        const backend = yield* makeOwnedBackend({ ir, history: { maxCommits: 0 } }).pipe(
+            Effect.provideService(Runtime, runtime)
+        );
+        const fired: string[] = [];
+        yield* automate({
+            name: "due",
+            query: ownedQuery(backend, ready),
+            key: "id",
+            at: (row) => row.at,
+            run: (row) => Effect.sync(() => fired.push(row.id)),
+        }).pipe(Effect.provideService(Runtime, runtime));
+        yield* runtime.scheduler.start;
+        yield* runtime.scheduler.wake;
+        const maintenance = slot.at;
+        expect(maintenance).toBeGreaterThan(1000);
+        yield* backend.storage.transaction((tx) => tx.put("Note", { id: "unrelated" }));
+        expect(slot.at).toBe(maintenance);
+        const create = backend.applyAction({
+            name: "add",
+            id: "stable",
+            parameters: { id: "a", at: 400, ready: true },
+        });
+        slot.fail = true;
+        expect((yield* Effect.result(create))._tag).toBe("Failure");
+        slot.fail = false;
+        expect(yield* backend.storage.read((tx) => tx.get("Task", "a"))).toBeUndefined();
+        expect(slot.at).toBe(maintenance);
+        yield* create;
+        expect(slot.at).toBe(0);
+        yield* runtime.scheduler.wake;
+        expect(slot.at).toBe(400);
+        yield* backend.storage.transaction((tx) => tx.put("Task", { id: "a", at: 200, ready: true }));
+        expect(slot.at).toBe(0);
+        yield* runtime.scheduler.wake;
+        expect(slot.at).toBe(200);
+        yield* TestClock.adjust(199);
+        yield* runtime.scheduler.wake;
+        expect(fired).toEqual([]);
+        yield* TestClock.adjust(1);
+        yield* runtime.scheduler.wake;
+        yield* runtime.scheduler.wake;
+        expect(fired).toEqual(["a"]);
+        expect(slot.at).toBe(maintenance);
+    })
+);
+
+it.effect("a lost acknowledgement replays the same invocation after reopening both owners", ({ expect }) =>
+    Effect.gen(function* () {
+        const { open, slot } = yield* fixture();
+        const runs: Occurrence[] = [];
+        const receiver = new Set<string>();
+        const accepted = yield* Deferred.make<void>();
+        const boot = Effect.gen(function* () {
+            const runtime = yield* open;
+            const handle = yield* automate({
+                name: "deliver",
+                query: Effect.succeed([{ id: "item", revision: 3 }]),
+                key: (row) => row.id,
+                revision: (row) => String(row.revision),
+                run: (_, occurrence) =>
+                    Effect.gen(function* () {
+                        runs.push(occurrence);
+                        receiver.add(occurrence.id);
+                        if (runs.length === 1) {
+                            yield* Deferred.succeed(accepted, undefined);
+                            yield* Effect.never;
+                        }
+                    }),
+            }).pipe(Effect.provideService(Runtime, runtime));
+            yield* runtime.scheduler.start;
+            return { handle, scheduler: runtime.scheduler };
+        });
+        const first = yield* Scope.fork(yield* Effect.scope);
+        const owner = yield* boot.pipe(Scope.provide(first));
+        const dispatch = yield* owner.scheduler.wake.pipe(Effect.forkIn(first));
+        yield* Deferred.await(accepted);
+        expect(slot.at).toBeGreaterThan(0);
+        expect(yield* owner.handle.state("item")).toMatchObject({ status: "running", attempt: 1 });
+        yield* Scope.close(first, Exit.void);
+        expect(Exit.isFailure(yield* Fiber.await(dispatch))).toBe(true);
+        const second = yield* boot;
+        yield* second.scheduler.wake;
+        yield* second.handle.invalidate;
+        yield* second.scheduler.wake;
+        expect(runs).toHaveLength(2);
+        expect(runs[1]).toEqual({ ...runs[0], attempt: 2 });
+        expect(receiver.size).toBe(1);
+        expect(yield* second.handle.state("item")).toMatchObject({ status: "completed" });
+        expect(slot.at).toBeNull();
+    })
+);
+
+it.effect("retry backoff survives restart and a terminal rejection requires explicit retry", ({ expect }) =>
+    Effect.gen(function* () {
+        const { open, slot } = yield* fixture();
+        const calls: Occurrence[] = [];
+        const boot = Effect.gen(function* () {
+            const runtime = yield* open;
+            const handle = yield* automate({
+                name: "retry",
+                query: Effect.succeed(["one"]),
+                key: (s) => s,
+                run: (_, occurrence) =>
+                    Effect.gen(function* () {
+                        calls.push(occurrence);
+                        if (occurrence.attempt < 3) return yield* Effect.fail(occurrence.attempt);
+                    }),
+                retryable: (e) => e === 1,
+            }).pipe(Effect.provideService(Runtime, runtime));
+            yield* runtime.scheduler.start;
+            yield* runtime.scheduler.wake;
+            return { handle, scheduler: runtime.scheduler };
+        });
+        yield* Effect.scoped(boot);
+        expect(slot.at).toBe(1000);
+        yield* TestClock.adjust(999);
+        const owner = yield* boot;
+        expect(slot.at).toBe(1000);
+        expect(calls).toHaveLength(1);
+        yield* TestClock.adjust(1);
+        yield* owner.scheduler.wake;
+        expect(yield* owner.handle.state("one")).toMatchObject({ status: "failed", attempt: 2 });
+        expect(slot.at).toBeNull();
+        yield* owner.handle.invalidate;
+        yield* owner.scheduler.wake;
+        expect(calls).toHaveLength(2);
+        expect(yield* owner.handle.retry("one")).toBe(true);
+        yield* owner.scheduler.wake;
+        expect(new Set(calls.map((r) => r.id)).size).toBe(1);
+        expect(calls.map((r) => r.attempt)).toEqual([1, 2, 3]);
+        expect(yield* owner.handle.retry("one")).toBe(false);
+    })
+);
+
+it.effect(
+    "changes arriving during a slow read cannot strand new work or starve an existing row",
+    ({ expect }) =>
+        Effect.gen(function* () {
+            const { open, slot } = yield* fixture();
+            const runtime = yield* open;
+            const fired: string[] = [];
+            let rows = ["first"];
+            const handle = yield* automate({
+                name: "progress",
+                query: Effect.gen(function* () {
+                    const snapshot = rows;
+                    yield* Effect.sleep(20);
+                    return snapshot;
+                }),
+                key: (key) => key,
+                run: (key) => Effect.sync(() => fired.push(key)),
+            }).pipe(Effect.provideService(Runtime, runtime));
+            yield* runtime.scheduler.start;
+            const churn = yield* Effect.forever(
+                Effect.sleep(4).pipe(
+                    Effect.andThen(
+                        Effect.sync(() => {
+                            rows = ["first", "second"];
+                        })
+                    ),
+                    Effect.andThen(handle.invalidate)
+                )
+            ).pipe(Effect.forkScoped);
+            const wake = yield* Effect.forever(
+                runtime.scheduler.wake.pipe(Effect.andThen(Effect.sleep(1)))
+            ).pipe(Effect.forkScoped);
+            yield* TestClock.adjust(75);
+            expect(fired).toEqual(["first", "second"]);
+            expect(slot.at).toBe(0);
+            yield* Fiber.interrupt(churn);
+            yield* TestClock.adjust(50);
+            yield* Fiber.interrupt(wake);
+            expect(slot.at).toBeNull();
+        })
+);
+
+it.effect.prop(
+    "bounded delivery agrees with a fresh keyed snapshot across exits, changes and re-entry",
+    [
+        Schema.Array(Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 15 }))).check(
+            Schema.isMaxLength(14)
+        ),
+    ],
+    ([states], { expect }) =>
+        Effect.gen(function* () {
+            const { open } = yield* fixture();
+            const runtime = yield* open;
+            let rows: { id: string; version: string }[] = [];
+            const actual: string[] = [];
+            const handle = yield* automate({
+                name: "rows",
+                batchSize: 1,
+                query: Effect.sync(() => rows),
+                key: (row) => row.id,
+                revision: (row) => row.version,
+                run: (row) => Effect.sync(() => actual.push(row.id + row.version)),
+            }).pipe(Effect.provideService(Runtime, runtime));
+            yield* runtime.scheduler.start;
+            const expected: string[] = [];
+            for (const state of states) {
+                const previous = rows;
+                rows = ["a", "b"].flatMap((id, i) =>
+                    state & (1 << i) ? [{ id, version: String((state >> (2 + i)) & 1) }] : []
+                );
+                for (const row of rows)
+                    if (!previous.some((p) => p.id === row.id && p.version === row.version))
+                        expected.push(row.id + row.version);
+                yield* handle.invalidate;
+                for (let i = 0; i < 3; i++) {
+                    const before = actual.length;
+                    yield* runtime.scheduler.wake;
+                    expect(actual.length - before).toBeLessThanOrEqual(1);
+                }
+                expect(actual).toEqual(expected);
+                yield* TestClock.adjust(1);
+            }
+            expect(yield* Clock.currentTimeMillis).toBe(states.length);
+        })
+);
+
+it.effect.prop(
+    "targeted deadlines and a ranked window match independent snapshots after each transaction",
+    [
+        Schema.Array(Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 63 }))).check(
+            Schema.isMaxLength(15)
+        ),
+    ],
+    ([input], { expect }) =>
+        Effect.gen(function* () {
+            const runtime = yield* (yield* fixture()).open;
+            const backend = yield* makeOwnedBackend({ ir, history: { maxCommits: 0 } }).pipe(
+                Effect.provideService(Runtime, runtime)
+            );
+            const typed = ready.select(({ t }) => ({ name: t.id, time: t.at }));
+            const first = ready
+                .orderBy(({ t }) => t.at)
+                .orderBy(({ t }) => t.id)
+                .limit(1);
+            const fired: string[] = [];
+            const head: string[] = [];
+            const indexed = yield* automate({
+                name: "all",
+                query: ownedQuery(backend, typed),
+                key: "name",
+                at: (row) => row.time,
+                revision: (row) => String(row.time),
+                run: (row) => Effect.sync(() => fired.push(row.name + "@" + row.time)),
+            }).pipe(Effect.provideService(Runtime, runtime));
+            yield* automate({
+                name: "first",
+                query: ownedQuery(backend, first),
+                key: "id",
+                run: (row) => Effect.sync(() => head.push(row.id)),
+            }).pipe(Effect.provideService(Runtime, runtime));
+            yield* runtime.scheduler.start;
+            yield* runtime.scheduler.wake;
+            const current = new Map<string, number>();
+            const dispatched = new Map<string, number>();
+            const expected: string[] = [];
+            let previous: string | undefined;
+            const heads: string[] = [];
+            const keys = ["a", "b", "c", "d"];
+            for (const step of [4, 5, 6, 0, ...input]) {
+                const id = keys[step % 4]!;
+                const at = Math.floor(step / 8);
+                const enabled = (step & 4) !== 0;
+                if (enabled) current.set(id, at);
+                else current.delete(id);
+                if (!enabled || dispatched.get(id) !== at) dispatched.delete(id);
+                yield* backend.storage.transaction((tx) =>
+                    step % 8 === 0 ? tx.delete("Task", id) : tx.put("Task", { id, at, ready: enabled })
+                );
+                yield* TestClock.adjust(1);
+                yield* runtime.scheduler.wake;
+                const now = yield* Clock.currentTimeMillis;
+                for (const [key, time] of current)
+                    if (time <= now && !dispatched.has(key)) {
+                        dispatched.set(key, time);
+                        expected.push(key + "@" + time);
+                    }
+                const key = keys
+                    .filter((k) => current.has(k))
+                    .sort((a, b) => current.get(a)! - current.get(b)!)[0];
+                if (key && previous !== key) heads.push(key);
+                previous = key;
+                expect(head).toEqual(heads);
+                expect([...fired].sort()).toEqual([...expected].sort());
+                for (const k of keys) expect((yield* indexed.state(k))?.at).toBe(current.get(k));
+            }
+        }),
+    15000
+);
+
+it.effect(
+    "a write arriving during dispatch survives the acknowledgement of the previous keys",
+    ({ expect }) =>
+        Effect.gen(function* () {
+            const runtime = yield* (yield* fixture()).open;
+            const backend = yield* makeOwnedBackend({ ir, history: { maxCommits: 0 } }).pipe(
+                Effect.provideService(Runtime, runtime)
+            );
+            const put = (id: string) =>
+                backend.storage.transaction((tx) => tx.put("Task", { id, ready: true, at: 0 }));
+            const fired: string[] = [];
+            yield* automate({
+                name: "chain",
+                query: ownedQuery(backend, ready),
+                key: "id",
+                run: (row) =>
+                    Effect.gen(function* () {
+                        fired.push(row.id);
+                        if (row.id === "a") yield* put("b");
+                    }),
+            }).pipe(Effect.provideService(Runtime, runtime));
+            yield* runtime.scheduler.start;
+            yield* runtime.scheduler.wake;
+            yield* put("a");
+            yield* runtime.scheduler.wake;
+            yield* runtime.scheduler.wake;
+            expect(fired).toEqual(["a", "b"]);
+        })
+);
+
+it.effect(
+    "a remote source with no pushes wakes a second runtime and a committed action survives a lost reply",
+    ({ expect }) =>
+        Effect.gen(function* () {
+            const authority = yield* (yield* fixture()).open;
+            const owner = yield* makeOwnedBackend({ ir }).pipe(Effect.provideService(Runtime, authority));
+            const { open, slot } = yield* fixture();
+            const committed = yield* Deferred.make<void>();
+            const calls: Occurrence[] = [];
+            const boot = Effect.gen(function* () {
+                const clock = yield* open;
+                const handle = yield* automate({
+                    name: "copy",
+                    query: backendQuery(
+                        { ...owner, watch: undefined, changes: undefined, liveQuery: undefined },
+                        ir,
+                        ready,
+                        { recheckMs: 500 }
+                    ),
+                    key: "id",
+                    run: (row, attempt) =>
+                        Effect.gen(function* () {
+                            calls.push(attempt);
+                            yield* owner.applyAction({
+                                id: attempt.id,
+                                name: "add",
+                                parameters: { id: "copy-" + row.id, ready: false, at: row.at },
+                            });
+                            if (calls.length === 1) {
+                                yield* Deferred.succeed(committed, undefined);
+                                yield* Effect.never;
+                            }
+                        }),
+                }).pipe(Effect.provideService(Runtime, clock));
+                yield* clock.scheduler.start;
+                return { handle, wake: clock.scheduler.wake };
+            });
+            const first = yield* Scope.fork(yield* Effect.scope);
+            const startup = yield* boot.pipe(Scope.provide(first));
+            yield* startup.wake;
+            expect(slot.at).toBe(500);
+            yield* owner.storage.transaction((tx) => tx.put("Task", { id: "task", at: 10, ready: true }));
+            yield* TestClock.adjust(499);
+            yield* startup.wake;
+            expect(calls).toEqual([]);
+            yield* TestClock.adjust(1);
+            const pending = yield* startup.wake.pipe(Effect.forkIn(first));
+            yield* Deferred.await(committed);
+            expect((yield* owner.storage.read((tx) => tx.get("Task", "copy-task")))?.at).toBe(10);
+            yield* Scope.close(first, Exit.void);
+            expect(Exit.isFailure(yield* Fiber.await(pending))).toBe(true);
+            const replacement = yield* boot;
+            yield* replacement.wake;
+            expect(calls).toEqual([calls[0], { ...calls[0], attempt: 2 }]);
+            expect(yield* replacement.handle.state("task")).toMatchObject({
+                status: "completed",
+                attempt: 2,
+            });
+            yield* TestClock.adjust(500);
+            yield* replacement.wake;
+            expect(calls).toHaveLength(2);
+        })
+);
+
+it.effect("a cheap version check wakes an idle authority before the unconditional alarm", ({ expect }) =>
+    Effect.gen(function* () {
+        const owner = yield* makeOwnedBackend({ ir }).pipe(
+            Effect.provideService(Runtime, yield* (yield* fixture()).open)
+        );
+        const { open, slot } = yield* fixture();
+        const consumer = yield* open;
+        let current = "first";
+        let checks = 0;
+        const fires: string[] = [];
+        const provider = {
+            ...owner,
+            watch: undefined,
+            changes: undefined,
+            liveQuery: undefined,
+            check: () => ({
+                intervalMs: 100,
+                version: Effect.sync(() => {
+                    checks++;
+                    return current;
+                }),
+            }),
+        };
+        yield* automate({
+            name: "fast",
+            query: backendQuery(provider, ir, ready, { recheckMs: 10_000 }),
+            key: "id",
+            run: (row) => Effect.sync(() => fires.push(row.id)),
+        }).pipe(Effect.provideService(Runtime, consumer));
+        yield* consumer.scheduler.start;
+        yield* TestClock.adjust(1);
+        yield* consumer.scheduler.wake;
+        expect(slot.at).toBe(10_001);
+        yield* owner.storage.transaction((tx) => tx.put("Task", { id: "t", at: 0, ready: true }));
+        yield* TestClock.adjust(101);
+        yield* consumer.scheduler.wake;
+        expect(fires).toEqual([]);
+        current = "second";
+        yield* TestClock.adjust(101);
+        expect(checks).toBeGreaterThan(2);
+        expect(slot.at).toBe(0);
+        yield* consumer.scheduler.wake;
+        expect(fires).toEqual(["t"]);
+    })
+);
+
+it.effect("a failed installation releases its observer before retrying in the same host", ({ expect }) =>
+    Effect.gen(function* () {
+        const { open, slot } = yield* fixture();
+        const runtime = yield* open;
+        yield* runtime.scheduler.start;
+        let openObservers = 0;
+        const install = automate({
+            name: "observe",
+            query: {
+                read: Effect.succeed(["item"]),
+                observe: () =>
+                    Effect.acquireRelease(
+                        Effect.sync(() => {
+                            openObservers++;
+                        }),
+                        () =>
+                            Effect.sync(() => {
+                                openObservers--;
+                            })
+                    ),
+            },
+            key: (item) => item,
+            run: () => Effect.void,
+        }).pipe(Effect.provideService(Runtime, runtime));
+        slot.fail = true;
+        expect((yield* Effect.result(install))._tag).toBe("Failure");
+        expect(openObservers).toBe(0);
+        slot.fail = false;
+        const live = yield* Scope.fork(yield* Effect.scope);
+        const { state } = yield* install.pipe(Scope.provide(live));
+        expect(openObservers).toBe(1);
+        expect((yield* Effect.result(install))._tag).toBe("Failure");
+        expect(openObservers).toBe(1);
+        yield* runtime.scheduler.wake;
+        expect((yield* state("item"))?.status).toBe("completed");
+        yield* Scope.close(live, Exit.void);
+        expect(openObservers).toBe(0);
+    })
+);

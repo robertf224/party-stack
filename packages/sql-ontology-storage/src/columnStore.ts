@@ -165,11 +165,16 @@ export function columnStore(
         }
         return true;
     });
-    const remove = Effect.fnUntraced(function* (table: string, key?: string) {
+    const remove = Effect.fnUntraced(function* (table: string, key?: string | readonly string[]) {
         for (const member of layouts.get(table)?.members.values() ?? []) {
             if (key === undefined)
                 yield* run(sql`DELETE FROM ${sql(member.table)} WHERE ${restriction(table)}1=1`);
-            else yield* run(sql`DELETE FROM ${sql(member.table)} WHERE ${restriction(table)}row_key=${key}`);
+            else if (typeof key === "string")
+                yield* run(sql`DELETE FROM ${sql(member.table)} WHERE ${restriction(table)}row_key=${key}`);
+            else
+                yield* run(
+                    sql`DELETE FROM ${sql(member.table)} WHERE ${restriction(table)}row_key IN ${sql.in(key)}`
+                );
         }
     });
     // Scoped logical table names are JSON tuples. These reserved records cannot

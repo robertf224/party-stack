@@ -245,6 +245,41 @@ test("write-intent reads preserve increments and predicate coordination prevents
     );
 }, 30000);
 
+test("a bulk lookup in a writer retains missing keys and existing keys until commit", async () => {
+    await run(
+        Effect.gen(function* () {
+            const tables = yield* make({ prefix: prefix() });
+            const rows = Table.make<number>({ name: "coordination" });
+            yield* tables.put(rows, "present", 1);
+            for (const size of [3, 450]) {
+                const absent = "missing-" + size;
+                const keys = ["present", absent, ...Array.from({ length: size }, (_, i) => String(i))];
+                const entered = yield* Deferred.make<void>();
+                const proceed = yield* Deferred.make<void>();
+                const reader = yield* tables
+                    .transaction((tx) =>
+                        Effect.gen(function* () {
+                            const before = yield* tx.getMany(rows, keys);
+                            yield* Deferred.succeed(entered, undefined);
+                            yield* Deferred.await(proceed);
+                            expect(yield* tx.getMany(rows, keys)).toEqual(before);
+                        })
+                    )
+                    .pipe(Effect.forkChild);
+                yield* Deferred.await(entered);
+                const write = yield* tables.put(rows, absent, 2).pipe(Effect.forkChild);
+                yield* Effect.sleep("20 millis");
+                const delayed = write.pollUnsafe() === undefined;
+                yield* Deferred.succeed(proceed, undefined);
+                yield* Fiber.join(reader);
+                yield* Fiber.join(write);
+                expect(delayed).toBe(true);
+                expect(yield* tables.get(rows, absent)).toBe(2);
+            }
+        })
+    );
+}, 30_000);
+
 test("only confirmed transaction aborts retry; caught SQL failures still roll back", async () => {
     await run(
         Effect.gen(function* () {

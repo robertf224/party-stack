@@ -42,7 +42,9 @@ The process uses a single demo visitor and a local SQLite directory in
   render. The client replaces each answer with live data from its own replica.
   [offline.js](public/offline.js) caches only the static shell.
 - [desktop.ts](src/desktop.ts) reconciles device choices to [query pins](src/retain.ts).
-  Old and requested releases coexist through verification and data acquisition.
+  An [automation](../../packages/ontology-automations) activates a requested release
+  only after package verification and data acquisition. The old release stays
+  active during download, even after restarting offline.
   Pins own demand independently even when apps share a replica. The publisher,
   host and installation must all agree on sharing. Music uses one query over
   the local download list and keeps the previous successful selection until
@@ -94,3 +96,19 @@ signed DuckLake extension matching the installed DuckDB build. Then run
 `vp test run src/storage.test.ts` inside this directory. The test writes local
 Parquet data under a temporary directory and verifies it again after reattaching.
 Each backend owns its writes. The query makes no cross-database snapshot guarantee.
+
+## Deadline benchmark
+
+```sh
+DRIVER=sqlite ROWS=100000 vp run @party-stack/desktop#deadlines
+DRIVER=sqlite ROWS=100000 SNAPSHOT=1 vp run @party-stack/desktop#deadlines
+```
+
+The first invocation uses a projected primary key. The second forces full
+reads with a key function. The benchmark seeds synthetic tasks, measures the
+first scan separately and checks seven updates plus a duplicate wake. Update
+time includes committing the change, manually delivering the wake, invoking
+a local test handler and saving its acknowledgement. The timer and external
+network latency are excluded. Choose `memory`, `sqlite` or `postgres`. The
+Postgres case requires the disposable test database described above and
+creates a temporary role and schema.

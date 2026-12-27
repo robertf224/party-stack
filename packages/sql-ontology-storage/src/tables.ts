@@ -62,8 +62,7 @@ export const make = Effect.fnUntraced(function* (
         return yield* Effect.fail(
             configurationError("maxParameters", "The parameter limit must be an integer of at least 8.")
         );
-    // Reads by key took 400 keys a statement before the limit was configurable.
-    const KEYS_PER_READ = Math.max(400, BATCH_PARAMETERS - 1);
+    const KEYS_PER_READ = options.maxParameters === undefined ? 400 : BATCH_PARAMETERS - 1;
     const original = yield* SqlClient.SqlClient;
     const sql = original.withoutTransforms();
     const dialect = sql.onDialectOrElse({
@@ -307,15 +306,15 @@ export const make = Effect.fnUntraced(function* (
                         return sql.and(parts);
                     };
                     // A row's index values, as the `projection` column stores them.
-                    const projection = (row: Pick<StoredRow, "indexValues">) =>
-                        JSON.stringify(
-                            Object.fromEntries(
-                                Object.entries(row.indexValues ?? {}).map(([name, value]) => [
-                                    projectionKey(name),
-                                    value,
-                                ])
-                            )
+                    const projectionRecord = (row: Pick<StoredRow, "indexValues">) =>
+                        Object.fromEntries(
+                            Object.entries(row.indexValues ?? {}).map(([name, value]) => [
+                                projectionKey(name),
+                                value,
+                            ])
                         );
+                    const projection = (row: Pick<StoredRow, "indexValues">) =>
+                        JSON.stringify(projectionRecord(row));
                     const columns = columnStore(
                         sql,
                         dialect,
@@ -645,40 +644,31 @@ export const make = Effect.fnUntraced(function* (
                                     })
                                 )
                             ),
-                        // One statement per batch: each statement is a native call on mobile.
-                        // PostgreSQL keeps per-key reads under its coordination locks.
-                        ...(dialect === "sqlite"
-                            ? {
-                                  getMany: (table: string, keys: readonly string[]) =>
-                                      check(
-                                          Effect.gen(function* () {
-                                              const found = new Map<string, string>();
-                                              for (
-                                                  let offset = 0;
-                                                  offset < keys.length;
-                                                  offset += KEYS_PER_READ
-                                              ) {
-                                                  const batch = [
-                                                      ...new Set(keys.slice(offset, offset + KEYS_PER_READ)),
-                                                  ];
-                                                  for (const row of yield* run(
-                                                      sql<{
-                                                          row_key: string;
-                                                          data: string;
-                                                      }>`SELECT ${select(table)} FROM ${target(table)} WHERE table_name=${table} AND row_key IN ${sql.in(batch)}`
-                                                  ))
-                                                      found.set(row.row_key, columns.data(table, row));
-                                              }
-                                              return keys.map((key): StoredRow | undefined => {
-                                                  const data = found.get(key);
-                                                  return data === undefined
-                                                      ? undefined
-                                                      : { table, key, data };
-                                              });
-                                          })
-                                      ),
-                              }
-                            : {}),
+                        getMany: (table: string, keys: readonly string[]) =>
+                            check(
+                                coordinate(
+                                    coordination?.points(table, keys),
+                                    Effect.gen(function* () {
+                                        const found = new Map<string, string>();
+                                        for (let offset = 0; offset < keys.length; offset += KEYS_PER_READ) {
+                                            const batch = [
+                                                ...new Set(keys.slice(offset, offset + KEYS_PER_READ)),
+                                            ];
+                                            for (const row of yield* run(
+                                                sql<{
+                                                    row_key: string;
+                                                    data: string;
+                                                }>`SELECT ${select(table)} FROM ${target(table)} WHERE table_name=${table} AND row_key IN ${sql.in(batch)}`
+                                            ))
+                                                found.set(row.row_key, columns.data(table, row));
+                                        }
+                                        return keys.map((key): StoredRow | undefined => {
+                                            const data = found.get(key);
+                                            return data === undefined ? undefined : { table, key, data };
+                                        });
+                                    })
+                                )
+                            ),
                         get: (table, key, forUpdate) =>
                             check(
                                 coordinate(
@@ -793,29 +783,39 @@ export const make = Effect.fnUntraced(function* (
                                     )
                                 );
                             }),
-                        // SQLite writes a batch in a few statements and reads its unique owners in
-                        // one: each statement is a native call on mobile, and is prepared on its
-                        // own. PostgreSQL keeps per-row writes under its coordination locks, and
-                        // its native indexes enforce uniqueness themselves.
+                        // Merge each bounded scan page under the same predicate
+                        // lock as the index build. A multi-entry projection is
+                        // one complete array, even when it has no members.
+                        backfill: (table: string, batch: readonly IndexUpdate[]) =>
+                            write(
+                                coordinate(
+                                    coordination?.predicate(table),
+                                    Effect.gen(function* () {
+                                        if (dialect === "pg") {
+                                            const patches = Object.fromEntries(
+                                                batch.map((row) => [row.key, projectionRecord(row)])
+                                            );
+                                            yield* run(
+                                                sql`UPDATE ${target(table)} AS dest SET projection=dest.projection || patch.value FROM jsonb_each(${JSON.stringify(patches)}::jsonb) AS patch WHERE dest.table_name=${table} AND dest.row_key=patch.key COLLATE "C"`
+                                            );
+                                            return;
+                                        }
+                                        // VALUES drives SQLite point lookups. Joining
+                                        // json_each can rescan the table for each page.
+                                        const size = Math.floor((BATCH_PARAMETERS - 1) / 2);
+                                        for (let offset = 0; offset < batch.length; offset += size) {
+                                            const pairs = batch
+                                                .slice(offset, offset + size)
+                                                .map((row) => sql`(${row.key},${projection(row)})`);
+                                            yield* run(
+                                                sql`UPDATE ${target(table)} AS dest SET projection=json_patch(dest.projection,patch.column2) FROM (VALUES ${sql.csv(pairs)}) AS patch WHERE dest.table_name=${table} AND dest.row_key=patch.column1`
+                                            );
+                                        }
+                                    })
+                                )
+                            ),
                         ...(dialect === "sqlite"
                             ? {
-                                  // Bind a bounded set of (encoded key, projection patch) pairs.
-                                  // VALUES drives point lookups by (table_name, row_key). Joining
-                                  // directly to json_each can instead rescan the table for each page.
-                                  backfill: (table: string, batch: readonly IndexUpdate[]) =>
-                                      write(
-                                          Effect.gen(function* () {
-                                              const size = Math.floor((BATCH_PARAMETERS - 1) / 2);
-                                              for (let offset = 0; offset < batch.length; offset += size) {
-                                                  const pairs = batch
-                                                      .slice(offset, offset + size)
-                                                      .map((row) => sql`(${row.key},${projection(row)})`);
-                                                  yield* run(
-                                                      sql`UPDATE ${target(table)} AS dest SET projection=json_patch(dest.projection,patch.column2) FROM (VALUES ${sql.csv(pairs)}) AS patch WHERE dest.table_name=${table} AND dest.row_key=patch.column1`
-                                                  );
-                                              }
-                                          })
-                                      ),
                                   owners: (table: string, index: string, values: readonly string[]) =>
                                       check(
                                           Effect.gen(function* () {
@@ -901,6 +901,22 @@ export const make = Effect.fnUntraced(function* (
                                             sql`DELETE FROM ${target(table)} WHERE table_name=${table} AND row_key=${key}`
                                         )
                                     ).pipe(Effect.asVoid)
+                                )
+                            ),
+                        deleteMany: (table, keys) =>
+                            write(
+                                coordinate(
+                                    coordination?.predicate(table),
+                                    Effect.gen(function* () {
+                                        const size = BATCH_PARAMETERS - 1;
+                                        for (let offset = 0; offset < keys.length; offset += size) {
+                                            const group = keys.slice(offset, offset + size);
+                                            yield* columns.remove(table, group);
+                                            yield* run(
+                                                sql`DELETE FROM ${target(table)} WHERE table_name=${table} AND row_key IN ${sql.in(group)}`
+                                            );
+                                        }
+                                    })
                                 )
                             ),
                         indexes: (table) =>

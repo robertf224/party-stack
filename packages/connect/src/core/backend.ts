@@ -4,7 +4,7 @@ import { and, eq, field } from "@party-stack/ontology-storage";
 import { Clock, Effect, Redacted, Schema } from "effect";
 import { connectOntology } from "../spec/index.js";
 import { connectError } from "./errors.js";
-import { maintainConnect } from "./maintenance.js";
+import { maintainConnect, type ConnectSchedule } from "./maintenance.js";
 import { makeOAuthAuthority } from "./oauthAuthority.js";
 import { makeConnectPersistence } from "./store.js";
 import type { ServiceConnector } from "../ServiceConnector.js";
@@ -49,9 +49,8 @@ export const connectBackendError = (error: ConnectError) =>
 export const makeConnectBackend = Effect.fn("Connect.backend")(
     function* (
         options: Omit<OAuthAuthorityOptions, "store" | "oauth"> &
-            Parameters<typeof makeConnectPersistence>[0] & {
-                /** Controls credential expiry only. Owned storage GC uses the runtime scheduler. */
-                readonly startMaintenance?: boolean;
+            Parameters<typeof makeConnectPersistence>[0] &
+            ConnectSchedule & {
                 readonly oauth?: OAuthAuthorityOptions["oauth"];
                 readonly services?: readonly ServiceConnector[];
                 /** Declared application workflow actions; parameters and results use the supplied IR. */
@@ -392,10 +391,8 @@ export const makeConnectBackend = Effect.fn("Connect.backend")(
                 return { operationId: request.id, outcome: "committed" as const, result: encoded };
             }),
         };
-        // Persistence already registers its own GC on the runtime. Never run it twice per tick.
-        if (options.startMaintenance !== false)
-            yield* maintainConnect(expireCredentials, options.maintenance);
-        return { backend, connect, store };
+        const automations = yield* maintainConnect(persistence, connect, options);
+        return { backend, connect, store, automations };
     },
     Effect.mapError((error) => (error instanceof BackendError ? error : connectBackendError(error)))
 );

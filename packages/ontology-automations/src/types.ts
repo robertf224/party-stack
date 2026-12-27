@@ -1,0 +1,64 @@
+import type { BackendError } from "@party-stack/ontology-backend";
+import type { OntologyStorageError } from "@party-stack/ontology-storage";
+import type { Runtime } from "@party-stack/runtime";
+import type { Effect, Scope } from "effect";
+
+/** Subscribe before the first read. The notification must survive a crash
+ * when the source supports atomic scheduling. */
+export interface AutomationQuery<Row> {
+    readonly read: Effect.Effect<readonly Row[], unknown>;
+    /** Time until the next unconditional read, even without a watch event. */
+    readonly recheckMs?: number;
+    readonly observe: (
+        invalidate: AutomationHandle["invalidate"]
+    ) => Effect.Effect<void, BackendError, Scope.Scope | Runtime>;
+}
+
+/** One occurrence of a matching row. Use id as the idempotency key of the
+ * receiving action. A crash can replay an attempt with this same id. */
+export interface Occurrence {
+    readonly id: string;
+    readonly key: string;
+    readonly attempt: number;
+}
+
+/** Reconcile a complete, current query result. Entries are keyed, not compared
+ * by position. Only identity, timing and completion are stored. The input is
+ * read afresh, even when retrying a failed run after a restart. */
+export interface Automation<Row, E = unknown> {
+    /** Stable within this runtime partition. Change it when replacing the rule. */
+    readonly name: string;
+    readonly query: Effect.Effect<readonly Row[], unknown> | AutomationQuery<Row>;
+    /** A direct primary-key field permits targeted reads. Use a function for composite identities. */
+    readonly key:
+        | { [K in keyof Row & string]: Row[K] extends string ? K : never }[keyof Row & string]
+        | ((row: Row) => string);
+    /** One occurrence on entry, and another when this value changes. */
+    readonly revision?: (row: Row) => string;
+    /** Epoch milliseconds. Omit for immediate delivery. */
+    readonly at?: (row: Row, enteredAt: number) => number;
+    /** Recheck write preconditions at the destination, which may have moved
+     * since the snapshot. This never runs inside the scheduling transaction. */
+    readonly run: (row: Row, occurrence: Occurrence) => Effect.Effect<unknown, E>;
+    /** Retry transient failures with bounded exponential backoff. A terminal
+     * failure waits for a new revision, exit and re-entry, or an explicit retry. */
+    readonly retryable?: (error: E) => boolean;
+    /** Maximum action starts per pass. */
+    readonly batchSize?: number;
+}
+
+export interface RunState extends Occurrence {
+    readonly revision: string;
+    readonly enteredAt: number;
+    readonly status: "pending" | "running" | "retrying" | "failed" | "completed";
+    readonly at: number;
+    readonly retryAt?: number;
+}
+
+export interface AutomationHandle {
+    /** Schedule a fresh read. Joins a writer on this runtime's Tables. */
+    readonly invalidate: Effect.Effect<void, OntologyStorageError>;
+    /** Retry a particular failed occurrence without changing its identity. */
+    readonly retry: (key: string) => Effect.Effect<boolean, OntologyStorageError>;
+    readonly state: (key: string) => Effect.Effect<RunState | undefined, OntologyStorageError>;
+}

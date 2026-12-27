@@ -45,6 +45,43 @@ for (const dialect of ["sqlite", "pg"] as const) {
         dialect === "pg"
             ? PgClient.layer({ url: Redacted.make(url) })
             : SqliteClient.layer({ filename: ":memory:" });
+    test(`${dialect} batches projection backfills and erasure across pages without crossing instances`, async () => {
+        await Effect.runPromise(
+            Effect.gen(function* () {
+                const prefix = "b_" + crypto.randomUUID().replaceAll("-", "");
+                const a = yield* make({ prefix, instance: "left", maxParameters: 8 });
+                const b = yield* make({ prefix, instance: "right", maxParameters: 8 });
+                const data = Array.from({ length: 263 }, (_, i) => ({
+                    key: String(i),
+                    value: {
+                        id: String(i),
+                        tags: i % 3 === 0 ? ["a", "b", "b"] : i % 3 === 1 ? ["other"] : [],
+                    },
+                }));
+                for (const side of [a, b]) {
+                    yield* side.putMany(item, data);
+                    yield* side.ensureIndex(item, { name: "tags", field: field("tags"), multiEntry: true });
+                    yield* side.ensureIndex(item, unique);
+                    expect((yield* side.query(item, tag("a"))).length).toBe(88);
+                    expect(yield* side.query(item, { where: eq(field("id"), "262") })).toEqual([data[262]]);
+                }
+                const keys = [...data.map((row) => row.key).reverse(), "absent", "3"];
+                const matches = [...data].reverse().concat(data[3]!);
+                expect(yield* a.getMany(item, keys)).toEqual(matches);
+                const erase = a.transaction((tx) =>
+                    Effect.gen(function* () {
+                        expect(yield* tx.getMany(item, keys)).toEqual(matches);
+                        yield* tx.deleteMany!(item, keys);
+                    })
+                );
+                yield* erase;
+                expect(yield* a.query(item, tag("a"))).toEqual([]);
+                expect(yield* b.getMany(item, keys)).toEqual(matches);
+                expect(yield* a.insert(item, "old-key", data[3]!.value)).toBe(true);
+                expect(yield* b.insert(item, "old-key", data[3]!.value)).toBe(false);
+            }).pipe(Effect.scoped, Effect.provide(provide))
+        );
+    }, 30_000);
     test(`${dialect} scopes transactions, indexes and shape retirement to a logical instance`, async () => {
         await Effect.runPromise(
             Effect.gen(function* () {
@@ -155,7 +192,8 @@ for (const dialect of ["sqlite", "pg"] as const) {
                 expect(yield* physical("o")).toHaveLength(1);
                 expect(yield* b.get(item, "same")).toEqual(large);
                 expect(yield* b.insert(item, "new", large)).toBe(false);
-                yield* a.delete(item, "same");
+                yield* a.transaction((tx) => tx.deleteMany!(item, ["missing", "same", "same"]));
+                expect(yield* a.query(item, tag("b"))).toEqual([]);
                 expect(yield* b.query(item, tag("b"))).toHaveLength(1);
                 yield* a.putMany(item, [{ key: "same", value: tiny }]);
                 yield* a.clear(item);

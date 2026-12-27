@@ -1,0 +1,76 @@
+# @party-stack/ontology-automations
+
+Run an action when a row enters a query or reaches a deadline. One runtime
+owns the schedule. The scheduler shares its alarm with other automations and
+storage maintenance. The host calls `yield* runtime.scheduler.start` after
+installing the sources, then forwards platform wakes to `runtime.scheduler.wake`.
+
+## Schedule a task at its due time
+
+Assume `ready` is a typed query for active tasks. It selects the string primary
+key `id` and an epoch millisecond deadline `dueAt`. The receiving action checks
+that the task is still active with that deadline before sending a reminder.
+
+```ts
+import { automate, ownedQuery } from "@party-stack/ontology-automations";
+
+const reminders =
+    yield *
+    automate({
+        name: "task-reminders",
+        query: ownedQuery(backend, ready),
+        key: "id",
+        revision: (task) => String(task.dueAt),
+        at: (task) => task.dueAt,
+        run: (task, occurrence) =>
+            backend.applyAction({
+                name: "remind",
+                id: occurrence.id,
+                parameters: { task: task.id, expectedDeadline: task.dueAt },
+            }),
+        retryable: (error) => error.retryable,
+    });
+```
+
+Omit `at` for immediate delivery. Omit `revision` to run once per observed
+entry. Change the revision whenever the operation or its arguments change.
+For a duration since entry, use the second argument to `at`, for example
+`(_, enteredAt) => enteredAt + 60_000`. Exiting the result cancels pending
+delivery. Reading the same key again after an observed exit starts a new
+occurrence. A row can enter and leave between reads. Use persistent event
+objects as the input when every transition matters.
+
+- Use a stable, unique name per runtime partition. Install the automation in
+  the same scope as its backend. Closing a scope detaches the listener and
+  keeps the checkpoint. A new owner rechecks the complete result.
+- `ownedQuery` observes the trusted writer. Its invalidation commits in the
+  same Tables transaction as the edit. A direct primary key on a simple
+  query allows changed-key reads. A function key, window, custom result
+  transform or complex dependency requires the complete answer.
+- Delivery happens outside that transaction. A crash after dispatch can
+  repeat the call with the same occurrence ID. Verify the destination's
+  idempotency support and retention window. For irreversible work without
+  receipts, fence uncertain attempts in the credential or resource owner.
+- Tables keep keys, revisions, deadlines and attempt state. Keep secrets
+  out of keys and revisions. Each retry reads the current input again.
+  Configure `batchSize` to bound starts per wake. The default is 32.
+- Inspect `yield* reminders.state(taskId)`. A transient failure retries
+  with exponential backoff capped at five minutes. A terminal rejection
+  waits for a new occurrence or `yield* reminders.retry(taskId)`, which
+  preserves its ID.
+
+## Observe a separate authority
+
+Use `backendQuery(remote, ir, ready, { recheckMs: 60_000 })` as the query
+when the automation runs on a separate runtime. Give it a backend bound to
+the intended principal. Watches, journal notifications, cheap version checks
+or live query changes can wake it early. A periodic local alarm recovers
+missed notifications. An authoritative read supplies the action's input.
+The platform determines whether this alarm can wake an idle host.
+
+An Effect returning rows can also be used directly. Call
+`yield* reminders.invalidate` when its dependencies change. For a custom
+source, use `{ read, observe }` to attach a scoped observer. See
+[app activation](../../apps/desktop/src/desktop.ts) for combining device
+choices and verified downloads, and [credential renewal](../connect/src/core/maintenance.ts)
+for scheduling over an owned inventory.

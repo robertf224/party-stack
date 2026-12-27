@@ -50,7 +50,6 @@ export const makeConnections = Effect.fn("Desktop.connections")(function* (
     const key = JSON.stringify(["desktop", profile.site, profile.user]);
     const runtime = yield* platform.acquire({ owner: profile.user, namespace: key });
     const backend = yield* makeOwnedBackend({ ir: device }).pipe(Effect.provideService(Runtime, runtime));
-    yield* runtime.scheduler.start;
     const memory = yield* Layer.build(Platform.layer(MemoryRuntime.layer));
     const local = yield* makeOntologyReplica<Device>({ ir: device, backend }).pipe(
         Effect.provideContext(memory)
@@ -78,5 +77,5 @@ export const makeConnections = Effect.fn("Desktop.connections")(function* (
             writes: { defaultVisibility: "optimistic" },
         }).pipe(Effect.provideService(Platform, platform));
     });
-    return { store, local, workspace };
+    return { store, local, workspace, runtime, backend };
 });
