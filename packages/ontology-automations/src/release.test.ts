@@ -59,7 +59,11 @@ const setup = Effect.gen(function* () {
     const start = (backend: OntologyBackendService, version?: string) =>
         runAutomations({ ...release.manifest, version }, { backend, owner, identity: "service" }).pipe(
             Effect.provideService(Runtime, runtime),
-            Effect.map((handles) => handles.get("notices")!)
+            Effect.map((handles) => {
+                const handle = handles.get("notices")!;
+                if (!("state" in handle)) throw new Error("Expected a leaf rule.");
+                return handle;
+            })
         );
     return { runtime, owner, slot, put, get, start, wake: runtime.scheduler.wake };
 });
@@ -212,7 +216,9 @@ it.effect(
             yield* put("a", false, "team");
             yield* wake;
             expect(seen.map((r) => r.parameters)).toEqual([{ author: "team" }]);
-            expect((yield* handles.get("byAuthor")!.state("team"))?.status).toBe("completed");
+            const handle = handles.get("byAuthor")!;
+            if (!("state" in handle)) throw new Error("Expected a leaf rule.");
+            expect((yield* handle.state("team"))?.status).toBe("completed");
             yield* put("b", false, "team");
             yield* wake;
             yield* put("b", true, "team");

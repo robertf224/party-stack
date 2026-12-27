@@ -64,6 +64,48 @@ Changing the rule starts a new baseline. Changing the package version alone
 preserves pending work. For platform-native deployment, check the target plan
 instead of starting a second worker.
 
+## Approve rules at runtime
+
+If users only change a due date or threshold, put that value on an object
+and use a fixed query. If they choose the query or action, save the result of
+`automationBuilder(ontology).onEnter(ready, { action: "assign" })` as the
+`definition` of an ordinary object. A separate approval action can make that
+definition visible to the host.
+
+```ts
+const approved = queryBuilder<typeof ontology.Type>()
+    .from({ r: "Rule" })
+    .where(({ r }) => eq(r.approved, true))
+    .select(({ r }) => ({ id: r.id, definition: r.definition }));
+
+const support = module({
+    ontology,
+    automations: ({ fromCatalog }) => ({ custom: fromCatalog(approved) }),
+});
+```
+
+**Publishing into this query delegates the installation account's authority.**
+Protect every way to add or change a selected definition. For example, require
+a separate approver and revoke approval when the author edits the rule. Use
+a narrowly authorized account. For a personal worker, scope both the catalog
+and the backend to that person. A definition cannot choose an account, load
+code, or install another catalog. Bound the number of active rules through
+your admission policy. The host observes one complete catalog per principal.
+
+Use a unique string `id` and an unpaged query. Select a string `revision` too
+if a remove and re-add between observations should start over. New or edited
+rules take a baseline and only act on later entries. Observed removal retires
+pending retries. It leaves accepted actions and workflows alone. Restarting
+resumes unchanged rules. The runner checks for invalidations before dispatch.
+A remote change takes effect once observed. Enforce action preconditions in
+the destination transaction whenever a race with revocation matters.
+
+A separate catalog can use `runStoredAutomations({ name, ontology, query }, source)`
+with `ownedQuery` or `backendQuery`. The handle reports `status(id)`. An invalid
+definition is isolated. A failed catalog read or ambiguous catalog identity
+suspends delivery until a fresh, complete read. See the
+[approval and workflow test](../ontology-host/src/saved.test.ts).
+
 ## Resume a workflow
 
 A workflow implements an ordinary action. The [host example](../ontology-host/README.md#workflows)

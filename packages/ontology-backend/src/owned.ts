@@ -59,6 +59,7 @@ import {
     CurrentQueryAuthorization,
     CurrentExecutionContext,
     policyView,
+    policyDependencies,
 } from "./policy.js";
 import { projectionCheckpoints } from "./policy/changes.js";
 import { documentIndexes } from "./policy/indexes.js";
@@ -657,7 +658,7 @@ const makeOwnedCore = Effect.fnUntraced(function* (
                     if (!keys) continue;
                     // Keys identify writes, not result membership. A window, relation
                     // or aggregate may still require reevaluating the complete answer.
-                    yield* boundary(invalidate(types.size === 1 ? keys : undefined));
+                    yield* boundary(invalidate(types.size === 1 && !options.ir.policy ? keys : undefined));
                     break;
                 }
         }
@@ -708,9 +709,14 @@ const makeOwnedCore = Effect.fnUntraced(function* (
                     );
                 yield* Effect.acquireRelease(
                     Effect.sync(() => {
-                        // A policy can depend on rows outside the query. Any of those
-                        // writes can add or retract membership for this principal.
-                        const types = options.ir.policy ? undefined : queryObjectTypes(options.ir, document);
+                        // A grant can depend on rows outside the query. Include every
+                        // grant path to its sources, including conditional and nested
+                        // reads, without waking on unrelated policy roots. An unknown
+                        // dependency still observes every write.
+                        const roots = queryObjectTypes(options.ir, document);
+                        const types = options.ir.policy
+                            ? roots?.flatMap((type) => policyDependencies(options.ir, type))
+                            : roots;
                         const observer = { types: types && new Set(types), invalidate };
                         observers.add(observer);
                         return observer;

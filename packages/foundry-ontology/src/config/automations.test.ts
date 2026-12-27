@@ -184,3 +184,21 @@ test("a Foundry target blocks the entire mixed release before acquiring credenti
     );
     expect(error).toEqual(new TypeError(deployment.blockers.join(" ")));
 });
+
+test("a dynamic catalog cannot be lowered to one static Foundry monitor", async () => {
+    const settings = s.ontology({
+        id: ontologyRid,
+        objectTypes: {
+            Rule: s.objectType({ primaryKey: "id", properties: { id: s.string(), definition: s.unknown() } }),
+        },
+    });
+    const rules = queryBuilder<typeof settings.Type>()
+        .from({ r: "Rule" })
+        .select(({ r }) => ({ id: r.id, definition: r.definition }));
+    const dynamic = buildModule(
+        module({ ontology: settings, automations: ({ fromCatalog }) => ({ custom: fromCatalog(rules) }) })
+    );
+    const plan = await Effect.runPromise(target.plan(dynamic));
+    expect(plan.automations).toMatchObject([{ name: "custom", kind: "unsupported", reason: "catalog" }]);
+    expect(plan.blockers.length).toBeGreaterThan(0);
+});

@@ -1,30 +1,13 @@
 import { BackendError } from "@party-stack/ontology-backend";
 import { and, field, gte, lte } from "@party-stack/ontology-storage";
-import { Table, transactionMode } from "@party-stack/ontology-storage/tables";
+import { Table, type TablesService } from "@party-stack/ontology-storage/tables";
 import { Runtime, RuntimeError } from "@party-stack/runtime";
-import { Clock, Effect, Exit, Scope } from "effect";
+import { Clock, Effect, Scope } from "effect";
+import { forgetObservation, observation } from "./observation.js";
 import { keyPlan } from "./owned.js";
 import type { Automation, AutomationHandle, AutomationSnapshot, RunState } from "./types.js";
 import type { OntologyStorageError } from "@party-stack/ontology-storage";
 
-// null requires a complete read. An absent change set means only timers are due.
-// Keep new invalidations separate until the current query and actions finish.
-type Changes = readonly string[] | null | undefined;
-interface Signal {
-    /** Changes may arrive while the initial query is still reading. */
-    seeding?: boolean;
-    at: number | null;
-    pending?: Changes;
-    claimed?: Changes;
-}
-const checkpoints = Table.make<Signal>({ name: "party-stack:automation:checkpoints" });
-function merge(a: Changes, b: Changes): Changes {
-    if (a === null || b === null) return null;
-    if (!a && !b) return;
-    if ((a?.length ?? 0) + (b?.length ?? 0) > 512) return null;
-    const keys = Array.from(new Set([...(a ?? []), ...(b ?? [])]));
-    return keys.reduce((bytes, key) => bytes + key.length, 0) > 16000 ? null : keys;
-}
 const deadline = field("deadline");
 const orderBy = [{ field: deadline }];
 const invalid = (reason: string) => new RuntimeError({ operation: "automation", cause: new Error(reason) });
@@ -38,6 +21,16 @@ type Progress = ReturnType<typeof stored>;
 // Baseline membership has no occurrence, idempotency key, or deadline.
 type Membership = Progress | { key: string; revision: string; status: "baseline"; deadline?: never };
 const delay = (attempt: number) => Math.min(300_000, 1000 * 2 ** Math.min(9, attempt - 1));
+
+const membershipTable = (name: string) =>
+    Table.make<Membership>({
+        name: JSON.stringify(["party-stack:automation:runs", name]),
+        keyField: "key",
+    });
+
+/** The caller must have removed this listener and hold the catalog transaction. */
+export const retireRule = (tables: TablesService, name: string) =>
+    Effect.andThen(forgetObservation(tables, name), tables.clear(membershipTable(name)));
 
 /** One owner per runtime partition. A single alarm can dispatch all automations.
  * This observes current state. A row that enters and leaves between snapshots
@@ -60,18 +53,12 @@ export const installRule = Effect.fn("Automation.install")(function* <Row, E>(
         ? Effect.map(query, (rows) => ({ rows }))
         : query.read;
     const plan = source && keyPlan(source, key);
-    const interval = source?.recheckMs;
-    if (interval !== undefined && (!Number.isSafeInteger(interval) || interval < 100))
-        return yield* invalid("The unconditional query interval must be at least 100 milliseconds.");
     if (!name || !Number.isSafeInteger(batchSize) || batchSize < 1 || batchSize > 1000)
         return yield* invalid("Choose a stable name and a batch size between 1 and 1000.");
-    const { tables, scheduler } = yield* Runtime;
-    const runs = Table.make<Membership>({
-        name: JSON.stringify(["party-stack:automation:runs", name]),
-        keyField: "key",
-    });
-    const checkpoint = (signal: Signal) =>
-        tables.put(checkpoints, name, signal).pipe(Effect.andThen(scheduler.refresh));
+    const { tables } = yield* Runtime;
+    const runs = membershipTable(name);
+    const observer = yield* observation(name, source, !definition.includeExisting, plan?.observe);
+    const { mark, checkpoint, nextWake, invalidate } = observer;
     const read = (key: string) =>
         tables.get(runs, key).pipe(
             Effect.map((value) => {
@@ -80,37 +67,6 @@ export const installRule = Effect.fn("Automation.install")(function* <Row, E>(
                 return state;
             })
         );
-    const next = tables.get(checkpoints, name).pipe(Effect.map((row) => row?.at ?? null));
-    const nextWake = (boundary?: number, deadline?: number) =>
-        Effect.map(Clock.currentTimeMillis, (now) => {
-            const at = Math.min(
-                boundary ?? Infinity,
-                deadline ?? Infinity,
-                interval === undefined ? Infinity : Math.min(Number.MAX_SAFE_INTEGER, now + interval)
-            );
-            return at === Infinity ? null : at;
-        });
-
-    // The firing action's own writes are rechecked before returning. Preserve
-    // the recovery alarm until then. An independent writer always requests
-    // an immediate wake, even if our own write already dirtied this source.
-    let executing: number | undefined;
-    const mark = Effect.fnUntraced(function* (keys?: readonly string[]) {
-        const previous = yield* tables.get(checkpoints, name, { forUpdate: true });
-        const seeding = !definition.includeExisting && (!previous || previous.seeding) ? true : undefined;
-        const own = executing !== undefined && executing === (yield* Effect.fiberId);
-        const at = seeding ? (previous?.at ?? null) : own ? (previous?.at ?? 0) : 0;
-        if (previous?.pending === null && previous.seeding === seeding && previous.at === at) return;
-        yield* checkpoint({
-            seeding,
-            at,
-            pending: merge(previous?.pending, keys ?? null),
-            claimed: previous?.claimed,
-        });
-    });
-    const invalidate = Effect.flatMap(transactionMode(tables), (mode) =>
-        mode ? mark() : tables.withTransaction(mark())
-    );
     const retry = (key: string) =>
         tables.withTransaction(
             Effect.gen(function* () {
@@ -138,21 +94,17 @@ export const installRule = Effect.fn("Automation.install")(function* <Row, E>(
         };
         // An interruption between dispatch and acknowledgement reuses this id.
         yield* tables.put(runs, running.key, stored(running));
-        executing = yield* Effect.fiberId;
-        const result = yield* Effect.suspend(() =>
-            definition.run(row, {
-                id: running.id,
-                key: running.key,
-                attempt: running.attempt,
-            })
-        ).pipe(
-            Effect.ensuring(
-                Effect.sync(() => {
-                    executing = undefined;
-                })
-            ),
-            Effect.result
-        );
+        const result = yield* observer
+            .duringDispatch(
+                Effect.suspend(() =>
+                    definition.run(row, {
+                        id: running.id,
+                        key: running.key,
+                        attempt: running.attempt,
+                    })
+                )
+            )
+            .pipe(Effect.result);
         let state: Attempt;
         if (result._tag === "Success") state = { ...running, status: "completed", signature: undefined };
         else if (definition.retryable?.(result.failure) === false) state = { ...running, status: "failed" };
@@ -164,27 +116,18 @@ export const installRule = Effect.fn("Automation.install")(function* <Row, E>(
             };
         yield* tables.put(runs, running.key, stored(state));
     });
-    const claim = tables.withTransaction(
-        Effect.gen(function* () {
-            const start = yield* Clock.currentTimeMillis;
-            const signal = yield* tables.get(checkpoints, name, { forUpdate: true });
-            if (signal?.at == null || signal.at > start) return;
-            if (signal.seeding) {
-                yield* checkpoint({ ...signal, at: start + 60_000 });
-                return { seeding: true as const };
-            }
-            // Arm a recovery wake before crossing an IO boundary. A later
-            // invalidation replaces this lease, even during a slow query.
-            const claimed = merge(signal.claimed, signal.pending);
-            yield* checkpoint({ at: start + Math.min(interval ?? 60_000, 60_000), claimed });
-            if (!plan || claimed === null) return { keys: undefined };
-            const due = yield* tables.query(runs, {
-                where: and(gte(deadline, 0), lte(deadline, start)),
-                orderBy,
-                limit: batchSize,
-            });
-            return { keys: Array.from(new Set([...(claimed ?? []), ...due.map((item) => item.value.key)])) };
-        })
+    const claim = observer.claim(
+        plan
+            ? (start) =>
+                  Effect.map(
+                      tables.query(runs, {
+                          where: and(gte(deadline, 0), lte(deadline, start)),
+                          orderBy,
+                          limit: batchSize,
+                      }),
+                      (rows) => rows.map((item) => item.value.key)
+                  )
+            : undefined
     );
     const membership = Effect.fnUntraced(function* ({ rows, next }: AutomationSnapshot<Row>) {
         if (next !== undefined && (!Number.isSafeInteger(next) || next < 0))
@@ -209,7 +152,7 @@ export const installRule = Effect.fn("Automation.install")(function* <Row, E>(
             if (cause instanceof BackendError && (cause.kind === "Forbidden" || cause.retryable)) {
                 return yield* tables.withTransaction(
                     Effect.gen(function* () {
-                        const signal = yield* tables.get(checkpoints, name, { forUpdate: true });
+                        const signal = yield* observer.locked;
                         if (signal && !signal.seeding) return;
                         yield* checkpoint({
                             ...signal,
@@ -222,12 +165,14 @@ export const installRule = Effect.fn("Automation.install")(function* <Row, E>(
             return yield* new RuntimeError({ operation: "automation.baseline", cause });
         }
         const snapshot = baseline.success;
-        const desired = yield* membership(snapshot);
+        const desired = yield* membership(snapshot).pipe(
+            Effect.mapError((cause) => new RuntimeError({ operation: "automation.baseline", cause }))
+        );
         // Persist even an empty baseline. Keep invalidations that arrived during
         // the read. Until both writes commit there is no source due to dispatch.
         yield* tables.withTransaction(
             Effect.gen(function* () {
-                const signal = yield* tables.get(checkpoints, name, { forUpdate: true });
+                const signal = yield* observer.locked;
                 if (signal && !signal.seeding) return;
                 if (desired.size)
                     yield* tables.putMany(
@@ -297,7 +242,7 @@ export const installRule = Effect.fn("Automation.install")(function* <Row, E>(
         for (const state of dispatch) yield* execute(desired.get(state.key)!.row, state);
         return yield* tables.withTransaction(
             Effect.gen(function* () {
-                const signal = yield* tables.get(checkpoints, name, { forUpdate: true });
+                const signal = yield* observer.locked;
                 if (signal?.pending !== undefined) {
                     yield* checkpoint({ at: 0, pending: signal.pending });
                     return dispatch.length;
@@ -319,24 +264,7 @@ export const installRule = Effect.fn("Automation.install")(function* <Row, E>(
         }
     });
     yield* tables.ensureIndex(runs, { name: "deadline", field: deadline });
-    // The host can catch installation failures and try again in the same
-    // scope. Release both the listener and the name on every failed attempt.
-    const scope = yield* Scope.fork(yield* Effect.scope);
-    yield* Effect.gen(function* () {
-        if (plan) yield* plan.observe(mark);
-        else if (source) yield* source.observe(invalidate);
-        yield* scheduler.register(JSON.stringify(["automation", name]), { next, runDue });
-        // First activation has a concrete boundary, even before scheduler.start.
-        // A cold owner instead picks up matches that appeared while it was down.
-        if (!definition.includeExisting) {
-            const signal = yield* tables.get(checkpoints, name);
-            if (!signal || signal.seeding) return yield* seed;
-        }
-        yield* invalidate;
-    }).pipe(
-        Scope.provide(scope),
-        Effect.onExit((exit) => (Exit.isFailure(exit) ? Scope.close(scope, exit) : Effect.void))
-    );
+    yield* observer.attach(runDue, { seed: definition.includeExisting ? undefined : seed });
     return { invalidate, retry, state: read };
 });
 

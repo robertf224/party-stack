@@ -117,7 +117,7 @@ it.effect("time wakes an idle automation with its own authority and respects a r
         const host = yield* makeHost(accounts);
         const plan = yield* host.plan("tasks", graph, installed);
         expect(plan.runAs).toBe("robot");
-        expect(plan.nodes[0]?.automations).toEqual(["send"]);
+        expect(plan.nodes[0]?.automations).toEqual([{ name: "send", kind: "onEnter" }]);
         yield* host.deploy(plan);
         const binding = yield* host.bind("tasks", ontology);
         const first = yield* binding.get({ user: "editor" });

@@ -24,7 +24,7 @@ export interface PlannedModule {
     readonly egress?: ReleaseNode["egress"];
     readonly functionEgress?: FunctionEgress;
     readonly revision?: string;
-    readonly automations?: readonly string[];
+    readonly automations?: readonly { readonly name: string; readonly kind: "onEnter" | "catalog" }[];
     readonly workflows?: readonly string[];
     readonly imports: Readonly<
         Record<string, { readonly node: string; readonly via: "reference" | "import" | "lexical" }>
@@ -80,7 +80,11 @@ export function describePlan(
             .sort();
         nodes.push({
             ...(workflows.length > 0 && { workflows }),
-            ...(rules && { automations: Object.keys(rules).sort() }),
+            ...(rules && {
+                automations: Object.keys(rules)
+                    .sort()
+                    .map((name) => ({ name, kind: rules[name]!.kind })),
+            }),
             ...(Object.keys(permissions).length > 0 && { functionEgress: permissions }),
             id,
             ontology: nodeOntology(source, node).id!,

@@ -78,12 +78,7 @@ export function checkArguments(
     }
 }
 
-export function analyzeRows(
-    ir: OntologyIR,
-    query: QueryDocument,
-    key: string,
-    parameters: readonly ActionParameterDef[]
-) {
+export function analyzeFields(ir: OntologyIR, query: QueryDocument) {
     const root = query.select[0];
     if (query.select.length !== 1 || root?.kind !== "sub" || root.value.cardinality !== "many")
         throw new TypeError("An entry trigger needs one many-row query.");
@@ -99,10 +94,20 @@ export function analyzeRows(
         const { name, expression } = item.value;
         fields.set(name, expressionTypes.get(expression));
     }
+    return { root: root.value, fields };
+}
+
+export function analyzeRows(
+    ir: OntologyIR,
+    query: QueryDocument,
+    key: string,
+    parameters: readonly ActionParameterDef[]
+) {
+    const { root, fields } = analyzeFields(ir, query);
     checkArguments(ir, parameters, fields, key);
     const id = fields.get(key);
     const keyType = id && underlying(ir, id).kind;
     if (keyType !== "string" && keyType !== "integer")
         throw new TypeError("Select a required string or integer key for the automation.");
-    return { root: root.value, keyType };
+    return { root, keyType };
 }

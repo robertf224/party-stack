@@ -1,4 +1,4 @@
-import { module, schema as s } from "@party-stack/ontology-spec";
+import { automationBuilder, module, schema as s } from "@party-stack/ontology-spec";
 import { and, eq, lte, now, queryBuilder } from "@party-stack/ontology-spec/query";
 import { expect, test } from "vite-plus/test";
 import { buildModule, decodeRelease, encodeRelease, verifyRelease, verifyGraph, build } from "./index.js";
@@ -70,7 +70,37 @@ test("release validation rejects a source, key or destination that no longer fit
     );
 });
 
+test("a catalog selects complete definitions and cannot implicitly retire a page of rules", () => {
+    const catalog = s.ontology({
+        id: "settings",
+        objectTypes: {
+            Rule: s.objectType({
+                primaryKey: "id",
+                properties: { id: s.string(), definition: s.unknown(), revision: s.string() },
+            }),
+        },
+    });
+    const all = queryBuilder<typeof catalog.Type>().from({ r: "Rule" });
+    const select = (source: typeof all) =>
+        source.select(({ r }) => ({ id: r.id, definition: r.definition, revision: r.revision }));
+    const { fromCatalog } = automationBuilder(catalog);
+    const stored = fromCatalog(select(all));
+    const release = buildModule({ ontology: catalog, automations: { rules: stored } });
+    expect(decodeRelease(encodeRelease(release), release.id).manifest.automations?.rules).toEqual(stored);
+    expect(() =>
+        buildModule({ ontology: catalog, automations: { rules: fromCatalog(select(all.limit(1))) } })
+    ).toThrow(/unpaged/);
+    const bad = fromCatalog(all.select(({ r }) => ({ id: r.id, definition: r.revision })));
+    expect(() => buildModule({ ontology: catalog, automations: { rules: bad } })).toThrow(/definition/);
+});
 export function typeTests() {
+    const rules = automationBuilder(ontology);
+    // @ts-expect-error An action must exist in this ontology.
+    rules.onEnter(pending, { action: "invented" });
+    // @ts-expect-error Every required parameter must be selected.
+    rules.onEnter(pending, { action: "toggle" });
+    // @ts-expect-error An approval catalog must select id and definition.
+    rules.fromCatalog(pending);
     module({
         ontology,
         automations: ({ onEnter }) => ({
@@ -110,7 +140,7 @@ test("a durable program backs a regular action and ships as one verified artifac
     const binding = copy.manifest.implementation.actions!.process!;
     expect(binding.kind).toBe("workflow");
     expect(Object.keys(copy.artifacts)).toEqual([binding.artifact]);
-    expect(copy.manifest.automations?.dispatch?.action).toBe("process");
+    expect(copy.manifest.automations?.dispatch).toMatchObject({ kind: "onEnter", action: "process" });
     expect(release.id).not.toEqual(buildModule(queue).id);
     const program = definition.actions.process.program;
     expect(() =>

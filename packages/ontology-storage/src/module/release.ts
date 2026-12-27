@@ -6,6 +6,7 @@ import {
     immutableDefinition,
 } from "@party-stack/ontology-spec";
 import {
+    AutomationDefinitionSchema,
     OntologyIRSchema,
     TypeDefSchema,
     ExpressionSchema,
@@ -142,12 +143,10 @@ const common = {
     automations: Schema.optional(
         Schema.Record(
             text,
-            Schema.Struct({
-                kind: Schema.Literal("onEnter"),
-                query: QueryDocumentSchema,
-                key: text,
-                action: text,
-            })
+            Schema.Union([
+                AutomationDefinitionSchema,
+                Schema.Struct({ kind: Schema.Literal("catalog"), query: QueryDocumentSchema }),
+            ])
         )
     ),
     version: Schema.optional(packageVersion),

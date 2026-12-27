@@ -1,4 +1,4 @@
-import { automationScope, type AutomationFactory, type ModuleAutomations } from "./automations.js";
+import { automationBuilder, type AutomationFactory, type ModuleAutomations } from "./automations.js";
 import { cloneDefinition } from "./ir/clone.js";
 import { inputReferences, exprIr, type Expr, type Ref } from "./query/typed.js";
 import { buildProgram, type ProgramScope, type WorkflowProgram } from "./workflow.js";
@@ -264,7 +264,9 @@ type DefinedModule<M> = {
     [K in keyof M]: K extends "indexes"
         ? readonly ModuleIndex[]
         : K extends "automations"
-          ? ModuleAutomations
+          ? M[K] extends (...args: never[]) => infer T
+              ? T
+              : M[K]
           : K extends "actions"
             ? {
                   [A in keyof M[K]]: M[K][A] extends { workflow: unknown }
@@ -334,7 +336,7 @@ export function module<IR extends OntologyIR>(module: ModuleInput<IR>) {
             })
         );
     const rules =
-        typeof automations === "function" ? automations(automationScope(module.ontology)) : automations;
+        typeof automations === "function" ? automations(automationBuilder(module.ontology)) : automations;
     const normalized =
         typeof indexes === "function"
             ? Object.entries(indexes(indexScope(module.ontology))).map(([name, path]) => ({ ...path, name }))

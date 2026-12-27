@@ -19,6 +19,8 @@ Run query-driven actions on the runtime scheduler. Start with new entries by def
 
 Bundle typed `onEnter` rules in a release, infer query keys, and activate on the host under a pinned execution account with freshly resolved permissions. Check Foundry compatibility and build disabled monitor drafts locally. Unsupported resources block native deployment.
 
+Choose approved rules dynamically with `fromCatalog(query)`. Save a portable `automationBuilder(ontology).onEnter(...)` definition through ordinary actions and use policy to control publication. Host plans identify catalog delegations. Rule edits replace pending deliveries, and restarts preserve them. Policy-dependent notifications include grant changes without waking on unrelated policy roots.
+
 Implement actions with a typed workflow. Validate portable programs during packaging, accept runs in the action transaction and resume from checkpoints after eviction. A workflow can invoke actions, sleep for a duration or until an instant, wait on queries and process a stable selection by key. Foreground calls and automation submissions use the same action and receipt. Query and replicate the read-only WorkflowRun ontology as the requester or execution account.
 
 Workflow execution now uses the same temporal automations as other scheduled work. Import the workflow helpers and dashboard contract from `@party-stack/ontology-automations`. The host issues a fresh policy projection for the installation account. Scheduler dispatch uses the registered context and keeps caller permissions out of later wakes.

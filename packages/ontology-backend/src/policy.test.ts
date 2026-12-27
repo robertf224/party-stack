@@ -21,13 +21,19 @@ import {
     not,
 } from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
+import { Table } from "@party-stack/ontology-storage/tables";
+import { Runtime } from "@party-stack/runtime";
+import { makeTestRuntime, memoryRuntimeFixture } from "@party-stack/runtime/testing";
 import { Effect, Schema, Stream } from "effect";
 import { describe, expect } from "vitest";
+import { makeOwnedBackend, type OwnedStorageTransaction } from "./owned.js";
 import { policyProperties } from "./policy.js";
 import { projectionCheckpoints } from "./policy/changes.js";
 import { policyIndexes } from "./policy/indexes.js";
 import { grantImpact, grantKeyLimit } from "./policy/planner.js";
 import { evaluatePolicyView } from "./policy/view.js";
+import { objectDocument } from "./query.js";
+import { objectSubset } from "./subset.js";
 import type { QueryReader } from "./query.js";
 import type { OntologyIR, Query as QueryIR, QuerySelection, TypeDef } from "@party-stack/ontology-spec";
 import type { Key, Query as Scan } from "@party-stack/ontology-storage";
@@ -1023,3 +1029,54 @@ it("leaves the caller's window outside multiple grants and an inexact caller fil
         expect(calls.every((call) => call.query?.limit === undefined)).toBe(true);
     }
 });
+it.effect.prop(
+    "scheduled issue reads include every project grant while project reads ignore unrelated issue edits",
+    [Schema.Array(Schema.Boolean).check(Schema.isMaxLength(10))],
+    ([random]) =>
+        Effect.gen(function* () {
+            const runtime = yield* makeTestRuntime(memoryRuntimeFixture("user", "notifications"));
+            const owner = yield* makeOwnedBackend({ ir: projectGrants() }).pipe(
+                Effect.provideService(Runtime, runtime)
+            );
+            const events = Table.make<number>({ name: "events" });
+            const watch = (name: string) =>
+                owner.storage
+                    .invalidateOnWrite(objectDocument([objectSubset(name)]), () =>
+                        Effect.gen(function* () {
+                            const previous = yield* runtime.tables.get(events, name);
+                            yield* runtime.tables.put(events, name, (previous ?? 0) + 1);
+                        })
+                    )
+                    .pipe(Effect.provideService(Runtime, runtime));
+            yield* watch("Project");
+            yield* watch("Issue");
+            let projects = 0;
+            let issues = 0;
+            for (const grant of [false, true, ...random]) {
+                if (grant) projects++;
+                issues++;
+                const update = (tx: OwnedStorageTransaction) =>
+                    grant
+                        ? tx.put("Project", { id: "p", admins: projects % 2 ? ["sam"] : [] })
+                        : tx.put("Issue", {
+                              id: "i",
+                              projectId: "p",
+                              title: String(issues),
+                              rank: issues,
+                              secret: "redacted",
+                          });
+                expect(
+                    yield* Effect.flip(
+                        runtime.tables.withTransaction(
+                            owner.storage
+                                .inTransaction(update)
+                                .pipe(Effect.andThen(Effect.fail("rolled back")))
+                        )
+                    )
+                ).toBe("rolled back");
+                yield* owner.storage.transaction(update);
+                expect((yield* runtime.tables.get(events, "Project")) ?? 0).toBe(projects);
+                expect(yield* runtime.tables.get(events, "Issue")).toBe(issues);
+            }
+        }).pipe(Effect.scoped)
+);
