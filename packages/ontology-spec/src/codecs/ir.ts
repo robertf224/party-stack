@@ -17,4 +17,5 @@ export const AutomationDefinitionSchema = Schema.Struct({
     query: QueryDocumentSchema,
     key: Schema.NonEmptyString,
     action: Schema.NonEmptyString,
+    concurrency: Schema.optional(Schema.Int),
 }) satisfies Schema.Codec<AutomationDefinition>;

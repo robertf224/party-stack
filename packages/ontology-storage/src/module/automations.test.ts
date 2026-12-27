@@ -57,6 +57,7 @@ test("release validation rejects a source, key or destination that no longer fit
     for (const invalid of [
         { ...dispatch, query: { select: [] } },
         { ...dispatch, key: "missing" },
+        ...[0, 0.5, 33].map((concurrency) => ({ ...dispatch, concurrency })),
         { ...dispatch, action: "toggle" },
         { ...dispatch, action: "dropped" },
     ])

@@ -181,6 +181,11 @@ a plan or building a draft makes no remote changes. The publishing path still
 supports stateless functions only. A monitor or any other unsupported resource
 blocks the entire deployment before publication.
 
+The draft keeps one action per qualifying object. An explicit `concurrency`
+sets the effect's `executionSettings.batchSize` as a candidate throughput hint.
+The SDK accepts this shape. Its scheduling behavior still needs verification
+in a live monitor.
+
 When a Party Stack runtime owns the deployment and reads Foundry as an
 upstream, it can run the [portable observer](../ontology-automations/README.md)
 with its own durable state. That is an explicit deployment choice. Never

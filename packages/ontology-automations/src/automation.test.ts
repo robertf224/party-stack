@@ -541,10 +541,9 @@ it.effect(
         })
 );
 
-it.effect.prop(
-    "even an empty first snapshot survives restarts and a changed revision starts one occurrence",
-    [Schema.Boolean],
-    ([empty], { expect }) =>
+it.effect.each([false, true])(
+    "the baseline survives restarts and a changed revision starts one occurrence (empty %s)",
+    (empty, { expect }) =>
         Effect.gen(function* () {
             const { open } = yield* fixture();
             const delivered: string[] = [];
@@ -655,4 +654,52 @@ it.effect("one wake shares its budget across revisions caused by the automation 
         expect(seen).toEqual([0, 1, 2, 3, 4, 5, 6]);
         expect(slot.at).not.toBe(0);
     })
+);
+
+it.effect(
+    "bounded delivery makes progress through fresh writes while a slow action is still running",
+    ({ expect }) =>
+        Effect.gen(function* () {
+            const runtime = yield* (yield* fixture()).open;
+            const owner = yield* makeOwnedBackend({ ir }).pipe(Effect.provideService(Runtime, runtime));
+            const fired: string[] = [];
+            let active = 0,
+                peak = 0;
+            const action = yield* automate({
+                name: "independent",
+                query: ownedQuery(owner, ready),
+                key: "id",
+                batchSize: 8,
+                concurrency: 3,
+                run: ({ id }) =>
+                    Effect.gen(function* () {
+                        peak = Math.max(peak, ++active);
+                        yield* Effect.sleep(id === "0" ? 500 : 10);
+                        fired.push(id);
+                        active--;
+                    }),
+            }).pipe(Effect.provideService(Runtime, runtime));
+            const put = (id: string, at: number) =>
+                owner.storage.transaction((tx) => tx.put("Task", { id, at, ready: true }));
+            yield* runtime.scheduler.start;
+            for (let i = 0; i < 12; i++) yield* put(String(i), 0);
+            const delivery = yield* runtime.scheduler.wake.pipe(Effect.forkScoped);
+            for (let i = 1; i <= 10; i++) {
+                yield* TestClock.adjust(10);
+                yield* put("0", i);
+            }
+            expect(peak).toBe(3);
+            expect(active).toBe(1);
+            expect(fired).toHaveLength(7);
+            expect(yield* action.state("0")).toMatchObject({ status: "running" });
+            expect(yield* action.state("1")).toMatchObject({ status: "completed" });
+            yield* TestClock.adjust(400);
+            yield* Fiber.join(delivery);
+            expect(fired).toHaveLength(8);
+            const more = yield* runtime.scheduler.wake.pipe(Effect.forkScoped);
+            yield* TestClock.adjust(30);
+            yield* Fiber.join(more);
+            expect(new Set(fired)).toEqual(new Set(Array.from({ length: 12 }, (_, i) => String(i))));
+            expect(fired).toHaveLength(12);
+        })
 );

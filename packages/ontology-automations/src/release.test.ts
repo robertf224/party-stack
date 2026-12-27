@@ -1,13 +1,19 @@
 import { it } from "@effect/vitest";
-import { BackendError, type ActionRequest, type OntologyBackendService } from "@party-stack/ontology-backend";
+import {
+    BackendError,
+    type ActionReceipt,
+    type ActionRequest,
+    type OntologyBackendService,
+} from "@party-stack/ontology-backend";
 import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
 import { module, schema as s } from "@party-stack/ontology-spec";
 import { eq, queryBuilder } from "@party-stack/ontology-spec/query";
 import { buildModule, encodeRelease, decodeRelease } from "@party-stack/ontology-storage/module";
 import { Runtime } from "@party-stack/runtime";
-import { Effect, Exit, Scope } from "effect";
+import { Deferred, Effect, Exit, Fiber, Request, RequestResolver, Schema, Scope } from "effect";
 import { TestClock } from "effect/testing";
 import { fixture } from "./fixture.js";
+import { prepareRule } from "./rule.js";
 import { runAutomations } from "./index.js";
 
 const ontology = s.ontology({
@@ -131,6 +137,7 @@ it.effect("an old delivery id cannot be retried with a different payload", ({ ex
                         kind: "Unavailable",
                         retryable: true,
                         message: "offline",
+                        actionOutcome: "not-committed",
                     });
                 }),
         });
@@ -226,4 +233,333 @@ it.effect(
             expect(seen).toHaveLength(2);
             expect(seen[0]!.id).not.toBe(seen[1]!.id);
         })
+);
+
+interface Delivery extends Request.Request<ActionReceipt, BackendError> {
+    readonly command: ActionRequest;
+}
+const delivery = Request.of<Delivery>();
+const lost = new BackendError({
+    kind: "Unavailable",
+    operation: "applyAction",
+    message: "lost",
+    actionOutcome: "unknown",
+    retryable: true,
+});
+const ok = (request: ActionRequest): ActionReceipt => ({ operationId: request.id, outcome: "committed" });
+
+it.effect("the provider batches independent calls and only retries the throttled member", ({ expect }) =>
+    Effect.gen(function* () {
+        const { owner, runtime, put, wake } = yield* setup;
+        const batches: ActionRequest[][] = [];
+        // One resolver per authorized destination. No new batch RPC or shared
+        // retry key. A provider can cap its own wire batch independently.
+        const resolver = RequestResolver.make<Delivery>((entries) =>
+            Effect.sync(() => {
+                batches.push(entries.map((e) => e.request.command));
+                for (const entry of entries) {
+                    const req = entry.request.command;
+                    const ticket = req.parameters.ticket;
+                    if (
+                        ticket === "1" &&
+                        batches.flat().filter((r) => r.parameters.ticket === ticket).length === 1
+                    )
+                        entry.completeUnsafe(
+                            Exit.fail(
+                                new BackendError({
+                                    kind: "Unavailable",
+                                    operation: "applyAction",
+                                    message: "slow down",
+                                    retryable: true,
+                                    actionOutcome: "not-committed",
+                                    retryAfterMs: 3500,
+                                })
+                            )
+                        );
+                    else if (ticket === "2")
+                        entry.completeUnsafe(
+                            Exit.fail(
+                                new BackendError({
+                                    kind: "Forbidden",
+                                    operation: "applyAction",
+                                    message: "denied",
+                                    retryable: false,
+                                    actionOutcome: "not-committed",
+                                })
+                            )
+                        );
+                    else if (ticket === "3")
+                        entry.completeUnsafe(Exit.succeed({ ...ok(req), operationId: "somebody-else" }));
+                    else entry.completeUnsafe(Exit.succeed(ok(req)));
+                }
+            })
+        );
+        const packaged = buildModule(
+            module({
+                ontology,
+                automations: ({ onEnter }) => ({
+                    notices: onEnter(tickets, { action: "notify", concurrency: 3 }),
+                }),
+            })
+        );
+        const source = {
+            owner,
+            identity: "service",
+            backend: {
+                ...owner,
+                applyAction: (command: ActionRequest) => Effect.request(delivery({ command }), resolver),
+            },
+        };
+        const handles = yield* runAutomations(packaged.manifest, source).pipe(
+            Effect.provideService(Runtime, runtime)
+        );
+        const handle = handles.get("notices")!;
+        if (!("state" in handle)) throw new Error("Expected a leaf rule");
+        yield* runtime.scheduler.start;
+        for (let i = 0; i < 7; i++) yield* put(String(i), true);
+        yield* wake;
+        expect(batches.map((b) => b.length)).toEqual([3, 3, 1]);
+        expect(yield* handle.state("1")).toMatchObject({ status: "retrying", attempt: 1, retryAt: 3500 });
+        expect(yield* handle.state("2")).toMatchObject({ status: "failed" });
+        expect(yield* handle.state("3")).toMatchObject({ status: "uncertain" });
+        expect(yield* handle.retry("3")).toBe(false);
+        for (const key of ["0", "4", "5", "6"])
+            expect(yield* handle.state(key)).toMatchObject({ status: "completed", attempt: 1 });
+        yield* TestClock.adjust(3499);
+        yield* wake;
+        expect(batches).toHaveLength(3);
+        yield* TestClock.adjust(1);
+        yield* wake;
+        const original = batches.flat().find((r) => r.parameters.ticket === "1");
+        expect(batches[3]).toEqual([original]);
+        expect(yield* handle.state("1")).toMatchObject({ status: "completed", attempt: 2 });
+        expect(batches).toHaveLength(4);
+    })
+);
+
+it.effect(
+    "a lost reply cannot be replayed beyond the shorter of the original and current receipt guarantees",
+    ({ expect }) =>
+        Effect.gen(function* () {
+            const { owner, runtime, put, wake } = yield* setup;
+            const calls: ActionRequest[] = [];
+            const install = (window: number, concurrency: number) => {
+                const manifest = buildModule(
+                    module({
+                        ontology,
+                        automations: ({ onEnter }) => ({
+                            notices: onEnter(tickets, { action: "notify", concurrency }),
+                        }),
+                    })
+                ).manifest;
+                return runAutomations(manifest, {
+                    owner,
+                    identity: "service",
+                    resultRetentionMs: window,
+                    backend: {
+                        ...owner,
+                        applyAction: (request) => {
+                            calls.push(request);
+                            return Effect.fail(lost);
+                        },
+                    },
+                }).pipe(Effect.provideService(Runtime, runtime));
+            };
+            const first = yield* Scope.fork(yield* Effect.scope);
+            yield* Scope.provide(install(2_000, 1), first);
+            yield* runtime.scheduler.start;
+            yield* put("x", true);
+            yield* wake;
+            yield* Scope.close(first, Exit.void);
+            // A rollout with higher parallelism and a longer advertised retention
+            // cannot reset the trigger or extend an existing action's retry window.
+            yield* TestClock.adjust(2000);
+            const handles = yield* install(50_000, 4);
+            const handle = handles.get("notices")!;
+            if (!("state" in handle)) throw new Error("Expected a leaf rule");
+            yield* wake;
+            expect(calls).toHaveLength(1);
+            expect(yield* handle.state("x")).toMatchObject({ status: "uncertain", attempt: 1 });
+            expect(yield* handle.retry("x")).toBe(false);
+            yield* put("y", true);
+            yield* wake;
+            expect(calls).toHaveLength(2);
+            expect(yield* handle.state("y")).toMatchObject({ status: "retrying" });
+        })
+);
+it.effect("an interruption can only replay the unconfirmed member of a concurrent batch", ({ expect }) =>
+    Effect.gen(function* () {
+        const { owner, runtime, put, wake, start } = yield* setup;
+        const session = yield* Scope.fork(yield* Effect.scope);
+        const blocked = yield* Deferred.make<void>();
+        const calls: ActionRequest[] = [];
+        const backend = {
+            ...owner,
+            applyAction: (request: ActionRequest) =>
+                Effect.gen(function* () {
+                    calls.push(request);
+                    if (
+                        request.parameters.ticket === "a" &&
+                        calls.filter((r) => r.id === request.id).length === 1
+                    ) {
+                        yield* Deferred.succeed(blocked, undefined);
+                        yield* Effect.never;
+                    }
+                    return ok(request);
+                }),
+        };
+        const { manifest } = buildModule(
+            module({
+                ontology,
+                automations: ({ onEnter }) => ({
+                    notices: onEnter(tickets, { action: "notify", concurrency: 2 }),
+                }),
+            })
+        );
+        const handles = yield* runAutomations(manifest, { backend, owner, identity: "service" }).pipe(
+            Effect.provideService(Runtime, runtime),
+            Scope.provide(session)
+        );
+        const handle = handles.get("notices")!;
+        if (!("state" in handle)) throw new Error("Expected a leaf rule");
+        yield* runtime.scheduler.start;
+        yield* put("a", true);
+        yield* put("b", true);
+        const fiber = yield* wake.pipe(Effect.forkIn(session));
+        yield* Deferred.await(blocked);
+        for (let i = 0; i < 40 && (yield* handle.state("b"))?.status !== "completed"; i++)
+            yield* Effect.yieldNow;
+        expect(yield* handle.state("b")).toMatchObject({ status: "completed" });
+        yield* Scope.close(session, Exit.void);
+        expect(Exit.isFailure(yield* Fiber.await(fiber))).toBe(true);
+        const second = yield* start(backend);
+        yield* wake;
+        expect(calls.filter((r) => r.parameters.ticket === "b")).toHaveLength(1);
+        const resumed = calls.filter((r) => r.parameters.ticket === "a");
+        expect(resumed).toHaveLength(2);
+        expect(resumed[1]).toEqual(resumed[0]);
+        expect(yield* second.state("a")).toMatchObject({ status: "completed", attempt: 2 });
+    })
+);
+
+const window = Schema.Literals([0, 999, 1000, 1001, 1999, 2000, 2001, 5000]);
+it.effect.prop(
+    "a late wake uses the intersection of old and new receipt windows, even when restarted",
+    [window, window, Schema.Int.check(Schema.isBetween({ minimum: 1000, maximum: 2001 }))],
+    ([first, second, elapsed], { expect }) =>
+        Effect.gen(function* () {
+            const { owner, runtime, put, wake } = yield* setup;
+            const calls: ActionRequest[] = [];
+            const observe = (resultRetentionMs: number) =>
+                runAutomations(release.manifest, {
+                    owner,
+                    identity: "service",
+                    resultRetentionMs,
+                    backend: {
+                        ...owner,
+                        applyAction: (request) => {
+                            calls.push(request);
+                            return calls.length === 1 ? Effect.fail(lost) : Effect.succeed(ok(request));
+                        },
+                    },
+                }).pipe(Effect.provideService(Runtime, runtime));
+            const session = yield* Scope.fork(yield* Effect.scope);
+            yield* Scope.provide(observe(first), session);
+            yield* runtime.scheduler.start;
+            yield* put("fresh", true);
+            yield* wake;
+            yield* Scope.close(session, Exit.void);
+            yield* TestClock.adjust(elapsed);
+            const handle = (yield* observe(second)).get("notices")!;
+            if (!("state" in handle)) throw new Error("Expected a leaf rule.");
+            yield* wake;
+            const retry = elapsed < first && elapsed < second;
+            expect(calls.length).toBe(retry ? 2 : 1);
+            if (retry) expect(calls[0]).toEqual(calls[1]);
+            expect(yield* handle.state("fresh")).toMatchObject({ status: retry ? "completed" : "uncertain" });
+        }),
+    15_000
+);
+
+it.effect("a slow catalog check cannot start a replay after its receipt expires", ({ expect }) =>
+    Effect.gen(function* () {
+        const { owner, runtime, put, wake } = yield* setup;
+        const rule = release.manifest.automations!.notices!;
+        if (rule.kind === "catalog") throw new Error("Expected a leaf rule.");
+        let checked = 0;
+        const calls: ActionRequest[] = [];
+        const handle = yield* prepareRule(
+            ontology,
+            {
+                owner,
+                identity: "service",
+                resultRetentionMs: 2000,
+                backend: {
+                    ...owner,
+                    applyAction(request) {
+                        calls.push(request);
+                        return Effect.fail(lost);
+                    },
+                },
+            },
+            "guard",
+            rule,
+            Effect.suspend(() => (++checked > 1 ? TestClock.adjust(1000) : Effect.void))
+        ).pipe(Effect.provideService(Runtime, runtime));
+        yield* runtime.scheduler.start;
+        yield* put("x", true);
+        yield* wake;
+        yield* TestClock.adjust(1000);
+        yield* wake;
+        expect(checked).toBe(2);
+        expect(calls).toHaveLength(1);
+        expect(yield* handle.state("x")).toMatchObject({ status: "uncertain" });
+    })
+);
+
+it.effect("a remote destination with no receipt guarantee can retry only known rejections", ({ expect }) =>
+    Effect.gen(function* () {
+        const { owner, runtime, put, wake } = yield* setup;
+        const calls: ActionRequest[] = [];
+        const handles = yield* runAutomations(release.manifest, {
+            identity: "remote",
+            recheckMs: 250,
+            backend: {
+                ...owner,
+                watch: undefined,
+                changes: undefined,
+                liveQuery: undefined,
+                supports: undefined,
+                applyAction(request) {
+                    const retry = calls.some((r) => r.id === request.id);
+                    calls.push(request);
+                    if (request.parameters.ticket === "lost") return Effect.fail(lost);
+                    return retry
+                        ? Effect.succeed(ok(request))
+                        : Effect.fail(
+                              new BackendError({
+                                  operation: "applyAction",
+                                  kind: "Unavailable",
+                                  actionOutcome: "not-committed",
+                                  retryable: true,
+                                  message: "unavailable",
+                              })
+                          );
+                },
+            },
+        }).pipe(Effect.provideService(Runtime, runtime));
+        const handle = handles.get("notices")!;
+        if (!("state" in handle)) throw new Error("Expected a leaf rule.");
+        yield* runtime.scheduler.start;
+        yield* put("lost", true);
+        yield* put("retry", true);
+        yield* TestClock.adjust(250);
+        yield* wake;
+        yield* TestClock.adjust(1000);
+        yield* wake;
+        expect(calls).toHaveLength(3);
+        expect(calls.filter((c) => c.parameters.ticket === "lost")).toHaveLength(1);
+        expect(yield* handle.state("lost")).toMatchObject({ status: "uncertain", attempt: 1 });
+        expect(yield* handle.state("retry")).toMatchObject({ status: "completed", attempt: 2 });
+    })
 );

@@ -116,8 +116,14 @@ it.effect(
             yield* wake;
             expect(yield* get("first")).toBeUndefined();
             expect(yield* get("second")).toEqual({ candidate: "second" });
+            const delivered = yield* handle.delivery("review", "second");
+            expect(delivered).toMatchObject({ status: "completed", attempt: 1 });
+            expect(delivered).not.toHaveProperty("dispatch");
+            expect(delivered).not.toHaveProperty("signature");
             yield* edit("review", true, rule("final"));
+            expect(yield* handle.delivery("review", "second")).toBeUndefined();
             yield* wake;
+            expect(yield* handle.delivery("review", "second")).toBeUndefined();
             yield* put("fourth", "final");
             yield* wake;
             expect(yield* get("third")).toBeUndefined();
@@ -205,6 +211,11 @@ it.effect("a restart resumes one pending receipt without rearming a disabled ret
             },
         });
         yield* b.runtime.scheduler.start;
+        // Tuning throughput replaces the listener without turning the pending
+        // occurrence into a fresh baseline or issuing a second action id.
+        yield* b.edit("review", true, { ...ready, concurrency: 3 });
+        yield* b.wake;
+        expect(sent).toHaveLength(1);
         yield* TestClock.adjust(1000);
         yield* b.wake;
         expect(sent[1]).toEqual(sent[0]);

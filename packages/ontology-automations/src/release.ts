@@ -6,8 +6,9 @@ import {
 } from "@party-stack/ontology-spec";
 import { Effect, Exit, Scope } from "effect";
 import { fingerprint } from "./identity.js";
-import { automationQuery, checkSource, prepareRule, invalid, type AutomationSource } from "./rule.js";
+import { automationQuery, checkSource, prepareRule, trigger, invalid } from "./rule.js";
 import { runStoredAutomations, type AutomationCatalogHandle } from "./stored.js";
+import type { AutomationSource } from "./delivery.js";
 import type { AutomationHandle } from "./types.js";
 type Handle = AutomationHandle | AutomationCatalogHandle;
 /** Activate one release in its runtime scope. An owned writer schedules work
@@ -24,7 +25,12 @@ export const runAutomations = Effect.fn("Automation.activate")(function* (
             if (entries.length) checkSource(ir, source);
             return entries.map(([name, rule]) => {
                 // A new release alone (e.g. an index change) leaves membership intact.
-                const id = fingerprint([source.identity, ir.id, name, rule]);
+                const id = fingerprint([
+                    source.identity,
+                    ir.id,
+                    name,
+                    rule.kind === "catalog" ? rule : trigger(rule),
+                ]);
                 const key = "module:" + id;
                 if (rule.kind === "catalog") {
                     const root = analyzeAutomationCatalog(ir, rule);

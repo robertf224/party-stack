@@ -33,6 +33,7 @@ export type FoundryAutomationPlan = {
           readonly objectTypeRid: string;
           readonly actionTypeRid: string;
           readonly parameterRid: string;
+          readonly concurrency: number;
       }
 );
 
@@ -100,6 +101,7 @@ export const planFoundryAutomations = Effect.fn("Foundry.planAutomations")(funct
                 objectTypeRid: object.id,
                 actionTypeRid: action.id,
                 parameterRid: parameter.id,
+                concurrency: rule.concurrency ?? 1,
             });
         })
     );
@@ -132,6 +134,9 @@ export function draftFoundryMonitor(
     const action = {
         actionTypeRid: plan.actionTypeRid,
         executionMode: { type: "perObject", perObject: {} },
+        // This is a per-object effect. A batch here still invokes the action
+        // separately for each affected object. Review parallelism before publishing.
+        executionSettings: { batchSize: plan.concurrency },
         actionInputs: {
             [plan.parameterRid]: {
                 type: "affectedObject",

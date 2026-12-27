@@ -64,6 +64,31 @@ Changing the rule starts a new baseline. Changing the package version alone
 preserves pending work. For platform-native deployment, check the target plan
 instead of starting a second worker.
 
+## Group results and deliver actions
+
+Group a query by team to get one action when each team first qualifies.
+Adding another matching ticket to a team that already qualifies leaves that
+team in the result. To act once per ticket, keep the ticket as the key.
+
+Set `onEnter(ready, { action: "assign", concurrency: 4 })` for independent
+tickets. Each rule starts up to 32 actions per wake and runs one at a time
+by default. `concurrency` accepts 1 through 32. Changing it preserves
+membership, pending calls and receipt IDs. Results may arrive in any order.
+
+An adapter can combine concurrent calls in an Effect `RequestResolver`
+scoped to a single authorized destination. Each call still needs its own
+outcome and matching committed receipt. See the [batch test](src/release.test.ts)
+for partial throttling. A retry respects both backoff and `retryAfterMs`.
+
+A remote worker can supply `resultRetentionMs` when the destination guarantees
+deduplication for that long. Allow for request transit and clock skew. Without
+a guarantee, only a definite rejection allows another attempt. Owned workers
+use the owner's receipt retention as their limit. Restarting can shorten a
+pending call's window. It cannot extend it. An unconfirmed action outside
+the window becomes `uncertain`. Reconcile it with the destination before
+issuing any new action. Low-level `automate({ run, ... })` callbacks handle
+their own side effects and receipts.
+
 ## Approve rules at runtime
 
 If users only change a due date or threshold, put that value on an object
@@ -101,8 +126,8 @@ A remote change takes effect once observed. Enforce action preconditions in
 the destination transaction whenever a race with revocation matters.
 
 A separate catalog can use `runStoredAutomations({ name, ontology, query }, source)`
-with `ownedQuery` or `backendQuery`. The handle reports `status(id)`. An invalid
-definition is isolated. A failed catalog read or ambiguous catalog identity
+with `ownedQuery` or `backendQuery`. The trusted handle reports `status(id)`
+and `delivery(id, key)` for current rules. An invalid definition is isolated. A failed catalog read or ambiguous catalog identity
 suspends delivery until a fresh, complete read. See the
 [approval and workflow test](../ontology-host/src/saved.test.ts).
 

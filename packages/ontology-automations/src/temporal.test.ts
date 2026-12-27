@@ -4,7 +4,7 @@ import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
 import { schema as s } from "@party-stack/ontology-spec";
 import { and, eq, gt, gte, lt, lte, not, now, or, queryBuilder } from "@party-stack/ontology-spec/query";
 import { Runtime } from "@party-stack/runtime";
-import { Clock, Effect, Schema } from "effect";
+import { Clock, Effect } from "effect";
 import { TestClock } from "effect/testing";
 import { Temporal } from "temporal-polyfill";
 import { fixture } from "./fixture.js";
@@ -164,10 +164,12 @@ it.effect("remote deadlines beat polling, including a change to the first row of
     })
 );
 
-it.effect.prop(
-    "both orientations and strictness agree with recomputation at every millisecond",
-    [Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 5 })), Schema.Boolean, Schema.Boolean],
-    ([ms, sub, strict], { expect }) =>
+const boundaries = [1, 2, 3, 4, 5].flatMap((ms) =>
+    [false, true].flatMap((sub) => [false, true].map((strict) => ({ ms, sub, strict })))
+);
+it.effect.each(boundaries)(
+    "both orientations agree with recomputation at every millisecond for %j",
+    ({ ms, sub, strict }, { expect }) =>
         Effect.gen(function* () {
             const { backend, put } = yield* setup;
             const start = 1000 * ms + Number(sub),
@@ -191,6 +193,5 @@ it.effect.prop(
                 expect(next).toBe(following);
                 yield* TestClock.adjust(1);
             }
-        }),
-    15000
+        })
 );

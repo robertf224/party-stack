@@ -3,24 +3,27 @@ import { and, field, gte, lte } from "@party-stack/ontology-storage";
 import { Table, type TablesService } from "@party-stack/ontology-storage/tables";
 import { Runtime, RuntimeError } from "@party-stack/runtime";
 import { Clock, Effect, Scope } from "effect";
+import { afterFailure, dispatchMarker, retryTime, type Dispatch } from "./delivery.js";
 import { forgetObservation, observation } from "./observation.js";
 import { keyPlan } from "./owned.js";
-import type { Automation, AutomationHandle, AutomationSnapshot, RunState } from "./types.js";
+import type { Automation, AutomationHandle, AutomationSnapshot, Occurrence, RunState } from "./types.js";
 import type { OntologyStorageError } from "@party-stack/ontology-storage";
 
 const deadline = field("deadline");
 const orderBy = [{ field: deadline }];
 const invalid = (reason: string) => new RuntimeError({ operation: "automation", cause: new Error(reason) });
 const due = (state: RunState) => Math.max(state.at, state.retryAt ?? 0);
-type Attempt = RunState & { signature?: string };
+type Attempt = RunState & { signature?: string; dispatch?: Dispatch };
 const stored = (state: Attempt) => ({
     ...state,
-    deadline: state.status === "completed" || state.status === "failed" ? undefined : due(state),
+    deadline:
+        state.status === "completed" || state.status === "failed" || state.status === "uncertain"
+            ? undefined
+            : due(state),
 });
 type Progress = ReturnType<typeof stored>;
 // Baseline membership has no occurrence, idempotency key, or deadline.
 type Membership = Progress | { key: string; revision: string; status: "baseline"; deadline?: never };
-const delay = (attempt: number) => Math.min(300_000, 1000 * 2 ** Math.min(9, attempt - 1));
 
 const membershipTable = (name: string) =>
     Table.make<Membership>({
@@ -36,18 +39,19 @@ export const retireRule = (tables: TablesService, name: string) =>
  * This observes current state. A row that enters and leaves between snapshots
  * needs an event log if every intermediate transition matters. */
 export const installRule = Effect.fn("Automation.install")(function* <Row, E>(
-    definition: Omit<Automation<Row, E>, "key"> & {
+    definition: Omit<Automation<Row, E>, "key" | "run"> & {
         readonly key: (keyof Row & string) | ((row: Row) => string);
+        readonly run: (row: Row, occurrence: Occurrence, replay?: Dispatch) => Effect.Effect<unknown, E>;
     },
     // A release calls a keyed action. Never retry one idempotency key with
     // a *different* body. Also avoid copying any protected inputs into state.
-    signature?: (row: Row) => string
+    action?: { readonly signature: (row: Row) => string; readonly windowMs: number }
 ): Effect.fn.Return<
     AutomationHandle,
     BackendError | RuntimeError | OntologyStorageError,
     Runtime | Scope.Scope
 > {
-    const { name, batchSize = 32, query, key } = definition;
+    const { name, batchSize = 32, concurrency = 1, query, key } = definition;
     const source = Effect.isEffect(query) ? undefined : query;
     const readQuery: Effect.Effect<AutomationSnapshot<Row>, unknown> = Effect.isEffect(query)
         ? Effect.map(query, (rows) => ({ rows }))
@@ -55,6 +59,8 @@ export const installRule = Effect.fn("Automation.install")(function* <Row, E>(
     const plan = source && keyPlan(source, key);
     if (!name || !Number.isSafeInteger(batchSize) || batchSize < 1 || batchSize > 1000)
         return yield* invalid("Choose a stable name and a batch size between 1 and 1000.");
+    if (!Number.isSafeInteger(concurrency) || concurrency < 1 || concurrency > batchSize)
+        return yield* invalid("Concurrency must be between 1 and the batch size.");
     const { tables } = yield* Runtime;
     const runs = membershipTable(name);
     const observer = yield* observation(name, source, !definition.includeExisting, plan?.observe);
@@ -63,7 +69,7 @@ export const installRule = Effect.fn("Automation.install")(function* <Row, E>(
         tables.get(runs, key).pipe(
             Effect.map((value) => {
                 if (!value || value.status === "baseline") return;
-                const { deadline: _, signature: _signature, ...state } = value;
+                const { deadline: _, signature: _signature, dispatch: _dispatch, ...state } = value;
                 return state;
             })
         );
@@ -78,17 +84,26 @@ export const installRule = Effect.fn("Automation.install")(function* <Row, E>(
             })
         );
     const execute = Effect.fnUntraced(function* (row: Row, current: Attempt) {
-        const digest = signature?.(row);
-        if (current.signature !== undefined && digest !== current.signature)
+        const digest = action?.signature(row);
+        const dispatch =
+            action && digest
+                ? dispatchMarker(current.dispatch, {
+                      id: current.id,
+                      signature: digest,
+                      at: yield* Clock.currentTimeMillis,
+                      windowMs: action.windowMs,
+                  })
+                : undefined;
+        if ((current.signature !== undefined && digest !== current.signature) || (action && !dispatch))
             return yield* tables.put(
                 runs,
                 current.key,
-                stored({ ...current, status: "failed", retryAt: undefined })
+                stored({ ...current, status: current.dispatch ? "uncertain" : "failed", retryAt: undefined })
             );
         const running: Attempt = {
             ...current,
             status: "running",
-            ...(digest && { signature: digest }),
+            ...(digest && { signature: digest, dispatch }),
             attempt: current.attempt + 1,
             retryAt: undefined,
         };
@@ -97,23 +112,40 @@ export const installRule = Effect.fn("Automation.install")(function* <Row, E>(
         const result = yield* observer
             .duringDispatch(
                 Effect.suspend(() =>
-                    definition.run(row, {
-                        id: running.id,
-                        key: running.key,
-                        attempt: running.attempt,
-                    })
+                    definition.run(
+                        row,
+                        {
+                            id: running.id,
+                            key: running.key,
+                            attempt: running.attempt,
+                        },
+                        current.dispatch && dispatch
+                    )
                 )
             )
             .pipe(Effect.result);
         let state: Attempt;
-        if (result._tag === "Success") state = { ...running, status: "completed", signature: undefined };
-        else if (definition.retryable?.(result.failure) === false) state = { ...running, status: "failed" };
-        else
-            state = {
-                ...running,
-                status: "retrying",
-                retryAt: (yield* Clock.currentTimeMillis) + delay(running.attempt),
-            };
+        if (result._tag === "Success")
+            state = { ...running, status: "completed", signature: undefined, dispatch: undefined };
+        else {
+            const error = result.failure;
+            const retryAt = retryTime(
+                yield* Clock.currentTimeMillis,
+                running.attempt,
+                error instanceof BackendError ? error.retryAfterMs : undefined
+            );
+            if (action && error instanceof BackendError) {
+                const outcome = afterFailure(error, retryAt, dispatch, !!current.dispatch);
+                state =
+                    outcome.status === "retrying"
+                        ? { ...running, ...outcome, retryAt }
+                        : { ...running, status: outcome.status, dispatch: undefined };
+            } else
+                state =
+                    definition.retryable?.(error) === false
+                        ? { ...running, status: "failed" }
+                        : { ...running, status: "retrying", retryAt };
+        }
         yield* tables.put(runs, running.key, stored(state));
     });
     const claim = observer.claim(
@@ -239,7 +271,12 @@ export const installRule = Effect.fn("Automation.install")(function* <Row, E>(
         );
         candidates.sort((a, b) => due(a) - due(b));
         const dispatch = candidates.slice(0, available);
-        for (const state of dispatch) yield* execute(desired.get(state.key)!.row, state);
+        // Providers may collect concurrent calls with a scoped RequestResolver.
+        // Every member records its own attempt and acknowledges independently.
+        yield* Effect.forEach(dispatch, (state) => execute(desired.get(state.key)!.row, state), {
+            concurrency,
+            discard: true,
+        });
         return yield* tables.withTransaction(
             Effect.gen(function* () {
                 const signal = yield* observer.locked;

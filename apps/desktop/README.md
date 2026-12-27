@@ -31,8 +31,10 @@ The process uses a single demo visitor and a local SQLite directory in
 5. Reconnect to send the edit. Open the page in a fresh browser profile to see
    the committed result independently of the original outbox. Alternatively,
    review and explicitly discard a pending edit before uninstalling its last app.
-6. Install Field Guide. Close and reopen offline. This package uses an isolated
-   HTML frame and never acquires a workspace replica.
+6. Install Field Guide and update to v2 while online. Add a sound to the
+   listening journal. Open Replica inspector to watch the requests. Reopen
+   offline and add a second sound. Close and reopen the app to check the
+   pending entry. Reconnect with the frame closed to let the shell sync it.
 
 ## How it fits together
 
@@ -50,16 +52,22 @@ The process uses a single demo visitor and a local SQLite directory in
   with device download choices through a named `EXISTS` query. The planner
   sends selected keys to the workspace. The previous successful selection
   stays available until its replacement is ready.
-- [artifact.ts](src/artifact.ts) verifies data-only packages against the catalog
+- [artifact.ts](src/artifact.ts) verifies downloaded packages against the catalog
   checksum and the known renderer contract. [surface.ts](src/surface.ts) binds
   document fields to a small view tree. Each entry lists supported runtime
   contracts in priority order. An unknown contract is skipped. A malformed
   payload for a recognized renderer blocks activation.
 
+- Field Guide v1 renders static HTML with scripts disabled. The
+  [v2 app](src/journalApp.ts) runs in an opaque-origin iframe. The
+  [shell](src/web.tsx) connects its memory replica to a separate, persistent
+  journal replica through the [web app SDK](../../packages/web-apps).
+  It has no workspace grant. The shell keeps v2 installed while edits await sync.
+
 This example trusts its built-in renderers and the local catalog. The checksum
-checks byte integrity. It does not authenticate an external publisher. The
-web renderer accepts self-contained HTML with scripts disabled. Run one shell
-per storage profile. The demo uses local HTTP, a fixed visitor and public sample data.
+checks byte integrity. It does not authenticate an external publisher. Give
+apps access only to data you trust their code to handle. Run one shell per
+storage profile. The demo uses local HTTP, a fixed visitor and public sample data.
 
 ## SwiftUI reader
 
@@ -86,6 +94,11 @@ The browser task needs Playwright Chromium. Install it once with
 `pnpm --filter @party-stack/desktop exec playwright install chromium` if needed.
 It starts a temporary server and browser profiles, closes them, and removes their
 data. Set `CAPTURE` to an existing directory to keep screenshots.
+
+The [workflow test](src/workflows.test.ts) uses the same installation example
+with a manual request and a batch of 35 requests from one query. A cold host
+resumes the pending runs after one shared approval. It uses SQLite by default,
+or PostgreSQL when `PARTY_STACK_TEST_POSTGRES_URL` is set as described below.
 
 The [storage experiment](src/storage.test.ts) is separate from the desktop UI.
 It composes two owned modules. The default store holds projects and the named

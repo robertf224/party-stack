@@ -12,6 +12,8 @@ export interface AutomationDefinition {
     readonly query: QueryDocument;
     readonly key: string;
     readonly action: string;
+    /** Maximum simultaneous invocations of independent entries. Defaults to one. */
+    readonly concurrency?: number;
 }
 /** A module can delegate to a query over approved rule objects. Those
  * objects may only contain leaf definitions, never further delegations. */
@@ -37,7 +39,11 @@ interface AutomationScope<O extends OntologyDefinition> {
     onEnter<R, A extends keyof O["actionTypes"] & string, K extends Keys<R>>(
         this: void,
         query: TypedQuery<R[]>,
-        effect: { readonly key?: K; readonly action: A } & (R extends O["actionTypes"][A]["parameters"]
+        effect: {
+            readonly key?: K;
+            readonly action: A;
+            readonly concurrency?: number;
+        } & (R extends O["actionTypes"][A]["parameters"]
             ? Exclude<keyof R, K | keyof O["actionTypes"][A]["parameters"]> extends never
                 ? unknown
                 : never
@@ -57,11 +63,17 @@ export function automationBuilder(ir: OntologyIR): AutomationScope<OntologyDefin
         fromCatalog(query) {
             return { kind: "catalog", query: compileQuery(query, { ir }).document };
         },
-        onEnter(query, { key, action }) {
+        onEnter(query, { key, action, concurrency }) {
             const document = compileQuery(query, { ir }).document;
             const identity = key ?? inferredKey(ir, document);
             if (!identity) throw new TypeError("Select a unique key for the automation.");
-            return { kind: "onEnter", query: document, key: identity, action };
+            return {
+                kind: "onEnter",
+                query: document,
+                key: identity,
+                action,
+                ...(concurrency !== undefined && { concurrency }),
+            };
         },
     };
 }
@@ -70,6 +82,11 @@ export function automationBuilder(ir: OntologyIR): AutomationScope<OntologyDefin
 export function analyzeAutomation(ir: OntologyIR, rule: AutomationDefinition) {
     if (rule.kind !== "onEnter" || rule.query.inputs?.length)
         throw new TypeError("An entry trigger needs one many-row query without inputs.");
+    if (
+        rule.concurrency !== undefined &&
+        (!Number.isSafeInteger(rule.concurrency) || rule.concurrency < 1 || rule.concurrency > 32)
+    )
+        throw new TypeError("Choose automation concurrency between 1 and 32.");
     const action = actionParameters(ir, rule.action);
     return { ...analyzeRows(ir, rule.query, rule.key, action.parameters), action };
 }

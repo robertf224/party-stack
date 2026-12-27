@@ -1,8 +1,4 @@
-import {
-    BackendError,
-    supportsActionRetry,
-    type OntologyBackendService,
-} from "@party-stack/ontology-backend";
+import { BackendError, supportsActionRetry } from "@party-stack/ontology-backend";
 import {
     analyzeAutomation,
     type AutomationDefinition,
@@ -11,35 +7,19 @@ import {
 } from "@party-stack/ontology-spec";
 import { Effect } from "effect";
 import { backendDocument } from "./backend.js";
+import { dispatchAction, receiptWindow, sourceIssue, type AutomationSource } from "./delivery.js";
 import { fingerprint } from "./identity.js";
 import { ownedDocument } from "./owned.js";
 import { installRule } from "./runner.js";
-import type { OwnedBackendService } from "@party-stack/ontology-backend/owned";
 
 type Row = Record<string, unknown>;
 
-export type AutomationSource = {
-    /** The service principal's authorized backend, for both reads and actions. */
-    readonly backend: OntologyBackendService;
-    /** Stable across activations. Change this when replacing a principal or upstream instance. */
-    readonly identity: string;
-} & (
-    | { readonly owner: OwnedBackendService; readonly recheckMs?: never }
-    | { readonly owner?: never; readonly recheckMs: number }
-);
 export const invalid = (message: string) =>
     new BackendError({ operation: "automation", kind: "InvalidConfiguration", message, retryable: false });
 
 export function checkSource(ir: OntologyIR, source: AutomationSource) {
-    const { backend, owner } = source;
-    if (owner && backend.sourceId !== owner.sourceId)
-        throw invalid("Automation reads and notifications must share an authority.");
-    if (
-        !source.identity.trim() ||
-        (owner === backend &&
-            (ir.policy || ir.context || owner.storage.ir.policy || owner.storage.ir.context))
-    )
-        throw invalid("Provide a stable, authorized automation principal.");
+    const issue = sourceIssue(ir, source);
+    if (issue) throw invalid(issue);
 }
 
 export function automationQuery<T>(
@@ -60,6 +40,10 @@ export function automationQuery<T>(
         : backendDocument(backend, ir, document, project, source.recheckMs);
 }
 
+// Changing throughput alone preserves receipt and membership identity.
+export function trigger({ concurrency: _concurrency, ...rule }: AutomationDefinition) {
+    return rule;
+}
 export function prepareRule(
     ir: OntologyIR,
     source: AutomationSource,
@@ -85,12 +69,15 @@ export function prepareRule(
             name,
             query,
             key,
-            run: (row, { id }) =>
+            concurrency: rule.concurrency,
+            run: (row, { id }, replay) =>
                 Effect.andThen(beforeDispatch, () =>
-                    backend.applyAction({ name: action.name, id, parameters: parameters(row) })
+                    dispatchAction(backend, { name: action.name, id, parameters: parameters(row) }, replay)
                 ),
-            retryable: (e: BackendError) => e.retryable,
         },
-        (row) => fingerprint(parameters(row))
+        {
+            signature: (row) => fingerprint([backend.sourceId, action.name, parameters(row)]),
+            windowMs: receiptWindow(source),
+        }
     );
 }

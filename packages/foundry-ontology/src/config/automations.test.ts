@@ -39,7 +39,7 @@ const ready = tickets.where(({ t }) => eq(t.stage, "READY")).select(({ t }) => (
 const batch = module({
     ontology,
     automations: ({ onEnter }) => ({
-        dispatch: onEnter(ready, { action: "assign" }),
+        dispatch: onEnter(ready, { action: "assign", concurrency: 4 }),
         all: onEnter(
             tickets.select(({ t }) => ({ ticket: t.id })),
             { action: "assign" }
@@ -90,6 +90,7 @@ test("only an exact per-object trigger can become a monitor", async () => {
         },
     });
     expect(plans.find((p) => p.name === "all")).toMatchObject({
+        concurrency: 1,
         objectSet: { type: "base", objectType: "Ticket" },
     });
 });
@@ -128,6 +129,7 @@ test("a disabled draft binds the saved set, user and affected object by stable r
                             action: {
                                 actionTypeRid,
                                 executionMode: { type: "perObject" },
+                                executionSettings: { batchSize: 4 },
                                 actionInputs: {
                                     [parameterRid]: {
                                         type: "affectedObject",

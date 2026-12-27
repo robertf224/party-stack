@@ -60,11 +60,11 @@ export const observation = Effect.fnUntraced(function* (
     // The firing action's own writes are rechecked before returning. Preserve
     // the recovery alarm until then. An independent writer always requests
     // an immediate wake, even if our own write already dirtied this source.
-    let executing: number | undefined;
+    const executing = new Set<number>();
     const mark = Effect.fnUntraced(function* (keys?: readonly string[]) {
         const previous = yield* tables.get(checkpoints, name, { forUpdate: true });
         const seeding = baseline && (!previous || previous.seeding) ? true : undefined;
-        const own = executing !== undefined && executing === (yield* Effect.fiberId);
+        const own = executing.size > 0 && executing.has(yield* Effect.fiberId);
         const at = seeding ? (previous?.at ?? null) : own ? (previous?.at ?? 0) : 0;
         if (previous?.pending === null && previous.seeding === seeding && previous.at === at) return;
         yield* checkpoint({
@@ -80,11 +80,12 @@ export const observation = Effect.fnUntraced(function* (
 
     const duringDispatch = <A, E>(effect: Effect.Effect<A, E>) =>
         Effect.gen(function* () {
-            executing = yield* Effect.fiberId;
+            const id = yield* Effect.fiberId;
+            executing.add(id);
             return yield* effect.pipe(
                 Effect.ensuring(
                     Effect.sync(() => {
-                        executing = undefined;
+                        executing.delete(id);
                     })
                 )
             );

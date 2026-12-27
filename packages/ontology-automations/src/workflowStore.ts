@@ -11,6 +11,7 @@ import { Temporal } from "temporal-polyfill";
 import { fingerprint } from "./identity.js";
 import { ownedQuery } from "./owned.js";
 import { executionOntology, type Execution, type Submission, type Source } from "./workflowOntology.js";
+import type { Dispatch } from "./delivery.js";
 import type { BackendErrorKind } from "@party-stack/ontology-backend";
 import type { WorkflowProgram } from "@party-stack/ontology-spec";
 
@@ -47,7 +48,7 @@ export interface Run extends WorkflowState {
     observed?: number;
     batch?: { index: number; count: number };
     /** Saved before crossing the action boundary. A crash leaves it in place. */
-    dispatch?: { id: string; signature: string; at: number; windowMs: number };
+    dispatch?: Dispatch;
 }
 export interface WorkItem {
     key: string;

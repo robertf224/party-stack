@@ -54,12 +54,15 @@ export interface Automation<Row, E = unknown> {
     readonly retryable?: (error: E) => boolean;
     /** Maximum action starts per pass. */
     readonly batchSize?: number;
+    /** Maximum simultaneous actions within the budget. Defaults to one.
+     * Increase only for independent entries whose completion order is irrelevant. */
+    readonly concurrency?: number;
 }
 
 export interface RunState extends Occurrence {
     readonly revision: string;
     readonly enteredAt: number;
-    readonly status: "pending" | "running" | "retrying" | "failed" | "completed";
+    readonly status: "pending" | "running" | "retrying" | "failed" | "completed" | "uncertain";
     readonly at: number;
     readonly retryAt?: number;
 }
@@ -67,7 +70,8 @@ export interface RunState extends Occurrence {
 export interface AutomationHandle {
     /** Schedule a fresh read. Joins a writer on this runtime's Tables. */
     readonly invalidate: Effect.Effect<void, OntologyStorageError>;
-    /** Retry a particular failed occurrence without changing its identity. */
+    /** Retry a failed occurrence without changing its identity. An uncertain
+     * result needs reconciliation with the destination before any new action. */
     readonly retry: (key: string) => Effect.Effect<boolean, OntologyStorageError>;
     readonly state: (key: string) => Effect.Effect<RunState | undefined, OntologyStorageError>;
 }

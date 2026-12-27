@@ -11,7 +11,7 @@ export { ownedQuery } from "./owned.js";
 
 export { automate } from "./runner.js";
 export { runAutomations } from "./release.js";
-export type { AutomationSource } from "./rule.js";
+export type { AutomationSource } from "./delivery.js";
 export type { StoredAutomation } from "@party-stack/ontology-spec";
 export { runStoredAutomations, type AutomationCatalogHandle } from "./stored.js";
 

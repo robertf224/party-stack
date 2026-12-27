@@ -5,7 +5,7 @@ import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
 import { schema as s, workflow } from "@party-stack/ontology-spec";
 import { and, eq, lte, now } from "@party-stack/ontology-spec/query";
 import { Runtime } from "@party-stack/runtime";
-import { Fiber, Deferred, Effect, Exit, Schema, Scope } from "effect";
+import { Fiber, Deferred, Effect, Exit, Scope } from "effect";
 import { TestClock } from "effect/testing";
 import { Temporal } from "temporal-polyfill";
 import { fixture } from "./fixture.js";
@@ -260,10 +260,9 @@ it.effect(
         })
 );
 
-it.effect.prop(
-    "a crash during a call reuses the invocation only while the destination still remembers it",
-    [Schema.Int.check(Schema.isBetween({ minimum: 59_998, maximum: 60_004 }))],
-    ([retention], { expect }) =>
+it.effect.each([59_998, 59_999, 60_000, 60_001, 60_002, 60_003, 60_004])(
+    "a crash during a call reuses the invocation only while the receipt survives (%i ms retention)",
+    (retention, { expect }) =>
         Effect.gen(function* () {
             const { host, calls, slot } = yield* setup;
             const first = yield* Scope.fork(yield* Effect.scope);

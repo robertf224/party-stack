@@ -1,4 +1,4 @@
-import { BackendError, isUnknownActionOutcome, supportsActionRetry } from "@party-stack/ontology-backend";
+import { BackendError, supportsActionRetry } from "@party-stack/ontology-backend";
 import { objectDocument, planScheduledRead as planRead } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import {
@@ -14,6 +14,15 @@ import {
 } from "@party-stack/ontology-storage";
 import { Runtime, type RuntimeError } from "@party-stack/runtime";
 import { Clock, Effect, Exit, Schema, Scope } from "effect";
+import {
+    afterFailure,
+    dispatchAction,
+    dispatchMarker,
+    receiptWindow,
+    retryTime,
+    sourceIssue,
+    type AutomationSource,
+} from "./delivery.js";
 import { fingerprint } from "./identity.js";
 import { automate } from "./runner.js";
 import {
@@ -25,8 +34,6 @@ import {
     type WorkItem,
 } from "./workflowStore.js";
 import type { Submission } from "./workflowOntology.js";
-import type { OntologyBackendService } from "@party-stack/ontology-backend";
-import type { OwnedBackendService } from "@party-stack/ontology-backend/owned";
 
 type Values = Record<string, unknown>;
 type Plan = ReturnType<typeof analyzeWorkflow>;
@@ -36,16 +43,8 @@ type Batch = Extract<Step, { kind: "forEach" }>;
 type Action = Extract<Step, { kind: "invoke" }> | Batch;
 type PlanRow = Record<string, unknown>;
 
-/** Remote retries need an explicit provider guarantee. Missing or zero
- * means that an ambiguous dispatch cannot safely be sent again. */
-export type WorkflowOptions = (
-    | { owner: OwnedBackendService; recheckMs?: never }
-    | { owner?: never; recheckMs: number }
-) & {
-    readonly backend: OntologyBackendService;
-    readonly identity: string;
+export type WorkflowOptions = AutomationSource & {
     readonly runAs?: string;
-    readonly resultRetentionMs?: number;
     readonly ir: OntologyIR;
 };
 export interface WorkflowRunner {
@@ -56,11 +55,6 @@ export interface WorkflowRunner {
     readonly state: (id: string) => Effect.Effect<WorkflowState | undefined, BackendError>;
 }
 
-const delay = (attempt: number, hint = 0) =>
-    Math.max(
-        Math.min(300_000, 1000 * 2 ** Math.min(attempt - 1, 9)),
-        Number.isFinite(hint) ? Math.ceil(hint) : 0
-    );
 function fanout(step: Batch, rows: readonly PlanRow[]): WorkItem[] {
     const keys = new Set<string>();
     return rows.map((row) => {
@@ -100,17 +94,9 @@ export const activateWorkflows = Effect.fn("Workflow.activate")(function* (
     Runtime | Scope.Scope
 > {
     const { owner, backend, identity, ir, recheckMs } = options;
-    if (!identity.trim() || (owner === backend && (ir.policy || ir.context)))
-        return yield* invalid("Provide a stable, authorized workflow principal.");
-    if (!owner && (!Number.isSafeInteger(recheckMs) || recheckMs < 100))
-        return yield* invalid("Configure a remote recheck interval of at least 100 milliseconds.");
-    if (owner && backend.sourceId !== owner.sourceId)
-        return yield* invalid("Workflow reads and notifications must share an authority.");
-    const safeWindow = owner
-        ? Math.min(owner.storage.resultRetentionMs, options.resultRetentionMs ?? Infinity)
-        : (options.resultRetentionMs ?? 0);
-    if (safeWindow < 0 || (safeWindow !== Infinity && !Number.isSafeInteger(safeWindow)))
-        return yield* invalid("Invalid receipt retention.");
+    const issue = sourceIssue(ir, options);
+    if (issue) return yield* invalid(issue);
+    const safeWindow = receiptWindow(options);
     const scope = workflowScope(identity, ir);
     const contract = fingerprint([backend.sourceId, ontologyDefinitionContractSignature(ir)]);
     const store = existing ?? (yield* workflowStore(scope, options.runAs ?? identity));
@@ -171,23 +157,19 @@ export const activateWorkflows = Effect.fn("Workflow.activate")(function* (
         if (!(error instanceof BackendError)) return yield* finish(run, "failed", "InvalidProgram");
         const now = yield* Clock.currentTimeMillis;
         const { dispatch } = run;
-        // A later rejection (e.g. after access was revoked) says nothing
-        // about a previous attempt whose reply never arrived.
-        const unknown = dispatch && (priorUnknown || isUnknownActionOutcome(error));
         const attempt = run.attempt + (dispatch ? 0 : 1);
         const deadline = Math.min(
             timeout ?? Number.MAX_SAFE_INTEGER,
-            now + delay(attempt, error.retryAfterMs)
+            retryTime(now, attempt, error.retryAfterMs)
         );
-        if (unknown && (!error.retryable || deadline - dispatch.at >= dispatch.windowMs))
-            return yield* finish(run, "uncertain", error.kind);
-        if (!error.retryable) return yield* finish(run, "failed", error.kind);
+        const outcome = afterFailure(error, deadline, dispatch, priorUnknown);
+        if (outcome.status !== "retrying") return yield* finish(run, outcome.status, error.kind);
         return yield* store.update({
             ...run,
             status: "retrying",
             deadline,
             attempt,
-            dispatch: unknown ? dispatch : undefined,
+            dispatch: outcome.dispatch,
             failure: error.kind,
         });
     });
@@ -283,27 +265,22 @@ export const activateWorkflows = Effect.fn("Workflow.activate")(function* (
         const signature = fingerprint([name, parameters]);
         const now = yield* Clock.currentTimeMillis;
         const windowMs = supportsActionRetry(backend, name) ? safeWindow : 0;
-        if (
-            run.dispatch &&
-            (run.dispatch.id !== id ||
-                run.dispatch.signature !== signature ||
-                now - run.dispatch.at >= Math.min(run.dispatch.windowMs, windowMs))
-        )
-            return yield* finish(run, "uncertain", "Unconfirmed");
+        const marker = dispatchMarker(run.dispatch, { id, signature, at: now, windowMs });
+        if (!marker) return yield* finish(run, "uncertain", "Unconfirmed");
         const running: Run = {
             ...run,
             attempt: run.attempt + 1,
             attempts: (run.attempts ?? 0) + 1,
-            dispatch: run.dispatch ?? { id, signature, at: now, windowMs },
+            dispatch: marker,
         };
         // Arm recovery before dispatching. A new owner will see this marker
         // even after a crash between the destination's commit and our receipt.
         if (!(yield* store.update(running))) return false;
-        const reply = yield* Effect.result(backend.applyAction({ id, name, parameters }));
+        const reply = yield* Effect.result(
+            dispatchAction(backend, { id, name, parameters }, run.dispatch && marker)
+        );
         if (reply._tag === "Failure") return yield* failed(running, reply.failure, undefined, !!run.dispatch);
         const receipt = reply.success;
-        if (receipt.operationId !== id || receipt.outcome !== "committed")
-            return yield* finish(running, "uncertain", "InvalidResponse");
         if (run.batch && run.batch.index + 1 < run.batch.count)
             return yield* store.update({
                 ...running,

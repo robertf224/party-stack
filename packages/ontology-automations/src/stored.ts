@@ -6,12 +6,15 @@ import { Runtime, RuntimeError } from "@party-stack/runtime";
 import { Clock, Effect, Exit, Schema, Scope, Semaphore } from "effect";
 import { fingerprint } from "./identity.js";
 import { observation } from "./observation.js";
-import { checkSource, prepareRule, type AutomationSource } from "./rule.js";
+import { checkSource, prepareRule, trigger } from "./rule.js";
 import { retireRule } from "./runner.js";
+import type { AutomationSource } from "./delivery.js";
 import type { AutomationHandle, AutomationQuery } from "./types.js";
 
 export interface AutomationCatalogHandle {
     readonly invalidate: AutomationHandle["invalidate"];
+    /** Inspect one occurrence of a currently authorized rule. No action inputs. */
+    readonly delivery: (id: string, key: string) => ReturnType<AutomationHandle["state"]>;
     readonly status: (
         id: string
     ) => Effect.Effect<"active" | "invalid" | "unavailable" | undefined, OntologyStorageError>;
@@ -71,7 +74,10 @@ export const runStoredAutomations = Effect.fn("Automation.catalog")(function* (
     const observer = yield* observation(catalog, query, false);
     const lifetime = yield* Scope.fork(yield* Effect.scope);
     const lock = yield* Semaphore.make(1);
-    const active = new Map<string, { scope: Scope.Closeable; version: string }>();
+    const active = new Map<
+        string,
+        { scope: Scope.Closeable; configuration: string; read: AutomationHandle["state"] }
+    >();
     let rejected = new Set<string>();
     let ready = false;
     const current = Effect.gen(function* () {
@@ -84,20 +90,24 @@ export const runStoredAutomations = Effect.fn("Automation.catalog")(function* (
             (signal.at === null || signal.at > (yield* Clock.currentTimeMillis))
         );
     });
-    const guard = (id: string, version: string) =>
+    const guard = (id: string, configuration: string) =>
         Effect.gen(function* () {
             // A write can land after the scheduler chose the child, even between
             // two actions of the same batch. Never drain a known stale selection.
-            if (!(yield* current.pipe(Effect.mapError(unavailable))) || active.get(id)?.version !== version)
+            if (
+                !(yield* current.pipe(Effect.mapError(unavailable))) ||
+                active.get(id)?.configuration !== configuration
+            )
                 return yield* unavailable();
         });
     const compile = (item: StoredAutomation) => {
         if (item.revision !== undefined && typeof item.revision !== "string") throw invalid();
         const rule = immutableDefinition(decode(item.definition));
-        const version = fingerprint([item.revision, rule]);
+        const version = fingerprint([item.revision, trigger(rule)]);
         const key = slot(item.id);
-        const install = prepareRule(ontology, source, key, rule, guard(item.id, version));
-        return { version, key, install };
+        const configuration = version + "/" + String(rule.concurrency ?? 1);
+        const install = prepareRule(ontology, source, key, rule, guard(item.id, configuration));
+        return { version, configuration, key, install };
     };
     const reconcile = Effect.gen(function* () {
         if (!(yield* observer.claim())) return;
@@ -127,7 +137,7 @@ export const runStoredAutomations = Effect.fn("Automation.catalog")(function* (
             }
         }
         for (const [id, previous] of active) {
-            if (desired.get(id)?.version === previous.version) continue;
+            if (desired.get(id)?.configuration === previous.configuration) continue;
             yield* Scope.close(previous.scope, Exit.void);
             active.delete(id);
         }
@@ -149,7 +159,7 @@ export const runStoredAutomations = Effect.fn("Automation.catalog")(function* (
             })
         );
         if (!accepted) return;
-        for (const [id, { version, install }] of desired) {
+        for (const [id, { configuration, install }] of desired) {
             if (active.has(id)) continue;
             const scope = yield* Scope.fork(lifetime);
             yield* install.pipe(
@@ -158,7 +168,7 @@ export const runStoredAutomations = Effect.fn("Automation.catalog")(function* (
                     Exit.isFailure(exit)
                         ? Scope.close(scope, exit)
                         : Effect.sync(() => {
-                              active.set(id, { version, scope });
+                              active.set(id, { configuration, scope, read: exit.value.state });
                           })
                 ),
                 // A structurally valid rule can still select duplicate keys or
@@ -199,6 +209,8 @@ export const runStoredAutomations = Effect.fn("Automation.catalog")(function* (
     );
     return {
         invalidate: observer.invalidate,
+        delivery: (id: string, key: string) =>
+            Effect.flatMap(current, (ok) => (ok && active.get(id)?.read(key)) || Effect.succeed(undefined)),
         status: (id: string) =>
             Effect.map(current, (ok) =>
                 !ok
