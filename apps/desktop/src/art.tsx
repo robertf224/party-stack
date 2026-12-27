@@ -1,4 +1,4 @@
-import { FileText, LayoutGrid, ListChecks, Music2, ArrowDownToLine } from "lucide-react";
+import { FileText, LayoutGrid, ListChecks, Music2, BookOpen, ArrowDownToLine } from "lucide-react";
 import type { AppId } from "./artifact";
 
 export const icons = {
@@ -6,6 +6,7 @@ export const icons = {
     issues: ListChecks,
     documents: FileText,
     music: Music2,
+    guide: BookOpen,
     downloads: ArrowDownToLine,
 };
 export type WindowId = keyof typeof icons;
@@ -14,6 +15,7 @@ export const names = {
     issues: "Issues",
     documents: "Documents",
     music: "Music",
+    guide: "Field Guide",
     downloads: "Downloads",
 };
 
@@ -29,7 +31,27 @@ export function Icon({ id }: { id: WindowId }) {
 export function Art({ id }: { id: AppId }) {
     return (
         <svg viewBox="0 0 260 166" className={"art " + id} aria-hidden preserveAspectRatio="xMidYMid slice">
-            {id === "issues" ? (
+            {id === "guide" ? (
+                <>
+                    <path fill="#8e71bb" d="M0 100 Q60 142 135 115 T260 116V166H0Z" />
+                    <circle cx={194} cy={40} r={24} fill="#ffdd79" />
+                    <g
+                        transform="rotate(9 135 85)"
+                        stroke="#392f51"
+                        strokeWidth="2.7"
+                        strokeLinejoin="round"
+                        strokeLinecap="round"
+                    >
+                        <path fill="#554580" d="M38 48 122 37 133 47 210 16 221 115 139 150 52 142Z" />
+                        <path fill="#fff2cf" d="M42 42 Q82 27 128 44 L135 141 Q95 124 51 134Z" />
+                        <path fill="#fff9e8" d="M128 44 Q162 18 206 12 L214 107 Q179 113 135 141Z" />
+                        <circle cx={86} cy={77} r={24} fill="#ffa67f" />
+                        <path fill="#80bc98" d="M61 104 84 73 99 85 113 69 115 110 62 113Z" />
+                        <path d="M143 56 187 34M144 65 183 46M145 74 178 58M147 85 193 62M148 94 183 76M149 102 174 90" />
+                        <path fill="#ef855e" d="M169 111 181 107 183 139 176 136 170 143Z" />
+                    </g>
+                </>
+            ) : id === "issues" ? (
                 <>
                     <path fill="#506cd7" d="M0 137Q64 88 142 126T260 130V166H0Z" />
                     <circle cx={208} cy={44} r={22} fill="#ffdf76" />

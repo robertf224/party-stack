@@ -141,7 +141,18 @@ export function Shell({ desktop }: { desktop?: Desktop }) {
                                 <Library rows={rows} controls={controls} />
                             ) : id === "downloads" ? (
                                 <Downloads {...controls} />
-                            ) : app && desktop ? (
+                            ) : app && !app.data ? (
+                                <iframe
+                                    title="Field Guide web app"
+                                    sandbox=""
+                                    className="web-app"
+                                    referrerPolicy="no-referrer"
+                                    srcDoc={
+                                        "<!doctype html><meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'\">" +
+                                        app.html
+                                    }
+                                />
+                            ) : app?.data && desktop ? (
                                 <Application
                                     app={app}
                                     preview={(id) => {

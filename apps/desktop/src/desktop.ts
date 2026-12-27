@@ -1,8 +1,15 @@
 import { type EffectOntologyReplica, type OntologyReplica } from "@party-stack/ontology";
 import { Effect, Exit, Fiber, Queue, Scope, Semaphore, Stream } from "effect";
-import { appId, verify, type AppId, type Intent, type Manifest } from "./artifact";
+import { appId, grants, verify, type AppId, type Intent, type Manifest } from "./artifact";
 import { group, makeConnections, partition, type Connect, type Profile } from "./connections";
-import { downloads, installations, releaseById, type Installation, type Workspace } from "./model";
+import {
+    downloads,
+    installations,
+    selectedTracks,
+    releaseById,
+    type Installation,
+    type Workspace,
+} from "./model";
 import { appDemand, audioPin, catalogDemand, packagePin, retain } from "./retain";
 import type { PinWrite, ReplicaPins } from "@party-stack/ontology-replica";
 
@@ -10,9 +17,14 @@ export interface RunningApp {
     manifest: Manifest;
     data: OntologyReplica<Workspace>;
 }
+interface WebApp {
+    manifest: Manifest;
+    html: string;
+    data?: never;
+}
 export interface Slot {
     installation: Installation;
-    current?: RunningApp;
+    current?: RunningApp | WebApp;
     error?: string;
 }
 export interface Snapshot {
@@ -22,8 +34,9 @@ export interface Snapshot {
 }
 export const initial: Snapshot = { apps: {}, audio: new Map() };
 export function handler(snapshot: Snapshot, intent: Intent) {
-    return Object.values(snapshot.apps).find(({ current }) => current?.manifest.open.includes(intent.type))
-        ?.current;
+    for (const { current } of Object.values(snapshot.apps))
+        if (current?.data && current.manifest.open.includes(intent.type)) return current;
+    return undefined;
 }
 const message = (cause: unknown) => (cause instanceof Error ? cause.message : "Installation failed.");
 
@@ -41,7 +54,7 @@ export const makeDesktop = Effect.fn("Desktop.open")(function* (profile: Profile
     const events = yield* Queue.sliding<void>(1);
     const wake = Queue.offer(events, undefined);
     const sessions = new Map<string, Session>();
-    const packages = new Map<string, Manifest>();
+    const packages = new Map<string, { manifest: Manifest; digest: string; group: string }>();
     const listeners = new Set<() => void>();
     let snapshot = initial;
     const publish = (next: Snapshot) => {
@@ -63,35 +76,48 @@ export const makeDesktop = Effect.fn("Desktop.open")(function* (profile: Profile
         sessions.set(key, { scope, replica });
         return replica;
     });
-    const read = Effect.fn("Desktop.readPackage")(function* (app: AppId, id: string) {
+    const read = Effect.fn("Desktop.readPackage")(function* (app: AppId, id: string, group: string) {
         const [release] = yield* store.query(releaseById, { readFrom: "local", inputs: { id } });
         if (!release || release.app !== app) return yield* Effect.fail(new Error("Package unavailable."));
         const cached = packages.get(id);
-        if (cached) return cached;
+        if (
+            cached &&
+            cached.group === group &&
+            cached.digest === release.sha256 &&
+            cached.manifest.version === release.version
+        )
+            return cached.manifest;
         const artifact = yield* Effect.tryPromise({
             try: async (signal) =>
-                verify(release, await store.view.attachments.blob(release.artifact, { signal })),
+                verify(release, await store.view.attachments.blob(release.artifact, { signal }), group),
             catch: (cause) => new Error("Cannot open " + id + ". " + message(cause)),
         });
-        packages.set(id, artifact);
+        packages.set(id, { manifest: artifact, digest: release.sha256, group });
         return artifact;
     });
 
     const reconcile = Effect.fn("Desktop.reconcile")(function* () {
         const state = yield* local.query({ installations, downloads });
-        const status = yield* retain(store.replica.demand.pins, catalogDemand(state.installations));
+        const { status } = yield* retain(store.replica.demand.pins, catalogDemand(state.installations));
         const apps: Snapshot["apps"] = {};
         const audio = new Map<string, "saving" | "saved" | "failed">();
         const keep = new Set<string>();
         const groups = Map.groupBy(state.installations, (row) => partition(profile, row));
         for (const [key, rows] of groups) {
-            const team = yield* session(key);
+            const standalone = rows.every((row) => grants[appId(row.id)].main === "web");
+            const team = standalone ? undefined : yield* session(key);
+            const launch = (manifest: Manifest): RunningApp | WebApp => {
+                if (manifest.main.kind === "web") return { manifest, html: manifest.main.html };
+                if (!team) throw new Error("Missing workspace.");
+                return { manifest, data: team.view };
+            };
             const demand: PinWrite[] = [];
             const candidates = new Map<AppId, Manifest>();
             const requested = state.downloads.filter((d) =>
                 rows.some((row) => row.id === d.app && row.desired)
             );
-            for (const d of requested) demand.push(audioPin(d.app, d.track));
+            const audioSelection = audioPin(requested.map((d) => d.track));
+            if (requested.length) demand.push(audioSelection);
             for (const row of rows) {
                 if (!row.desired) continue;
                 const id = appId(row.id);
@@ -104,21 +130,39 @@ export const makeDesktop = Effect.fn("Desktop.open")(function* (profile: Profile
                     const pin = status(packagePin(revision));
                     if (pin?.error) slot.error = pin.error.message;
                     if (!pin?.ready && revision !== row.active) continue;
-                    const result = yield* Effect.result(read(id, revision));
+                    const result = yield* Effect.result(read(id, revision, row.group));
                     if (result._tag === "Failure") {
                         slot.error = message(result.failure);
                         continue;
                     }
                     const manifest = result.success;
                     demand.push(...appDemand(manifest));
-                    if (revision === row.active) slot.current = { manifest, data: team.view };
+                    if (revision === row.active) slot.current = launch(manifest);
                     else candidates.set(id, manifest);
                 }
             }
-            const pinned = yield* retain(team.replica.demand.pins, demand);
-            for (const d of requested) {
-                const pin = pinned(audioPin(d.app, d.track));
-                audio.set(d.track, pin?.error ? "failed" : pin?.ready ? "saved" : "saving");
+            const { status: pinned, saved } = team
+                ? yield* retain(team.replica.demand.pins, demand)
+                : { status: () => undefined, saved: new Set<string>() };
+            if (team && requested.length) {
+                const pin = pinned(audioSelection);
+                // An empty query can be complete. It does not prove that a
+                // track with a missing or revoked key has been downloaded.
+                const available = new Set(
+                    (yield* team.query(selectedTracks, {
+                        inputs: audioSelection.inputs,
+                        readFrom: "local",
+                    })).map((t) => t.id)
+                );
+                for (const id of audioSelection.inputs.ids)
+                    audio.set(
+                        id,
+                        saved.has(id) && available.has(id)
+                            ? "saved"
+                            : pin?.error || pin?.ready
+                              ? "failed"
+                              : "saving"
+                    );
             }
             for (const row of rows) {
                 const id = appId(row.id);
@@ -140,7 +184,7 @@ export const makeDesktop = Effect.fn("Desktop.open")(function* (profile: Profile
                 yield* local.actions.activate({ id, active: row.desired });
                 apps[id] = {
                     installation: { ...row, active: row.desired },
-                    current: { manifest: next, data: team.view },
+                    current: launch(next),
                 };
                 yield* wake;
             }
@@ -178,7 +222,10 @@ export const makeDesktop = Effect.fn("Desktop.open")(function* (profile: Profile
         const key = partition(profile, app);
         // Another app in this group can still sync the same outbox after a restart.
         // Never retire the last route back to pending or blocked changes.
-        if (!rows.some((row) => row.id !== id && row.desired && partition(profile, row) === key)) {
+        if (
+            grants[id].main !== "web" &&
+            !rows.some((row) => row.id !== id && row.desired && partition(profile, row) === key)
+        ) {
             const client = yield* session(key);
             if ((yield* client.outbox.entries).length)
                 return yield* Effect.fail(new Error("Sync pending edits before removing this app."));

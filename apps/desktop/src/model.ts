@@ -1,7 +1,7 @@
 import { definePin } from "@party-stack/ontology";
-import { schema as s, Type, type ObjectOf } from "@party-stack/ontology-spec";
+import { schema as s, type ObjectOf } from "@party-stack/ontology-spec";
 import { createOntology, deleteObject, updateObject } from "@party-stack/ontology-spec/program";
-import { ensureContent, eq, queryBuilder } from "@party-stack/ontology-spec/query";
+import { ensureContent, eq, inArray, queryBuilder } from "@party-stack/ontology-spec/query";
 import { context, eq as equal, literal, field, selectField, sub } from "@party-stack/ontology-spec/query/ir";
 
 const id = s.string();
@@ -143,7 +143,7 @@ export const issues = data.from({ issue: "Issue" });
 export const documents = data.from({ document: "Document" });
 export const tracks = data.from({ track: "Track" });
 export const messages = queryBuilder<typeof discussion.Type>().from({ message: "Message" });
-const args = { inputs: { id: Type.string({}) } };
+const args = { inputs: { id } };
 export const releaseById = directory(args)
     .from({ r: "Release" })
     .where(({ r, $inputs }) => eq(r.id, $inputs.id));
@@ -151,10 +151,12 @@ export const documentById = data(args)
     .from({ d: "Document" })
     .where(({ d, $inputs }) => eq(d.id, $inputs.id))
     .select(({ d }) => ({ title: d.title, body: d.body }));
-export const trackById = data(args)
+// One local selection produces one remote content demand, independent
+// of the number or order of the device's saved tracks.
+export const selectedTracks = data({ inputs: { ids: s.list(id) } })
     .from({ t: "Track" })
-    .where(({ t, $inputs }) => eq(t.id, $inputs.id))
-    .select(({ t }) => ({ audio: ensureContent(t.audio) }));
+    .where(({ t, $inputs }) => inArray(t.id, $inputs.ids));
+export const savedAudio = selectedTracks.select(({ t }) => ({ audio: ensureContent(t.audio) }));
 
 export const libraryPin = definePin("catalog", { query: apps });
 export const installedPin = definePin("installed", {

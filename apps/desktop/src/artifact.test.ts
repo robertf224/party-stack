@@ -1,15 +1,18 @@
 import { expect, test } from "vite-plus/test";
-import { digest, entryPoints, verify, type Manifest } from "./artifact";
+import { articleView, digest, selectEntry, verify, type Package } from "./artifact";
 import { article, plainText, reading, renderView, type Catalog } from "./surface";
 
-const release: Manifest = {
+const release: Package = {
     app: "documents",
     version: 2,
     accent: "violet",
-    ...entryPoints.documents,
-    views: { preview: article, reader: reading },
+    main: [{ runtime: "daybreak.library/1" }],
+    open: ["Document"],
+    pins: ["documents"],
+    groups: ["writers"],
+    views: { preview: [articleView(article)], reader: [articleView(reading)] },
 };
-const pack = async (changes: Partial<Manifest> = {}) => {
+const pack = async (changes: Partial<Package> = {}) => {
     const blob = new Blob([JSON.stringify({ ...release, ...changes })]);
     return {
         blob,
@@ -47,19 +50,24 @@ test("checksum and release identity are verified before launching an entry point
     await expect(verify({ ...metadata, version: 3 }, blob)).rejects.toThrow("revision");
 });
 
-test.each<Partial<Manifest>>([
-    { main: "board" },
+test.each<Partial<Package>>([
+    { main: [{ runtime: "daybreak.board/1" }] },
     { open: ["Track"] },
     { pins: ["issues"] },
     { pins: ["tracks", "documents"] },
     { pins: [] },
-    { views: { preview: { root: "missing", elements: {} } } },
+    { views: { preview: [articleView({ root: "missing", elements: {} })] } },
     {
         views: {
-            reader: {
-                root: "a",
-                elements: { a: { type: "stack", children: ["b"] }, b: { type: "stack", children: ["a"] } },
-            },
+            reader: [
+                articleView({
+                    root: "a",
+                    elements: {
+                        a: { type: "stack", children: ["b"] },
+                        b: { type: "stack", children: ["a"] },
+                    },
+                }),
+            ],
         },
     },
 ])("a valid checksum cannot override a renderer contract or an invalid view (%#)", async (changes) => {
@@ -78,8 +86,37 @@ test("preview budgets limit distinct nodes, even without a cycle", async () => {
             },
         };
     };
-    const permitted = await pack({ views: { reader: tree(31) } });
+    const permitted = await pack({ views: { reader: [articleView(tree(31))] } });
     await expect(verify(permitted.metadata, permitted.blob)).resolves.toMatchObject({ app: "documents" });
-    const excessive = await pack({ views: { reader: tree(32) } });
+    const excessive = await pack({ views: { reader: [articleView(tree(32))] } });
     await expect(verify(excessive.metadata, excessive.blob)).rejects.toThrow("bounded");
+});
+
+test("an entry chooses the first available renderer, without ignoring a broken supported entry", async () => {
+    const fallback = articleView(reading);
+    const ordered = [{ runtime: "ios/2", payload: "native" }, fallback];
+    const { metadata, blob } = await pack({ views: { reader: ordered } });
+    expect((await verify(metadata, blob)).views.reader).toEqual(reading);
+    expect(selectEntry(ordered, { "ios/2": () => 1, "daybreak.article/1": () => 2 })).toBe(1);
+    expect(() => selectEntry([{ runtime: "toString" }], {})).toThrow("compatible renderer");
+    const bad = await pack({
+        views: {
+            reader: [{ runtime: fallback.runtime, payload: { root: "missing", elements: {} } }, fallback],
+        },
+    });
+    await expect(verify(bad.metadata, bad.blob)).rejects.toThrow("tree");
+    const future = await pack({ main: [{ runtime: "daybreak.library/2" }] });
+    await expect(verify(future.metadata, future.blob)).rejects.toThrow("compatible renderer");
+});
+
+test("a group requires both the host grant and the publisher's own opt-in", async () => {
+    const isolated = await pack({ groups: [] });
+    await expect(verify(isolated.metadata, isolated.blob, "writers")).rejects.toThrow("Publisher");
+    await expect(verify(isolated.metadata, isolated.blob)).resolves.toMatchObject({ groups: [] });
+    const unknown = await pack({ groups: ["other"] });
+    await expect(verify(unknown.metadata, unknown.blob, "other")).rejects.toThrow("renderer");
+    const shared = await pack();
+    await expect(verify(shared.metadata, shared.blob, "writers")).resolves.toMatchObject({
+        app: "documents",
+    });
 });

@@ -13,7 +13,7 @@ import {
 } from "lucide-react";
 import { useState } from "react";
 import { Icon, Art, names } from "./art";
-import { appIds as ids, type AppId } from "./artifact";
+import { appIds as ids, grants, type AppId } from "./artifact";
 import { eligible } from "./connections";
 import type { Desktop, Snapshot } from "./desktop";
 import type { App } from "./model";
@@ -165,8 +165,14 @@ export function Library({ rows, controls }: { rows: readonly App[] | undefined; 
                                 <b>{current ? "v" + current.manifest.version : "Installing"}</b>
                             </div>
                             <div>
-                                <span>Replica</span>
-                                <b>{chosen.installation.group ? "Writers group" : "Private"}</b>
+                                <span>Workspace</span>
+                                <b>
+                                    {grants[details].main === "web"
+                                        ? "No access"
+                                        : chosen.installation.group
+                                          ? "Writers group"
+                                          : "Private"}
+                                </b>
                             </div>
                             {chosen.error ? (
                                 <p role="alert">{chosen.error}</p>
@@ -197,6 +203,8 @@ export function Library({ rows, controls }: { rows: readonly App[] | undefined; 
                                         </small>
                                     </span>
                                 </label>
+                            ) : grants[details].main === "web" ? (
+                                <p>This web app works offline. It has no access to your workspace.</p>
                             ) : (
                                 <p>
                                     Music uses its own private replica. Save tracks individually to listen
@@ -204,6 +212,16 @@ export function Library({ rows, controls }: { rows: readonly App[] | undefined; 
                                 </p>
                             )}
                         </div>
+                    )}
+                    {current?.data && (
+                        <Pending
+                            key={details}
+                            app={current}
+                            run={run}
+                            shared={Object.values(snapshot.apps).some(
+                                (other) => other !== chosen && other.current?.data === current.data
+                            )}
+                        />
                     )}
                     {!online && !chosen && (
                         <p className="note">
@@ -289,7 +307,13 @@ export function Downloads({ snapshot, open }: Controls) {
                             <Icon id={id} />
                             <span>
                                 <strong>{names[id]}</strong>
-                                <small>{slot.installation.group ? "Writers group" : "Private replica"}</small>
+                                <small>
+                                    {grants[id].main === "web"
+                                        ? "Offline web app"
+                                        : slot.installation.group
+                                          ? "Writers group"
+                                          : "Private replica"}
+                                </small>
                             </span>
                             <span className="right">{app ? "v" + app.manifest.version : "Installing"}</span>
                         </button>
@@ -299,7 +323,7 @@ export function Downloads({ snapshot, open }: Controls) {
             {Object.keys(snapshot.apps).length === 0 ? (
                 <div className="empty">No apps installed yet.</div>
             ) : null}
-            {snapshot.apps.music?.current && (
+            {snapshot.apps.music?.current?.data && (
                 <SavedTracks {...{ snapshot, open }} player={snapshot.apps.music.current} />
             )}
         </div>
@@ -336,5 +360,52 @@ function SavedTracks({
                         )
                 )}
         </>
+    );
+}
+
+// The queue belongs to a replica. Removing one member of a group never
+// implies permission to cancel edits for the remaining apps.
+function Pending({ app, shared, run }: { app: RunningApp; shared: boolean; run: Controls["run"] }) {
+    const edits = useLiveQuery(app.data.outbox.entries);
+    const [selected, choose] = useState<string>();
+    if (edits.status !== "ready" || !edits.data.length) return null;
+    if (shared) return <p className="note">Other apps in this group will keep your pending edits.</p>;
+    return (
+        <section aria-label="Pending edits" className="pending-edits">
+            <strong>Pending edits</strong>
+            <p>
+                Sync or discard these edits before uninstalling. Discarding a local edit cannot undo a change
+                already saved on the server.
+            </p>
+            {edits.data.map(({ id, request, status, sequence }) => (
+                <div key={id}>
+                    <span>
+                        {request.actionTypeName} · #{sequence}
+                    </span>
+                    {status === "sending" || status === "acknowledged" ? (
+                        <small>Syncing…</small>
+                    ) : selected === id ? (
+                        <>
+                            <button className="link" onClick={() => choose(undefined)}>
+                                Keep
+                            </button>
+                            <button
+                                className="link danger"
+                                onClick={() => {
+                                    choose(undefined);
+                                    run(() => app.data.outbox.remove(id));
+                                }}
+                            >
+                                Confirm discard
+                            </button>
+                        </>
+                    ) : (
+                        <button className="link danger" onClick={() => choose(id)}>
+                            Discard
+                        </button>
+                    )}
+                </div>
+            ))}
+        </section>
     );
 }

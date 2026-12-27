@@ -92,7 +92,24 @@ try {
     await button("Browse apps").click();
     await install("Documents", true);
     await install("Music");
+    await install("Field Guide");
     await shot("installed");
+    const readGuide = async () => {
+        await launch("Field Guide");
+        const guide = page.frameLocator("iframe.web-app");
+        await guide.getByRole("heading", { name: "Listening at dawn" }).waitFor();
+        assert((await page.locator("iframe.web-app").boundingBox()).height > 430);
+        await shot("guide-start");
+        assert.equal(
+            await page.locator("iframe.web-app").evaluate((el) => el.contentDocument === null),
+            true
+        );
+        await guide.getByText("Across the water", { exact: true }).click();
+        await guide.getByText(/Follow one bird/).waitFor();
+        await shot("guide");
+        await button("Close Field Guide").click();
+    };
+    await readGuide();
 
     await launch("Issues");
     await page.getByText("Record the station at sunrise").click();
@@ -165,6 +182,8 @@ try {
     await page.waitForFunction(() => document.querySelector("audio")?.currentTime > 0.1);
     await button("Pause").click();
     console.log("Played a saved track after cold offline launch.");
+    await readGuide();
+    console.log("Opened the sandboxed web app from its offline package.");
     await shot("offline");
     await launch("Documents");
     await context.setOffline(false);
@@ -243,6 +262,22 @@ try {
     await shot("mobile-documents");
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390);
     console.log("Restored a draft after switching documents in a phone-sized viewport.");
+    await context.setOffline(true);
+    await page.getByText("Offline", { exact: true }).first().waitFor();
+    await text().fill("A local change to discard");
+    await button("Save").click();
+    await page.locator(".window-documents").getByText("1 pending", { exact: true }).waitFor();
+    await launch("App Library");
+    await button("Manage Documents").click();
+    const pending = page.getByRole("region", { name: "Pending edits" });
+    await button("Discard", pending).click();
+    await button("Keep", pending).click();
+    await button("Discard", pending).click();
+    await button("Confirm discard", pending).click();
+    await pending.waitFor({ state: "hidden" });
+    await button("Uninstall").click();
+    await button("Documents", dock()).waitFor({ state: "hidden" });
+    console.log("Reviewed and discarded one unsent edit before removing the last app.");
     assert.deepEqual(errors, []);
 } catch (error) {
     if (page && !page.isClosed()) {

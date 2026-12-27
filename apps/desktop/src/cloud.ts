@@ -5,7 +5,8 @@ import { makeOntologyHttpHandler } from "@party-stack/ontology-server/rpc/http";
 import { module, build, provide } from "@party-stack/ontology/module";
 import { Effect } from "effect";
 import { Hono } from "hono";
-import { digest, entryPoints, type Manifest } from "./artifact";
+import { articleView, digest, webApp, type Package } from "./artifact";
+import { guide } from "./guide";
 import { catalog, catalogExports, discussion, workspace } from "./model";
 import { ambience } from "./samples";
 import { article as preview, reading } from "./surface";
@@ -15,7 +16,10 @@ const bundles = [
         title: "Issues",
         description: "Track work and open linked documents.",
         app: "issues",
-        ...entryPoints.issues,
+        main: [{ runtime: "daybreak.board/1" }],
+        open: ["Issue"],
+        pins: ["issues", "documents"],
+        groups: ["writers"],
         views: {},
         accent: "cobalt",
     },
@@ -23,19 +27,36 @@ const bundles = [
         title: "Documents",
         description: "Write together with a discussion in every document.",
         app: "documents",
-        ...entryPoints.documents,
-        views: { preview },
+        main: [{ runtime: "daybreak.library/1" }],
+        open: ["Document"],
+        pins: ["documents"],
+        groups: ["writers"],
+        views: { preview: [articleView(preview)] },
         accent: "orange",
     },
     {
         title: "Music",
         description: "A pocket player for offline soundscapes.",
         app: "music",
-        ...entryPoints.music,
+        main: [{ runtime: "daybreak.player/1" }],
+        open: ["Track"],
+        pins: ["tracks"],
+        groups: [],
         views: {},
         accent: "fern",
     },
-] as const satisfies readonly (Omit<Manifest, "version"> & { title: string; description: string })[];
+    {
+        title: "Field Guide",
+        description: "Listen to the world waking up around you.",
+        app: "guide",
+        main: [webApp(guide)],
+        open: [],
+        groups: [],
+        pins: [],
+        views: {},
+        accent: "violet",
+    },
+] as const satisfies readonly (Omit<Package, "version"> & { title: string; description: string })[];
 
 const article = [
     [
@@ -78,11 +99,27 @@ const seed = Effect.fn("Desktop.seed")(function* (directory: BoundOntology, data
         for (const version of [1, 2]) {
             const id = app + "@" + version;
             if (releases.has(id)) continue;
-            const artifact: Manifest = {
+            const artifact: Package = {
                 ...manifest,
                 version,
                 ...(version === 2 && { accent: "violet" }),
-                ...(version === 2 && app === "documents" && { views: { preview, reader: reading } }),
+                ...(version === 2 &&
+                    app === "documents" && {
+                        views: {
+                            preview: [articleView(preview)],
+                            reader: [
+                                {
+                                    runtime: "daybreak.ios.reader/1",
+                                    payload: {
+                                        symbol: "sunrise.fill",
+                                        label: "FIELD NOTES",
+                                        article: reading,
+                                    },
+                                },
+                                articleView(reading),
+                            ],
+                        },
+                    }),
             };
             const blob = new Blob([JSON.stringify(artifact)], { type: "application/json" });
             const sha256 = yield* Effect.promise(async () => digest(await blob.arrayBuffer()));

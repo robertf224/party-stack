@@ -144,13 +144,13 @@ export function Application({
         if (edits.data.some((row) => row.prediction === "none")) return "Awaiting server";
         if (edits.data.length) return edits.data.length + " pending";
         if (!online) return "Offline";
-        return app.manifest.main === "player" ? "Online" : "No pending edits";
+        return app.manifest.main.kind === "player" ? "Online" : "No pending edits";
     };
     return (
         <div className={"workspace " + app.manifest.accent}>
-            {app.manifest.main === "board" ? (
+            {app.manifest.main.kind === "board" ? (
                 <Board app={app} run={props.run} preview={preview} />
-            ) : app.manifest.main === "library" ? (
+            ) : app.manifest.main.kind === "library" ? (
                 <Documents {...props} />
             ) : (
                 <Music {...props} downloads={downloads} />

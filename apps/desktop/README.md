@@ -1,7 +1,7 @@
 # Daybreak
 
 A local desktop experiment built from Party Stack ontologies. A React shell runs
-Issues, Documents and Music. The server renders the public catalog, and browser
+Issues, Documents, Music and Field Guide. The server renders the public catalog, and browser
 replicas keep installed releases, chosen data and pending edits available offline.
 
 ## Try it
@@ -29,7 +29,10 @@ The process uses a single demo visitor and a local SQLite directory in
    retain their metadata. Disconnect, save a document edit, close the browser
    and reopen the same URL. Check the edit and play the downloaded track.
 5. Reconnect to send the edit. Open the page in a fresh browser profile to see
-   the committed result independently of the original outbox.
+   the committed result independently of the original outbox. Alternatively,
+   review and explicitly discard a pending edit before uninstalling its last app.
+6. Install Field Guide. Close and reopen offline. This package uses an isolated
+   HTML frame and never acquires a workspace replica.
 
 ## How it fits together
 
@@ -40,15 +43,30 @@ The process uses a single demo visitor and a local SQLite directory in
   [offline.js](public/offline.js) caches only the static shell.
 - [desktop.ts](src/desktop.ts) reconciles device choices to [query pins](src/retain.ts).
   Old and requested releases coexist through verification and data acquisition.
-  Pins own demand independently even when apps share a replica.
+  Pins own demand independently even when apps share a replica. The publisher,
+  host and installation must all agree on sharing. Music uses one query over
+  the local download list and keeps the previous successful selection until
+  its replacement is ready.
 - [artifact.ts](src/artifact.ts) verifies data-only packages against the catalog
   checksum and the known renderer contract. [surface.ts](src/surface.ts) binds
-  document fields to a small view tree. React and plain text use the same tree.
+  document fields to a small view tree. Each entry lists supported runtime
+  contracts in priority order. An unknown contract is skipped. A malformed
+  payload for a recognized renderer blocks activation.
 
 This example trusts its built-in renderers and the local catalog. The checksum
-checks byte integrity. It does not authenticate an external publisher. There is
-no downloaded executable code or sandbox for third-party apps. Run one shell per
-storage profile. The demo uses local HTTP, a fixed visitor and public sample data.
+checks byte integrity. It does not authenticate an external publisher. The
+web renderer accepts self-contained HTML with scripts disabled. Run one shell
+per storage profile. The demo uses local HTTP, a fixed visitor and public sample data.
+
+## SwiftUI reader
+
+On macOS with Xcode, run `sh scripts/build-reader.sh` from `apps/desktop` after the
+workspace build. It prepares `temp/reader/DaybreakReader.app` for the iOS simulator.
+The [fixture](scripts/reader-fixture.ts) gets the real Documents v2 release
+and a document over the public API. The [Swift reader](ios/Reading.swift)
+checks the digest and compares its rendering with the TypeScript text renderer.
+The app embeds the sample for offline viewing. Use the picker to compare the
+iOS-specific presentation with the same portable tree rendered on the web.
 
 ## Tests
 

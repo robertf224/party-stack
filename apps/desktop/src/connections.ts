@@ -9,7 +9,7 @@ import { OntologyIRSchema } from "@party-stack/ontology-spec/effect";
 import { Table } from "@party-stack/ontology-storage/tables";
 import { Runtime, Platform, MemoryRuntime } from "@party-stack/runtime";
 import { Effect, Layer, Schema, type Scope } from "effect";
-import { appId, type AppId } from "./artifact";
+import { appId, grants, type AppId } from "./artifact";
 import { device, type Catalog, type Device, type Installation, type Workspace } from "./model";
 import type { BackendError } from "@party-stack/ontology-backend";
 
@@ -22,7 +22,7 @@ export type Profile = { site: string; user: string };
 // Group membership comes from the host AND each local installation.
 // A downloaded package cannot nominate itself into a different app's store.
 export const group = "writers";
-export const eligible = (id: AppId) => id === "issues" || id === "documents";
+export const eligible = (id: AppId) => grants[id].groups.some((g) => g === group);
 export function partition(profile: Profile, row: Pick<Installation, "id" | "group">) {
     const app = appId(row.id);
     if (row.group && (row.group !== group || !eligible(app))) throw new Error("Unapproved app group.");

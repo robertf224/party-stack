@@ -214,13 +214,18 @@ small {
         0 0 0 1px #1f202432;
 }
 .window-library {
+    width: min(1050px, calc(100% - 48px));
     height: auto;
     max-height: calc(100% - 26px);
 }
 .window-downloads,
+.window-guide,
 .window-music {
     width: min(490px, calc(100% - 48px));
     height: min(552px, calc(100% - 30px));
+}
+.window-guide {
+    height: min(626px, calc(100% - 32px));
 }
 .window.large {
     width: calc(100% - 30px);
@@ -306,7 +311,7 @@ small {
 }
 .cards {
     display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(4, minmax(0, 1fr));
     gap: 17px;
 }
 .store-card {
@@ -335,6 +340,18 @@ small {
 }
 .art-button:hover .art {
     transform: scale(1.04);
+}
+.web-app {
+    display: block;
+    width: 100%;
+    height: 100%;
+    border: 0;
+}
+.art.guide {
+    background: #c7b3f3;
+}
+.tile.guide {
+    background: linear-gradient(#b591e7, #7654b3);
 }
 .art.issues {
     background: #93b1ff;
@@ -451,6 +468,27 @@ small {
 }
 .sheet .actions {
     margin-top: 19px;
+}
+.pending-edits {
+    font-size: 14px;
+    margin-top: 18px;
+}
+.pending-edits p {
+    font-size: 13px;
+    margin: 6px 0;
+}
+.pending-edits > div {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+.pending-edits > div > span {
+    flex: 1;
+    overflow-wrap: anywhere;
+}
+.pending-edits button {
+    padding: 8px 0;
+    font-size: 13px;
 }
 .facts {
     margin-top: 15px;
@@ -611,6 +649,17 @@ small {
 @keyframes spin {
     to {
         rotate: 360deg;
+    }
+}
+@media (min-width: 681px) and (max-width: 930px) {
+    .cards {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    .art-button .art {
+        height: 140px;
+    }
+    .window-library {
+        width: min(680px, calc(100% - 32px));
     }
 }
 @media (max-width: 850px) {

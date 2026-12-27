@@ -2,61 +2,110 @@ import { Schema } from "effect";
 import { ViewTree, renderView, plainText } from "./surface";
 import type { Release } from "./model";
 
-export const appIds = ["issues", "documents", "music"] as const;
+export const appIds = ["issues", "documents", "music", "guide"] as const;
 export const AppId = Schema.Literals(appIds);
 export type AppId = typeof AppId.Type;
 export const appId = Schema.decodeUnknownSync(AppId);
-const view = Schema.Literals(["board", "library", "player"]);
 const object = Schema.Literals(["Issue", "Document", "Track"]);
 export type Resource = typeof object.Type;
 export type Intent = { type: Resource; id: string };
 
-// This example only loads data, never JavaScript from a downloaded attachment.
-// A package can select views and fill slots using the shell's built-in renderers.
-const Manifest = Schema.Struct({
+// Entries are data. Only the shell knows which renderers it has. A missing
+// runtime can be skipped. A broken payload for an installed runtime is an error.
+const Entry = Schema.Struct({ runtime: Schema.NonEmptyString, payload: Schema.optionalKey(Schema.Unknown) });
+export type Entry = typeof Entry.Type;
+type Readers<A> = Readonly<Record<string, (data: unknown) => A>>;
+export function selectEntry<A>(entries: readonly Entry[], readers: Readers<A>): A {
+    for (const { runtime, payload } of entries) {
+        if (Object.hasOwn(readers, runtime)) return readers[runtime]!(payload);
+    }
+    throw new Error("No compatible renderer is installed.");
+}
+const choices = Schema.Array(Entry);
+const Package = Schema.Struct({
     app: AppId,
     version: Schema.Int,
-    main: view,
+    main: choices,
     open: Schema.Array(object),
-    views: Schema.Struct({ preview: Schema.optionalKey(ViewTree), reader: Schema.optionalKey(ViewTree) }),
+    groups: Schema.Array(Schema.NonEmptyString),
+    views: Schema.Struct({ preview: Schema.optionalKey(choices), reader: Schema.optionalKey(choices) }),
     pins: Schema.Array(Schema.Literals(["issues", "documents", "tracks"])),
     accent: Schema.Literals(["cobalt", "orange", "fern", "violet"]),
 });
-export type Manifest = typeof Manifest.Type;
-const decodeManifest = Schema.decodeUnknownSync(Schema.fromJsonString(Manifest));
+export type Package = typeof Package.Type;
+const decodePackage = Schema.decodeUnknownSync(Schema.fromJsonString(Package));
+type Start = { kind: "library" | "board" | "player" } | { kind: "web"; html: string };
+export type Manifest = Omit<Package, "views" | "main"> & {
+    readonly main: Start;
+    readonly views: { readonly preview?: ViewTree; readonly reader?: ViewTree };
+};
+// A renderer may be native to the shell, or a sandbox for an entire web app.
+// Identifiers include the version of the *contract*, not a renderer build.
+const renderers: Readers<Start> = {
+    "daybreak.board/1": () => ({ kind: "board" }),
+    "daybreak.library/1": () => ({ kind: "library" }),
+    "daybreak.player/1": () => ({ kind: "player" }),
+    "web/1": (payload) => ({ kind: "web", html: Schema.decodeUnknownSync(Schema.NonEmptyString)(payload) }),
+};
+const views: Readers<ViewTree> = {
+    "daybreak.article/1": (payload) => {
+        const tree = Schema.decodeUnknownSync(ViewTree)(payload);
+        renderView(tree, { title: "", body: "" }, plainText);
+        return tree;
+    },
+};
+export const articleView = (payload: ViewTree) =>
+    ({ runtime: "daybreak.article/1", payload }) satisfies Entry;
+export const webApp = (html: string) => ({ runtime: "web/1", payload: html }) satisfies Entry;
 
-// A built-in renderer has a known contract. A bundle chooses which views to
-// export. It cannot register a different app's intent or add unrelated demand.
-export const entryPoints = {
-    issues: { main: "board", open: ["Issue"], pins: ["issues", "documents"] },
-    documents: { main: "library", open: ["Document"], pins: ["documents"] },
-    music: { main: "player", open: ["Track"], pins: ["tracks"] },
-} as const satisfies Record<AppId, Pick<Manifest, "main" | "open" | "pins">>;
+// Local grants are independent of package contents. The directory is a
+// trusted publisher in this example, the package itself grants nothing.
+export const grants = {
+    issues: { main: "board", open: ["Issue"], pins: ["issues", "documents"], groups: ["writers"] },
+    documents: { main: "library", open: ["Document"], pins: ["documents"], groups: ["writers"] },
+    music: { main: "player", open: ["Track"], pins: ["tracks"], groups: [] },
+    guide: { main: "web", open: [], pins: [], groups: [] },
+} as const satisfies Record<AppId, Pick<Package, "open" | "pins" | "groups"> & { main: Start["kind"] }>;
 
 export async function digest(bytes: ArrayBuffer) {
     const hash = await crypto.subtle.digest("SHA-256", bytes);
     return Array.from(new Uint8Array(hash), (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-export async function verify(release: Pick<Release, "app" | "version" | "sha256">, bytes: Blob) {
+export async function verify(
+    release: Pick<Release, "app" | "version" | "sha256">,
+    bytes: Blob,
+    group = ""
+): Promise<Manifest> {
+    if (bytes.size > 262144) throw new Error("Package too large.");
     if ((await digest(await bytes.arrayBuffer())) !== release.sha256)
         throw new Error("Artifact checksum mismatch.");
-    const artifact = decodeManifest(await bytes.text());
+    const artifact = decodePackage(await bytes.text());
     if (artifact.app !== release.app || artifact.version !== release.version)
         throw new Error("Unexpected application revision.");
-    const allowed = entryPoints[artifact.app];
+    const allowed = grants[artifact.app];
+    const main = selectEntry(artifact.main, renderers);
     const permits = (values: readonly string[], options: readonly string[]) =>
         values.every((value) => options.includes(value)) && new Set(values).size === values.length;
     if (
-        allowed.main !== artifact.main ||
+        allowed.main !== main.kind ||
         !permits(artifact.open, allowed.open) ||
+        !permits(artifact.groups, allowed.groups) ||
         !permits(artifact.pins, allowed.pins) ||
         artifact.pins.length !== allowed.pins.length
     )
         throw new Error("Package does not match its installed renderer.");
-    for (const view of Object.values(artifact.views)) {
-        if (artifact.main !== "library") throw new Error("This renderer cannot export a document view.");
-        if (view) renderView(view, { title: "", body: "" }, plainText);
-    }
-    return artifact;
+    if (group && !artifact.groups.includes(group))
+        throw new Error("Publisher does not allow this app group.");
+    if (Object.keys(artifact.views).length && main.kind !== "library")
+        throw new Error("This renderer cannot export a document view.");
+    const { preview, reader } = artifact.views;
+    return {
+        ...artifact,
+        main,
+        views: {
+            ...(preview && { preview: selectEntry(preview, views) }),
+            ...(reader && { reader: selectEntry(reader, views) }),
+        },
+    };
 }

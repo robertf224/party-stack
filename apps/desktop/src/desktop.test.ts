@@ -29,11 +29,12 @@ const wait = (d: Desktop, check: (s: ReturnType<Desktop["getSnapshot"]>) => void
         },
         { timeout: 4500, interval: 15 }
     );
-const setup = Effect.fnUntraced(function* (connection = { online: true }) {
+const setup = Effect.fnUntraced(function* (connection = { online: true }, opened?: Set<string>) {
     const cloud = yield* makeCloud();
     const platform = yield* Layer.build(memory());
-    const connect: Connect = (name, opts) =>
-        Effect.flatMap(
+    const connect: Connect = (name, opts) => {
+        opened?.add(name);
+        return Effect.flatMap(
             httpClient("https://example.test/" + name, {
                 fetch: async (input, init) => {
                     if (!connection.online) throw new TypeError("Offline");
@@ -42,6 +43,7 @@ const setup = Effect.fnUntraced(function* (connection = { online: true }) {
             }),
             (client) => client.ontology(undefined, opts)
         );
+    };
     return yield* makeDesktop(profile, connect).pipe(Effect.provideContext(platform));
 });
 
@@ -62,11 +64,11 @@ test.each([false, true])(
                 });
                 const { apps } = desktop.getSnapshot();
                 const docs = apps.documents!.current!;
-                const team = apps.issues!.current!.data;
+                const team = apps.issues!.current!.data!;
                 expect(team === docs.data).toBe(shared);
                 expect(handler(desktop.getSnapshot(), { type: "Document", id: "notes" })).toBe(docs);
                 expect((await team.query(issues, { readFrom: "local" })).length).toBe(4);
-                expect((await docs.data.query(issues, { readFrom: "local" })).length).toBe(shared ? 4 : 0);
+                expect((await docs.data!.query(issues, { readFrom: "local" })).length).toBe(shared ? 4 : 0);
                 await desktop.uninstall("documents");
                 await wait(desktop, (s) => expect(s.apps.documents).toBeUndefined());
                 const pins = await Effect.runPromise(team.replica.demand.pins.list);
@@ -88,10 +90,32 @@ test(
                 await desktop.install("music", "music@1");
                 await wait(desktop, (s) => expect(s.apps.music?.current).toBeDefined());
                 const player = desktop.getSnapshot().apps.music!.current!;
-                const [track] = await player.data.query(tracks, { readFrom: "local" });
+                const [track, other] = await player.data!.query(tracks, { readFrom: "local" });
                 await desktop.download(track!.id);
                 await wait(desktop, (s) => expect(s.audio.get(track!.id)).toBe("saved"));
-                expect((await player.data.attachments.blob(track!.audio)).size).toBeGreaterThan(500000);
+                expect((await player.data!.attachments.blob(track!.audio)).size).toBeGreaterThan(500000);
+                await desktop.download(other!.id);
+                await wait(desktop, (s) => {
+                    expect(s.audio.get(track!.id)).toBe("saved");
+                    expect(s.audio.get(other!.id)).toBe("saved");
+                });
+                const pins = () =>
+                    Effect.runPromise(player.data!.replica.demand.pins.list).then((records) =>
+                        records.filter((p) => p.name.endsWith("audio"))
+                    );
+                await vi.waitFor(async () =>
+                    expect((await pins()).map((p) => p.inputs)).toEqual([
+                        { ids: [track!.id, other!.id].sort() },
+                    ])
+                );
+                await desktop.remove(other!.id);
+                await wait(desktop, (s) => expect([...s.audio]).toEqual([[track!.id, "saved"]]));
+                await vi.waitFor(async () =>
+                    expect((await pins()).map((p) => p.inputs)).toEqual([{ ids: [track!.id] }])
+                );
+                await desktop.download("missing");
+                await wait(desktop, (s) => expect(s.audio.get("missing")).toBe("failed"));
+                await desktop.remove("missing");
                 await desktop.request("music", "issues@2");
                 await wait(desktop, (s) => expect(s.apps.music?.error).toBeDefined());
                 expect(desktop.getSnapshot().apps.music?.current?.manifest.version).toBe(1);
@@ -100,6 +124,7 @@ test(
                 expect(desktop.getSnapshot().apps.music?.current?.data).toBe(player.data);
                 await desktop.remove(track!.id);
                 await wait(desktop, (s) => expect(s.audio.size).toBe(0));
+                expect(await pins()).toEqual([]);
             });
         }).pipe(Effect.provide(memory()), Effect.scoped, Effect.runPromise),
     15000
@@ -118,7 +143,7 @@ test(
                     expect(s.apps.issues?.current).toBeDefined();
                     expect(s.apps.documents?.current).toBeDefined();
                 });
-                const files = desktop.getSnapshot().apps.documents!.current!.data;
+                const files = desktop.getSnapshot().apps.documents!.current!.data!;
                 connection.online = false;
                 await files.actions.edit.enqueue({ id: "notes", body: "Unsent edits" });
                 await desktop.uninstall("documents");
@@ -130,4 +155,24 @@ test(
             });
         }).pipe(Effect.provide(memory()), Effect.scoped, Effect.runPromise),
     15000
+);
+
+test(
+    "a self-contained web app never acquires workspace credentials or data",
+    () =>
+        Effect.gen(function* () {
+            const opened = new Set<string>();
+            const desktop = yield* setup({ online: true }, opened);
+            yield* Effect.promise(async () => {
+                await desktop.install("guide", "guide@1");
+                await wait(desktop, ({ apps }) =>
+                    expect(apps.guide?.current?.manifest.main.kind).toBe("web")
+                );
+                expect(desktop.getSnapshot().apps.guide?.current?.data).toBeUndefined();
+                await desktop.uninstall("guide");
+                await wait(desktop, ({ apps }) => expect(apps.guide).toBeUndefined());
+                expect([...opened]).toEqual(["catalog"]);
+            });
+        }).pipe(Effect.provide(memory()), Effect.scoped, Effect.runPromise),
+    10000
 );

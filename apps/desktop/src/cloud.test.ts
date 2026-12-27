@@ -23,12 +23,13 @@ test(
             }).pipe(Effect.provideContext(clientPlatform));
             expect((yield* store.query(apps)).map((a) => a.id).sort()).toEqual([
                 "documents",
+                "guide",
                 "issues",
                 "music",
             ]);
             expect(store.view.ir.actionTypes).toHaveLength(0);
             const revisions = yield* store.query(releases);
-            expect(revisions).toHaveLength(6);
+            expect(revisions).toHaveLength(8);
             for (const revision of revisions) {
                 const parsed = yield* Effect.promise(async () =>
                     verify(revision, await store.view.attachments.blob(revision.artifact))
