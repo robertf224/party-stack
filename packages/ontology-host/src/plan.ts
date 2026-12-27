@@ -24,6 +24,7 @@ export interface PlannedModule {
     readonly egress?: ReleaseNode["egress"];
     readonly functionEgress?: FunctionEgress;
     readonly revision?: string;
+    readonly automations?: readonly string[];
     readonly imports: Readonly<
         Record<string, { readonly node: string; readonly via: "reference" | "import" | "lexical" }>
     >;
@@ -73,7 +74,9 @@ export function describePlan(
             impl.kind === "owned"
                 ? declaredEgress(source.releases[impl.release]!.manifest.implementation.functions)
                 : {};
+        const rules = impl.kind === "owned" ? source.releases[impl.release]!.manifest.automations : undefined;
         nodes.push({
+            ...(rules && { automations: Object.keys(rules).sort() }),
             ...(Object.keys(permissions).length > 0 && { functionEgress: permissions }),
             id,
             ontology: nodeOntology(source, node).id!,

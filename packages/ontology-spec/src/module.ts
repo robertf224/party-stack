@@ -1,3 +1,4 @@
+import { automationScope, type AutomationFactory, type ModuleAutomations } from "./automations.js";
 import { cloneDefinition } from "./ir/clone.js";
 import { inputReferences, exprIr, type Expr, type Ref } from "./query/typed.js";
 import type { TypedOntology } from "./author.js";
@@ -103,6 +104,7 @@ export interface OntologyModule<IR extends OntologyIR = OntologyIR> {
     readonly revision?: string;
     readonly migrations?: readonly OntologyMigration[];
     readonly indexes?: readonly ModuleIndex[];
+    readonly automations?: ModuleAutomations;
     /** Fixed destinations for each handler's environment. Saved connections use the caller's view. */
     readonly egress?: FunctionEgress;
     readonly functions?: Readonly<Record<string, FunctionSource>>;
@@ -149,6 +151,7 @@ export interface ReleaseManifest extends OntologyRevision {
     >;
     readonly migrations?: readonly OntologyMigration[];
     readonly indexes?: readonly ModuleIndex[];
+    readonly automations?: ModuleAutomations;
     readonly implementation?: {
         readonly id: string;
         readonly functions?: Readonly<Record<string, FunctionBinding>>;
@@ -234,16 +237,23 @@ type SourceModule<
     I extends ModuleImports = ModuleImports,
     E extends FunctionEgress = FunctionEgress,
 > = ModuleComposition<IR> &
-    Omit<OntologyModule<IR>, "functions" | "actions" | "indexes"> & {
+    Omit<OntologyModule<IR>, "functions" | "actions" | "indexes" | "automations"> & {
         readonly release?: never;
         readonly indexes?: readonly ModuleIndex[] | IndexFactory<IR>;
+        readonly automations?: ModuleAutomations | AutomationFactory<IR>;
         readonly functions?: Sources<IR, I, E>;
         readonly actions?: Actions<IR>;
     };
 
 export type ModuleInput<IR extends OntologyIR> = SourceModule<IR> | PackagedModule<IR>;
 
-type DefinedModule<M> = { [K in keyof M]: K extends "indexes" ? readonly ModuleIndex[] : M[K] };
+type DefinedModule<M> = {
+    [K in keyof M]: K extends "indexes"
+        ? readonly ModuleIndex[]
+        : K extends "automations"
+          ? ModuleAutomations
+          : M[K];
+};
 /** Snapshot authored data before signatures, compatibility proofs or storage can depend on it. */
 export function module<const IR extends OntologyIR, const M extends PackagedModule<NoInfer<IR>>>(
     module: { readonly release: ModuleRelease<IR> } & M &
@@ -274,7 +284,9 @@ export function module<
 ): DefinedModule<M> & { readonly ontology: IR };
 export function module<IR extends OntologyIR>(module: ModuleInput<IR>) {
     if ("release" in module) return immutableDefinition(module);
-    const { indexes, ...rest } = module;
+    const { indexes, automations, ...rest } = module;
+    const rules =
+        typeof automations === "function" ? automations(automationScope(module.ontology)) : automations;
     const normalized =
         typeof indexes === "function"
             ? Object.entries(indexes(indexScope(module.ontology))).map(([name, path]) => ({ ...path, name }))
@@ -282,6 +294,7 @@ export function module<IR extends OntologyIR>(module: ModuleInput<IR>) {
     return immutableDefinition({
         ...rest,
         ...(normalized && { indexes: normalized }),
+        ...(rules && { automations: rules }),
     });
 }
 

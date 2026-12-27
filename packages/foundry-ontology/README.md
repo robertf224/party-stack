@@ -164,3 +164,24 @@ counts the entire response even when Admin sends more users than requested. It s
 first page over budget and reports the count with no rows and `complete: false`. The backend
 rejects that read. A custom integration that ignores `maxRows` can fetch more, but the backend
 still rejects an over-budget result.
+
+## Plan a native automation
+
+Use `yield* target.plan(release)` to check a Foundry target before acquiring
+credentials. Each `automations` entry describes an exact objects-added
+candidate or identifies an unsupported requirement. The draft compiler accepts
+one object type, an exactly translated filter and one affected-object action
+parameter. It requires the object, action and parameter RIDs from Foundry. A
+parameter API name by itself is insufficient.
+
+`draftFoundryMonitor(candidate, { parentRid, userId, saved })` describes a
+disabled, unpublished monitor. Supply the versioned object-set RID, ontology
+RID and the object set read back from the destination in `saved`. Inspecting
+a plan or building a draft makes no remote changes. The publishing path still
+supports stateless functions only. A monitor or any other unsupported resource
+blocks the entire deployment before publication.
+
+When a Party Stack runtime owns the deployment and reads Foundry as an
+upstream, it can run the [portable observer](../ontology-automations/README.md)
+with its own durable state. That is an explicit deployment choice. Never
+enable both executors for one rule.

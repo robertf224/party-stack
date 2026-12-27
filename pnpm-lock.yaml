@@ -2227,6 +2227,9 @@ importers:
 
   packages/ontology-host:
     dependencies:
+      '@party-stack/ontology-automations':
+        specifier: workspace:*
+        version: link:../ontology-automations
       '@party-stack/ontology-backend':
         specifier: workspace:*
         version: link:../ontology-backend
@@ -2258,6 +2261,9 @@ importers:
       '@types/node':
         specifier: ^24.10.1
         version: 24.10.1
+      temporal-polyfill:
+        specifier: ^0.3.0
+        version: 0.3.0
       typescript:
         specifier: ~7.0.2
         version: 7.0.2

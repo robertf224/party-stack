@@ -186,7 +186,8 @@ it("hosts one object per tenant and document, including after eviction and alarm
                 });
                 expect((yield* again.backend.query(rows)).rows).toMatchObject([
                     { value: { text: "red", author: "alice" } },
-                    { value: { text: "gold", author: "bob" } },
+                    // This write can only come from the service user on a cold alarm wake.
+                    { value: { text: "acknowledged", author: "bob" } },
                 ]);
             })
         ).pipe(Effect.provide(Platform.layer(MemoryRuntime.layer)))

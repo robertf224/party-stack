@@ -115,6 +115,19 @@ or stream. A released view rejects further use. The local host retains idle
 instances for 60 seconds by default. A memory runtime loses data on release.
 Use persistent storage for durable deployments.
 
+## Scheduled actions
+
+A module can specify `automations: ({ onEnter }) => ({ dispatch: onEnter(ready, { action: "assign" }) })`.
+The host lists rules in its deployment plan and activates them when it opens
+the owned instance. For a protected module, supply a dedicated
+`automationContext` to `makeHost`. It never uses credentials from the client
+that happened to open the instance. The service needs permission both to see
+the source rows and to invoke the action. The deployment guard fences old
+executors when a new release becomes active.
+
+See [query-driven actions](../ontology-automations/README.md) for a full
+example, baseline behavior and the storage and wake requirements.
+
 ## Private dependencies in handlers
 
 A fixed dependency has no row selecting an instance. Declare it in `imports`,
@@ -143,9 +156,10 @@ export default provide(publishing, { catalog: { ...app, version: "1.1.0" } });
 ```
 
 A function can also return an Effect and use `ontology.effect.query` and
-`ontology.effect.open`. The current ontology reads the same authorized snapshot
-as the function. Imports use their own storage and policy. The client, including
-any open children, expires when the handler exits. A grant to aggregate over
+`ontology.effect.open`. Each read uses a fresh authorized snapshot. Read related
+roots together in a single query document when they need to agree. No transaction
+stays open across network waits or streaming. Imports use their own storage and
+policy. The client, including any open children, expires when the handler exits. A grant to aggregate over
 extra rows gives no additional rights to open references on those rows.
 Low-level provider code can use `providerEnvironment` from
 `@party-stack/ontology-host/projection` inside an active provider operation.

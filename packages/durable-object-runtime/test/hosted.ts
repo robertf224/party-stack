@@ -20,6 +20,7 @@ export class HostedPad extends DurableObject<unknown> {
                         objectId: state.id.toString(),
                         storage: state.storage,
                         release,
+                        automationContext: { user: "service", tenant: "runtime" },
                         functions: {
                             externalFunctions: {
                                 preview: {

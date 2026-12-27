@@ -5,6 +5,64 @@ owns the schedule. The scheduler shares its alarm with other automations and
 storage maintenance. The host calls `yield* runtime.scheduler.start` after
 installing the sources, then forwards platform wakes to `runtime.scheduler.wake`.
 
+## Ship a rule in a module
+
+Select action parameters in a typed query. For example, `assign` accepts a
+`ticket` object reference. The primary key survives the rename to `ticket`.
+
+```ts
+import { module } from "@party-stack/ontology-spec";
+import { eq, queryBuilder } from "@party-stack/ontology-spec/query";
+
+const ready = queryBuilder<typeof ontology.Type>()
+    .from({ t: "Ticket" })
+    .where(({ t }) => eq(t.stage, "READY"))
+    .select(({ t }) => ({ ticket: t.id }));
+
+const support = module({
+    ontology,
+    automations: ({ onEnter }) => ({
+        dispatch: onEnter(ready, { action: "assign" }),
+    }),
+});
+```
+
+The builder infers one directly selected primary key or single grouping key.
+Otherwise pass `key` beside `action`. Use a unique nonempty string or integer.
+The key can be an extra selected field. All other fields supply parameters.
+A query with no matches is a valid initial baseline.
+
+An owned host activates the release once per instance. With a context or policy,
+supply `automationContext` on the trusted host or Durable Object endpoint.
+This service principal reads the query and submits the action through ordinary
+policy checks. Request identities never become background credentials. The
+host rejects a memory-only placement. Choose a durable runtime with a wake
+guarantee for unattended work. A process timer needs an active host.
+
+A remote backend can also be the source and destination for a Party Stack
+process. Install the worker under a stable identity in its own runtime.
+
+```ts
+import { runAutomations } from "@party-stack/ontology-automations";
+
+const handles =
+    yield *
+    runAutomations(release.manifest, {
+        backend: serviceView.backend,
+        identity: "support-service",
+        recheckMs: 60_000,
+    });
+yield * runtime.scheduler.start;
+```
+
+Use one observer per installation. The remote backend must support keyed action
+retries. A changed payload stops an uncertain retry under the old key. Only a
+digest of those parameters is retained. The identity, rule name and compiled
+query and destination determine which checkpoint to resume across releases.
+Changing the rule starts a new baseline. Changing the package version alone
+preserves pending work. For platform-native deployment, check the target plan
+instead of starting a second worker.
+
 ## Schedule a task at its due time
 
 Assume `ready` is a typed query for active tasks. It selects the string primary

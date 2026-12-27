@@ -1,6 +1,11 @@
 import { BackendError } from "@party-stack/ontology-backend";
 import { deploy, type FunctionResolvers } from "@party-stack/ontology-backend/owned";
-import { CurrentInvocation, projectOntologyBackend } from "@party-stack/ontology-host/projection";
+import {
+    activateAutomations,
+    checkAutomationContext,
+    CurrentInvocation,
+    projectOntologyBackend,
+} from "@party-stack/ontology-host/projection";
 import { makeOntologyServer } from "@party-stack/ontology-server";
 import { makeOntologyHttpHandler } from "@party-stack/ontology-server/rpc/http";
 import {
@@ -95,6 +100,8 @@ export interface DurableObjectEndpointOptions extends Omit<
     readonly release: ModuleRelease;
     readonly functions?: FunctionResolvers;
     readonly enableRealtime?: boolean;
+    /** Principal for this object's scheduled work, including cold alarm wakes. */
+    readonly automationContext?: Record<string, unknown>;
 }
 
 /** One installed authority per object. Activate the trusted release on a cold
@@ -117,11 +124,15 @@ export const makeDurableObjectEndpoint = Effect.fn("DurableObject.endpoint")(fun
         namespace: ir.id,
     });
     yield* claimDurableObjectOntology(runtime.tables, ir.id);
+    yield* checkAutomationContext(release.manifest, options.automationContext);
     const installed = yield* deploy(release, {
         ...options.functions,
         ownerLiveness: exclusiveOwnerLiveness(options.storage),
     }).pipe(Effect.provideService(Runtime, runtime));
     const backend = yield* installed.open;
+    yield* activateAutomations(release.manifest, backend, options.automationContext).pipe(
+        Effect.provideService(Runtime, runtime)
+    );
     const server = yield* makeOntologyServer({
         enableRealtime: options.enableRealtime,
         bind: () =>

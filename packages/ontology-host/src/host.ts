@@ -25,6 +25,7 @@ import { Runtime, Platform } from "@party-stack/runtime";
 import { Effect, RcMap, Schema, Scope } from "effect";
 import { makeAdmission, type Admission } from "./admission.js";
 import { exposeBinding, makeHostProjector } from "./authorization.js";
+import { activateAutomations, checkAutomationContext } from "./automations.js";
 import { CurrentInvocation, type FollowReference, type InvocationImport } from "./binding.js";
 import { composeBackend } from "./compose.js";
 import {
@@ -57,6 +58,8 @@ import type { ModuleContract, EgressReference, OntologyIR } from "@party-stack/o
 type Values = Record<string, unknown>;
 export interface HostOptions extends FunctionResolvers {
     readonly deployments?: Deployments;
+    /** Principal for scheduled actions. Never inferred from an interactive request. */
+    readonly automationContext?: Record<string, unknown>;
     /** Target-local drivers keyed by adapter binding name. The same ontology can use several. */
     readonly adapters?: Readonly<Record<string, BackendAdapter>>;
     readonly egress?: Readonly<Record<string, EgressProvider>>;
@@ -198,6 +201,7 @@ export const makeHost = Effect.fn("Host.make")(function* (
         if (
             ![
                 "deployments",
+                "automationContext",
                 "adapters",
                 "egress",
                 "loadJavaScript",
@@ -210,6 +214,7 @@ export const makeHost = Effect.fn("Host.make")(function* (
     if (!Number.isSafeInteger(ttl) || ttl < 0)
         return yield* failure("InvalidConfiguration", "Invalid instance retention.");
     const platform = yield* Platform;
+    const automationContext = options.automationContext && immutableDefinition(options.automationContext);
     const catalog =
         options.deployments ??
         makeDeployments(
@@ -255,6 +260,15 @@ export const makeHost = Effect.fn("Host.make")(function* (
                     "InvalidConfiguration",
                     "Missing storage for " + node.implementation.storage.store + "."
                 );
+            if (node.implementation.kind === "owned") {
+                const { manifest } = graph.releases[node.implementation.release]!;
+                if (manifest.automations && node.implementation.storage === "memory")
+                    return yield* failure(
+                        "InvalidConfiguration",
+                        "A scheduled action needs persistent storage."
+                    );
+                yield* checkAutomationContext(manifest, automationContext);
+            }
             if (node.implementation.kind !== "adapter") continue;
             if ("artifact" in node.implementation) {
                 if (!execution.loadJavaScript)
@@ -505,7 +519,18 @@ export const makeHost = Effect.fn("Host.make")(function* (
                             history: impl.storage === "memory" ? { maxCommits: 0 } : impl.history,
                             expected: current ? revisionGuard(current) : null,
                         });
-                        return { backend: yield* installed.open, ir };
+                        const backend = yield* installed.open;
+                        const active = catalog.check(deployment);
+                        yield* activateAutomations(
+                            graph.releases[impl.release]!.manifest,
+                            backend,
+                            automationContext,
+                            {
+                                check: active,
+                                run: (work) => lock.read(active.pipe(Effect.andThen(work)), true),
+                            }
+                        );
+                        return { backend, ir };
                     }).pipe(Effect.provideService(Runtime, runtime)),
                 impl.storage
             );

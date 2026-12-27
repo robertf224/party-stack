@@ -288,3 +288,35 @@ See the [contract and owned implementation](test/pad.ts), the complete
 for eviction, cold alarms, tenant isolation and rejected calls. The workspace
 test also exposes one public binding while its editor and read cache share a
 private, document-keyed object.
+
+## Activate module automations
+
+A hosted endpoint restores its module's entry triggers on every cold start,
+including a start caused by an alarm. Supply a dedicated `automationContext`
+to `makeDurableObjectEndpoint` for a module with a policy or context. The
+endpoint starts its scheduler after registering the sources. Return its
+`alarm` effect from the object's alarm handler and await completion.
+The [hosted example](test/hosted.ts) uses a service identity to perform an
+action that interactive callers cannot invoke.
+
+## Isolate JavaScript
+
+A hosting Worker can provide a loader to execute bundled handlers and adapters.
+For example, set `"worker_loaders": [{ "binding": "LOADER" }]` in the Worker
+configuration. The [workerd test](test/isolated.test.ts) also enables
+`nodejs_compat` and `enable_abortsignal_rpc`.
+
+```ts
+import { workerExecutor } from "@party-stack/durable-object-runtime";
+import { MemoryRuntime, Platform } from "@party-stack/runtime";
+
+const platform = Platform.layer(MemoryRuntime.layer, {
+    executor: workerExecutor({ loader: env.LOADER, compatibilityDate: "2026-08-27" }),
+});
+```
+
+Choose storage separately. Each invocation gets an isolated worker without
+ambient outbound access. Only the provided ontology and egress calls cross
+the boundary. Defaults are 100 ms of CPU, 15 seconds for the invocation,
+32 calls and 1 MiB per transfer. Streaming consumers must release their scope
+when finished. Use a trusted loader only for code that may run in the host.

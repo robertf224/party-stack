@@ -4,7 +4,7 @@ import { Effect, Stream } from "effect";
 import { planRead } from "./temporal.js";
 import type { AutomationQuery } from "./types.js";
 import type { OntologyBackendService } from "@party-stack/ontology-backend";
-import type { OntologyIR } from "@party-stack/ontology-spec";
+import type { OntologyIR, QueryDocument } from "@party-stack/ontology-spec";
 
 /** Observe a committed query on another authority. A watch can accelerate a
  * wake while the owner is running. The local alarm also reads periodically
@@ -17,10 +17,20 @@ export function backendQuery<Row>(
     options: { readonly recheckMs: number }
 ): AutomationQuery<Row> {
     const { document, unwrap } = compileQuery(query, { ir });
-    const { read, watch, targeted } = planRead(backend, ir, document, (value) => unwrap(value) as Row[]);
+    return backendDocument(backend, ir, document, (value) => unwrap(value) as Row[], options.recheckMs);
+}
+
+export function backendDocument<Row>(
+    backend: OntologyBackendService,
+    ir: OntologyIR,
+    document: QueryDocument,
+    project: (value: Record<string, unknown>) => readonly Row[],
+    recheckMs: number
+): AutomationQuery<Row> {
+    const { read, watch, targeted } = planRead(backend, ir, document, project);
     return {
         read,
-        recheckMs: options.recheckMs,
+        recheckMs,
         observe: (invalidate) =>
             Effect.gen(function* () {
                 if (!watch) return;
@@ -45,7 +55,7 @@ export function backendQuery<Row>(
                 );
                 yield* Effect.forkScoped(
                     Effect.gen(function* () {
-                        while (yield* listen) yield* Effect.sleep(Math.min(options.recheckMs, 30_000));
+                        while (yield* listen) yield* Effect.sleep(Math.min(recheckMs, 30_000));
                     })
                 );
             }),

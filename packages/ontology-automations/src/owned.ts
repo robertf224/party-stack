@@ -9,6 +9,7 @@ import { and, inArray, field, literal } from "@party-stack/ontology-spec/query/i
 import { Effect } from "effect";
 import { planRead } from "./temporal.js";
 import type { AutomationHandle, AutomationQuery } from "./types.js";
+import type { OntologyBackendService } from "@party-stack/ontology-backend";
 import type { OwnedBackendService } from "@party-stack/ontology-backend/owned";
 import type { Expression, QueryDocument } from "@party-stack/ontology-spec";
 
@@ -110,14 +111,30 @@ export function ownedQuery<Q extends AnyTypedQuery | Record<string, AnyTypedQuer
     select?: (result: QueryResult<Q>) => readonly Row[]
 ): AutomationQuery<Row> {
     const { document, unwrap } = compileQuery(query, { ir: backend.storage.ir });
-    const { read, watch, targeted } = planRead(backend, backend.storage.ir, document, (result) => {
-        const value = unwrap(result);
-        return select ? select(value as QueryResult<Q>) : (value as Row[]);
-    });
+    return ownedDocument(
+        backend,
+        backend,
+        document,
+        (result) => {
+            const value = unwrap(result);
+            return select ? select(value as QueryResult<Q>) : (value as Row[]);
+        },
+        !select
+    );
+}
+
+export function ownedDocument<Row>(
+    owner: OwnedBackendService,
+    backend: OntologyBackendService,
+    document: QueryDocument,
+    project: (value: Record<string, unknown>) => readonly Row[],
+    targetedReads: boolean
+): AutomationQuery<Row> {
+    const { read, watch, targeted } = planRead(backend, owner.storage.ir, document, project);
     const source: Source<Row> = {
         read,
-        observe: (invalidate) => backend.storage.invalidateOnWrite(watch ?? document, () => invalidate),
-        [keyed]: select || !targeted ? undefined : keyedPlan(backend, document, targeted),
+        observe: (invalidate) => owner.storage.invalidateOnWrite(watch ?? document, () => invalidate),
+        [keyed]: !targetedReads || !targeted ? undefined : keyedPlan(owner, document, targeted),
     };
     return source;
 }

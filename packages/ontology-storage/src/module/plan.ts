@@ -1,4 +1,4 @@
-import { immutableDefinition, objectTypeId, validate } from "@party-stack/ontology-spec";
+import { analyzeAutomation, immutableDefinition, objectTypeId, validate } from "@party-stack/ontology-spec";
 import { compileEffectSchemas } from "@party-stack/ontology-spec/effect";
 import {
     resolveQuerySources,
@@ -57,6 +57,10 @@ function checkRevision(revision: OntologyRevision) {
 function checkRequirements(module: ReleaseManifest) {
     const { ontology: ir, implementation } = module;
     if (module.indexes) indexesForModule(ir, module.indexes);
+    for (const [name, rule] of Object.entries(module.automations ?? {})) {
+        if (!name.trim()) throw new TypeError("An automation needs a stable name.");
+        analyzeAutomation(ir, rule);
+    }
     if (implementation) {
         if (!implementation.id) throw new Error("An implementation must have an immutable identity.");
         const functions = named(ir.functions, "functions");

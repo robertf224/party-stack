@@ -74,6 +74,7 @@ export function moduleIdentity(module: ReleaseManifest) {
         module.implementation,
         module.indexes ?? [],
         module.migrations ?? [],
+        ...(module.automations ? [{ automations: module.automations }] : []),
         ...(module.version !== undefined || module.imports !== undefined
             ? [module.version, module.imports]
             : []),

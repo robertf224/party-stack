@@ -4,11 +4,15 @@ import { Platform, Runtime } from "@party-stack/runtime";
 import { Effect } from "effect";
 import { makeFoundryMetadataBackend } from "../backend.js";
 import { makeFoundryServiceConnector } from "../serviceConnector.js";
-import { plan, type FoundryDeployment } from "./plan.js";
+import { type FoundryDeployment } from "./plan.js";
+import { prepareFoundryDeployment } from "./prepare.js";
 import { publish } from "./publish.js";
 import type { FoundryOAuthConnectionOptions } from "../connectionOptions.js";
 import type { OntologyPullConfig, OntologyTarget } from "@party-stack/ontology";
+import type { ModuleRelease } from "@party-stack/ontology-spec";
+import type { ReleaseGraph } from "@party-stack/ontology-storage/module";
 
+export { draftFoundryMonitor, type FoundryAutomationPlan } from "./automations.js";
 export type { FoundryDeployment, FoundrySource } from "./plan.js";
 
 const DEFAULT_FOUNDRY_SCOPES = [
@@ -86,15 +90,14 @@ const connect = Effect.fn("Foundry.connect")(function* (options: FoundryTargetOp
 /** Pull and publish with the same connection. Credentials never enter a release. */
 export function foundryTarget(options: FoundryTargetOptions) {
     const destination = options.deploy;
+    const prepare = (release: ModuleRelease | ReleaseGraph) =>
+        prepareFoundryDeployment(release, options.ontologyRid, destination);
     const deploy: OntologyTarget["deploy"] =
         destination &&
         ((release) =>
             Effect.gen(function* () {
-                const publication = yield* Effect.try({
-                    try: () => plan(release, options.ontologyRid, destination),
-                    catch: (cause) =>
-                        cause instanceof Error ? cause : new Error("Invalid Foundry publication."),
-                });
+                const { plan, publication } = yield* prepare(release);
+                if (!publication) return yield* Effect.fail(new TypeError(plan.blockers.join(" ")));
                 const { fetch } = yield* toWebEgress(yield* connect(options));
                 return yield* Effect.tryPromise({
                     try: (signal) => publish(publication, options.baseUrl, fetch, signal),
@@ -102,7 +105,7 @@ export function foundryTarget(options: FoundryTargetOptions) {
                         cause instanceof Error ? cause : new Error("Foundry publication failed."),
                 });
             }));
-    return {
+    const target = {
         pull: {
             ...options.pull,
             backend: Effect.gen(function* () {
@@ -116,4 +119,9 @@ export function foundryTarget(options: FoundryTargetOptions) {
         },
         ...(deploy && { deploy }),
     } satisfies OntologyTarget;
+    return {
+        ...target,
+        plan: (release: ModuleRelease | ReleaseGraph) =>
+            Effect.map(prepare(release), (result) => result.plan),
+    };
 }

@@ -1,6 +1,7 @@
 import { module, schema as s } from "@party-stack/ontology-spec";
-import { createOntology } from "@party-stack/ontology-spec/program";
-import { context, field, literal, selectField, sub } from "@party-stack/ontology-spec/query/ir";
+import { createOntology, updateObject } from "@party-stack/ontology-spec/program";
+import { eq as equal, queryBuilder } from "@party-stack/ontology-spec/query";
+import { context, field, literal, selectField, sub, eq } from "@party-stack/ontology-spec/query/ir";
 import { buildModule } from "@party-stack/ontology-storage/module";
 
 const input = { id: s.string(), text: s.string() };
@@ -37,16 +38,23 @@ const schema = {
 };
 export const contract = s.ontology({
     ...schema,
-    actionTypes: { append: s.actionType({ parameters: input }) },
+    actionTypes: {
+        append: s.actionType({ parameters: input }),
+        acknowledge: s.actionType({ parameters: { run: s.objectReference("Run") } }),
+    },
 });
 const owned = s.ontology({
     ...schema,
-    actionTypes: ({ createObject }) => ({
+    actionTypes: (scope) => ({
+        acknowledge: s.actionType({
+            parameters: { run: scope.objectReference("Run") },
+            program: ({ run }) => [updateObject(run, { text: "acknowledged" })],
+        }),
         append: s.actionType({
             parameters,
             program: ({ id, text, author }) => [
-                createObject("Run", { id, text, author, notes: createOntology(notes) }),
-                createObject("Credit", { id, author }),
+                scope.createObject("Run", { id, text, author, notes: createOntology(notes) }),
+                scope.createObject("Credit", { id, author }),
             ],
         }),
     }),
@@ -65,6 +73,7 @@ const owned = s.ontology({
             ],
         },
         actions: [
+            { actionType: "acknowledge", check: eq(context("user"), literal("service")) },
             {
                 actionType: "append",
                 check: literal(true),
@@ -73,9 +82,14 @@ const owned = s.ontology({
         ],
     },
 });
+const waiting = queryBuilder<typeof owned.Type>()
+    .from({ r: "Run" })
+    .where(({ r }) => equal(r.text, "gold"))
+    .select(({ r }) => ({ run: r.id }));
 export const release = buildModule(
     module({
         ontology: owned,
+        automations: ({ onEnter }) => ({ respond: onEnter(waiting, { action: "acknowledge" }) }),
         imports: { ...imports, notes: { ontology: notes, version: "^3.0.0" } },
         functions: { preview: { external: "preview", version: "1" } },
     })

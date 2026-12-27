@@ -4,7 +4,7 @@ import {
     functionId,
     immutableDefinition,
 } from "@party-stack/ontology-spec";
-import { OntologyIRSchema, ExpressionSchema } from "@party-stack/ontology-spec/effect";
+import { OntologyIRSchema, ExpressionSchema, QueryDocumentSchema } from "@party-stack/ontology-spec/effect";
 import { egressTargets, referenceTargets } from "@party-stack/ontology-spec/utils";
 import { Schema } from "effect";
 import { satisfies, valid, validRange } from "semver";
@@ -104,6 +104,17 @@ export function contractId(contract: ModuleContract) {
     return id;
 }
 const common = {
+    automations: Schema.optional(
+        Schema.Record(
+            text,
+            Schema.Struct({
+                kind: Schema.Literal("onEnter"),
+                query: QueryDocumentSchema,
+                key: text,
+                action: text,
+            })
+        )
+    ),
     version: Schema.optional(packageVersion),
     indexes: Schema.optional(
         Schema.Array(
@@ -269,6 +280,8 @@ export function buildModule<IR extends OntologyIR>(input: OntologyModule<IR>): M
             }),
         ...(migrations?.length && { migrations }),
         ...(indexes?.length && { indexes }),
+        ...(module.automations &&
+            Object.keys(module.automations).length && { automations: module.automations }),
         // Preserve release identities for function-only implementations.
         implementation: Object.keys(actions).length
             ? { id: fingerprint({ functions, actions }), functions, actions }

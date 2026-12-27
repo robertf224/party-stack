@@ -646,7 +646,9 @@ const makeOwnedCore = Effect.fnUntraced(function* (
                     );
                 yield* Effect.acquireRelease(
                     Effect.sync(() => {
-                        const types = queryObjectTypes(options.ir, document);
+                        // A policy can depend on rows outside the query. Any of those
+                        // writes can add or retract membership for this principal.
+                        const types = options.ir.policy ? undefined : queryObjectTypes(options.ir, document);
                         const observer = { types: types && new Set(types), invalidate };
                         observers.add(observer);
                         return observer;
