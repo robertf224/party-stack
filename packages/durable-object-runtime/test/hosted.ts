@@ -20,7 +20,8 @@ export class HostedPad extends DurableObject<unknown> {
                         objectId: state.id.toString(),
                         storage: state.storage,
                         release,
-                        automationContext: { user: "service", tenant: "runtime" },
+                        runAs: "service",
+                        resolvePrincipal: ({ user }) => Effect.succeed({ user, tenant: "runtime" }),
                         functions: {
                             externalFunctions: {
                                 preview: {
@@ -50,6 +51,20 @@ export class HostedPad extends DurableObject<unknown> {
     }
     async ontology(request: Request, invocation: ObjectInvocation) {
         return (await this.#ready).ontology(request, invocation);
+    }
+    // Inspect only the public workflow surface in this fixture.
+    async workflowStatuses(user: string) {
+        const { workflows } = await this.#ready;
+        if (!workflows) throw new Error("Expected a workflow binding");
+        return Effect.runPromise(
+            Effect.scoped(
+                Effect.gen(function* () {
+                    const view = yield* workflows(user);
+                    const snapshot = yield* view.backend.query(objectSubset("WorkflowRun"));
+                    return snapshot.rows.map(({ value }) => String(value.status));
+                })
+            )
+        );
     }
     async alarm() {
         await Effect.runPromise((await this.#ready).alarm);

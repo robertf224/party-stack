@@ -37,6 +37,9 @@ export interface Deployment {
     readonly name: string;
     readonly generation: number;
     readonly release: string;
+    /** One stable execution owner for this installation, retained when a
+     * trigger is removed so accepted workflows can finish. No claims or tokens. */
+    readonly runAs?: string | number;
     /** BackendAdapter versions belong to the installation and are pinned across host restarts. */
     readonly adapters?: Readonly<Record<string, string>>;
     /** Public target configuration only. Credentials stay on the host. */
@@ -108,7 +111,8 @@ export function makeDeployments(tables: TablesService) {
         graph: ReleaseGraph,
         expected?: number | null,
         adapters?: Readonly<Record<string, string>>,
-        egress?: Deployment["egress"]
+        egress?: Deployment["egress"],
+        runAs?: Deployment["runAs"]
     ) {
         if (!name.trim()) return yield* failure("InvalidConfiguration", "Expected a deployment name.");
         const release = graph.id;
@@ -155,8 +159,15 @@ export function makeDeployments(tables: TablesService) {
                     const previous = yield* tx.get(heads, name, { forUpdate: apply });
                     if (expected !== undefined && expected !== (previous?.generation ?? null))
                         return yield* failure("Conflict", "Deployment generation changed.");
+                    if (previous?.runAs !== undefined && runAs !== undefined && previous.runAs !== runAs)
+                        return yield* failure(
+                            "Conflict",
+                            "Transferring an execution owner requires an explicit move."
+                        );
+                    const account = runAs ?? previous?.runAs;
                     if (
                         previous?.release === release &&
+                        previous.runAs === account &&
                         identity([previous.adapters, previous.egress]) === identity([adapters, egress])
                     )
                         return { previous, result: { ...previous, changed: false } };
@@ -201,6 +212,7 @@ export function makeDeployments(tables: TablesService) {
                         name,
                         release,
                         generation,
+                        ...(account !== undefined && { runAs: account }),
                         ...(adapters && { adapters }),
                         ...(egress && { egress }),
                     };
@@ -219,17 +231,19 @@ export function makeDeployments(tables: TablesService) {
         release: string,
         expected?: number | null,
         adapters?: Deployment["adapters"],
-        egress?: Deployment["egress"]
+        egress?: Deployment["egress"],
+        runAs?: Deployment["runAs"]
     ) {
         const graph = yield* resolve(release);
-        return (yield* transition(true, name, graph, expected, adapters, egress)).result;
+        return (yield* transition(true, name, graph, expected, adapters, egress, runAs)).result;
     });
     const preview = (
         name: string,
         graph: ReleaseGraph,
         pins?: Deployment["adapters"],
-        egress?: Deployment["egress"]
-    ) => transition(false, name, graph, undefined, pins, egress);
+        egress?: Deployment["egress"],
+        runAs?: Deployment["runAs"]
+    ) => transition(false, name, graph, undefined, pins, egress, runAs);
     return { inspect, publish, resolve, current, check, activate, preview };
 }
 export type Deployments = ReturnType<typeof makeDeployments>;

@@ -2,6 +2,7 @@ import { and, field, gte, lt } from "@party-stack/ontology-storage";
 import { Table, transactionMode } from "@party-stack/ontology-storage/tables";
 import { Runtime, RuntimeError } from "@party-stack/runtime";
 import { Clock, Effect } from "effect";
+import { reportProgress, type Submission, type WorkflowReporting } from "./workflowOntology.js";
 import type { BackendErrorKind } from "./index.js";
 import type { WorkflowProgram } from "@party-stack/ontology-spec";
 
@@ -12,7 +13,15 @@ export interface WorkflowState {
     /** Digest of the program accepted when this id first started. */
     readonly program: string;
     readonly step: number;
-    readonly status: "pending" | "running" | "waiting" | "retrying" | "completed" | "failed" | "uncertain";
+    readonly status:
+        | "pending"
+        | "running"
+        | "sleeping"
+        | "waiting"
+        | "retrying"
+        | "completed"
+        | "failed"
+        | "uncertain";
     readonly attempt: number;
     /** Only a confirmed final step can publish a result. */
     readonly result?: Values;
@@ -21,6 +30,8 @@ export interface WorkflowState {
 }
 
 export interface Run extends WorkflowState {
+    submission?: Submission & { steps: number; created: number };
+    attempts?: number;
     input: string;
     values: Values;
     version: number;
@@ -52,6 +63,8 @@ const waiting = (epoch: number) => ({
 const due = { where: gte(deadline, 0), orderBy: [{ field: deadline }], limit: 1 };
 const expose = (run: Run): WorkflowState => {
     const {
+        submission: _submission,
+        attempts: _attempts,
         input: _,
         values: _v,
         version: _i,
@@ -68,14 +81,14 @@ export const invalid = (reason: string) =>
 const itemId = (run: Run, index: number) => JSON.stringify([run.id, run.step, index]);
 
 const signals = Table.make<Signal>({ name: "party-stack:workflow:signals" });
-export const pendingWorkflows = (scope: string) =>
-    Effect.flatMap(Runtime, (r) =>
-        r.tables.get(signals, scope).pipe(Effect.map((signal) => !!signal?.active))
-    );
+export const workflowSignal = (scope: string) => Effect.flatMap(Runtime, (r) => r.tables.get(signals, scope));
 
 /** One schedule per installation. Every write of a deadline joins its Tables
  * transaction. Only compact progress is rewritten for each item of a fanout. */
-export const workflowStore = Effect.fn("Workflow.store")(function* (scope: string) {
+export const workflowStore = Effect.fn("Workflow.store")(function* (
+    scope: string,
+    reporting?: WorkflowReporting
+) {
     const { tables, scheduler } = yield* Runtime;
     const name = (suffix: string) => "party-stack:workflow:" + scope + ":" + suffix;
 
@@ -91,7 +104,18 @@ export const workflowStore = Effect.fn("Workflow.store")(function* (scope: strin
     const state = (id: string) => Effect.map(tables.get(runs, id), (run) => run && expose(run));
     const atomic = <A, E>(work: Effect.Effect<A, E>) =>
         Effect.flatMap(transactionMode(tables), (mode) => (mode ? work : tables.withTransaction(work)));
-    const add = (program: string, definition: Definition, id: string, input: string, values: Values) =>
+    const persist = Effect.fnUntraced(function* (run: Run) {
+        yield* tables.put(runs, run.id, run);
+        if (reporting) yield* reportProgress(reporting, run, yield* Clock.currentTimeMillis);
+    });
+    const add = (
+        program: string,
+        definition: Definition,
+        id: string,
+        input: string,
+        values: Values,
+        submission?: Submission
+    ) =>
         atomic(
             Effect.gen(function* () {
                 const current = yield* signal;
@@ -102,8 +126,12 @@ export const workflowStore = Effect.fn("Workflow.store")(function* (scope: strin
                     return expose(prior);
                 }
                 if (!(yield* tables.get(programs, program))) yield* tables.put(programs, program, definition);
+                const now = yield* Clock.currentTimeMillis;
                 const run: Run = {
                     id,
+                    ...(submission && {
+                        submission: { ...submission, steps: definition.program.steps.length, created: now },
+                    }),
                     program,
                     step: 0,
                     attempt: 0,
@@ -111,9 +139,9 @@ export const workflowStore = Effect.fn("Workflow.store")(function* (scope: strin
                     values,
                     version: 0,
                     input,
-                    deadline: yield* Clock.currentTimeMillis,
+                    deadline: now,
                 };
-                yield* tables.put(runs, id, run);
+                yield* persist(run);
                 yield* tables.put(signals, scope, { ...current, active: current.active + 1 });
                 yield* scheduler.refresh;
                 return expose(run);
@@ -152,7 +180,7 @@ export const workflowStore = Effect.fn("Workflow.store")(function* (scope: strin
                 observed: undefined,
                 started: run.started ?? now,
             };
-            yield* tables.put(runs, run.id, claimed);
+            yield* persist(claimed);
             yield* scheduler.refresh;
             return { run: claimed, epoch: current.epoch };
         })
@@ -185,13 +213,15 @@ export const workflowStore = Effect.fn("Workflow.store")(function* (scope: strin
                     yield* tables.put(signals, scope, { ...current, active: current.active - 1 });
                     // Retain the input digest for duplicate starts. Do not retain
                     // intermediate outputs or serialized parameters after completion.
-                    yield* tables.put(runs, run.id, {
+                    yield* persist({
                         ...expose(run),
+                        submission: run.submission,
+                        attempts: run.attempts,
                         input: run.input,
                         version: run.version,
                         values: {},
                     });
-                } else yield* tables.put(runs, run.id, run);
+                } else yield* persist(run);
                 yield* scheduler.refresh;
                 return true;
             })

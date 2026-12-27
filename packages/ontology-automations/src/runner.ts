@@ -1,10 +1,10 @@
+import { BackendError } from "@party-stack/ontology-backend";
 import { and, field, gte, lte } from "@party-stack/ontology-storage";
 import { Table, transactionMode } from "@party-stack/ontology-storage/tables";
 import { Runtime, RuntimeError } from "@party-stack/runtime";
 import { Clock, Effect, Exit, Scope } from "effect";
 import { keyPlan } from "./owned.js";
 import type { Automation, AutomationHandle, AutomationSnapshot, RunState } from "./types.js";
-import type { BackendError } from "@party-stack/ontology-backend";
 import type { OntologyStorageError } from "@party-stack/ontology-storage";
 
 // null requires a complete read. An absent change set means only timers are due.
@@ -98,7 +98,7 @@ export const installRule = Effect.fn("Automation.install")(function* <Row, E>(
         if (previous?.pending === null && previous.seeding === seeding) return;
         yield* checkpoint({
             seeding,
-            at: seeding ? null : 0,
+            at: seeding ? (previous?.at ?? null) : 0,
             pending: merge(previous?.pending, keys ?? null),
             claimed: previous?.claimed,
         });
@@ -156,6 +156,10 @@ export const installRule = Effect.fn("Automation.install")(function* <Row, E>(
             const start = yield* Clock.currentTimeMillis;
             const signal = yield* tables.get(checkpoints, name, { forUpdate: true });
             if (signal?.at == null || signal.at > start) return;
+            if (signal.seeding) {
+                yield* checkpoint({ ...signal, at: start + 60_000 });
+                return { seeding: true as const };
+            }
             // Arm a recovery wake before crossing an IO boundary. A later
             // invalidation replaces this lease, even during a slow query.
             const claimed = merge(signal.claimed, signal.pending);
@@ -183,9 +187,28 @@ export const installRule = Effect.fn("Automation.install")(function* <Row, E>(
         return desired;
     });
     const seed = Effect.gen(function* () {
-        const snapshot = yield* readQuery.pipe(
-            Effect.mapError((cause) => new RuntimeError({ operation: "automation.baseline", cause }))
-        );
+        const baseline = yield* Effect.result(readQuery);
+        if (baseline._tag === "Failure") {
+            const cause = baseline.failure;
+            // A missing service account must not prevent the rest of the
+            // installation from opening. Never treat an inaccessible source
+            // as empty. Its first authorized read still sets the baseline.
+            if (cause instanceof BackendError && (cause.kind === "Forbidden" || cause.retryable)) {
+                return yield* tables.withTransaction(
+                    Effect.gen(function* () {
+                        const signal = yield* tables.get(checkpoints, name, { forUpdate: true });
+                        if (signal && !signal.seeding) return;
+                        yield* checkpoint({
+                            ...signal,
+                            seeding: true,
+                            at: (yield* Clock.currentTimeMillis) + 60_000,
+                        });
+                    })
+                );
+            }
+            return yield* new RuntimeError({ operation: "automation.baseline", cause });
+        }
+        const snapshot = baseline.success;
         const desired = yield* membership(snapshot);
         // Persist even an empty baseline. Keep invalidations that arrived during
         // the read. Until both writes commit there is no source due to dispatch.
@@ -212,6 +235,7 @@ export const installRule = Effect.fn("Automation.install")(function* <Row, E>(
     const runDue = Effect.gen(function* () {
         const pass = yield* claim;
         if (!pass) return;
+        if (pass.seeding) return yield* seed;
         const { keys } = pass;
         const snapshot = yield* keys && plan ? plan.read(keys) : readQuery;
         const desired = yield* membership(snapshot);

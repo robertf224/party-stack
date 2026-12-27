@@ -82,6 +82,7 @@ export interface OntologyProjectionOptions {
     readonly guard?: {
         /** The trusted caller may have more fields than a child contract
          * sees. Receipt isolation must survive that projection. */
+        readonly user?: string | number;
         readonly receiptScope?: string;
         readonly receiptAccess?: string;
         readonly check: Effect.Effect<void, BackendError>;
@@ -584,6 +585,7 @@ const project = Effect.fnUntraced(function* (
                           );
                     const receipt = yield* backend.applyAction({ ...request, parameters }).pipe(
                         Effect.provideService(CurrentActionAuthorization, {
+                            user: input.guard?.user,
                             scope: input.guard?.receiptScope ?? scope,
                             access: input.guard?.receiptAccess ?? access,
                             parameterSchemas: publicSchemas.actionParameterSchemas,

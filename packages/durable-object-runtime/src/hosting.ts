@@ -2,7 +2,9 @@ import { BackendError } from "@party-stack/ontology-backend";
 import { deploy, preparePrograms, type FunctionResolvers } from "@party-stack/ontology-backend/owned";
 import {
     activateAutomations,
-    checkAutomationContext,
+    openWorkflows,
+    checkExecutionOwner,
+    type ResolvePrincipal,
     CurrentInvocation,
     projectOntologyBackend,
 } from "@party-stack/ontology-host/projection";
@@ -42,6 +44,7 @@ type Invocation<I, F = Follow, N = EgressBindings> = {
     readonly release: string;
     readonly contract: string;
     readonly context: string;
+    readonly user?: string | number;
     readonly receiptScope: string;
     readonly receiptAccess: string;
     readonly imports?: I;
@@ -80,6 +83,7 @@ export const durableObjectProvider = (namespace: ObjectNamespace, version: strin
         const invocation: Invocation<Imports> = {
             objectId: stub.id.toString(),
             parentObject: handler.parentObject ?? null,
+            user: handler.user,
             receiptScope: handler.receiptScope,
             receiptAccess: handler.receiptAccess,
             release: version,
@@ -101,11 +105,12 @@ export interface DurableObjectEndpointOptions extends Omit<
     readonly functions?: FunctionResolvers;
     readonly enableRealtime?: boolean;
     /** Principal for this object's scheduled work, including cold alarm wakes. */
-    readonly automationContext?: Record<string, unknown>;
+    readonly runAs?: string | number;
+    readonly resolvePrincipal?: ResolvePrincipal;
 }
 
 /** One installed authority per object. Activate the trusted release on a cold
- * start, even when the first event is an alarm. No actor is retained in storage. */
+ * start, even when the first event is an alarm. Only the execution account id survives between activations. */
 export const makeDurableObjectEndpoint = Effect.fn("DurableObject.endpoint")(function* (
     options: DurableObjectEndpointOptions
 ) {
@@ -123,8 +128,8 @@ export const makeDurableObjectEndpoint = Effect.fn("DurableObject.endpoint")(fun
         owner: objectId,
         namespace: ir.id,
     });
-    yield* claimDurableObjectOntology(runtime.tables, ir.id);
-    yield* checkAutomationContext(release.manifest, options.automationContext);
+    yield* checkExecutionOwner(release.manifest, options.runAs, options.resolvePrincipal);
+    const runAs = yield* claimDurableObjectOntology(runtime.tables, ir.id, options.runAs);
     const programs = yield* Effect.try({ try: () => preparePrograms(release), catch: mismatch });
     const installed = yield* deploy(release, {
         mutators: programs.mutators,
@@ -132,9 +137,13 @@ export const makeDurableObjectEndpoint = Effect.fn("DurableObject.endpoint")(fun
         ownerLiveness: exclusiveOwnerLiveness(options.storage),
     }).pipe(Effect.provideService(Runtime, runtime));
     const backend = yield* installed.open;
-    yield* activateAutomations(release.manifest, backend, programs, options.automationContext).pipe(
-        Effect.provideService(Runtime, runtime)
-    );
+    const scheduled = yield* activateAutomations(release.manifest, backend, programs, {
+        runAs,
+        resolvePrincipal: options.resolvePrincipal,
+        deployment: ir.id,
+        node: ir.id,
+        instance: objectId,
+    }).pipe(Effect.provideService(Runtime, runtime));
     const server = yield* makeOntologyServer({
         enableRealtime: options.enableRealtime,
         bind: () =>
@@ -182,12 +191,14 @@ export const makeDurableObjectEndpoint = Effect.fn("DurableObject.endpoint")(fun
                     {
                         backend,
                         guard: {
+                            user: invocation.user,
                             check: Effect.void,
                             receiptScope,
                             receiptAccess,
                             run: (work) =>
                                 Effect.provideService(work, CurrentInvocation, {
                                     context,
+                                    user: invocation.user,
                                     parentObject: immutableDefinition(invocation.parentObject),
                                     ...bindings,
                                     receiptScope,
@@ -203,9 +214,13 @@ export const makeDurableObjectEndpoint = Effect.fn("DurableObject.endpoint")(fun
                 return view;
             }),
     });
+    const dashboard = scheduled?.dashboard;
     const handle = yield* makeOntologyHttpHandler(server);
     yield* runtime.scheduler.start;
     return {
+        // This is a trusted local binding. Expose it with an ordinary ontology
+        // server only after authenticating the account in the outer Worker.
+        workflows: dashboard ? (account: string | number) => openWorkflows(dashboard, account) : undefined,
         ontology: (request: Request, invocation: ObjectInvocation) =>
             handle(request, Context.make(caller, invocation)),
         alarm: runtime.scheduler.wake,

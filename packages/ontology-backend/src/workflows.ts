@@ -16,7 +16,7 @@ import { objectDocument, planScheduledRead as planRead } from "./query.js";
 import { objectSubset } from "./subset.js";
 import {
     invalid,
-    pendingWorkflows,
+    workflowSignal,
     workflowStore,
     type Run,
     type WorkflowState,
@@ -25,6 +25,7 @@ import {
 import { BackendError, isUnknownActionOutcome, supportsActionRetry } from "./index.js";
 import type { OntologyBackendService } from "./index.js";
 import type { OwnedBackendService } from "./owned.js";
+import type { WorkflowReporting, Submission } from "./workflowOntology.js";
 
 type Values = Record<string, unknown>;
 type Plan = ReturnType<typeof analyzeWorkflow>;
@@ -42,13 +43,14 @@ export type WorkflowOptions = (
 ) & {
     readonly backend: OntologyBackendService;
     readonly identity: string;
+    readonly reporting?: WorkflowReporting;
     readonly resultRetentionMs?: number;
     readonly ir: OntologyIR;
 };
 export interface WorkflowRunner {
     readonly start: <P extends Values>(
         program: WorkflowProgram<P>,
-        request: { readonly id: string; readonly parameters: NoInfer<P> }
+        request: { readonly id: string; readonly parameters: NoInfer<P>; readonly submission?: Submission }
     ) => Effect.Effect<WorkflowState, RuntimeError | OntologyStorageError>;
     readonly state: (id: string) => Effect.Effect<WorkflowState | undefined, OntologyStorageError>;
 }
@@ -86,7 +88,9 @@ const inputsFor = (step: Waiting | Batch, values: Values) =>
 const workflowScope = (identity: string, ir: OntologyIR) => fingerprint([identity, ir.id]);
 /** Check for previously accepted runs, including after trigger removal. */
 export const hasActiveWorkflows = (identity: string, ir: OntologyIR) =>
-    pendingWorkflows(workflowScope(identity, ir));
+    Effect.map(workflowSignal(workflowScope(identity, ir)), (signal) => !!signal?.active);
+export const hasWorkflowHistory = (identity: string, ir: OntologyIR) =>
+    Effect.map(workflowSignal(workflowScope(identity, ir)), (signal) => signal !== undefined);
 
 /** One active owner per service identity and runtime partition. The runner
  * persists the data program, never the closure that originally built it. */
@@ -112,7 +116,7 @@ export const makeWorkflowRunner = Effect.fn("Workflow.activate")(function* (
     const scope = workflowScope(identity, ir);
     const contract = fingerprint([backend.sourceId, ontologyDefinitionContractSignature(ir)]);
     const { scheduler } = yield* Runtime;
-    const store = yield* workflowStore(scope);
+    const store = yield* workflowStore(scope, options.reporting);
     const cache = new Map<string, Plan>();
     const start: WorkflowRunner["start"] = (program, request) =>
         Effect.gen(function* () {
@@ -140,7 +144,7 @@ export const makeWorkflowRunner = Effect.fn("Workflow.activate")(function* (
             const { revision, definition, values, input, plan } = prepared;
             if (cache.size >= 64) cache.clear();
             cache.set(revision, plan);
-            return yield* store.add(revision, definition, id, input, values);
+            return yield* store.add(revision, definition, id, input, values, request.submission);
         });
     const planFor = Effect.fnUntraced(function* (key: string) {
         const plan = cache.get(key);
@@ -292,6 +296,7 @@ export const makeWorkflowRunner = Effect.fn("Workflow.activate")(function* (
         const running: Run = {
             ...run,
             attempt: run.attempt + 1,
+            attempts: (run.attempts ?? 0) + 1,
             dispatch: run.dispatch ?? { id, signature, at: now, windowMs },
         };
         // Arm recovery before dispatching. A new owner will see this marker
@@ -318,6 +323,14 @@ export const makeWorkflowRunner = Effect.fn("Workflow.activate")(function* (
                 : run.values;
         return yield* advance(plan, running, values);
     });
+    const sleep = Effect.fnUntraced(function* (run: Run, plan: Plan, step: Extract<Step, { kind: "sleep" }>) {
+        // The first claim persisted started before evaluating this expression.
+        // A restart or a duplicate alarm must never reset a relative delay.
+        const resolved = yield* Effect.result(Effect.try(() => step.deadline(run.values, run.started!)));
+        if (resolved._tag === "Failure") return yield* finish(run, "failed", "InvalidProgram");
+        if (resolved.success <= (yield* Clock.currentTimeMillis)) return yield* advance(plan, run);
+        return yield* store.update({ ...run, status: "sleeping", deadline: resolved.success });
+    });
     const runDue = Effect.gen(function* () {
         for (let i = 0; i < 32; i++) {
             const claim = yield* store.claim;
@@ -329,7 +342,8 @@ export const makeWorkflowRunner = Effect.fn("Workflow.activate")(function* (
                 yield* finish(run, run.dispatch ? "uncertain" : "failed", "ContractChanged");
                 continue;
             }
-            if (step.kind === "waitFor" || (step.kind === "forEach" && !run.batch))
+            if (step.kind === "sleep") yield* sleep(run, plan, step);
+            else if (step.kind === "waitFor" || (step.kind === "forEach" && !run.batch))
                 yield* select(run, epoch, plan, step);
             else yield* dispatch(run, plan, step);
         }

@@ -259,7 +259,7 @@ test("bundleDeployment compiles a workflow alongside an inline action", async ()
                 'import {module} from "@party-stack/ontology/module";',
                 'import * as s from "@party-stack/ontology/schema";',
                 "const parameters={ticket:s.string()};",
-                'const ontology=s.ontology({id:"queue",actionTypes:{process:s.actionType({parameters, returnType:s.runReference()}),assign:s.actionType({parameters})}});',
+                'const ontology=s.ontology({id:"queue",actionTypes:{process:s.actionType({parameters, returnType:s.workflowRun()}),assign:s.actionType({parameters})}});',
                 'export default module({ontology,actions:{assign:()=>({edits:[]}),process:{workflow:({parameters,invoke})=>{invoke("assign",parameters)}}}});',
             ].join("\n")
         );

@@ -27,7 +27,12 @@ import { Runtime, Platform } from "@party-stack/runtime";
 import { Effect, RcMap, Schema, Scope } from "effect";
 import { makeAdmission, type Admission } from "./admission.js";
 import { exposeBinding, makeHostProjector } from "./authorization.js";
-import { activateAutomations, checkAutomationContext } from "./automations.js";
+import {
+    activateAutomations,
+    openWorkflows,
+    checkExecutionOwner,
+    type ResolvePrincipal,
+} from "./automations.js";
 import { CurrentInvocation, type FollowReference, type InvocationImport } from "./binding.js";
 import { composeBackend } from "./compose.js";
 import {
@@ -60,12 +65,16 @@ import type { ModuleContract, EgressReference, OntologyIR } from "@party-stack/o
 type Values = Record<string, unknown>;
 export interface HostOptions extends FunctionResolvers {
     readonly deployments?: Deployments;
-    /** Principal for scheduled actions. Never inferred from an interactive request. */
-    readonly automationContext?: Record<string, unknown>;
+    /** Recheck the account pinned at installation before each scheduled operation. */
+    readonly resolvePrincipal?: ResolvePrincipal;
     /** Target-local drivers keyed by adapter binding name. The same ontology can use several. */
     readonly adapters?: Readonly<Record<string, BackendAdapter>>;
     readonly egress?: Readonly<Record<string, EgressProvider>>;
     readonly idleRetentionMs?: number;
+}
+export interface DeploymentOptions {
+    /** Account for scheduled work. A module cannot choose this for itself. */
+    readonly runAs?: Deployment["runAs"];
 }
 export interface Host {
     /** Store immutable build output without changing a running deployment. */
@@ -74,12 +83,17 @@ export interface Host {
     /** Validate the entire graph against the current target, without activating it. */
     readonly plan: (
         name: string,
-        release: ReleaseGraph | string
+        release: ReleaseGraph | string,
+        options?: DeploymentOptions
     ) => Effect.Effect<DeploymentPlan, BackendError>;
     readonly deploy: (
         ...args:
             | [plan: DeploymentPlan]
-            | [name: string, release: ReleaseGraph | string, options?: { readonly expected?: number | null }]
+            | [
+                  name: string,
+                  release: ReleaseGraph | string,
+                  options?: DeploymentOptions & { readonly expected?: number | null },
+              ]
     ) => Effect.Effect<Deployment & { readonly changed: boolean }, BackendError>;
     readonly bind: <const C extends ModuleContract>(
         name: string,
@@ -203,7 +217,7 @@ export const makeHost = Effect.fn("Host.make")(function* (
         if (
             ![
                 "deployments",
-                "automationContext",
+                "resolvePrincipal",
                 "adapters",
                 "egress",
                 "loadJavaScript",
@@ -216,7 +230,7 @@ export const makeHost = Effect.fn("Host.make")(function* (
     if (!Number.isSafeInteger(ttl) || ttl < 0)
         return yield* failure("InvalidConfiguration", "Invalid instance retention.");
     const platform = yield* Platform;
-    const automationContext = options.automationContext && immutableDefinition(options.automationContext);
+    const { resolvePrincipal } = options;
     const catalog =
         options.deployments ??
         makeDeployments(
@@ -249,7 +263,7 @@ export const makeHost = Effect.fn("Host.make")(function* (
     const loadAdapter = makeAdapterLoader(execution.loadJavaScript);
     const registry = yield* attempt(() => egressCatalog(options.egress), "Invalid egress provider.");
     const planned = new WeakMap<DeploymentPlan, ReleaseGraph>();
-    const prepare = Effect.fnUntraced(function* (input: ReleaseGraph | string) {
+    const prepare = Effect.fnUntraced(function* (input: ReleaseGraph | string, runAs?: Deployment["runAs"]) {
         const graph = yield* typeof input === "string" ? catalog.resolve(input) : catalog.inspect(input);
         const versions = new Map<string, string>();
         for (const node of Object.values(graph.nodes)) {
@@ -272,7 +286,7 @@ export const makeHost = Effect.fn("Host.make")(function* (
                         "InvalidConfiguration",
                         "A scheduled action needs persistent storage."
                     );
-                yield* checkAutomationContext(manifest, automationContext);
+                yield* checkExecutionOwner(manifest, runAs, resolvePrincipal);
             }
             if (node.implementation.kind !== "adapter") continue;
             if ("artifact" in node.implementation) {
@@ -296,10 +310,11 @@ export const makeHost = Effect.fn("Host.make")(function* (
         );
         return { graph, pins, egress };
     });
-    const plan: Host["plan"] = Effect.fn("Host.plan")(function* (name, input) {
-        const { graph, pins, egress } = yield* prepare(input);
+    const plan: Host["plan"] = Effect.fn("Host.plan")(function* (name, input, settings) {
+        const runAs = settings?.runAs;
+        const { graph, pins, egress } = yield* prepare(input, runAs);
         for (const release of Object.values(graph.releases)) yield* preflightRelease(release, execution);
-        const { previous, result } = yield* catalog.preview(name, graph, pins, egress);
+        const { previous, result } = yield* catalog.preview(name, graph, pins, egress, runAs);
         const old = previous ? yield* catalog.resolve(previous.release) : undefined;
         const output = describePlan(result, graph, previous, old);
         planned.set(output, graph);
@@ -313,7 +328,8 @@ export const makeHost = Effect.fn("Host.make")(function* (
             return yield* failure("InvalidConfiguration", "Expected a deployment plan from this host.");
         const name = typeof first === "string" ? first : first.name;
         const expected = reviewed ? reviewed.expected : settings?.expected;
-        const { graph, pins, egress } = yield* prepare(input);
+        const runAs = reviewed ? reviewed.runAs : settings?.runAs;
+        const { graph, pins, egress } = yield* prepare(input, runAs);
         for (const bundle of Object.values(graph.releases)) yield* resolveRelease(bundle, execution);
         for (const { implementation } of Object.values(graph.nodes))
             if (implementation.kind === "adapter" && "artifact" in implementation)
@@ -321,7 +337,7 @@ export const makeHost = Effect.fn("Host.make")(function* (
         const release = yield* catalog.publish(graph);
         return yield* Effect.scoped(
             Effect.flatMap(RcMap.get(locks, name), (lock) =>
-                lock.write(catalog.activate(name, release, expected, pins, egress))
+                lock.write(catalog.activate(name, release, expected, pins, egress, runAs))
             )
         );
     });
@@ -443,7 +459,10 @@ export const makeHost = Effect.fn("Host.make")(function* (
             (ref, snapshot) => egressGrant(ref, snapshot),
             (ref) => upstreamEgress?.open(ref) ?? Effect.fail(failure("NotFound", "Resource not found."))
         );
+        const user =
+            typeof actor.user === "string" || typeof actor.user === "number" ? actor.user : undefined;
         const handler = Object.freeze({
+            user,
             parentObject,
             receiptScope,
             receiptAccess,
@@ -456,6 +475,7 @@ export const makeHost = Effect.fn("Host.make")(function* (
                 Effect.fail(failure("NotFound", "Resource not found.")),
         });
         const guard = {
+            user,
             receiptScope,
             receiptAccess,
             check,
@@ -466,6 +486,7 @@ export const makeHost = Effect.fn("Host.make")(function* (
                 ),
         };
         let backend: OntologyBackendService;
+        let workflows: BoundOntology["workflows"];
         let source = ir;
         let upstreamFollow: FollowReference | undefined;
         let surface = node.exports ? nodeContract(graph, path.node).ontology : undefined;
@@ -528,20 +549,28 @@ export const makeHost = Effect.fn("Host.make")(function* (
                         });
                         const backend = yield* installed.open;
                         const active = catalog.check(deployment);
-                        yield* activateAutomations(
+                        const scheduled = yield* activateAutomations(
                             graph.releases[impl.release]!.manifest,
                             backend,
                             programs,
-                            automationContext,
+                            {
+                                runAs: deployment.runAs,
+                                resolvePrincipal,
+                                deployment: deployment.name,
+                                node: path.node,
+                                instance: partition.namespace,
+                            },
                             {
                                 check: active,
                                 run: (work) => lock.read(active.pipe(Effect.andThen(work)), true),
                             }
                         );
-                        return { backend, ir };
+                        return { backend, ir, dashboard: scheduled?.dashboard };
                     }).pipe(Effect.provideService(Runtime, runtime)),
                 impl.storage
             );
+            if (instance.dashboard && user !== undefined)
+                workflows = openWorkflows(instance.dashboard, user, guard);
             // Memory receipts cannot deduplicate retries after the instance exits.
             backend =
                 impl.storage === "memory"
@@ -698,6 +727,7 @@ export const makeHost = Effect.fn("Host.make")(function* (
         const view = exposeBinding(
             {
                 ...projected.view,
+                ...(workflows && { workflows }),
                 ...((upstreamEgress || Object.values(node.egress ?? {}).some((edge) => edge.reference)) && {
                     // Only the transaction bridge may supply its own snapshot.
                     egress: Object.freeze({

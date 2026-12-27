@@ -1,9 +1,11 @@
+import { Temporal } from "temporal-polyfill";
 import { actionParameters, analyzeRows, checkArguments, inferredKey } from "./invocations.js";
 import { cloneDefinition } from "./ir/clone.js";
 import { planTemporalQuery } from "./query/temporal.js";
 import {
     compileQuery,
     inputReferences,
+    lower,
     projectRecord,
     queryBuilder,
     type QueryBuilder,
@@ -12,16 +14,20 @@ import {
     type Ref,
 } from "./query/typed.js";
 import { analyzeQueryDocument } from "./query/validate.js";
-import { analyzeRecord, compileRecord, type RecordExpression } from "./records.js";
+import { analyzeRecord, compileRecord, recordExpression, type RecordExpression } from "./records.js";
+import { resolveType } from "./utils/types.js";
 import type { TypedOntology, Value } from "./author.js";
-import type { FieldDef, OntologyIR, QueryDocument } from "./ir/index.js";
+import type { Expression, FieldDef, OntologyIR, QueryDocument } from "./ir/index.js";
 import type { OntologyDefinition } from "./model.js";
+import type { timestamp } from "./utils/values.js";
 
 /** Serializable control flow. Each invoke is one ordinary action transaction.
  * A wait observes current query membership. A forEach takes one snapshot and
  * performs one independently committed invocation per distinct key. */
 export type WorkflowStep =
     | { readonly kind: "invoke"; readonly action: string; readonly parameters: RecordExpression }
+    | { readonly kind: "sleep"; readonly milliseconds: Expression }
+    | { readonly kind: "sleepUntil"; readonly timestamp: Expression }
     | { readonly kind: "waitFor"; readonly query: QueryDocument; readonly timeoutMs?: number }
     | {
           readonly kind: "forEach";
@@ -46,11 +52,17 @@ type Parameters<F extends Record<string, Value>> = { [K in keyof F]: F[K]["Type"
 export interface ProgramScope<O extends OntologyDefinition, P> {
     readonly query: QueryBuilder<O>;
     readonly parameters: Ref<P>;
+    /** Submit an ordinary action. The binding is its committed receipt result.
+     * Invoking another workflow returns its run id as soon as it is accepted. */
     invoke<A extends keyof Actions<O> & string>(
         this: void,
         action: A,
         parameters: Args<Actions<O>[NoInfer<A>]["parameters"]>
     ): Result<Actions<O>[A]>;
+    /** Relative to first reaching this step, including time spent offline. */
+    sleep(this: void, milliseconds: Operand<number, "row">): void;
+    /** Resume once the timestamp is reached. Past instants continue immediately. */
+    sleepUntil(this: void, timestamp: Operand<timestamp, "row">): void;
     waitFor(this: void, query: TypedQuery<unknown[]>, options?: { readonly timeoutMs?: number }): void;
     forEach<R, A extends keyof Actions<O> & string>(
         this: void,
@@ -100,6 +112,12 @@ export function buildProgram<O extends OntologyDefinition, P>(
                     : undefined
             ) as Result<Actions<O>[typeof action]>;
         },
+        sleep(milliseconds) {
+            steps.push({ kind: "sleep", milliseconds: lower(milliseconds) });
+        },
+        sleepUntil(timestamp) {
+            steps.push({ kind: "sleepUntil", timestamp: lower(timestamp) });
+        },
         waitFor(query, options) {
             steps.push({ kind: "waitFor", query: document(ir, query), ...options });
         },
@@ -117,6 +135,12 @@ export function buildProgram<O extends OntologyDefinition, P>(
     };
     analyzeWorkflow(ir, program);
     return cloneDefinition(program);
+}
+
+function validateDelay(value: unknown) {
+    if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0)
+        throw new TypeError("Sleep requires non-negative whole milliseconds.");
+    return value;
 }
 
 function projection(ir: OntologyIR, fields: FieldDef[], expr: RecordExpression) {
@@ -174,6 +198,34 @@ export function analyzeWorkflow(ir: OntologyIR, program: WorkflowProgram<unknown
                     action: action.name,
                     parameters: evaluate,
                     result: action.returnType ? name : undefined,
+                };
+            }
+            case "sleep":
+            case "sleepUntil": {
+                const relative = step.kind === "sleep";
+                const value = relative ? step.milliseconds : step.timestamp;
+                const { types, evaluate } = projection(ir, fields, recordExpression({ value }));
+                const type = types.get("value");
+                const kind = type && resolveType(ir, type).kind;
+                if (relative ? !["integer", "float", "double"].includes(kind ?? "") : kind !== "timestamp")
+                    throw new TypeError(
+                        relative ? "Sleep requires milliseconds." : "SleepUntil requires a timestamp."
+                    );
+                if (relative && value.kind === "literal") validateDelay(value.value.value);
+                return {
+                    kind: "sleep" as const,
+                    deadline: (args: Record<string, unknown>, started: number) => {
+                        const result = evaluate(args).value;
+                        if (relative) {
+                            const at = validateDelay(started + validateDelay(result));
+                            // Restrict all wakes to the range expressible by a timestamp.
+                            return Temporal.Instant.fromEpochMilliseconds(at).epochMilliseconds;
+                        }
+                        if (!(result instanceof Temporal.Instant))
+                            throw new TypeError("Expected a timestamp.");
+                        return result.round({ smallestUnit: "millisecond", roundingMode: "ceil" })
+                            .epochMilliseconds;
+                    },
                 };
             }
             case "waitFor": {

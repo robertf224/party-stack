@@ -120,6 +120,8 @@ const workflow = Schema.Struct({
     parameters: Schema.Array(Schema.Struct({ name: text, displayName: Schema.String, type: TypeDefSchema })),
     steps: Schema.Array(
         Schema.Union([
+            Schema.Struct({ kind: Schema.Literal("sleep"), milliseconds: ExpressionSchema }),
+            Schema.Struct({ kind: Schema.Literal("sleepUntil"), timestamp: ExpressionSchema }),
             Schema.Struct({ kind: Schema.Literal("invoke"), action: text, parameters: ExpressionSchema }),
             Schema.Struct({
                 kind: Schema.Literal("waitFor"),
@@ -289,7 +291,7 @@ function rejectCycles(programs: ReadonlyMap<string, WorkflowProgram>) {
         const program = programs.get(action);
         if (!program || visited.has(action)) return;
         path.add(action);
-        for (const step of program.steps) if (step.kind !== "waitFor") visit(step.action);
+        for (const step of program.steps) if ("action" in step) visit(step.action);
         path.delete(action);
         visited.add(action);
     };

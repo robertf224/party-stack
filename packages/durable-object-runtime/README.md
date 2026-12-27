@@ -292,9 +292,11 @@ private, document-keyed object.
 ## Activate module automations
 
 A hosted endpoint restores its module's entry triggers on every cold start,
-including a start caused by an alarm. Supply a dedicated `automationContext`
-to `makeDurableObjectEndpoint` for a module with a policy or context. The
-endpoint starts its scheduler after registering the sources. Return its
+including a start caused by an alarm. Supply a stable `runAs` account ID and
+a `resolvePrincipal` callback to `makeDurableObjectEndpoint` for scheduled work.
+The object stores the ID and resolves the account again before each operation.
+Expose the optional `workflows(verifiedUserId)` binding to trusted server code
+for a policy-filtered view of the account's runs. The endpoint starts its scheduler after registering the sources. Return its
 `alarm` effect from the object's alarm handler and await completion.
 The [hosted example](test/hosted.ts) uses a service identity to perform an
 action that interactive callers cannot invoke.

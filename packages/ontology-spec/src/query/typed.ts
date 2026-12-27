@@ -92,7 +92,7 @@ const expr = <T, S extends ExprScope, I>(ir: Expression, ...parts: unknown[]): E
 export type Operand<T, S extends ExprScope = never, I = never> = Expr<T, S, I> | T;
 /** An operand of any scope, reading any inputs. Results combine its scope and inputs. */
 type AnyOperand<T> = Operand<T, ExprScope, unknown>;
-const lower = (value: unknown): Expression =>
+export const lower = (value: unknown): Expression =>
     isExpr(value) ? value[exprIr] : IRExpression.literal({ value });
 const irOf = (value: Expr<unknown, ExprScope, unknown>): Expression => value[exprIr];
 

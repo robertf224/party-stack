@@ -26,6 +26,8 @@ export const receiptAccess = (context: Record<string, unknown>) =>
     digestBytesSync(new TextEncoder().encode(claims.encode(context)));
 
 export interface ActionAuthorization {
+    /** Verified account, including when user is not part of this ontology's visible context. */
+    readonly user?: string | number;
     /** Stable authenticated partition, not a caller-supplied idempotency namespace. */
     readonly scope: string;
     /** Only return a cached result payload under the original claims. */

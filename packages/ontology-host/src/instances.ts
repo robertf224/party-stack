@@ -9,6 +9,7 @@ import type { OntologyIR, StorageLayout } from "@party-stack/ontology-spec";
 interface Instance {
     readonly backend: OntologyBackendService;
     readonly ir: OntologyIR;
+    readonly dashboard?: OntologyBackendService;
     /** A cached read can skip the provider, but can never skip its access check. */
     readonly check?: Effect.Effect<void, BackendError>;
     readonly follow?: FollowReference;

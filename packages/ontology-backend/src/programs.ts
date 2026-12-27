@@ -1,3 +1,4 @@
+import { replicaOwner } from "@party-stack/ontology-spec/utils";
 import { readProgram, verifyRelease } from "@party-stack/ontology-storage/module";
 import { Effect } from "effect";
 import { actionExpressions } from "./actions.js";
@@ -7,6 +8,7 @@ import { CurrentActionAuthorization, CurrentExecutionContext, receiptScope } fro
 import { makeWorkflowRunner, hasActiveWorkflows, type WorkflowRunner } from "./workflows.js";
 import type { OntologyBackendService } from "./index.js";
 import type { OwnedBackendService, OwnedModuleOptions } from "./owned.js";
+import type { WorkflowReporting } from "./workflowOntology.js";
 import type { ModuleRelease, ReleaseManifest } from "@party-stack/ontology-spec";
 
 const unbound = () =>
@@ -36,26 +38,32 @@ export function preparePrograms(input: ModuleRelease) {
             const runner = active;
             if (!runner) return yield* unbound();
             const context = yield* CurrentExecutionContext;
-            const scope = (yield* CurrentActionAuthorization)?.scope ?? receiptScope(context ?? {});
+            const auth = yield* CurrentActionAuthorization;
+            const scope = auth?.scope ?? receiptScope(context ?? {});
+            const user = auth?.user ?? context?.user;
+            const requestedBy = user === undefined ? undefined : replicaOwner({ user });
             const parameters = yield* actionExpressions({ ir, tx, request, context }).resolve;
             const runId = fingerprint([scope, name, request.id]);
-            yield* runner.start(program, { id: runId, parameters }).pipe(
-                Effect.mapError(
-                    (cause) =>
-                        new BackendError({
-                            operation: "workflow",
-                            kind: cause._tag === "RuntimeError" ? "InvalidRequest" : "Unavailable",
-                            retryable: cause._tag !== "RuntimeError",
-                            actionOutcome: "not-committed",
-                            message: "Unable to start the durable action.",
-                        })
-                )
-            );
+            yield* runner
+                .start(program, { id: runId, parameters, submission: { action: name, requestedBy } })
+                .pipe(
+                    Effect.mapError(
+                        (cause) =>
+                            new BackendError({
+                                operation: "workflow",
+                                kind: cause._tag === "RuntimeError" ? "InvalidRequest" : "Unavailable",
+                                retryable: cause._tag !== "RuntimeError",
+                                actionOutcome: "not-committed",
+                                message: "Unable to start the durable action.",
+                            })
+                    )
+                );
             return { runId };
         });
     }
     const activate = Effect.fn("Program.activate")(function* (source: {
         readonly identity: string;
+        readonly reporting?: WorkflowReporting;
         readonly backend: OntologyBackendService;
         readonly owner: OwnedBackendService;
     }) {

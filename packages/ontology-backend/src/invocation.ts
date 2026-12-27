@@ -98,6 +98,7 @@ export interface InvocationImport<Resolve = ResolveImport> {
 }
 interface HandlerInvocation {
     readonly parentObject?: ParentObject | null;
+    readonly user?: string | number;
     readonly receiptScope: string;
     readonly receiptAccess: string;
     readonly context: Values;

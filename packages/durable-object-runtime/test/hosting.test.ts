@@ -203,9 +203,13 @@ it("hosts one object per tenant and document, including after eviction and alarm
                     ({ rows }) => rows.find((r) => r.key === "3")?.value.text
                 );
                 expect(yield* third).toEqual("hold");
+                expect(yield* Effect.promise(() => stub.workflowStatuses("service"))).toEqual(["waiting"]);
+                expect(yield* Effect.promise(() => stub.workflowStatuses("bob"))).toEqual([]);
                 yield* append("approval", "accept");
                 yield* coldWake;
                 expect(yield* third).toEqual("acknowledged");
+                yield* Effect.promise(() => evictDurableObject(stub));
+                expect(yield* Effect.promise(() => stub.workflowStatuses("service"))).toEqual(["completed"]);
             })
         ).pipe(Effect.provide(Platform.layer(MemoryRuntime.layer)))
     );

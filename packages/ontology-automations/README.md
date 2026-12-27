@@ -32,10 +32,11 @@ Otherwise pass `key` beside `action`. Use a unique nonempty string or integer.
 The key can be an extra selected field. All other fields supply parameters.
 A query with no matches is a valid initial baseline.
 
-An owned host activates the release once per instance. With a context or policy,
-supply `automationContext` on the trusted host or Durable Object endpoint.
-This service principal reads the query and submits the action through ordinary
-policy checks. Request identities never become background credentials. The
+An owned host activates the release once per instance. Specify `runAs` at
+deployment and supply `resolvePrincipal` on the host or Durable Object endpoint.
+This account reads the query and submits the action through ordinary policy
+checks. A disabled account delays the initial baseline until an authorized
+read succeeds. It retries once a minute while the instance is active. The
 host rejects a memory-only placement. Choose a durable runtime with a wake
 guarantee for unattended work. A process timer needs an active host.
 

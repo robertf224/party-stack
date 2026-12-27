@@ -206,7 +206,7 @@ export function struct<const F extends Entries>(members: F & Checked<NoInfer<F>>
 }
 
 /** A committed start of a durable action. Read the final outcome separately. */
-export const runReference = () => struct({ runId: string() });
+export const workflowRun = () => struct({ runId: string() });
 
 type TypeOptions = Omit<NamedTypeDef, "name" | "type">;
 type Declaration = Value | (TypeOptions & { type: Value });

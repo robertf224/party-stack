@@ -15,8 +15,8 @@ const ontology = s.ontology({
         assign: s.actionType({ parameters: { ticket: objectReference("Ticket") } }),
         archive: s.actionType({ parameters: { ticket: objectReference("Ticket") } }),
         toggle: s.actionType({ parameters: { enabled: s.boolean() } }),
-        verify: s.actionType({ parameters: { ticket: s.string() }, returnType: s.runReference() }),
-        process: s.actionType({ parameters: { ticket: s.string() }, returnType: s.runReference() }),
+        verify: s.actionType({ parameters: { ticket: s.string() }, returnType: s.workflowRun() }),
+        process: s.actionType({ parameters: { ticket: s.string() }, returnType: s.workflowRun() }),
     }),
 });
 const tickets = queryBuilder<typeof ontology.Type>().from({ t: "Ticket" });
@@ -89,8 +89,9 @@ test("a durable program backs a regular action and ships as one verified artifac
         ontology,
         actions: {
             process: {
-                workflow: ({ query, parameters, invoke, waitFor }) => {
+                workflow: ({ query, parameters, invoke, waitFor, sleep }) => {
                     invoke("assign", parameters);
+                    sleep(100);
                     waitFor(
                         query
                             .from({ t: "Ticket" })

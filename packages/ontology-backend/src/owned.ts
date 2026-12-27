@@ -38,7 +38,7 @@ import {
     type RevisionGuard,
     type UpgradeRequest,
 } from "@party-stack/ontology-storage/module";
-import { Table, transactionMode, indexSweep } from "@party-stack/ontology-storage/tables";
+import { Table, transactionMode, indexSweep, afterCommit } from "@party-stack/ontology-storage/tables";
 import { Runtime } from "@party-stack/runtime";
 import { Clock, Effect, PubSub, Redacted, Schema, Semaphore, Stream } from "effect";
 import { Temporal } from "temporal-polyfill";
@@ -78,10 +78,17 @@ export { resolveRelease, type FunctionResolvers };
 export { hasWorkflowActions, preparePrograms } from "./programs.js";
 export {
     hasActiveWorkflows,
+    hasWorkflowHistory,
     makeWorkflowRunner,
     type WorkflowRunner,
     type WorkflowOptions,
 } from "./workflows.js";
+export {
+    workflowOntology,
+    type WorkflowRun,
+    type WorkflowReporting,
+    type Submission as WorkflowSubmission,
+} from "./workflowOntology.js";
 export type { WorkflowState } from "./workflowStore.js";
 export { preflightRelease } from "./resolveModule.js";
 import { openUpgrade } from "./upgradeSchedule.js";
@@ -212,6 +219,9 @@ export interface OwnedStorageService {
         /** Optional public query to index before opening the read snapshot. */
         plan?: { ir: OntologyIR; document: QueryDocument }
     ) => Effect.Effect<A, E | BackendError, R>;
+    /** Stage one object and its journal entry inside the caller's Tables write.
+     * It never opens a second transaction or publishes an uncommitted change. */
+    readonly putInTransaction: OwnedStorageTransaction["put"];
     /** Data changes and their journal batch commit in the same native transaction. */
     readonly transaction: <A, E, R>(
         body: (tx: OwnedStorageTransaction) => Effect.Effect<A, E, R>
@@ -645,7 +655,22 @@ const makeOwnedCore = Effect.fnUntraced(function* (
                 }
         }
     });
+    const notifyWrites = Effect.asVoid(PubSub.publish(wakes, undefined));
     const trustedStorage: OwnedStorageService = {
+        putInTransaction: (name, value) =>
+            Effect.gen(function* () {
+                if ((yield* transactionMode(tables)) !== "readwrite")
+                    return yield* fault(
+                        "putInTransaction",
+                        "InvalidConfiguration",
+                        "An active write in the same runtime is required."
+                    );
+                const { tx, changes } = mutation(storage);
+                yield* tx.put(name, value);
+                if (replay) yield* boundary(append(storage, changes));
+                if (observers.size) yield* invalidateWrites(changes);
+                yield* afterCommit(tables, notifyWrites);
+            }),
         resultRetentionMs,
         invalidateOnWrite: (document, invalidate) =>
             Effect.gen(function* () {
@@ -733,7 +758,7 @@ const makeOwnedCore = Effect.fnUntraced(function* (
                                 : error
                         )
                     );
-                if (result.changed) yield* PubSub.publish(wakes, undefined);
+                if (result.changed) yield* notifyWrites;
                 return result.value;
             }),
     };
@@ -1313,7 +1338,7 @@ const makeOwnedCore = Effect.fnUntraced(function* (
             const result = yield* boundary(
                 storage.transaction((native) => invokeIn(native, prepared, commitUploads))
             );
-            if (result.changed) yield* PubSub.publish(wakes, undefined);
+            if (result.changed) yield* notifyWrites;
             // Keep cleanup throughput proportional to writes, in addition to idle maintenance.
             // A maintenance failure cannot overwrite a successful commit outcome.
             yield* collectGarbage.pipe(

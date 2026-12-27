@@ -1,7 +1,8 @@
 export type { EgressProvider, EgressTarget, EgressGrant } from "./egress.js";
 export type { DeploymentPlan, PlannedModule } from "./plan.js";
 export { bindingReader } from "./authorization.js";
-export { makeHost, type Host, type HostOptions } from "./host.js";
+export type { ResolvePrincipal, PrincipalRequest } from "./automations.js";
+export { makeHost, type Host, type HostOptions, type DeploymentOptions } from "./host.js";
 export {
     type BoundOntology,
     type Invocation,

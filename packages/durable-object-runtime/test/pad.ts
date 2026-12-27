@@ -40,14 +40,14 @@ export const contract = s.ontology({
     ...schema,
     actionTypes: {
         append: s.actionType({ parameters: input }),
-        review: s.actionType({ parameters: { run: s.objectReference("Run") }, returnType: s.runReference() }),
+        review: s.actionType({ parameters: { run: s.objectReference("Run") }, returnType: s.workflowRun() }),
         acknowledge: s.actionType({ parameters: { run: s.objectReference("Run") } }),
     },
 });
 const owned = s.ontology({
     ...schema,
     actionTypes: (scope) => ({
-        review: s.actionType({ parameters: { run: s.objectReference("Run") }, returnType: s.runReference() }),
+        review: s.actionType({ parameters: { run: s.objectReference("Run") }, returnType: s.workflowRun() }),
         acknowledge: s.actionType({
             parameters: { run: scope.objectReference("Run") },
             program: ({ run }) => [updateObject(run, { text: "acknowledged" })],

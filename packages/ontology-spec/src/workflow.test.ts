@@ -76,3 +76,44 @@ test("type checking protects the program author and validation checks imported d
         })
     ).toThrow(/action/);
 });
+
+test("sleeps have typed, deterministic deadlines", () => {
+    const program = workflow({
+        ontology,
+        parameters: { delay: s.integer(), wake: s.timestamp() },
+        steps: ({ parameters, sleep, sleepUntil }) => {
+            sleep(20);
+            sleep(parameters.delay);
+            sleepUntil(parameters.wake);
+        },
+    });
+    const [first, next] = analyzeWorkflow(ontology, program).steps;
+    if (first?.kind !== "sleep" || next?.kind !== "sleep") throw new Error("Expected a sleep");
+    expect(first.deadline({}, 40)).toBe(60);
+    expect(next.deadline({ delay: 30 }, 60)).toBe(90);
+    for (const delay of [-1, 0.1, Number.NaN, Number.MAX_SAFE_INTEGER])
+        expect(() => next.deadline({ delay }, 60)).toThrow();
+    expect(() => workflow({ ontology, parameters: {}, steps: ({ sleep }) => sleep(-1) })).toThrow(
+        /milliseconds/
+    );
+    expect(() =>
+        workflow({
+            ontology,
+            parameters: { id: s.string() },
+            steps: ({ parameters, sleep }) => {
+                // @ts-expect-error A text parameter is not a duration.
+                sleep(parameters.id);
+            },
+        })
+    ).toThrow(/milliseconds/);
+    expect(() =>
+        workflow({
+            ontology,
+            parameters: {},
+            steps: ({ sleepUntil }) => {
+                // @ts-expect-error A number is not an instant.
+                sleepUntil(500);
+            },
+        })
+    ).toThrow(/timestamp/);
+});

@@ -119,10 +119,24 @@ Use persistent storage for durable deployments.
 
 A module can specify `automations: ({ onEnter }) => ({ dispatch: onEnter(ready, { action: "assign" }) })`.
 The host lists rules in its deployment plan and activates them when it opens
-the owned instance. For a protected module, supply a dedicated
-`automationContext` to `makeHost`. It never uses credentials from the client
-that happened to open the instance. The service needs permission both to see
-the source rows and to invoke the action. The deployment guard fences old
+the owned instance. The installer chooses one account for scheduled work.
+The trusted host looks up its current claims for each read and action.
+
+```ts
+const host =
+    yield *
+    makeHost({
+        resolvePrincipal: ({ user, deployment }) => accounts.lookup(deployment, user),
+    });
+const plan = yield * host.plan("support", build(support), { runAs: "support-bot" });
+yield * host.deploy(plan);
+```
+
+Return an Effect of `{ user, ...claims }` or `undefined` for a disabled account.
+Only the account ID goes into the deployment. It must have permission both to
+see the source rows and to invoke the action. The host rejects an attempt to
+change the ID on an existing installation. The same release can run for a
+different account in another installation. The deployment guard fences old
 executors when a new release becomes active.
 
 See [query-driven actions](../ontology-automations/README.md) for a full
@@ -131,7 +145,7 @@ example, baseline behavior and the storage and wake requirements.
 ## Workflows
 
 An action can acknowledge a durable run. Give it the return type
-`s.runReference()` (a record with a string `runId`) and implement it in
+`s.workflowRun()` (a record with a string `runId`) and implement it in
 the module. Here `process`, `assign` and `archive` each accept `{ ticket }`.
 `process` gets its parameter types from the action declaration.
 
@@ -143,8 +157,9 @@ const support = module({
     ontology,
     actions: {
         process: {
-            workflow: ({ query, parameters, invoke, waitFor }) => {
+            workflow: ({ query, parameters, invoke, waitFor, sleep }) => {
                 invoke("assign", parameters);
+                sleep(60_000);
                 waitFor(
                     query
                         .from({ t: "Ticket" })
@@ -172,12 +187,43 @@ intermediate results.
 
 Each `invoke` calls a normal action and commits independently. A later step
 can use its result. Calling another workflow returns that run's acceptance.
-A cycle of workflow submissions is rejected when packaging. `waitFor` checks
+A cycle of workflow submissions is rejected when packaging. `sleep(ms)` uses
+the first time the step starts, including time spent offline. `sleepUntil(at)`
+takes a timestamp and rounds up to the next millisecond if needed. Both
+support parameters and earlier action results. `waitFor` checks
 current query membership, including on entry, then sleeps until a write,
 time boundary or timeout. Recheck critical preconditions inside the action.
 `forEach(selection, { action: "archive" })` freezes one keyed selection before
 the first call. A retry continues with the saved items. No transaction stays
 open during a wait.
+
+Each accepted run also has a read-only `WorkflowRun` object. Its key is the
+`runId` in the receipt. An authenticated requester sees their own submissions.
+The execution account sees every run it owns. Open this separate ontology
+explicitly to serve an activity page. A projected app receives no implicit
+right to it.
+
+```ts
+import { workflowOntology } from "@party-stack/ontology-backend/owned";
+import { compileQuery, count, queryBuilder } from "@party-stack/ontology-spec/query";
+
+const view = yield * binding.get({ user: "alice" });
+if (view.workflows) {
+    const activity = yield * view.workflows;
+    const runs = queryBuilder<typeof workflowOntology.Type>().from({ run: "WorkflowRun" });
+    const byStatus = runs
+        .groupBy(({ run }) => ({ status: run.status }))
+        .select(({ status }) => ({ status, total: count() }));
+    const totals = yield * activity.backend.query(compileQuery({ byStatus }).document);
+}
+```
+
+Ordinary replicas can follow that binding with a live query. `step` is the
+zero-based current step, equal to `steps` after success. `attempts` counts action
+dispatch attempts including retries. `wakeAt` reports a scheduled delay, retry
+or query timeout. `failure` is a code. The row and its journal entry commit
+with the checkpoint. Raw arguments, intermediate results, private lease
+deadlines and failure messages stay out of the published view.
 
 Run state, program bytes, inputs and step receipts live in runtime Tables.
 The runtime scheduler resumes pending work after eviction on a platform with

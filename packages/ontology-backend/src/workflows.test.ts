@@ -9,6 +9,7 @@ import { Fiber, Deferred, Effect, Exit, Schema, Scope } from "effect";
 import { TestClock } from "effect/testing";
 import { Temporal } from "temporal-polyfill";
 import { makeOwnedBackend } from "./owned.js";
+import { workflowOntology } from "./workflowOntology.js";
 import { BackendError, type ActionRequest, type OntologyBackendService } from "./index.js";
 import { queryHandler } from "./index.js";
 
@@ -408,10 +409,25 @@ it.effect("a wait read racing a commit cannot clear the new invalidation", ({ ex
 it.effect("creating a durable run joins its caller's transaction including rollback", ({ expect }) =>
     Effect.gen(function* () {
         const { host, slot, calls } = yield* setup;
-        const { start, runtime, wake } = yield* host();
-        const runner = yield* start();
+        const { owner, runtime, wake } = yield* host();
+        const dashboard = yield* makeOwnedBackend({ namespace: "activity", ir: workflowOntology }).pipe(
+            Effect.provideService(Runtime, runtime)
+        );
+        const reporting = { runAs: "robot", storage: dashboard.storage };
+        const runner = yield* makeWorkflowRunner({
+            ir: ontology,
+            identity: "staff",
+            backend: owner,
+            owner,
+            reporting,
+        }).pipe(Effect.provideService(Runtime, runtime));
+        const row = dashboard.storage.read((tx) => tx.get("WorkflowRun", input.id));
         yield* runtime.scheduler.start;
-        const create = runner.start(review("a"), input);
+        const create = runner.start(review("a"), {
+            ...input,
+            submission: { action: "schedule", requestedBy: "editor" },
+        });
+        expect(yield* Effect.isFailure(dashboard.storage.putInTransaction("WorkflowRun", {}))).toBe(true);
         const before = slot.at;
         expect(
             yield* Effect.isFailure(
@@ -420,9 +436,16 @@ it.effect("creating a durable run joins its caller's transaction including rollb
         ).toBe(true);
         expect(slot.at).toEqual(before);
         expect(yield* runner.state(input.id)).toBeUndefined();
+        expect(yield* row).toBeUndefined();
+        expect((yield* dashboard.changes!.pull({})).commits).toHaveLength(0);
         yield* runtime.tables.withTransaction(create);
+        expect(yield* row).toMatchObject({ status: "pending", requestedBy: "editor" });
         yield* wake;
         expect(calls()).toBe(1);
+        expect(yield* row).toMatchObject({ status: "waiting", step: 1, attempts: 1 });
+        const journal = yield* dashboard.changes!.pull({});
+        expect(journal.commits.length).toBeGreaterThan(1);
+        expect(JSON.stringify(journal)).not.toContain("report-ada");
     })
 );
 it.effect("a later rejection cannot clear the ambiguity of an earlier dispatch", ({ expect }) =>
@@ -450,5 +473,86 @@ it.effect("a later rejection cannot clear the ambiguity of an earlier dispatch",
         yield* TestClock.adjust(1_000);
         yield* wake;
         expect(yield* runner.state(input.id)).toMatchObject({ status: "uncertain", failure: "Forbidden" });
+    })
+);
+
+it.effect(
+    "relative and absolute sleeps survive reactivation and unrelated writes without drift",
+    ({ expect }) =>
+        Effect.gen(function* () {
+            const { host, slot } = yield* setup;
+            const program = workflow({
+                ontology,
+                parameters: { delay: s.integer(), at: s.timestamp() },
+                steps: ({ parameters, sleep, sleepUntil, invoke }) => {
+                    sleep(parameters.delay);
+                    sleepUntil(parameters.at);
+                    sleep(0);
+                    sleepUntil(Temporal.Instant.fromEpochMilliseconds(0));
+                    invoke("close", { candidate: "ada", message: "done" });
+                },
+            });
+            const first = yield* Scope.fork(yield* Effect.scope);
+            const old = yield* Scope.provide(host(), first);
+            const runner = yield* Scope.provide(old.start(), first);
+            yield* old.runtime.scheduler.start;
+            yield* runner.start(program, {
+                id: "delayed",
+                parameters: {
+                    delay: 500,
+                    at: Temporal.Instant.fromEpochNanoseconds(900_000_001n),
+                },
+            });
+            yield* TestClock.adjust(50);
+            yield* old.wake;
+            expect(yield* runner.state("delayed")).toMatchObject({ status: "sleeping", deadline: 550 });
+            yield* TestClock.adjust(250);
+            yield* Scope.close(first, Exit.void);
+            const fresh = yield* host();
+            const resumed = yield* fresh.start();
+            yield* fresh.runtime.scheduler.start;
+            yield* fresh.application("unrelated");
+            yield* fresh.wake;
+            expect(slot.at).toBe(550);
+            yield* TestClock.adjust(250);
+            yield* fresh.wake;
+            expect(yield* resumed.state("delayed")).toMatchObject({
+                status: "sleeping",
+                step: 1,
+                deadline: 901,
+            });
+            expect(slot.at).toBe(901);
+            yield* TestClock.adjust(350);
+            yield* fresh.wake;
+            expect(yield* fresh.decision()).toBeUndefined();
+            yield* TestClock.adjust(1);
+            yield* fresh.wake;
+            expect((yield* fresh.decision())?.message).toBe("done");
+            expect(yield* resumed.state("delayed")).toMatchObject({ status: "completed", step: 5 });
+        })
+);
+
+it.effect("bad dynamic delays stop the run, and never fire the next action", ({ expect }) =>
+    Effect.gen(function* () {
+        const ready = yield* provide();
+        const runner = yield* ready.start();
+        yield* ready.runtime.scheduler.start;
+        yield* runner.start(
+            workflow({
+                ontology,
+                parameters: { delay: s.integer() },
+                steps: ({ sleep, parameters, invoke }) => {
+                    sleep(parameters.delay);
+                    invoke("close", { candidate: "ada", message: "bad" });
+                },
+            }),
+            { id: "negative", parameters: { delay: -1 } }
+        );
+        yield* ready.wake;
+        expect(yield* runner.state("negative")).toMatchObject({
+            status: "failed",
+            failure: "InvalidProgram",
+        });
+        expect(yield* ready.decision()).toBeUndefined();
     })
 );

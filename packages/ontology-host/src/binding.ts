@@ -39,6 +39,9 @@ const bound: unique symbol = Symbol.for("@party-stack/ontology-host/BoundOntolog
 /** Only the host can grant a view suitable for serving to another client. */
 export interface BoundOntology extends OntologyView {
     readonly [bound]: true;
+    /** A separate, policy-projected system ontology for this installation.
+     * App projections and ordinary domain RPCs never receive this implicitly. */
+    readonly workflows?: OpenOntology;
     /** Serve a closed app-specific selection of this already authorized instance. */
     readonly projected: (selection: ModuleExports) => OpenOntology;
     readonly replicaIdentity?: OntologyDescription["replicaIdentity"];
