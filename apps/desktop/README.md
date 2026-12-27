@@ -64,8 +64,12 @@ On macOS with Xcode, run `sh scripts/build-reader.sh` from `apps/desktop` after 
 workspace build. It prepares `temp/reader/DaybreakReader.app` for the iOS simulator.
 The [fixture](scripts/reader-fixture.ts) gets the real Documents v2 release
 and a document over the public API. The [Swift reader](ios/Reading.swift)
-checks the digest and compares its rendering with the TypeScript text renderer.
-The app embeds the sample for offline viewing. Use the picker to compare the
+checks the digest. The build also runs a two-way test. A TypeScript replica
+feeds the [reader binding](src/reader.ts) from one live document query. A
+headless copy of the Swift renderer requests an edit. The binding enqueues
+the typed action, compares Swift and TypeScript rendering on the next update,
+and checks the committed value. The simulator app embeds the initial sample
+for offline viewing. Use the picker to compare the
 iOS-specific presentation with the same portable tree rendered on the web.
 
 ## Tests

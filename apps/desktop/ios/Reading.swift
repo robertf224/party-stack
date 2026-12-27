@@ -6,7 +6,7 @@ import CryptoKit
 struct Reading {
     struct Document: Decodable {
         let version: Int
-        let sha256, title, body, expected: String
+        let sha256, title, body: String
     }
     struct Release: Decodable {
         let app: String
@@ -93,11 +93,27 @@ struct Reading {
         guard release.app == "documents", release.version == row.version else { throw Problem.invalid }
         entries = release.views.reader
         document = row
-        // This example ships the authorized server's text rendering as a
-        // conformance oracle, independent of Swift's implementation.
-        guard try select(native: false).tree.plainText(row) == row.expected else { throw Problem.invalid }
+        _ = try select(native: false).tree.plainText(row)
         _ = try select(native: true).tree.plainText(row)
     }
+
+    struct Edit: Encodable {
+        let type = "edit"
+        let body: String
+    }
+    struct Frame: Decodable { let title, body: String }
+    private init(_ entries: [Entry], _ row: Document) {
+        self.entries = entries
+        self.document = row
+    }
+    // The host binds one instance to a single document subscription. An absent
+    // row removes the view. No message can select a different app or version.
+    func updating(_ data: Data) throws -> Reading {
+        let frame = try JSONDecoder().decode(Frame.self, from: data)
+        return Reading(entries, Document(version: document.version, sha256: document.sha256,
+                                         title: frame.title, body: frame.body))
+    }
+
     func select(native: Bool) throws -> (tree: Tree, feature: Feature?) {
         for entry in entries {
             switch entry {
@@ -110,12 +126,28 @@ struct Reading {
     }
 }
 #if !os(iOS)
+// Drive the same Swift model headlessly. The verifier only knows about the
+// selected row and the edit intent. It has no replica or backend credentials.
 @main enum Verify {
     static func main() throws {
         let reading = try Reading(URL(fileURLWithPath: CommandLine.arguments[1]))
         guard try reading.select(native:true).feature != nil,
               try reading.select(native:false).feature == nil else { throw Reading.Problem.incompatible }
-        print("The Swift and TypeScript readers agree on the published document.")
+        let input = FileHandle.standardInput.readDataToEndOfFile()
+        let item = try reading.updating(input)
+        let document = item.document
+        switch CommandLine.arguments[2] {
+        case "edit":
+            guard document.body == reading.document.body, document.title == reading.document.title else {
+                throw Reading.Problem.invalid
+            }
+            let intent = Reading.Edit(body: document.body + "\n\nAdded from Swift.")
+            FileHandle.standardOutput.write(try JSONEncoder().encode(intent))
+        case "render":
+            let rendered = try item.select(native:false).tree.plainText(document)
+            FileHandle.standardOutput.write(Data(rendered.utf8))
+        default: throw Reading.Problem.invalid
+        }
     }
 }
 #endif
