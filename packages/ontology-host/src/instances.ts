@@ -4,7 +4,7 @@ import { failure, protect, type Deployment } from "./deployments.js";
 import { makeInstancePool } from "./pool.js";
 import type { BoundOntology, FollowReference } from "./binding.js";
 import type { BackendError, OntologyBackendService } from "@party-stack/ontology-backend";
-import type { OntologyIR } from "@party-stack/ontology-spec";
+import type { OntologyIR, StorageLayout } from "@party-stack/ontology-spec";
 
 interface Instance {
     readonly backend: OntologyBackendService;
@@ -22,8 +22,14 @@ export const makeInstances = Effect.fnUntraced(function* (idleRetentionMs: numbe
     const platform = yield* Platform;
     const slots = yield* makeInstancePool(
         Effect.fnUntraced(function* (key: string) {
-            const [partition, memory] = JSON.parse(key) as [RuntimePartition["Service"], boolean];
-            const persistent = memory ? undefined : yield* protect(platform.acquire(partition));
+            const [partition, memory, store] = JSON.parse(key) as [
+                RuntimePartition["Service"],
+                boolean,
+                string | null,
+            ];
+            const acquire = store === null ? platform.acquire.bind(platform) : platform.stores?.get(store);
+            if (!acquire) return yield* failure("InvalidConfiguration", "Missing storage for " + store + ".");
+            const persistent = memory ? undefined : yield* protect(acquire(partition));
             const owner = yield* Effect.scope;
             const gate = yield* Semaphore.make(1);
             let active: { scope: Scope.Closeable; generation: number; instance: Instance } | undefined;
@@ -72,9 +78,15 @@ export const makeInstances = Effect.fnUntraced(function* (idleRetentionMs: numbe
         deployment: Deployment,
         partition: RuntimePartition["Service"],
         start: Start,
-        storage?: "memory" | "pooled"
+        storage?: StorageLayout
     ) {
-        const activate = yield* slots.get(JSON.stringify([partition, storage === "memory"]));
+        const activate = yield* slots.get(
+            JSON.stringify([
+                partition,
+                storage === "memory",
+                typeof storage === "object" ? storage.store : null,
+            ])
+        );
         return yield* activate(deployment, start);
     });
 });

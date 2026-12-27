@@ -6,6 +6,8 @@ import {
     provide,
     projected,
     cachedProxy,
+    compose,
+    alias,
     requirements,
     egress,
     schema as s,
@@ -125,4 +127,80 @@ it("only a function's own fixed egress names enter its typed environment", () =>
     expect(requirements(example)).toEqual([["home"], ["time"]]);
     // @ts-expect-error An unknown function cannot request outbound access.
     module({ ontology, egress: { typo: ["time"] } });
+});
+
+it("infers the public surface of a disjoint composition without copying action implementations", () => {
+    const project = { id: s.string(), name: s.string() };
+    const projects = s.ontology({
+        id: "projects",
+        objectTypes: { Project: s.objectType({ primaryKey: "id", properties: project }) },
+        actionTypes: ({ createObject }) => ({
+            create: s.actionType({ parameters: project, program: (args) => [createObject("Project", args)] }),
+        }),
+    });
+    const events = s.ontology({
+        id: "events",
+        objectTypes: { Event: s.objectType({ primaryKey: "id", properties: { id: s.integer() } }) },
+    });
+    const source = { ontology: projects, version: "1.0.0" };
+    const app = compose({ id: "app", imports: { projects: source, events } });
+    type O = typeof app.ontology.Type;
+    expectTypeOf<keyof O["objectTypes"]>().toEqualTypeOf<"Event" | "Project">();
+    expectTypeOf<O["objectTypes"]["Event"]["properties"]["id"]>().toEqualTypeOf<number>();
+    expectTypeOf<O["actionTypes"]["create"]>().toEqualTypeOf<typeof projects.Type.actionTypes.create>();
+    expect(app.ontology.actionTypes[0]!.logic).toEqual([]);
+    expect(projects.actionTypes[0]!.logic.length).toBe(1);
+    expect(app.ontology).toEqual(compose({ id: "app", imports: { events, projects } }).ontology);
+    expect(() => compose({ id: "bad", imports: { a: projects, b: projects } })).toThrow(/Ambiguous/);
+    expect(() => compose({ id: "bad", imports: { home } })).toThrow(/context/);
+    expect(() => compose({ id: "bad", imports: {} })).toThrow(/import/);
+});
+
+it("disambiguates imported names without changing the versioned provider contract", () => {
+    const id = s.string();
+    const source = s.ontology({
+        id: "people",
+        objectTypes: { User: s.objectType({ primaryKey: "id", properties: { id } }) },
+        actionTypes: ({ objectReference }) => ({
+            greet: s.actionType({ parameters: { target: objectReference("User") } }),
+        }),
+        functions: { hello: s.functionSignature({ parameters: {}, returnType: id }) },
+    });
+    const versioned = { ontology: source, version: "1.0.0" };
+    const crm = alias(versioned, {
+        objectTypes: { User: "Customer" },
+        actionTypes: { greet: "greetBuyer" },
+        functions: { hello: "welcome" },
+    });
+    const combined = compose({ id: "app", imports: { crm, employees: source } });
+    type Model = typeof combined.ontology.Type;
+    expectTypeOf<keyof Model["objectTypes"]>().toEqualTypeOf<"User" | "Customer">();
+    expectTypeOf<keyof Model["actionTypes"]>().toEqualTypeOf<"greet" | "greetBuyer">();
+    expectTypeOf<keyof Model["functions"]>().toEqualTypeOf<"hello" | "welcome">();
+    expect(combined.imports.crm).toEqual(versioned);
+    expect(
+        combined.ontology.actionTypes.find((a) => a.name === "greetBuyer")?.parameters[0]?.type
+    ).toMatchObject({ kind: "objectReference", value: { objectType: "Customer" } });
+    expect(source.objectTypes[0]!.name).toBe("User");
+    // @ts-expect-error An alias must name a real member of the imported contract.
+    const missing = alias(source, { objectTypes: { Unknown: "Account" } });
+    expect(() => compose({ id: "invalid", imports: { missing } })).toThrow(/Unknown/);
+    expect(() =>
+        compose({
+            id: "invalid",
+            imports: { app: alias(combined.ontology, { objectTypes: { User: "Customer" } }) },
+        })
+    ).toThrow(/Ambiguous/);
+    expect(() =>
+        compose({ id: "invalid", imports: { tasks: alias(board, { objectTypes: { Task: "Ticket" } }) } })
+    ).toThrow(/handles/);
+    const work = compose({
+        id: "work",
+        imports: { board: alias(board, { objectTypes: { User: "Agent" } }) },
+    });
+    expect(work.ontology.linkTypes[0]?.target.objectType).toBe("Agent");
+    expect(
+        work.ontology.objectTypes.find((o) => o.name === "Task")?.properties.find((p) => p.name === "owner")
+            ?.type
+    ).toMatchObject({ kind: "objectReference", value: { objectType: "Agent" } });
 });

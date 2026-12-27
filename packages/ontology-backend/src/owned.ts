@@ -1025,6 +1025,10 @@ const makeOwnedCore = Effect.fnUntraced(function* (
         sourceId: source,
         maintenance,
         supportsIdempotency: true,
+        // An owned reader can plan a complete document in one transaction,
+        // even with no native document executor. Its Tables may still execute
+        // joins, projections and grouped fragments inside that snapshot.
+        supports: (document) => planner.support(document) ?? { execute: "exact", watch: "unsupported" },
         ...(replay
             ? selectedDelivery(
                   JSON.stringify([source, schemaHash, ...(generation ? [generation] : [])]),

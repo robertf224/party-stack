@@ -122,8 +122,14 @@ export function makeDeployments(tables: TablesService) {
                 // both versions satisfy the same structural contract.
                 const plan = compositionPlan(node);
                 for (const kind of ["objects", "actions", "functions"] as const)
-                    for (const [member, slot] of Object.entries(plan[kind]))
-                        identities.set("composition:" + kind + ":" + member, node.imports[slot]!.target);
+                    for (const [member, slot] of Object.entries(plan[kind])) {
+                        const target = node.imports[slot]!.target;
+                        const original = plan.originals[kind];
+                        identities.set(
+                            "composition:" + kind + ":" + member,
+                            Object.hasOwn(original, member) ? identity([target, original[member]]) : target
+                        );
+                    }
             }
             return {
                 id,
@@ -134,6 +140,7 @@ export function makeDeployments(tables: TablesService) {
                     [], // Preserve the original unpartitioned storage lineage.
                     {},
                     ...(impl.kind === "owned" && impl.storage ? [impl.storage] : []),
+                    ...(impl.kind === "owned" && impl.history?.maxCommits === 0 ? ["watch-only"] : []),
                     ...(impl.kind === "upstream" ? [impl.mode] : []),
                     ...(impl.kind === "adapter" ? [impl.name] : []),
                 ]),

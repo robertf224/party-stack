@@ -194,7 +194,11 @@ it.effect("a watch-only store invalidates queries without publishing cursors or 
     Effect.gen(function* () {
         const tables = yield* memory();
         const options = { namespace, tables, module: v1, history: { maxCommits: 0 } };
-        const store = yield* ownedFixture(options);
+        const noReplay = {
+            ...options,
+            store: { capture: () => Effect.die("Watch-only storage must never allocate a capture stream") },
+        };
+        const store = yield* ownedFixture(noReplay);
         const watch = yield* store.watch!(objectDocument(all))!;
         expect(store.changes).toBeUndefined();
         expect(store.liveQuery).toBeUndefined();
@@ -207,7 +211,7 @@ it.effect("a watch-only store invalidates queries without publishing cursors or 
         expect((yield* store.query(all)).cursor).toBeUndefined();
         yield* store.storage.transaction((tx) => tx.put("Note", { id: "a", body: "edited" }));
         expect(yield* changes).toEqual([undefined]);
-        const reopened = yield* ownedFixture(options);
+        const reopened = yield* ownedFixture(noReplay);
         expect((yield* reopened.query(all)).rows[0]?.value.body).toBe("edited");
         const journal = Table.make<unknown>({ name: JSON.stringify(["backend", namespace, "journal"]) });
         expect(yield* tables.query(journal, {})).toEqual([]);

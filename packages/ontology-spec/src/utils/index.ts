@@ -7,3 +7,4 @@ export * from "./uncertain.js";
 export type * from "./validation.js";
 export type * from "./values.js";
 export { replicaOwner } from "./context.js";
+export { aliasSurface, localName, type ContractAliases } from "./aliases.js";

@@ -4,6 +4,8 @@ import { executeQuery } from "@party-stack/ontology-backend/query";
 import { compileObjectSubset, objectSubset } from "@party-stack/ontology-backend/subset";
 import {
     adapter,
+    alias,
+    compose,
     module as makeModule,
     provide,
     cachedProxy,
@@ -13,9 +15,9 @@ import {
     type OntologyReference,
 } from "@party-stack/ontology-spec";
 import { createOntology } from "@party-stack/ontology-spec/program";
-import { eq, field, selectField, sub } from "@party-stack/ontology-spec/query/ir";
+import { eq, literal, field, selectField, sub } from "@party-stack/ontology-spec/query/ir";
 import { evaluateQuery } from "@party-stack/ontology-storage";
-import { build } from "@party-stack/ontology-storage/module";
+import { build, decodeGraph, encodeGraph } from "@party-stack/ontology-storage/module";
 import { MemoryRuntime, Platform } from "@party-stack/runtime";
 import { Effect } from "effect";
 import { expect } from "vite-plus/test";
@@ -539,4 +541,61 @@ it.live("children import their own enclosing instance, its projections and a wor
         }
         expect(ids.size).toBe(2);
     }).pipe(Effect.provide(memory))
+);
+
+it.live("aliases route the same key to independent sources and preserve their permissions", () =>
+    Effect.gen(function* () {
+        const props = { id: s.string(), name: s.string() };
+        const people = s.ontology({
+            id: "people",
+            objectTypes: { User: s.objectType({ primaryKey: "id", properties: props }) },
+            actionTypes: ({ createObject }) => ({
+                add: s.actionType({ parameters: props, program: (args) => [createObject("User", args)] }),
+            }),
+        });
+        const contract = compose({
+            id: "desk",
+            imports: {
+                sales: alias(people, {
+                    objectTypes: { User: "Customer" },
+                    actionTypes: { add: "addCustomer" },
+                }),
+                support: alias(people, { objectTypes: { User: "Agent" }, actionTypes: { add: "addAgent" } }),
+            },
+        });
+        const source = makeModule({ ontology: people });
+        const app = provide(contract, { sales: source, support: makeModule({ ontology: people }) });
+        const graph = build(app);
+        const host = yield* makeHost({});
+        yield* host.deploy("app", decodeGraph(encodeGraph(graph), graph.id));
+        const binding = yield* host.bind("app", app.ontology);
+        const view = yield* binding.get({});
+        for (const type of ["Customer", "Agent"]) {
+            const receipt = yield* view.backend.applyAction({
+                id: "new-" + type,
+                name: "add" + type,
+                parameters: { id: "1", name: type === "Customer" ? "User" : "Annie" },
+            });
+            expect(receipt.affected).toEqual([{ objectType: type, keys: ["1"] }]);
+        }
+        const names = (type: string) =>
+            sub(type, {
+                from: { source: { objectType: type }, binding: "u" },
+                ...(type === "Customer" && { where: eq(field("u", "name"), literal("User")) }),
+                select: [selectField("User", field("u", "name"))],
+            });
+        expect(yield* view.backend.query({ select: [names("Customer"), names("Agent")] })).toEqual({
+            Customer: [{ User: "User" }],
+            Agent: [{ User: "Annie" }],
+        });
+        const read = yield* view.backend.query(objectSubset("Customer"));
+        expect(read.rows.map((r) => r.value.name)).toEqual(["User"]);
+        const restricted = yield* view.projected({
+            objectTypes: { Customer: ["id"], Agent: ["id", "name"] },
+        });
+        expect(yield* Effect.isFailure(restricted.backend.query({ select: [names("Customer")] }))).toBe(true);
+        expect(yield* restricted.backend.query({ select: [names("Agent")] })).toEqual({
+            Agent: [{ User: "Annie" }],
+        });
+    }).pipe(Effect.scoped, Effect.provide(memory))
 );

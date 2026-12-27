@@ -87,12 +87,11 @@ export const openHistory = Effect.fnUntraced(function* (
     // Never let a restart silently punch a hole in an existing feed, or
     // resume a cursor from before changes were no longer being recorded.
     const watchOnly = maxCommits === 0;
-    if ((installed && !!installed.watchOnly !== watchOnly) || (watchOnly && options.capture))
-        return yield* fault(
-            "InvalidConfiguration",
-            "Cannot change history mode for an existing source or disable native capture."
-        );
-    const capture = yield* resolveCapture(options, installed, source);
+    if (installed && !!installed.watchOnly !== watchOnly)
+        return yield* fault("InvalidConfiguration", "Cannot change history mode for an existing source.");
+    // A platform can offer capture for every instance. A watch-only instance
+    // never asks the driver to allocate a stream, slot or journal.
+    const capture = watchOnly ? undefined : yield* resolveCapture(options, installed, source);
     const journal = Table.make<Entry>({
         name: JSON.stringify(["backend", namespace, "journal"]),
         codec: {
@@ -151,6 +150,7 @@ export const openHistory = Effect.fnUntraced(function* (
         // log need not support decoding from inside its own writer.
         if (
             capture ||
+            watchOnly ||
             after > head ||
             head - after > 256 ||
             after < ((yield* tables.get(metadata, "head"))?.journalFloor ?? 0)

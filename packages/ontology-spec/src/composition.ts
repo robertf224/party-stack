@@ -1,6 +1,7 @@
 import { declaredEgress, fixedEgress, type EgressBinding } from "./egress.js";
 import { linkTypeId, validate, type OntologyIR, type TypeDef } from "./ir/index.js";
 import { immutableDefinition, type OntologyModule, type ModuleRelease } from "./module.js";
+import { aliasSurface, type ContractAliases } from "./utils/aliases.js";
 import { referenceTargets, egressTargets } from "./utils/handleTypes.js";
 import type { TypedOntology, LinkModel } from "./author.js";
 import type { OntologyDefinition } from "./model.js";
@@ -79,13 +80,37 @@ export function adapter(
         throw new TypeError("Expected distinct adapter egress names.");
     return immutableDefinition({ ...module, adapter: name, egress });
 }
-export type StorageLayout = "isolated" | "pooled" | "memory";
+/** A storage name selects a host-provided implementation, never a URL or credentials. */
+export type StorageLayout =
+    | "isolated"
+    | "pooled"
+    | "memory"
+    | {
+          readonly store: string;
+          readonly layout: "isolated" | "pooled";
+      };
+function layout<const L extends "isolated" | "pooled">(layout: L) {
+    function select(): L;
+    function select<const T extends string>(store: T): { readonly store: T; readonly layout: L };
+    function select(store?: string) {
+        if (store === undefined) return layout;
+        if (!store.trim()) throw new TypeError("Expected a storage name.");
+        return Object.freeze({ store, layout });
+    }
+    return select;
+}
 /** Separate physical storage per instance. */
-export const isolated = () => "isolated" as const;
+export const isolated = layout("isolated");
 /** Co-locate sibling instances under an enclosing authority. Row identities remain isolated. */
-export const pooled = () => "pooled" as const;
+export const pooled = layout("pooled");
 /** Ephemeral state lasts only for the active instance. */
 export const memory = () => "memory" as const;
+/** Set maxCommits to zero at creation for watches without replay.
+ * Online migration catch-up and resumable change feeds require history. */
+export interface OwnedHistory {
+    readonly maxCommits?: number;
+    readonly maxAgeMs?: number;
+}
 /** A local implementation of a module. Placement belongs to the binding. */
 export function owned<
     const M extends ModuleNode & {
@@ -95,11 +120,14 @@ export function owned<
         readonly storage?: never;
     },
     const S extends StorageLayout = "isolated",
->(module: M, options?: { readonly storage: S }) {
-    return immutableDefinition({ ...module, storage: options?.storage ?? "isolated" }) as Omit<
-        M,
-        "storage"
-    > & { readonly storage: S };
+>(module: M, options?: { readonly storage?: S; readonly history?: OwnedHistory }) {
+    if (options?.storage === "memory" && options.history)
+        throw new TypeError("Memory instances do not retain change history.");
+    return immutableDefinition({
+        ...module,
+        storage: options?.storage ?? "isolated",
+        ...(options?.history && { history: options.history }),
+    }) as Omit<M, "storage"> & { readonly storage: S; readonly history?: OwnedHistory };
 }
 
 export interface PackagedModule<IR extends OntologyIR = OntologyIR> extends Pick<
@@ -116,16 +144,180 @@ export interface UpstreamModule extends ModuleComposition {
 export interface ComposedModule extends ModuleComposition {
     readonly ontology: OntologyIR;
     readonly compose: true;
+    readonly aliases?: Readonly<Record<string, ContractAliases>>;
 }
-/** Serve one public contract from disjoint, already authorized imports. */
-export function compose<const IR extends OntologyIR, const I extends ModuleImports>({
-    ontology,
-    imports,
-}: {
+
+type Local<K, A> = K extends keyof A ? A[K] & string : K;
+type Rename<M, A> = { [K in keyof M as Local<K, A> & string]: M[K] };
+type End<E extends { objectType: string }, A> = Omit<E, "objectType"> & {
+    objectType: Local<E["objectType"], A>;
+};
+type RenameLink<L, A> = L extends OntologyIR["linkTypes"][number]
+    ? Omit<L, "source" | "target"> & { source: End<L["source"], A>; target: End<L["target"], A> }
+    : never;
+type AliasView<
+    IR extends OntologyIR,
+    A extends ContractAliases,
+    L extends readonly OntologyIR["linkTypes"][number][] = readonly RenameLink<
+        IR["linkTypes"][number],
+        A["objectTypes"]
+    >[],
+> =
+    IR extends TypedOntology<infer O extends OntologyDefinition, infer T, infer Id>
+        ? TypedOntology<
+              {
+                  context: O["context"];
+                  objectTypes: Rename<O["objectTypes"], A["objectTypes"]>;
+                  actionTypes: Rename<O["actionTypes"], A["actionTypes"]>;
+                  functions: Rename<O["functions"], A["functions"]>;
+                  linkTypes: LinkModel<L, keyof Rename<O["objectTypes"], A["objectTypes"]>>;
+              },
+              T,
+              Id,
+              L
+          >
+        : OntologyIR;
+
+type AliasInput<C extends ModuleContract> = {
+    readonly [K in keyof ContractAliases]?: Partial<Record<Keys<Model<ContractIR<C>>[K]>, string>>;
+};
+/** Import an existing provider under local names. Only the composed surface
+ * sees these names. Linking and version checks still use the original contract. */
+export function alias<
+    const C extends ModuleContract,
+    const A extends ContractAliases & AliasInput<NoInfer<C>>,
+>(
+    contract: C,
+    names: A & {
+        [K in keyof A]: K extends keyof AliasInput<C>
+            ? Record<Exclude<keyof A[K], keyof NonNullable<AliasInput<C>[K]>>, never>
+            : never;
+    }
+) {
+    return immutableDefinition({ contract, aliases: names });
+}
+type Import = ModuleContract | { readonly contract: ModuleContract; readonly aliases: ContractAliases };
+type Imports = Readonly<Record<string, Import>>;
+type Original<I extends Imports> = {
+    [K in keyof I]: I[K] extends { contract: infer C extends ModuleContract } ? C : I[K];
+};
+type Surface<C extends Import> = C extends {
+    contract: infer R extends ModuleContract;
+    aliases: infer A extends ContractAliases;
+}
+    ? AliasView<ContractIR<R>, A>
+    : C extends ModuleContract
+      ? ContractIR<C>
+      : never;
+type Merge<T> = (T extends unknown ? (part: T) => void : never) extends (part: infer M) => void
+    ? { [K in keyof M]: M[K] }
+    : never;
+type Members<I extends Imports> = Surface<I[keyof I]>;
+type Combined<Id extends string, I extends Imports> =
+    Members<I> extends TypedOntology<infer O extends OntologyDefinition, infer T>
+        ? TypedOntology<
+              {
+                  context: Record<string, unknown>;
+                  objectTypes: Merge<O["objectTypes"]>;
+                  actionTypes: Merge<O["actionTypes"]>;
+                  functions: Merge<O["functions"]>;
+                  linkTypes: Merge<O["linkTypes"]>;
+              },
+              Merge<T>,
+              Id,
+              readonly Members<I>["linkTypes"][number][]
+          >
+        : OntologyIR;
+type Composition<IR, I extends Imports> = {
+    readonly ontology: IR;
+    readonly imports: Original<I>;
+    readonly compose: true;
+};
+
+/** With just an ID, expose the disjoint union of the imports' public contracts.
+ * Use an explicit ontology for cross-source links, a public subset or a policy. */
+export function compose<const Id extends string, const I extends Imports>(options: {
+    readonly id: Id;
+    readonly imports: I;
+    readonly ontology?: never;
+}): Composition<Combined<Id, I>, I>;
+export function compose<const IR extends OntologyIR, const I extends Imports>(options: {
     readonly ontology: IR;
     readonly imports: I;
+    readonly id?: never;
+}): Composition<IR, I>;
+export function compose(options: {
+    readonly ontology?: OntologyIR;
+    readonly id?: string;
+    readonly imports: Imports;
 }) {
-    return immutableDefinition({ ontology, imports, compose: true as const });
+    const values = Object.entries(options.imports);
+    const imports: ModuleImports = Object.fromEntries(
+        values.map(([slot, v]) => [slot, "contract" in v ? v.contract : v])
+    );
+    const aliases = Object.fromEntries(
+        values.flatMap(([slot, v]) => ("contract" in v ? [[slot, v.aliases] as const] : []))
+    );
+    if (options.ontology && options.id !== undefined)
+        throw new TypeError("Choose a composed ontology or an ID.");
+    const ontology = options.ontology ?? combinedOntology(options.id, imports, aliases);
+    return immutableDefinition({
+        ontology,
+        imports,
+        compose: true as const,
+        ...(Object.keys(aliases).length && { aliases }),
+    });
+}
+
+function combinedOntology(
+    id: string | undefined,
+    imports: ModuleImports,
+    aliases: Readonly<Record<string, ContractAliases>>
+) {
+    const slots = Object.keys(imports).sort();
+    if (!id?.trim() || !slots.length)
+        throw new TypeError("A composition needs an ID and at least one import.");
+    const sources = slots.map((slot) => {
+        const contract = imports[slot]!;
+        const ir = "ontology" in contract ? contract.ontology : contract;
+        if (ir.context || ir.policy?.actions?.some((rule) => rule.bind?.length))
+            throw new TypeError("Specify the composed ontology for context or action bindings on " + slot);
+        const api = exportedOntology(ir);
+        return Object.hasOwn(aliases, slot) ? aliasSurface(api, aliases[slot]!) : api;
+    });
+    function unique<T>(items: T[], key: (item: T) => string) {
+        const names = new Set<string>();
+        for (const item of items) {
+            const name = key(item);
+            if (names.has(name)) throw new TypeError("Ambiguous composed member " + name);
+            names.add(name);
+        }
+        return items;
+    }
+    const byName = (item: { name: string }) => item.name;
+    return exportedOntology({
+        id,
+        types: unique(
+            sources.flatMap((ir) => ir.types),
+            byName
+        ),
+        objectTypes: unique(
+            sources.flatMap((ir) => ir.objectTypes),
+            byName
+        ),
+        actionTypes: unique(
+            sources.flatMap((ir) => ir.actionTypes),
+            byName
+        ),
+        functions: unique(
+            sources.flatMap((ir) => ir.functions),
+            byName
+        ),
+        linkTypes: unique(
+            sources.flatMap((ir) => ir.linkTypes),
+            linkTypeId
+        ),
+    });
 }
 
 /** A lexical name in one assembly. Only the compiler sees the symbol. A release
@@ -145,6 +337,7 @@ export function parentObject<IR extends OntologyIR>(parent: ModuleSelf<IR>) {
 export type ModuleNode = (
     | (Omit<OntologyModule, "functions"> & {
           readonly storage?: StorageLayout;
+          readonly history?: OwnedHistory;
           /** Inline code survives assembly. The source bundler must replace it before publishing. */
           readonly functions?: Readonly<
               Record<
@@ -154,7 +347,7 @@ export type ModuleNode = (
           >;
       })
     | AdapterModule
-    | (PackagedModule & { readonly storage?: StorageLayout })
+    | (PackagedModule & { readonly storage?: StorageLayout; readonly history?: OwnedHistory })
     | UpstreamModule
     | ComposedModule
 ) &

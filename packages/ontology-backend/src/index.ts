@@ -338,6 +338,9 @@ export interface OntologyBackendService {
     readonly readLimits?: ReadLimits;
     /** Indexed bounded local maintenance; the backend owner schedules it. */
     readonly maintenance?: Effect.Effect<void, BackendError>;
+    /** Local planner decision for one fragment. "unsupported" still allows
+     * residual evaluation. The provider's query() remains the execution boundary. */
+    readonly supports?: import("./query.js").QueryAdapter["supports"];
     /** Query IR produces a projection. An object selection asks the same planner
      * for complete keyed rows and the position observed with them. */
     readonly query: import("./query.js").BackendQuery;

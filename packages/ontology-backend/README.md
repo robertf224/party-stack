@@ -53,12 +53,12 @@ the covered types. In an owned backend this reads the same journal that the writ
 transaction appends to. A cursor older than the retention floor yields `HistoryExpired`.
 `changes.watch` supplies wake-up hints. A reconnecting reader resumes with `pull`.
 
-`makeOntologyBackend` derives an optional local `query.canPushDown(document)`
-hint from the provider's exact execution and group support. A host can use it
-to keep a validated fragment together when routing a composed query. The hint
-is advisory. The receiving query still checks the request and budgets, and
-may decline a particular aggregate expression. Adapter authors continue to
-implement `supports`, `execute` or `group` as appropriate.
+`backend.supports(document)` exposes the same local decision the adapter
+planner uses, including its optional structural cache. In-process layers can
+forward an exact fragment to the child’s authorized `query`. A candidate
+scan still needs the residual evaluator, and an unsupported document may be
+split into independent roots. Physical reads still check the request and
+budgets. A group adapter may decline a particular aggregate expression.
 
 An owned binding with a row policy can instead advertise `changes.mode === "projection"`.
 Start without a cursor for the current authorized rows. Apply the whole response and
@@ -228,7 +228,10 @@ export const openOwnedBackend = Effect.fn("App.openOwnedBackend")(function* (
 ```
 
 For ephemeral presence, `history: { maxCommits: 0 }` selects query and watch
-without a replay journal. This is a storage mode chosen at initial creation.
+without a replay journal. The store never opens native capture in this mode.
+When replay is enabled a driver can decline capture at initial creation by returning
+`undefined`. The owned backend then uses its portable transactional journal.
+The instance keeps its original mode and log identity on every reopen.
 The backend does not claim resumable delivery or provide a replication cursor.
 The [host](../ontology-host/README.md) selects it for `owned(module, { storage: memory() })`.
 

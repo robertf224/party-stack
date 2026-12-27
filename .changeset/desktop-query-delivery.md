@@ -1,16 +1,31 @@
 ---
 "@party-stack/duckdb-ontology": minor
 "@party-stack/ontology-backend": minor
-"@party-stack/ontology-host": patch
+"@party-stack/ontology-host": minor
+"@party-stack/ontology-spec": minor
+"@party-stack/ontology-storage": minor
+"@party-stack/runtime": minor
+"@party-stack/sql-ontology-storage": patch
+"@party-stack/ontology-server": patch
+"@party-stack/foundry-ontology": patch
 "@party-stack/ontology-replica": patch
 "@party-stack/ontology": patch
 ---
 
-Use `makeDuckDbBackend({ ...options, action })` to bind individual writes, including
-writes to mounted DuckLake tables. Relations remain read-only by default.
+Use `makeDuckDbTables` with a dedicated DuckDB or DuckLake connection for an
+owned store with native scalar scans and aggregates. For external relations,
+`makeDuckDbBackend({ ...options, action })` can bind individual writes.
 
-A backend query can signal native execution through an optional local
-`canPushDown` hint. Hosts preserve native fragments through unrestricted,
+Use `Platform.withStorage` and `owned(module, { storage: isolated("analytics") })`
+to place an owned module in a named store. Set `history.maxCommits` to zero to
+create an instance with watches and receipts but no replay. Tables drivers
+can satisfy an index natively or decline an advisory index with `indexStrategy`.
+
+Use `compose({ id, imports })` to infer a disjoint public contract. Resolve
+collisions explicitly with `alias(contract, { objectTypes: { User: "Agent" } })`.
+The original provider contract still governs installation and authorization.
+
+Backends expose the adapter planner’s existing `supports` decisions locally. Hosts preserve native fragments through unrestricted,
 same-schema bindings and compositions while retaining policy checks and read limits.
 
 An optimistic submission without a local implementation now reports

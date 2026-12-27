@@ -1,5 +1,5 @@
-import { makeOntologyBackend } from "@party-stack/ontology-backend";
-import { retainQueryDemand } from "@party-stack/ontology-backend/query";
+import { makeOntologyBackend, objectRead } from "@party-stack/ontology-backend";
+import { queryObjectTypes, retainQueryDemand } from "@party-stack/ontology-backend/query";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
 import { Effect, Stream } from "effect";
 import type { ReplicaService } from "./engine.js";
@@ -33,7 +33,8 @@ export const makeCachedProxy = Effect.fn("OntologyProxy.make")(function* (option
         if (generation === state.writeGeneration) state.dirtyTypes = [];
     });
     const {
-        query: _upstreamQuery,
+        supports,
+        query: upstreamQuery,
         liveQuery: _liveQuery,
         speculative: _parent,
         changes,
@@ -51,8 +52,33 @@ export const makeCachedProxy = Effect.fn("OntologyProxy.make")(function* (option
         const events = yield* remote;
         return Stream.merge(events.pipe(Stream.as(undefined)), local, { haltStrategy: "either" });
     });
+    // Keep scalar projections on a single collection next to its cached rows,
+    // even if the source can also evaluate the expressions. A grouped or
+    // correlated result can be much smaller than its underlying collections.
+    const forward = (doc: Parameters<NonNullable<typeof supports>>[0]) => {
+        if (options.confirmed === false || !supports) return false;
+        if (doc.select.length !== 1) return false;
+        const root = doc.select[0]!;
+        if (root.kind !== "sub") return false;
+        const q = root.value.query;
+        return (
+            !!(
+                q.groupBy ||
+                q.select.some((s) => s.kind === "sub") ||
+                (q.where && (queryObjectTypes(options.replica.ir, doc)?.length ?? 0) > 1)
+            ) && supports(doc).execute === "exact"
+        );
+    };
     return makeOntologyBackend({
         ...upstream,
+        // The cache answers object scans itself. A committed aggregate or
+        // join can stay together at the upstream without pulling every row.
+        // Never skip a local speculative overlay by forwarding such a read.
+        supports: (document) => ({
+            execute: objectRead(document) ? "exact" : forward(document) ? "exact" : "unsupported",
+            watch: watch && (supports?.(document).watch ?? "exact") === "exact" ? "exact" : "unsupported",
+        }),
+        execute: (document, settings) => (forward(document) ? upstreamQuery(document, settings) : undefined),
         watch:
             watch &&
             ((document) => {

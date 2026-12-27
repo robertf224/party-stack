@@ -23,3 +23,5 @@ export const nodeExecutor = (connection: DuckDBConnection): DuckDbExecutor => ({
                 }),
         }),
 });
+
+export { makeDuckDbTables, type DuckDbTablesOptions } from "./tables.js";

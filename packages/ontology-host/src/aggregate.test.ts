@@ -1,5 +1,13 @@
 import { BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
-import { adapter, compose, module, provide, schema as s } from "@party-stack/ontology-spec";
+import {
+    adapter,
+    cachedProxy,
+    compose,
+    module,
+    provide,
+    proxy,
+    schema as s,
+} from "@party-stack/ontology-spec";
 import { count, field, selectField, sub, eq, literal } from "@party-stack/ontology-spec/query/ir";
 import { build } from "@party-stack/ontology-storage/module";
 import { Platform, MemoryRuntime } from "@party-stack/runtime";
@@ -177,4 +185,54 @@ test("delegated fragments preserve the narrower limits of the caller and provide
     );
     expect(result).toEqual({ totals: [{ total: 123 }] });
     expect(limits).toEqual([{ maxOverfetchFactor: 2, maxUnboundedRows: 16 }]);
+});
+
+test("forward a native group through a nested composition, proxy, and cache without materializing the source", async () => {
+    const calls: string[] = [];
+    const backing = makeOntologyBackend({
+        ir: events,
+        name: "events",
+        sourceId: "events",
+        action: () => undefined,
+        executeFunction: () => Effect.die("no functions"),
+        supports: (document) => ({
+            execute:
+                document.select[0]?.kind === "sub" && document.select[0].value.query.groupBy
+                    ? "exact"
+                    : "unsupported",
+            watch: "unsupported",
+        }),
+        execute: (document, options) => {
+            calls.push("execute");
+            expect(document.select).toHaveLength(1);
+            expect(options?.readLimits?.maxUnboundedRows).toBe(2);
+            return Effect.succeed({ totals: [{ total: 25000 }] });
+        },
+        scan: () => Effect.die("unexpected enumeration"),
+    });
+    const source = provide(proxy(events), { upstream: adapter(events, "source") });
+    const cached = provide(cachedProxy(events), { upstream: source });
+    const inner = provide(compose({ id: "inner", imports: { events } }), { events: cached });
+    const root = provide(compose({ id: "root", imports: { saved, inner: inner.ontology } }), {
+        saved: module({ ontology: saved }),
+        inner,
+    });
+    const result = await Effect.runPromise(
+        Effect.scoped(
+            Effect.gen(function* () {
+                const host = yield* makeHost({
+                    adapters: { source: { version: "1", open: () => Effect.succeed(backing) } },
+                });
+                yield* host.deploy("nested", build(root));
+                const access = yield* host.bind("nested", root.ontology);
+                const opened = yield* access.get({});
+                return yield* opened.backend.query(
+                    { select: [tasks, summary] },
+                    { readLimits: { maxUnboundedRows: 2, maxOverfetchFactor: 1 } }
+                );
+            }).pipe(Effect.provide(Platform.layer(MemoryRuntime.layer)))
+        )
+    );
+    expect(result).toEqual({ tasks: [], totals: [{ total: 25000 }] });
+    expect(calls).toEqual(["execute"]);
 });

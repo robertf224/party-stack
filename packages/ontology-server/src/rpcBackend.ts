@@ -150,6 +150,9 @@ export function makeRpcBackend(
             }
         ),
         acknowledgeDelivery,
+        // The remote planner can accept a full validated document. It picks
+        // its physical plan and limits locally. No capability probe over RPC.
+        supports: () => ({ execute: "exact", watch: description.watch ? "exact" : "unsupported" }),
         query: queryHandler(
             (document, settings) => operations.query(document, settings?.inputs),
             (subset) =>

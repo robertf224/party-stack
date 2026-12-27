@@ -63,7 +63,8 @@ It starts a temporary server and browser profiles, closes them, and removes thei
 data. Set `CAPTURE` to an existing directory to keep screenshots.
 
 The [storage experiment](src/storage.test.ts) is separate from the desktop UI.
-It queries transactional projects and telemetry in one composed ontology. By
+It composes two owned modules. The default store holds projects and the named
+analytics store holds telemetry with change history disabled. By
 default it runs with SQLite and DuckDB. To exercise PostgreSQL and DuckLake
 locally, set `PARTY_STACK_TEST_POSTGRES_URL` to a disposable test database with
 permission to provision roles and schemas and `DAYBREAK_DUCKLAKE` to the path of a

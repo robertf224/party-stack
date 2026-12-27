@@ -1,11 +1,12 @@
 import {
     makeOntologyBackend,
-    queryHandler,
+    objectRead,
     supportsActionRetry,
     watchObjects,
-    type OntologyBackendService,
 } from "@party-stack/ontology-backend";
 import { objectDocument, planQueryWatch, queryObjectTypes } from "@party-stack/ontology-backend/query";
+import { resolveQuerySources, type ObjectSubset } from "@party-stack/ontology-spec/query/ir";
+import { localName } from "@party-stack/ontology-spec/utils";
 import { Effect, Stream } from "effect";
 import { projectOntologyDefinition } from "./definitionProjection.js";
 import { failure, identity } from "./deployments.js";
@@ -34,9 +35,37 @@ export function composeBackend(
         const slot = lookup(plan.objects, type);
         return slot === undefined ? undefined : inputs.get(slot);
     };
+    const original = (name: string) => localName(plan.originals.objects, name);
+    const mapSource = <S extends { objectType: string }>(source: S) => {
+        const objectType = original(source.objectType);
+        return objectType === source.objectType ? source : { ...source, objectType };
+    };
+    const leaf = (subset: ObjectSubset) => {
+        const source = mapSource(subset.from.source);
+        return source === subset.from.source ? subset : { ...subset, from: { ...subset.from, source } };
+    };
     const files = (source?: OntologyReference["source"]) => source && object(source.objectType)?.view.backend;
     const backends = Array.from(inputs.values(), (s) => s.view.backend);
-    const portable = makeOntologyBackend({
+    // Only an independent fragment entirely owned by one child can move.
+    // A cross-source join needs the composition's scope and residual reader.
+    function owner(fragment: QueryDocument) {
+        if (ir.context) return;
+        const types = queryObjectTypes(ir, fragment);
+        if (!types?.length) return;
+        const part = object(types[0]!);
+        if (!part || part.view.ir.context || !types.every((type) => object(type) === part)) return;
+        const renamed = types.some((type) => type !== original(type));
+        if (renamed && fragment.inputs?.length) return;
+        const document = renamed
+            ? resolveQuerySources(ir, fragment, undefined, {
+                  target: part.view.ir,
+                  source: mapSource,
+                  path: (_, path) => [...path],
+              })
+            : fragment;
+        return { backend: part.view.backend, document };
+    }
+    const backend = makeOntologyBackend({
         ir,
         name: "composition",
         sourceId: identity([
@@ -48,34 +77,73 @@ export function composeBackend(
             }),
         ]),
         context: request.context,
+        supports: (fragment) => {
+            const scan = objectRead(fragment);
+            const child = scan ? undefined : owner(fragment);
+            // Scans call the child's planned reader, so even a child which
+            // needs residual evaluation can answer our leaf exactly.
+            return {
+                execute: scan
+                    ? "exact"
+                    : (child?.backend.supports?.(child.document).execute ?? "unsupported"),
+                watch: scan ? "exact" : "unsupported",
+            };
+        },
+        execute: (fragment, settings) => {
+            const child = owner(fragment);
+            if (
+                !child ||
+                (objectRead(fragment) && child.backend.supports?.(child.document).execute !== "exact")
+            )
+                return;
+            return child.backend.query(child.document, settings);
+        },
         networks: [...new Set(backends.flatMap((b) => b.networks ?? ["internet"]))],
         scan: (selection, _columns, budget) => {
             const type = selection.from.source.objectType;
             const part = object(type);
             return (
-                part?.view.backend.query(selection, { readLimits: budget?.limits }) ??
+                part?.view.backend.query(leaf(selection), { readLimits: budget?.limits }) ??
                 Effect.fail(unavailable())
             );
         },
         watch: watchObjects((subset) => {
             const part = object(subset.from.source.objectType);
-            const watcher = part && planQueryWatch(part.view.ir, objectDocument(subset), part.view.backend);
+            const watcher =
+                part && planQueryWatch(part.view.ir, objectDocument(leaf(subset)), part.view.backend);
             // A composed projection owns no cross-source cursor. A change is
             // a reason to reread, not a delta to apply to another authority.
             return watcher && Effect.map(watcher, Stream.as(undefined));
         }),
         refresh: (subset) => {
             const part = object(subset.from.source.objectType);
-            return part?.view.backend.refresh?.(subset);
+            return part?.view.backend.refresh?.(leaf(subset));
         },
-        action: (name) => {
-            const slot = lookup(plan.actions, name);
+        action: (local) => {
+            const slot = lookup(plan.actions, local);
+            const name = localName(plan.originals.actions, local);
             const source = slot && inputs.get(slot)?.view.backend;
-            if (!source) return;
+            if (!source || !slot) return;
+            const names = Object.hasOwn(plan.aliases, slot) ? plan.aliases[slot]?.objectTypes : undefined;
             const advertised = source.actionCapabilities?.find((c) => c.name === name);
             return {
                 supportsIdempotency: supportsActionRetry(source, name),
-                apply: (invocation) => source.applyAction({ ...invocation, name }),
+                apply: (invocation) =>
+                    source.applyAction({ ...invocation, name }).pipe(
+                        Effect.map((receipt) =>
+                            !receipt.affected
+                                ? receipt
+                                : {
+                                      ...receipt,
+                                      affected: receipt.affected.flatMap((target) => {
+                                          const objectType = localName(names, target.objectType);
+                                          return lookup(plan.objects, objectType) === slot
+                                              ? [{ ...target, objectType }]
+                                              : [];
+                                      }),
+                                  }
+                        )
+                    ),
                 validate:
                     source.validateAction && advertised?.validate !== false
                         ? (params, options) => source.validateAction!(name, params, options)
@@ -89,7 +157,9 @@ export function composeBackend(
         executeFunction: (name, params, uploads) => {
             const slot = lookup(plan.functions, name);
             const source = slot && inputs.get(slot)?.view.backend;
-            return source ? source.executeFunction(name, params, uploads) : Effect.fail(unavailable());
+            return source
+                ? source.executeFunction(localName(plan.originals.functions, name), params, uploads)
+                : Effect.fail(unavailable());
         },
         attachments: backends.some((b) => b.attachments)
             ? {
@@ -107,25 +177,6 @@ export function composeBackend(
               }
             : undefined,
     });
-    // Route an independent projection only when one binding owns its entire
-    // dependency set. Always call the child's *authorized* query. Siblings,
-    // correlated reads and lookups still share the normal residual planner.
-    function destination(fragment: QueryDocument) {
-        const types = queryObjectTypes(ir, fragment);
-        if (!types?.length || ir.context) return;
-        const part = object(types[0]!);
-        if (!part || part.view.ir.context || !types.every((type) => object(type) === part)) return;
-        const run = part.view.backend.query;
-        return run.canPushDown?.(fragment) ? run : undefined;
-    }
-    const backend: OntologyBackendService = {
-        ...portable,
-        query: queryHandler(
-            (document, settings) => (destination(document) ?? portable.query)(document, settings),
-            (subset, settings) => portable.query(subset, settings),
-            (fragment) => !!destination(fragment)
-        ),
-    };
     const follow: FollowReference = (ref, grant) =>
         ref.source
             ? (object(ref.source.objectType)?.follow(ref, grant) ?? Effect.fail(unavailable()))
@@ -133,10 +184,26 @@ export function composeBackend(
     // The release describes the largest possible contract. Specialize it
     // for this principal before granting that contract a second time.
     function visible(surface: OntologyIR) {
-        const views = [...inputs.values()].map(({ view }) => view.ir);
-        const types = new Map(
-            views.flatMap((ir) => ir.objectTypes.map((type) => [type.name, type.properties] as const))
-        );
+        // Resolve the owning slot before looking up the original name.
+        // A namesake on another input cannot grant properties or actions.
+        const types = new Map<string, OntologyIR["objectTypes"][number]["properties"]>();
+        const actions: string[] = [],
+            functions: string[] = [];
+        for (const [slot, { view }] of inputs) {
+            const names = Object.hasOwn(plan.aliases, slot) ? plan.aliases[slot] : undefined;
+            for (const type of view.ir.objectTypes) {
+                const local = localName(names?.objectTypes, type.name);
+                if (lookup(plan.objects, local) === slot) types.set(local, type.properties);
+            }
+            for (const action of view.ir.actionTypes) {
+                const local = localName(names?.actionTypes, action.name);
+                if (lookup(plan.actions, local) === slot) actions.push(local);
+            }
+            for (const fn of view.ir.functions) {
+                const local = localName(names?.functions, fn.name);
+                if (lookup(plan.functions, local) === slot) functions.push(local);
+            }
+        }
         const properties = surface.objectTypes.map((t) => {
             const names = new Set(types.get(t.name)?.map((p) => p.name));
             return [t.name, t.properties.filter((p) => names.has(p.name)).map((p) => p.name)] as const;
@@ -145,8 +212,8 @@ export function composeBackend(
             ir: surface,
             allowedObjectTypeProperties: Object.fromEntries(properties),
             filterSchemaByAuthorization: true,
-            visibleActionTypes: views.flatMap((ir) => ir.actionTypes.map((a) => a.name)),
-            visibleFunctions: views.flatMap((ir) => ir.functions.map((f) => f.name)),
+            visibleActionTypes: actions,
+            visibleFunctions: functions,
         });
         // A field granted conditionally can be missing from individual rows.
         for (const type of projected.objectTypes) {

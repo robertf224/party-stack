@@ -7,6 +7,7 @@ import {
     module as makeModule,
     owned,
     memory as volatileStorage,
+    isolated,
     exportedOntology,
     provide,
     schema as s,
@@ -574,4 +575,40 @@ it.live("a served application can only narrow an authorized binding", () =>
         const other = yield* (yield* root.get({ ...principal, user: "bob" })).projected(exports);
         expect((yield* other.backend.query(rows)).rows).toEqual([]);
     }).pipe(Effect.provide(memory))
+);
+
+it.effect("refuses an unbound store at plan time without creating a deployment", () =>
+    Effect.gen(function* () {
+        const host = yield* makeHost();
+        const source = build(owned(module, { storage: isolated("archive") }));
+        expect(yield* Effect.isFailure(host.plan("reports", source))).toBe(true);
+        expect(yield* Effect.isFailure(host.deploy("reports", source))).toBe(true);
+        expect(yield* Effect.isFailure(host.current("reports"))).toBe(true);
+        expect(() => build(owned(module, { history: { maxCommits: -1 } }))).toThrow();
+        expect(() => owned(module, { storage: volatileStorage(), history: { maxCommits: 10 } })).toThrow();
+    }).pipe(Effect.provide(memory))
+);
+it.effect("a named persistent store can retain action receipts without retaining replay history", () =>
+    Effect.gen(function* () {
+        const host = yield* makeHost();
+        const storage = isolated("archive");
+        const choice = build(owned(module, { storage, history: { maxCommits: 0 } }));
+        const plan = yield* host.plan("reports", choice);
+        expect(plan.nodes[0]).toMatchObject({ storage, history: { maxCommits: 0 } });
+        yield* host.deploy(plan);
+        const binding = yield* host.bind("reports", api);
+        const { backend } = yield* binding.get(principal);
+        expect(backend.changes).toBeUndefined();
+        expect(backend.watch).toBeDefined();
+        const response = yield* backend.applyAction(request);
+        expect((yield* backend.applyAction(request)).outcome).toEqual(response.outcome);
+        expect((yield* backend.query(rows)).rows).toHaveLength(1);
+        expect(yield* Effect.isFailure(host.plan("reports", build(owned(module, { storage }))))).toBe(true);
+        expect(
+            yield* Effect.isFailure(
+                host.deploy("reports", build(owned(module, { history: { maxCommits: 0 } })))
+            )
+        ).toBe(true);
+        expect((yield* backend.query(rows)).rows).toHaveLength(1);
+    }).pipe(Effect.provide(memory.pipe(Platform.withStorage("archive", Platform.layer(MemoryRuntime.layer)))))
 );

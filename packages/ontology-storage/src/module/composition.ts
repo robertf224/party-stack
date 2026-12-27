@@ -1,10 +1,14 @@
 import { exportedOntology } from "@party-stack/ontology-spec";
-import { referenceTargets } from "@party-stack/ontology-spec/utils";
+import { aliasSurface, referenceTargets, type ContractAliases } from "@party-stack/ontology-spec/utils";
 import { ontologyDefinitionContractSignature } from "../definition.js";
 import type { OntologyIR } from "@party-stack/ontology-spec";
 
 /** Each public member has one owner, which is an ordinary import slot. */
+type Renames = Readonly<Record<string, string>>;
 export interface CompositionPlan {
+    /** Original names by public member. Sparse, with identity as the default. */
+    readonly originals: { readonly objects: Renames; readonly actions: Renames; readonly functions: Renames };
+    readonly aliases: Readonly<Record<string, ContractAliases>>;
     readonly objects: Readonly<Record<string, string>>;
     readonly actions: Readonly<Record<string, string>>;
     readonly functions: Readonly<Record<string, string>>;
@@ -12,8 +16,23 @@ export interface CompositionPlan {
 
 export function planComposition(
     ir: OntologyIR,
-    imports: readonly (readonly [string, OntologyIR])[]
+    providers: readonly (readonly [string, OntologyIR])[],
+    aliases: Readonly<Record<string, ContractAliases>> = {}
 ): CompositionPlan {
+    const slots = new Map(providers);
+    for (const slot of Object.keys(aliases))
+        if (!slots.has(slot)) throw new TypeError("Unknown aliased import " + slot);
+    const imports = providers.map(
+        ([slot, source]) =>
+            [slot, Object.hasOwn(aliases, slot) ? aliasSurface(source, aliases[slot]!) : source] as const
+    );
+    function reverse(owners: Map<string, string>, kind: keyof ContractAliases) {
+        const result = new Map<string, string>();
+        for (const [slot, slotAliases] of Object.entries(aliases))
+            for (const [source, name] of Object.entries(slotAliases[kind] ?? {}))
+                if (owners.get(name) === slot && name !== source) result.set(name, source);
+        return Object.freeze(Object.fromEntries(result));
+    }
     // Match the calls made by the composition. Its own policy can bind
     // additional arguments before forwarding the call to a source.
     const expected = exportedOntology({ ...ir, policy: undefined });
@@ -67,6 +86,12 @@ export function planComposition(
                 throw new TypeError("Incompatible named types in " + slot);
         }
     return Object.freeze({
+        aliases,
+        originals: Object.freeze({
+            objects: reverse(objects.slots, "objectTypes"),
+            actions: reverse(actions.slots, "actionTypes"),
+            functions: reverse(functions.slots, "functions"),
+        }),
         objects: Object.freeze(Object.fromEntries(objects.slots)),
         actions: Object.freeze(Object.fromEntries(actions.slots)),
         functions: Object.freeze(Object.fromEntries(functions.slots)),

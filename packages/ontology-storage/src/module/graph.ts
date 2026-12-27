@@ -29,7 +29,14 @@ import {
     satisfiesModuleVersion,
 } from "./release.js";
 export { contractId };
-import type { ModuleNode, ModuleProvider, ModuleRelease, OntologyIR } from "@party-stack/ontology-spec";
+import type {
+    ModuleNode,
+    ModuleProvider,
+    ModuleRelease,
+    OntologyIR,
+    StorageLayout,
+    OwnedHistory,
+} from "@party-stack/ontology-spec";
 
 const text = Schema.NonEmptyString;
 const names = Schema.Array(text);
@@ -45,11 +52,32 @@ const instance = Schema.Struct({
         Schema.Struct({
             kind: Schema.Literal("owned"),
             release: text,
-            storage: Schema.optional(Schema.Literals(["pooled", "memory"])),
+            history: Schema.optional(
+                Schema.Struct({
+                    maxCommits: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+                    maxAgeMs: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+                })
+            ),
+            storage: Schema.optional(
+                Schema.Union([
+                    Schema.Literals(["pooled", "memory"]),
+                    Schema.Struct({ store: text, layout: Schema.Literals(["isolated", "pooled"]) }),
+                ])
+            ),
         }),
         Schema.Struct({
             kind: Schema.Literal("composed"),
             ontology: OntologyIRSchema,
+            aliases: Schema.optional(
+                Schema.Record(
+                    text,
+                    Schema.Struct({
+                        objectTypes: Schema.optional(Schema.Record(text, text)),
+                        actionTypes: Schema.optional(Schema.Record(text, text)),
+                        functions: Schema.optional(Schema.Record(text, text)),
+                    })
+                )
+            ),
         }),
         Schema.Struct({
             kind: Schema.Literal("adapter"),
@@ -217,6 +245,8 @@ export function verifyGraph(input: unknown, expectedId?: string): ReleaseGraph {
             )
                 throw new TypeError("Expected the referring object of the immediate parent.");
         }
+        if (impl.kind === "owned" && impl.storage === "memory" && impl.history)
+            throw new TypeError("Memory instances do not retain change history.");
         const path = JSON.parse(id) as NodePath;
         const expected =
             impl.kind === "upstream" || impl.kind === "composed" ? new Set<string>() : referenceTargets(ir);
@@ -297,7 +327,7 @@ export function verifyGraph(input: unknown, expectedId?: string): ReleaseGraph {
                 const input = done.get(edge.target) ?? nodeContract(graph, edge.target);
                 return [name, input.ontology] as const;
             });
-            plans.set(node, planComposition(ir, inputs));
+            plans.set(node, planComposition(ir, inputs, impl.aliases));
         }
         active.delete(id);
         done.set(id, contract);
@@ -338,7 +368,8 @@ export function build(
     const active = new Set<ModuleNode>();
     function owned(
         input: ModuleRelease,
-        storage?: "isolated" | "pooled" | "memory"
+        storage?: StorageLayout,
+        history?: OwnedHistory
     ): ReleaseNode["implementation"] {
         const release = verifyRelease(input);
         releases.set(release.id, release);
@@ -346,6 +377,7 @@ export function build(
             kind: "owned",
             release: release.id,
             ...(storage !== undefined && storage !== "isolated" && { storage }),
+            ...(history && { history }),
         };
     }
     const lexical = new Map<symbol, NodePath>();
@@ -361,8 +393,9 @@ export function build(
             version,
             exports: selection,
             storage,
+            history,
             ...source
-        } = definition as ModuleNode & { storage?: "isolated" | "pooled" | "memory" };
+        } = definition as ModuleNode & { storage?: StorageLayout; history?: OwnedHistory };
         for (const scope of scopes ?? []) {
             if (typeof scope !== "symbol" || lexical.has(scope)) throw new TypeError("Invalid module scope.");
             lexical.set(scope, current);
@@ -380,18 +413,24 @@ export function build(
             )
                 throw new TypeError("Unexpected implementation options for a packaged release.");
             bundle = source.release;
-            implementation = owned(bundle, storage);
+            implementation = owned(bundle, storage, history);
         } else if ("compose" in source) {
             if (
+                history !== undefined ||
                 storage !== undefined ||
-                Object.keys(source).some((k) => k !== "ontology" && k !== "compose") ||
+                Object.keys(source).some((k) => k !== "ontology" && k !== "compose" && k !== "aliases") ||
                 source.compose !== true
             )
                 throw new TypeError("Unexpected options for a composition.");
-            implementation = { kind: "composed", ontology: source.ontology };
+            implementation = {
+                kind: "composed",
+                ontology: source.ontology,
+                ...(source.aliases && { aliases: source.aliases }),
+            };
         } else if ("adapter" in source || "upstream" in source) {
             const kind = "adapter" in source ? "adapter" : "upstream";
             if (
+                history !== undefined ||
                 storage !== undefined ||
                 Object.keys(source).some(
                     (k) => k !== "ontology" && k !== kind && !(kind === "adapter" && k === "egress")
@@ -421,7 +460,7 @@ export function build(
                 ...(version !== undefined && { version }),
                 ...(imports && { imports }),
             });
-            implementation = owned(bundle, storage);
+            implementation = owned(bundle, storage, history);
         }
         const egressBindings = [...egress].sort().map((slot) => {
             const binding = Object.hasOwn(bindings ?? {}, slot) && bindings?.[slot];

@@ -330,6 +330,27 @@ messages. An overflow closes the socket and returns an error.
 
 ## Combining sources
 
+Use `compose({ id, imports })` for the union of public contracts. A collision
+requires a local name. For example, two services can both publish `User`.
+
+```ts
+const desk = compose({
+    id: "desk",
+    imports: {
+        sales: alias(people, { objectTypes: { User: "Customer" }, actionTypes: { add: "addCustomer" } }),
+        support: alias(people, { objectTypes: { User: "Agent" }, actionTypes: { add: "addAgent" } }),
+    },
+});
+const app = provide(desk, { sales: salesModule, support: supportModule });
+```
+
+The [two-source test](src/composition.test.ts) writes the same key in both
+stores. Each import keeps its original contract and policy. Local names apply
+to object types, action types and functions. Types carrying source-bound
+handles keep their original object names so grants remain unambiguous.
+For custom links, context, a narrower surface or a policy, give the composition
+an explicit ontology.
+
 The [document editor](src/editor.test.ts) presents one public ontology using
 `compose({ ontology: editor, imports: { document, writing, cursors } })`.
 Supply `document: parentObject(self)` to read just the document holding
@@ -340,7 +361,7 @@ runs on one source. A separate, revision-checked save writes searchable content
 to the library. Coordinate retries explicitly when a workflow crosses sources.
 
 The [mixed storage example](../../apps/desktop/src/storage.test.ts) uses an
-owned Projects module and an adapter backed by DuckDB or DuckLake. One read
+owned Projects module and another owned module stored in DuckDB or DuckLake. One read
 returns projects and a count and sum over spans. Each provider owns its
 transaction. The result has no common snapshot across the two stores.
 

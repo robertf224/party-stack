@@ -134,8 +134,9 @@ const address = (path: Path) =>
             node.implementation.kind === "owned" ? (node.implementation.storage ?? "isolated") : undefined;
         // A pure composition creates no store. Its imported writing and
         // presence implementations inherit the nearest enclosing workspace.
-        const storageOwner = path.crossed && storage === "isolated" ? owner : (path.storageOwner ?? parent);
-        const layout = storage === "pooled" ? identity([deployment.name, path.node]) : undefined;
+        const placement = typeof storage === "object" ? storage.layout : storage;
+        const storageOwner = path.crossed && placement === "isolated" ? owner : (path.storageOwner ?? parent);
+        const layout = placement === "pooled" ? identity([deployment.name, path.node]) : undefined;
         return {
             id,
             owner,
@@ -195,6 +196,15 @@ export const makeHost = Effect.fn("Host.make")(function* (
         const graph = yield* typeof input === "string" ? catalog.resolve(input) : catalog.inspect(input);
         const versions = new Map<string, string>();
         for (const node of Object.values(graph.nodes)) {
+            if (
+                node.implementation.kind === "owned" &&
+                typeof node.implementation.storage === "object" &&
+                !platform.stores?.has(node.implementation.storage.store)
+            )
+                return yield* failure(
+                    "InvalidConfiguration",
+                    "Missing storage for " + node.implementation.storage.store + "."
+                );
             if (node.implementation.kind !== "adapter") continue;
             const id = node.implementation.name;
             const version = adapters.get(id)?.version;
@@ -414,7 +424,7 @@ export const makeHost = Effect.fn("Host.make")(function* (
                         yield* catalog.check(deployment);
                         const installed = yield* install(graph.releases[impl.release]!, {
                             ...options.functions,
-                            ...(impl.storage === "memory" && { history: { maxCommits: 0 } }),
+                            history: impl.storage === "memory" ? { maxCommits: 0 } : impl.history,
                             expected: current ? revisionGuard(current) : null,
                         });
                         return { backend: yield* installed.open, ir };

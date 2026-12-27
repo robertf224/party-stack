@@ -369,25 +369,18 @@ export type Scan = (
 ) => Effect.Effect<BackendSnapshot, BackendError>;
 type SelectionQuery = (selection: ObjectSubset, settings?: ReadSettings) => ReturnType<Scan>;
 export interface BackendQuery {
-    /** Optional local planning hint for a validated document. Calling the
-     * query still goes through all normal checks, budgets and error handling. */
-    readonly canPushDown?: (document: QueryDocument) => boolean;
     (document: QueryDocument, options?: Settings): Effect.Effect<Record<string, unknown>, BackendError>;
     (selection: ObjectSubset, settings?: ReadSettings): Effect.Effect<BackendSnapshot, BackendError>;
 }
 
 /** Keep coverage metadata out of projected results, even for an identity projection. */
-export function queryHandler(
-    execute: DocumentQuery,
-    scan: SelectionQuery,
-    canPushDown?: BackendQuery["canPushDown"]
-): BackendQuery {
+export function queryHandler(execute: DocumentQuery, scan: SelectionQuery): BackendQuery {
     function query(document: QueryDocument, options?: Settings): ReturnType<DocumentQuery>;
     function query(selection: ObjectSubset, settings?: ReadSettings): ReturnType<Scan>;
     function query(request: QueryDocument | ObjectSubset, options?: Settings) {
         return "from" in request ? scan(request, options) : execute(request, options);
     }
-    return canPushDown ? Object.assign(query, { canPushDown }) : query;
+    return query;
 }
 
 export type QuerySupport = {
@@ -438,7 +431,9 @@ export interface QueryAdapter {
     /** Already known indexes. A unique equality or membership lookup gives
      * the planner a small cardinality estimate without querying statistics. */
     readonly indexes?: (objectType: string) => readonly Index[];
-    readonly execute?: DocumentQuery;
+    /** Decline before I/O to let the planner lower the fragment. Failed
+     * operations are never retried as a different physical plan. */
+    readonly execute?: (...args: Parameters<DocumentQuery>) => ReturnType<DocumentQuery> | undefined;
     readonly liveQuery?: MaintainQuery;
     /** Optional retained whole-object delivery for replica caches. */
     readonly openDelivery?: OpenDelivery;
@@ -761,7 +756,11 @@ export function makeOntologyBackend(
                         const pk = ir.objectTypes.find(
                             (o) => o.name === part.from.source.objectType
                         )?.primaryKey;
-                        return execute(objectDocument(part, columns), { readLimits: remaining?.limits }).pipe(
+                        const answer = execute(objectDocument(part, columns), {
+                            readLimits: remaining?.limits,
+                        });
+                        if (!answer) return Effect.fail(unsupported("No supported object reader."));
+                        return answer.pipe(
                             Effect.flatMap(({ rows }): ReturnType<Scan> => {
                                 if (!pk || !Array.isArray(rows))
                                     return Effect.fail(unsupported("Missing query identity."));
@@ -948,21 +947,21 @@ export function makeOntologyBackend(
                 openDelivery
             ),
         watch: watch && planWatch,
-        query: queryHandler(
-            run,
-            (subset, settings) => read(subset, undefined, settings?.readLimits),
-            group || execute
-                ? (document) => {
-                      if (execute && (support(document)?.execute ?? "exact") === "exact") return true;
-                      const root = document.select[0];
-                      return Boolean(
-                          group &&
-                          document.select.length === 1 &&
-                          root?.kind === "sub" &&
-                          root.value.query.groupBy
-                      );
-                  }
-                : undefined
-        ),
+        // One planner decision serves the local evaluator and surrounding
+        // layers. Never promote an inexact candidate scan to a projection.
+        supports: (document) => {
+            const choice = support(document);
+            const root = document.select[0];
+            const grouped =
+                group && document.select.length === 1 && root?.kind === "sub" && root.value.query.groupBy;
+            return {
+                ...choice,
+                execute:
+                    choice?.execute ??
+                    (execute || grouped || (scan && objectRead(document)) ? "exact" : "unsupported"),
+                watch: watch ? (choice?.watch ?? "exact") : "unsupported",
+            };
+        },
+        query: queryHandler(run, (subset, settings) => read(subset, undefined, settings?.readLimits)),
     };
 }

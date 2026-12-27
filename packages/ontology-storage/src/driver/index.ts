@@ -121,9 +121,13 @@ export interface DriverTransaction {
         layout: import("../module/columns.js").ColumnLayout
     ) => Effect.Effect<void, OntologyStorageError>;
     readonly dropColumns?: (table: string) => Effect.Effect<void, OntologyStorageError>;
-    /** A declared access path can satisfy a lazy query index without a second
-     * projection and backfill. Application-defined indexes still use the full API. */
-    readonly coversIndex?: (table: string, index: Index) => boolean;
+    /** Native means a matching access path is already installed. Only an
+     * advisory, nonunique index can be skipped. Default to portable entries. */
+    readonly indexStrategy?: (
+        table: string,
+        index: Index,
+        automatic: boolean
+    ) => "native" | "portable" | "skip";
     /** A driver may decline any shape before returning groups. Never
      * expose partially reduced or truncated results as exact. */
     readonly aggregate?: (

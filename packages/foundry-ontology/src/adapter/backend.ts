@@ -764,6 +764,9 @@ export const makeFoundryBackend = Effect.fn("FoundryBackend.make")(function* (op
                 ? { pollIntervalMs: 60_000 }
                 : undefined,
         supports: (document) => {
+            const root = document.select[0];
+            if (document.select.length === 1 && root?.kind === "sub" && root.value.query.groupBy)
+                return { execute: "exact", watch: "unsupported" };
             const request = objectRead(document)?.subset;
             return {
                 // Translation may narrow a pattern to a token prefix. The

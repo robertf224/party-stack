@@ -418,7 +418,8 @@ export const make = Effect.fnUntraced(function* (
                                     })
                                 )
                             ),
-                        coversIndex: (table, index) => columns.layouts.get(table)?.covers(index) ?? false,
+                        indexStrategy: (table, index) =>
+                            columns.layouts.get(table)?.covers(index) ? "native" : "portable",
                         nativeIndexes: true,
                         nativeUnique: dialect !== "sqlite" && !shared,
                         insert: (row) =>

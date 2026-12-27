@@ -204,6 +204,7 @@ it.effect("reuses native capability decisions across literals and splits only de
             ),
         });
         for (const id of ["p1", "p2"]) {
+            expect(adapter.supports!(request(id))).toEqual({ execute: "unsupported", watch: "exact" });
             const result = yield* adapter.query(request(id));
             expect(result).toEqual({ a: [{ id }], b: [{ id }], c: [{ id }] });
             yield* adapter.watch!(request(id))!;

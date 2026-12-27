@@ -1,7 +1,7 @@
 import { immutableDefinition, declaredEgress, type FunctionEgress } from "@party-stack/ontology-spec";
 import { nodeOntology, type ReleaseGraph, type ReleaseNode } from "@party-stack/ontology-storage/module";
 import { identity, type Deployment } from "./deployments.js";
-import type { StorageLayout } from "@party-stack/ontology-spec";
+import type { StorageLayout, OwnedHistory } from "@party-stack/ontology-spec";
 
 export interface PlannedModule {
     /** Stable node in the release graph. A reference edge describes all future instances. */
@@ -18,6 +18,7 @@ export interface PlannedModule {
         | "parentObject";
     readonly adapter?: { readonly name: string; readonly version: string };
     readonly storage?: StorageLayout;
+    readonly history?: OwnedHistory;
     readonly egress?: ReleaseNode["egress"];
     readonly functionEgress?: FunctionEgress;
     readonly revision?: string;
@@ -78,6 +79,9 @@ export function describePlan(
             ...(node.egress && { egress: node.egress }),
             ...(impl.kind === "owned" && {
                 storage: impl.storage ?? "isolated",
+                ...(impl.storage === "memory"
+                    ? { history: { maxCommits: 0 } }
+                    : impl.history && { history: impl.history }),
                 revision: source.releases[impl.release]!.manifest.revision,
             }),
             imports: Object.fromEntries(

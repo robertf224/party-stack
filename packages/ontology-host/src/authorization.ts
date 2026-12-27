@@ -405,17 +405,16 @@ const project = Effect.fnUntraced(function* (
     // Only an unchanged, context-free schema with synthetic all-row grants can
     // delegate a validated projection. A real policy, even if the current rows
     // appear unrestricted, needs the authorized reader and its field masks.
-    const native =
-        !storage &&
-        !input.ir.policy &&
-        !input.ir.context &&
-        backend.query.canPushDown &&
-        fullSchema(input.ir, ir)
-            ? backend.query.canPushDown
+    const supports =
+        !input.ir.policy && !input.ir.context && backend.supports && fullSchema(input.ir, ir)
+            ? backend.supports
             : undefined;
     const projected: OntologyBackendService = {
         name: backend.name,
         sourceId: backend.sourceId,
+        // A projected watch also covers policy dependencies. It cannot
+        // inherit the underlying watcher's exactness.
+        supports: supports && ((fragment) => ({ ...supports(fragment), watch: "unsupported" })),
         networks: backend.networks,
         supportsIdempotency: backend.supportsIdempotency,
         readLimits: backend.readLimits,
@@ -427,44 +426,53 @@ const project = Effect.fnUntraced(function* (
             (document, settings) =>
                 expose(
                     "query",
-                    withRead(
-                        Effect.fnUntraced(function* (source) {
-                            const view = yield* policyView(source, context);
-                            const snapshot = storage && view.forSnapshotQuery(ir);
-                            const readLimits = intersectReadLimits(backend.readLimits, settings?.readLimits);
-                            const plan = {
-                                reader: boundedReader(snapshot ?? { ...view.reader, ir }, readLimits),
-                                context: definition.context,
-                                inputs: settings?.inputs,
-                                canReadProperty: snapshot ? undefined : view.canReadProperty,
-                            };
-                            if (!native)
-                                return yield* executeQuery(document, plan).pipe(Effect.map((r) => r.value));
-                            return yield* executeQuery(document, {
-                                ...plan,
-                                canReadProperty: undefined,
-                                pushdown: (fragment, inputs) => {
-                                    if (!native(fragment)) return;
-                                    // A group adapter can decline an individual expression.
-                                    // Evaluate just that fragment under the same visibility
-                                    // and budget. Never retry a denial or a failed read.
-                                    return backend
-                                        .query(fragment, { inputs, readLimits })
-                                        .pipe(
-                                            Effect.catch((error) =>
-                                                error.kind === "NotImplemented"
-                                                    ? executeQuery(fragment, plan).pipe(
-                                                          Effect.map((r) => r.value)
-                                                      )
-                                                    : Effect.fail(error)
-                                            )
-                                        );
-                                },
-                            }).pipe(Effect.map((r) => r.value));
-                        }),
-                        document,
-                        settings?.readLimits
-                    )
+                    // The owned planner must bind all native and residual work
+                    // in one snapshot. Do not re-enter storage from its reader.
+                    storage && supports
+                        ? backend.query(document, settings)
+                        : withRead(
+                              Effect.fnUntraced(function* (source) {
+                                  const view = yield* policyView(source, context);
+                                  const snapshot = storage && view.forSnapshotQuery(ir);
+                                  const readLimits = intersectReadLimits(
+                                      backend.readLimits,
+                                      settings?.readLimits
+                                  );
+                                  const plan = {
+                                      reader: boundedReader(snapshot ?? { ...view.reader, ir }, readLimits),
+                                      context: definition.context,
+                                      inputs: settings?.inputs,
+                                      canReadProperty: snapshot ? undefined : view.canReadProperty,
+                                  };
+                                  if (!supports)
+                                      return yield* executeQuery(document, plan).pipe(
+                                          Effect.map((r) => r.value)
+                                      );
+                                  return yield* executeQuery(document, {
+                                      ...plan,
+                                      canReadProperty: undefined,
+                                      pushdown: (fragment, inputs) => {
+                                          if (supports(fragment).execute !== "exact") return;
+                                          // A group adapter can decline an individual expression.
+                                          // Evaluate just that fragment under the same visibility
+                                          // and budget. Never retry a denial or a failed read.
+                                          return backend
+                                              .query(fragment, { inputs, readLimits })
+                                              .pipe(
+                                                  Effect.catch((error) =>
+                                                      error.kind === "NotImplemented"
+                                                          ? executeQuery(fragment, plan).pipe(
+                                                                Effect.map((r) => r.value)
+                                                            )
+                                                          : Effect.fail(error)
+                                                  )
+                                              );
+                                      },
+                                  }).pipe(Effect.map((r) => r.value));
+                              }),
+                              document,
+                              settings?.readLimits
+                          )
                 ),
             (request, settings) =>
                 expose(
@@ -490,8 +498,7 @@ const project = Effect.fnUntraced(function* (
                         objectDocument(request),
                         settings?.readLimits
                     )
-                ),
-            native
+                )
         ),
         applyAction: (request) =>
             expose(

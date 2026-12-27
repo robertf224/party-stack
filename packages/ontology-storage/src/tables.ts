@@ -1084,7 +1084,9 @@ function transaction(
                     // One native request for the whole batch, where the driver offers it.
                     const batch =
                         distinctKeys &&
-                        raw.nativeIndexes &&
+                        // No projection entries to maintain on an unindexed table.
+                        // A portable driver can replace these rows as a single batch too.
+                        (raw.nativeIndexes || !plans[0]?.indexes.length) &&
                         raw.putMany &&
                         (!plans[0]?.indexes.some((index) => index.unique) ||
                             (raw.nativeUnique === false && raw.owners))
@@ -1215,11 +1217,8 @@ function transaction(
                 return yield* Effect.fail(indexError("A list size index is neither unique nor multi-entry."));
             const indexes = yield* definitions(table);
             const existing = indexes.find((i) => i.name === index.name);
-            const automatic =
-                options?.automatic &&
-                !index.unique &&
-                index.name.startsWith("query:") &&
-                !!raw.replaceDefinition;
+            const advisory = !!options?.automatic && !index.unique && index.name.startsWith("query:");
+            const automatic = advisory && !!raw.replaceDefinition;
             if (existing) {
                 if (
                     !sameField(existing.field, index.field) ||
@@ -1252,7 +1251,9 @@ function transaction(
                 )
             )
                 return;
-            if (raw.coversIndex?.(table.name, index)) return;
+            const strategy = raw.indexStrategy?.(table.name, index, advisory);
+            // A storage preference must never weaken an explicit constraint.
+            if (strategy === "native" || (advisory && strategy === "skip")) return;
             const definition: StoredIndex = { ...index, table: table.name, version: table.version };
             const build = Effect.gen(function* () {
                 const started = automatic ? yield* Clock.currentTimeMillis : 0;
