@@ -47,6 +47,34 @@ or `ontology.liveQuery(openIssues)` for a subscribable handle. Pass
 `{ readFrom: "replica" }` to a one-time query to include pending edits and
 fetch missing rows. For example, a combobox can use that option to load choices.
 
+## Watch a time window
+
+Compare a timestamp on the root object to `now()` in a filter. For example, a
+shift enters the result at its start and leaves at its end, even if nobody
+edits it. The SDK also supports comparisons with the clock on the left.
+
+```ts
+import { and, gt, lte, now } from "@party-stack/ontology/query";
+
+const active = query
+    .from({ shift: "Shift" })
+    .where(({ shift }) => and(lte(shift.startsAt, now()), gt(shift.endsAt, now())))
+    .select(({ shift }) => ({ id: shift.id, name: shift.name }));
+
+const view = ontology.liveQuery(active);
+```
+
+A snapshot uses one clock reading. A live view reads the earliest possible
+change alongside the result, including candidates outside the visible page.
+Edits can move that deadline. The last subscriber releases the timer. A
+suspended device may observe a change late or miss an entire interval. Use
+persisted event objects when you need a record of every transition.
+
+Use `lt`, `lte`, `gt` or `gte` in a top-level filter, optionally combined with
+`and`, `or` and `not`. A comparison changes at the first millisecond that
+satisfies its boundary. Projecting the clock directly, checking equality with
+it, and using it in a nested filter, policy or offline pin are unsupported.
+
 ## Missing values
 
 A missing optional property reads as `undefined`. Compare it with `undefined`

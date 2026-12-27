@@ -69,6 +69,16 @@ objects as the input when every transition matters.
   waits for a new occurrence or `yield* reminders.retry(taskId)`, which
   preserves its ID.
 
+## Derive deadlines from a query
+
+For a task with a timestamp `dueAt`, use a query such as
+`tasks.where(({ task }) => lte(task.dueAt, now()))`. Import the operators from
+`@party-stack/ontology-spec/query`. Pass the query to `ownedQuery` or
+`backendQuery` and omit `at`. The same plan as a live view finds the next
+possible entry or exit and contributes that deadline to the runtime alarm.
+An exit also cancels retries. Already overdue tasks join the initial baseline
+unless the automation requests `includeExisting`.
+
 ## Observe a separate authority
 
 Use `backendQuery(remote, ir, ready, { recheckMs: 60_000 })` as the query
@@ -80,7 +90,8 @@ The platform determines whether this alarm can wake an idle host.
 
 An Effect returning rows can also be used directly. Call
 `yield* reminders.invalidate` when its dependencies change. For a custom
-source, use `{ read, observe }` to attach a scoped observer. See
+source, use `{ read, observe }` to attach a scoped observer. The read returns
+`{ rows, next? }` with an optional epoch millisecond deadline for reevaluation. See
 [app activation](../../apps/desktop/src/desktop.ts) for combining device
 choices and verified downloads, and [credential renewal](../connect/src/core/maintenance.ts)
 for scheduling over an owned inventory.

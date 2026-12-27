@@ -4,6 +4,7 @@ import {
     liveQuery as committedLiveQuery,
     executeQuery,
     referenceKeyHints,
+    waitForQueryBoundary,
 } from "@party-stack/ontology-backend/query";
 import { materializeQuery, resultChanges, type LiveQueryBatch } from "@party-stack/ontology-backend/query";
 import {
@@ -14,9 +15,10 @@ import {
     type QueryProgress,
 } from "@party-stack/ontology-backend/query";
 import { type CompiledSubset } from "@party-stack/ontology-backend/subset";
+import { planTemporalQuery, type TemporalQueryPlan } from "@party-stack/ontology-spec/query/ir";
 import { evaluateQuery } from "@party-stack/ontology-storage";
 import { Table } from "@party-stack/ontology-storage/tables";
-import { Effect, Exit, Fiber, Option, Predicate, Queue, Scope, Stream } from "effect";
+import { Clock, Effect, Exit, Fiber, Option, Predicate, Queue, Scope, Stream } from "effect";
 import {
     planContent,
     contentError,
@@ -127,7 +129,12 @@ export function queryOnce(
     document: QueryDocument,
     options: LiveQueryOptions = {},
     cache?: ContentCache
-) {
+): Effect.Effect<Record<string, unknown>, BackendError> {
+    const temporal = planTemporalQuery(document);
+    if (temporal)
+        return Effect.flatMap(Clock.currentTimeMillis, (at) =>
+            queryOnce(replica, backend, temporal.snapshot(at), options, cache)
+        );
     if (!options.readFrom || options.readFrom === "committed")
         return Effect.gen(function* () {
             const plan = yield* Effect.try({
@@ -222,6 +229,11 @@ function observeChanges(
                     "Pull-through cannot group rows. Use committed for source aggregates or local for resident rows.",
             })
         );
+    const temporal = planTemporalQuery(document);
+    if (temporal)
+        return Stream.callback<LiveQueryBatch, BackendError>((queue) =>
+            observe(replica, backend, document, options, (result) => Queue.offer(queue, result), temporal)
+        );
     return Stream.unwrap(
         Effect.map(
             flatQuery(replica, document, options, backend.readLimits),
@@ -239,12 +251,23 @@ const observe = Effect.fnUntraced(function* (
     backend: OntologyBackendService,
     document: QueryDocument,
     options: LiveQueryOptions,
-    publish: (result: LiveQueryBatch) => Effect.Effect<boolean>
+    publish: (result: LiveQueryBatch) => Effect.Effect<boolean>,
+    temporal?: TemporalQueryPlan
 ) {
     const localOnly = options.readFrom === "local";
-    const incremental =
-        (localOnly ? yield* groupedQuery(replica, document, options) : undefined) ??
-        (yield* correlatedQuery(replica, document, options, backend.readLimits));
+    // Reuse the same bound subsets across edits until a clock boundary.
+    // Rebinding every millisecond creates fresh demand during a slow load.
+    let asOf = temporal ? yield* Clock.currentTimeMillis : 0;
+    let bound = temporal?.at(asOf) ?? document;
+    let boundary: number | undefined;
+    const advance = Effect.gen(function* () {
+        asOf = yield* Clock.currentTimeMillis;
+        bound = temporal!.at(asOf);
+    });
+    const incremental = temporal
+        ? undefined
+        : ((localOnly ? yield* groupedQuery(replica, document, options) : undefined) ??
+          (yield* correlatedQuery(replica, document, options, backend.readLimits)));
     const owner = yield* Effect.scope;
     const context = yield* Effect.context<never>();
     const hints = localOnly ? undefined : referenceKeyHints(replica.query);
@@ -432,11 +455,23 @@ const observe = Effect.fnUntraced(function* (
                           roots: commit(),
                       }))
                   )
-                : executeQuery(document, execution).pipe(
-                      Effect.map(
-                          ({ value }) =>
-                              (revision, evidence) =>
-                                  diff(value, identities, revision, evidence)
+                : executeQuery(bound, execution).pipe(
+                      Effect.flatMap(({ value }) =>
+                          Effect.try({
+                              try: () => {
+                                  const timed = temporal?.unpack(value, asOf);
+                                  boundary = timed?.next;
+                                  return (revision: number | undefined, evidence: QueryProgress) =>
+                                      diff(timed?.visible ?? value, identities, revision, evidence);
+                              },
+                              catch: () =>
+                                  new BackendError({
+                                      operation: "liveQuery",
+                                      kind: "InvalidResponse",
+                                      message: "Invalid next timestamp in a live query.",
+                                      retryable: false,
+                                  }),
+                          })
                       )
                   );
             const result = yield* Effect.raceFirst(
@@ -453,6 +488,13 @@ const observe = Effect.fnUntraced(function* (
                 continue;
             }
             const commit = yield* result;
+            // A deadline may have passed while fetching the hidden head.
+            // Keep the same patience bound as for data edits under load.
+            if (!overdue && boundary !== undefined && boundary <= (yield* Clock.currentTimeMillis)) {
+                resumeInputs();
+                yield* advance;
+                continue;
+            }
             mixed = !settled() || stale();
             const revision = !mixed ? used.keys().next().value?.revision : undefined;
             // A prefix on one input doesn't imply a prefix after a join,
@@ -482,6 +524,11 @@ const observe = Effect.fnUntraced(function* (
         yield* release((dependency) => !used.has(dependency));
         // An overdue mixed view may become coherent without any input
         // value changing. Re-evaluate the proof when the revisions meet.
-        yield* until(() => stale() || (mixed && settled()));
+        const invalidated = until(() => stale() || (mixed && settled()));
+        if (boundary === undefined) yield* invalidated;
+        else {
+            yield* Effect.raceFirst(invalidated, waitForQueryBoundary(boundary));
+            if ((yield* Clock.currentTimeMillis) >= boundary) yield* advance;
+        }
     }
 });

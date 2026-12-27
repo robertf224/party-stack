@@ -27,6 +27,8 @@ const top = (limit: number, after?: number) => ({
 });
 const fixture = Effect.fnUntraced(function* (settings: {
     serial?: boolean;
+    /** A decorated backend can return native positions without a replayable feed. */
+    positioned?: boolean;
     headroom?: number;
     readLimits?: { maxOverfetchFactor: number; maxUnboundedRows: number };
     latency?: number | ((load: number) => number);
@@ -78,7 +80,11 @@ const fixture = Effect.fnUntraced(function* (settings: {
                     yield* Effect.sleep(
                         typeof settings.latency === "number" ? settings.latency : settings.latency(load)
                     );
-                return { complete: !query.after || settings.decline !== "partial", rows };
+                return {
+                    complete: !query.after || settings.decline !== "partial",
+                    rows,
+                    cursor: settings.positioned ? String(load) : undefined,
+                };
             }),
     });
     const replica = yield* makeReplica({
@@ -154,6 +160,7 @@ it.effect("spare rows and a cursor suffix draw from the logical window's single 
 );
 
 const growth = Schema.Struct({
+    positioned: Schema.Boolean,
     initial: Schema.Literals([4, 7, 10]),
     headroom: Schema.Literals([0, 1, 3]),
     extra: Schema.Literals([4, 7, 10]),
@@ -163,10 +170,10 @@ for (const serial of [false, true])
     it.effect.prop(
         `growing windows and covered seeks agree with the source (${serial ? "serial" : "detached"})`,
         [growth],
-        ([{ initial, headroom, extra }]) =>
+        ([{ initial, headroom, extra, positioned }]) =>
             Effect.scoped(
                 Effect.gen(function* () {
-                    const f = yield* fixture({ serial, headroom });
+                    const f = yield* fixture({ serial, headroom, positioned });
                     const limit = initial + extra;
                     yield* same(yield* f.read(initial), f.expected(initial));
                     yield* same(yield* f.read(initial + headroom), f.expected(initial + headroom));
@@ -190,10 +197,10 @@ for (const serial of [false, true])
 it.effect.prop(
     "a watch edit crossing an in-flight suffix forces a bounded restart before the read returns",
     [growth],
-    ([{ initial, headroom, extra }]) =>
+    ([{ initial, headroom, extra, positioned }]) =>
         Effect.scoped(
             Effect.gen(function* () {
-                const f = yield* fixture({ headroom, latency: 40, watch: true });
+                const f = yield* fixture({ headroom, latency: 40, watch: true, positioned });
                 const limit = initial + extra;
                 yield* f.read(initial);
                 // An insertion before the boundary changes its row count but leaves the proof valid.
@@ -292,10 +299,10 @@ it.effect("a row an older load installs inside the fetched range forces a restar
 it.effect.prop(
     "growing reads finish while edits and invalidations overtake every fetch",
     [growth, Schema.Struct({ toEnd: Schema.Boolean, invalidate: Schema.Boolean })],
-    ([{ initial, headroom, extra }, { toEnd, invalidate }]) =>
+    ([{ initial, headroom, extra, positioned }, { toEnd, invalidate }]) =>
         Effect.scoped(
             Effect.gen(function* () {
-                const f = yield* fixture({ headroom, latency: 40, watch: true });
+                const f = yield* fixture({ headroom, latency: 40, watch: true, positioned });
                 yield* f.read(initial);
                 const read = yield* Effect.forkScoped(f.read(toEnd ? 40 : initial + extra));
                 yield* TestClock.adjust(10);

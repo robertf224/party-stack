@@ -1,5 +1,6 @@
 import {
     equalValues,
+    planTemporalQuery,
     resolveQuerySources,
     validateQueryDocument,
     type AggregateSnapshot,
@@ -19,6 +20,7 @@ import { Context, Effect, Exit, Scope, Stream, Predicate } from "effect";
 import { BackendError } from "./errors.js";
 import { acquirePoll } from "./poll.js";
 import { checkedResults, waitForProgress, resultChanges, type LiveQueryBatch } from "./queryChanges.js";
+import { observeClock } from "./queryClock.js";
 import { objectDocument, queryPlanner, validateMaintenance } from "./queryPlanner.js";
 import {
     intersectReadLimits,
@@ -41,6 +43,7 @@ import type {
 } from "@party-stack/ontology-storage/query";
 
 export { referenceKeyHints };
+export { waitForQueryBoundary } from "./queryClock.js";
 export { acquireWatch } from "./watch.js";
 export {
     type QueryProgress,
@@ -624,6 +627,8 @@ export function liveQuery(
     settings?: Settings & { readonly waitFor?: LiveQueryBatch["completeness"] }
 ): Stream.Stream<LiveQueryBatch, BackendError> {
     return Stream.suspend(() => {
+        const temporal = planTemporalQuery(document);
+        if (temporal) return observeClock(temporal, (bound) => liveQuery(backend, ir, bound, settings));
         const native = backend.liveQuery?.(document, settings);
         const updates = native
             ? waitForProgress(checkedResults(document, native), settings?.waitFor)

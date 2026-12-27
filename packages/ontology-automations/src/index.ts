@@ -3,11 +3,18 @@ import { Table, transactionMode } from "@party-stack/ontology-storage/tables";
 import { Runtime, RuntimeError } from "@party-stack/runtime";
 import { Clock, Effect, Exit, Scope } from "effect";
 import { keyPlan } from "./owned.js";
-import type { Automation, AutomationHandle, RunState } from "./types.js";
+import type { Automation, AutomationHandle, AutomationSnapshot, RunState } from "./types.js";
 import type { BackendError } from "@party-stack/ontology-backend";
 import type { OntologyStorageError } from "@party-stack/ontology-storage";
 
-export type { Automation, AutomationQuery, AutomationHandle, Occurrence, RunState } from "./types.js";
+export type {
+    Automation,
+    AutomationQuery,
+    AutomationSnapshot,
+    AutomationHandle,
+    Occurrence,
+    RunState,
+} from "./types.js";
 export { backendQuery } from "./backend.js";
 export { ownedQuery } from "./owned.js";
 
@@ -54,7 +61,9 @@ export const automate = Effect.fn("Automation.install")(function* <Row, E>(
 > {
     const { name, batchSize = 32, query, key } = definition;
     const source = Effect.isEffect(query) ? undefined : query;
-    const readQuery = Effect.isEffect(query) ? query : query.read;
+    const readQuery: Effect.Effect<AutomationSnapshot<Row>, unknown> = Effect.isEffect(query)
+        ? Effect.map(query, (rows) => ({ rows }))
+        : query.read;
     const plan = source && keyPlan(source, key);
     const interval = source?.recheckMs;
     if (interval !== undefined && (!Number.isSafeInteger(interval) || interval < 100))
@@ -77,9 +86,15 @@ export const automate = Effect.fn("Automation.install")(function* <Row, E>(
             })
         );
     const next = tables.get(checkpoints, name).pipe(Effect.map((row) => row?.at ?? null));
-    const recheckAt = Effect.map(Clock.currentTimeMillis, (now) =>
-        interval === undefined ? undefined : Math.min(Number.MAX_SAFE_INTEGER, now + interval)
-    );
+    const nextWake = (boundary?: number, deadline?: number) =>
+        Effect.map(Clock.currentTimeMillis, (now) => {
+            const at = Math.min(
+                boundary ?? Infinity,
+                deadline ?? Infinity,
+                interval === undefined ? Infinity : Math.min(Number.MAX_SAFE_INTEGER, now + interval)
+            );
+            return at === Infinity ? null : at;
+        });
 
     // Neither the query nor any action runs in the notifying transaction.
     const mark = Effect.fnUntraced(function* (keys?: readonly string[]) {
@@ -151,7 +166,9 @@ export const automate = Effect.fn("Automation.install")(function* <Row, E>(
             return { keys: Array.from(new Set([...(claimed ?? []), ...due.map((item) => item.value.key)])) };
         })
     );
-    const membership = Effect.fnUntraced(function* (rows: readonly Row[]) {
+    const membership = Effect.fnUntraced(function* ({ rows, next }: AutomationSnapshot<Row>) {
+        if (next !== undefined && (!Number.isSafeInteger(next) || next < 0))
+            return yield* invalid("Expected a nonnegative snapshot deadline.");
         const desired = new Map<string, { row: Row; revision: string }>();
         for (const row of rows) {
             const id = typeof key === "function" ? key(row) : row[key];
@@ -163,10 +180,10 @@ export const automate = Effect.fn("Automation.install")(function* <Row, E>(
         return desired;
     });
     const seed = Effect.gen(function* () {
-        const rows = yield* readQuery.pipe(
+        const snapshot = yield* readQuery.pipe(
             Effect.mapError((cause) => new RuntimeError({ operation: "automation.baseline", cause }))
         );
-        const desired = yield* membership(rows);
+        const desired = yield* membership(snapshot);
         // Persist even an empty baseline. Keep invalidations that arrived during
         // the read. Until both writes commit there is no source due to dispatch.
         yield* tables.withTransaction(
@@ -182,7 +199,10 @@ export const automate = Effect.fn("Automation.install")(function* <Row, E>(
                         }))
                     );
                 const pending = signal?.pending;
-                yield* checkpoint({ at: pending === undefined ? ((yield* recheckAt) ?? null) : 0, pending });
+                yield* checkpoint({
+                    at: pending === undefined ? yield* nextWake(snapshot.next) : 0,
+                    pending,
+                });
             })
         );
     });
@@ -190,7 +210,8 @@ export const automate = Effect.fn("Automation.install")(function* <Row, E>(
         const pass = yield* claim;
         if (!pass) return;
         const { keys } = pass;
-        const desired = yield* membership(yield* keys && plan ? plan.read(keys) : readQuery);
+        const snapshot = yield* keys && plan ? plan.read(keys) : readQuery;
+        const desired = yield* membership(snapshot);
         const now = yield* Clock.currentTimeMillis;
         const candidates = yield* tables.transaction((tx) =>
             Effect.gen(function* () {
@@ -240,14 +261,7 @@ export const automate = Effect.fn("Automation.install")(function* <Row, E>(
                 if (signal?.pending !== undefined)
                     return yield* checkpoint({ at: 0, pending: signal.pending });
                 const [head] = yield* tables.query(runs, { where: gte(deadline, 0), orderBy, limit: 1 });
-                const nextDeadline = head?.value.deadline;
-                const recheck = yield* recheckAt;
-                yield* checkpoint({
-                    at:
-                        recheck === undefined
-                            ? (nextDeadline ?? null)
-                            : Math.min(nextDeadline ?? Infinity, recheck),
-                });
+                yield* checkpoint({ at: yield* nextWake(snapshot.next, head?.value.deadline) });
             })
         );
     });

@@ -2065,6 +2065,9 @@ importers:
       '@party-stack/runtime':
         specifier: workspace:*
         version: link:../runtime
+      temporal-polyfill:
+        specifier: ^0.3.0
+        version: 0.3.0
     devDependencies:
       '@effect/vitest':
         specifier: 4.1.7

@@ -1,6 +1,7 @@
 import { planQueryWatch } from "@party-stack/ontology-backend/query";
 import { compileQuery, type TypedQuery } from "@party-stack/ontology-spec/query";
 import { Effect, Stream } from "effect";
+import { planRead } from "./temporal.js";
 import type { AutomationQuery } from "./types.js";
 import type { OntologyBackendService } from "@party-stack/ontology-backend";
 import type { OntologyIR } from "@party-stack/ontology-spec";
@@ -16,13 +17,16 @@ export function backendQuery<Row>(
     options: { readonly recheckMs: number }
 ): AutomationQuery<Row> {
     const { document, unwrap } = compileQuery(query, { ir });
+    const { read, watch, targeted } = planRead(backend, ir, document, (value) => unwrap(value) as Row[]);
     return {
-        read: backend.query(document).pipe(Effect.map((value) => unwrap(value) as Row[])),
+        read,
         recheckMs: options.recheckMs,
         observe: (invalidate) =>
             Effect.gen(function* () {
-                const register = planQueryWatch(ir, document, backend);
-                const native = register ? undefined : backend.liveQuery?.(document);
+                if (!watch) return;
+                const register = planQueryWatch(ir, watch, backend);
+                // Do not materialize a complete unfiltered object type just for signals.
+                const native = register || !targeted ? undefined : backend.liveQuery?.(watch);
                 const hints = register
                     ? // A new subscription may have missed a change before it
                       // started buffering. Invalidate again after acquisition.

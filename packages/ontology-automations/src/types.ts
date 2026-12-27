@@ -3,10 +3,16 @@ import type { OntologyStorageError } from "@party-stack/ontology-storage";
 import type { Runtime } from "@party-stack/runtime";
 import type { Effect, Scope } from "effect";
 
+/** The earliest time this snapshot might change without a write, in epoch milliseconds. */
+export interface AutomationSnapshot<Row> {
+    readonly rows: readonly Row[];
+    readonly next?: number;
+}
+
 /** Subscribe before the first read. The notification must survive a crash
  * when the source supports atomic scheduling. */
 export interface AutomationQuery<Row> {
-    readonly read: Effect.Effect<readonly Row[], unknown>;
+    readonly read: Effect.Effect<AutomationSnapshot<Row>, unknown>;
     /** Time until the next unconditional read, even without a watch event. */
     readonly recheckMs?: number;
     readonly observe: (

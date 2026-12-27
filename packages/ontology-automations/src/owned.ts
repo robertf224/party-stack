@@ -7,6 +7,7 @@ import {
 } from "@party-stack/ontology-spec/query";
 import { and, inArray, field, literal } from "@party-stack/ontology-spec/query/ir";
 import { Effect } from "effect";
+import { planRead } from "./temporal.js";
 import type { AutomationHandle, AutomationQuery } from "./types.js";
 import type { OwnedBackendService } from "@party-stack/ontology-backend/owned";
 import type { Expression, QueryDocument } from "@party-stack/ontology-spec";
@@ -79,7 +80,7 @@ function keyedPlan<Row>(
                 invalidate(keys?.every((item) => typeof item === "string") ? keys : undefined)
             ),
         read: (keys) => {
-            if (!keys.length) return Effect.succeed([]);
+            if (!keys.length) return Effect.succeed({ rows: [] });
             const subset = inArray(field(from.binding, type.primaryKey), literal([...keys]));
             return read({
                 select: [
@@ -109,17 +110,14 @@ export function ownedQuery<Q extends AnyTypedQuery | Record<string, AnyTypedQuer
     select?: (result: QueryResult<Q>) => readonly Row[]
 ): AutomationQuery<Row> {
     const { document, unwrap } = compileQuery(query, { ir: backend.storage.ir });
-    const read = (q: QueryDocument) =>
-        backend.query(q).pipe(
-            Effect.map((result) => {
-                const value = unwrap(result);
-                return select ? select(value as QueryResult<Q>) : (value as Row[]);
-            })
-        );
+    const { read, watch, targeted } = planRead(backend, backend.storage.ir, document, (result) => {
+        const value = unwrap(result);
+        return select ? select(value as QueryResult<Q>) : (value as Row[]);
+    });
     const source: Source<Row> = {
-        read: read(document),
-        observe: (invalidate) => backend.storage.invalidateOnWrite(document, () => invalidate),
-        [keyed]: select ? undefined : keyedPlan(backend, document, read),
+        read,
+        observe: (invalidate) => backend.storage.invalidateOnWrite(watch ?? document, () => invalidate),
+        [keyed]: select || !targeted ? undefined : keyedPlan(backend, document, targeted),
     };
     return source;
 }

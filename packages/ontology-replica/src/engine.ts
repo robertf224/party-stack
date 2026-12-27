@@ -2462,7 +2462,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
             value.invalidated ||
             value.revalidate ||
             !value.windowEnd ||
-            value.barrierCursor !== undefined
+            (journalFor(value.subset.objectType) && value.barrierCursor !== undefined)
         )
             return false;
         const proof = yield* coverageProofIn(tx, backend, yield* Clock.currentTimeMillis, value.subset, [
@@ -2951,14 +2951,22 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                         )
                         .pipe(Effect.withSpan("Replica.snapshot.putRetention", { attributes }));
                 }
+                // A provider may attach its native position to a read even when
+                // this view has no replayable feed (or only one for other types).
+                // Only an actual journal reader can ever clear a barrier.
+                const snapshotCursor =
+                    !provisional && journalFor(subset.objectType) ? snapshot.cursor : undefined;
+                const barrierCursor =
+                    snapshotCursor !== undefined && snapshotCursor !== (yield* position(tx)).cursor
+                        ? snapshotCursor
+                        : undefined;
                 if (!provisional && broader && subsetKey(storedSubset) !== subsetKey(subset))
                     yield* tx.put(coverage, subsetKey(storedSubset), {
                         subset: storedSubset,
                         complete: snapshot.complete,
                         invalidated: invalidated(),
-                        snapshotCursor: snapshot.cursor,
-                        barrierCursor:
-                            snapshot.cursor !== (yield* position(tx)).cursor ? snapshot.cursor : undefined,
+                        snapshotCursor,
+                        barrierCursor,
                         rowKeys: storedRows.map((row) => row.key),
                         ...(storedEnd ? { windowEnd: storedEnd } : {}),
                         updatedAt: now,
@@ -2969,9 +2977,8 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                         subset,
                         complete: snapshot.complete,
                         invalidated: invalidated(),
-                        snapshotCursor: snapshot.cursor,
-                        barrierCursor:
-                            snapshot.cursor !== (yield* position(tx)).cursor ? snapshot.cursor : undefined,
+                        snapshotCursor,
+                        barrierCursor,
                         rowKeys: [...(extension?.keys ?? []), ...snapshot.rows.map((row) => row.key)],
                         ...(requestEnd ? { windowEnd: requestEnd } : {}),
                         updatedAt: extension?.updatedAt ?? now,
@@ -6374,7 +6381,8 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
         const cursor = journal ? (yield* position(tx)).cursor : undefined;
         let best: Cursor | undefined;
         const consider = Effect.fnUntraced(function* (record: Coverage) {
-            if (!record.complete || record.invalidated || record.barrierCursor !== undefined) return false;
+            if (!record.complete || record.invalidated || (journal && record.barrierCursor !== undefined))
+                return false;
             const supplied = record.subset;
             if (!hasWindow(supplied.query)) return coversSubset(subset, supplied);
             if (!coversSubset(first, supplied)) return false;
@@ -6793,14 +6801,14 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                     Effect.gen(function* () {
                         if (parentSession) return;
                         const proof = yield* coverageFor(tx, subset);
+                        const journal = journalFor(subset.objectType);
                         if (
                             !proof?.complete ||
                             proof.invalidated ||
                             proof.revalidate ||
-                            proof.barrierCursor !== undefined
+                            (journal && proof.barrierCursor !== undefined)
                         )
                             return;
-                        const journal = journalFor(subset.objectType);
                         const cursor = journal ? (yield* position(tx)).cursor : undefined;
                         if (journal && (cursor === undefined || proof.snapshotCursor === undefined)) return;
                         const rows = publicRows(

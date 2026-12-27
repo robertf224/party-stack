@@ -106,7 +106,7 @@ export const makeDesktop = Effect.fn("Desktop.open")(function* (
     // Materialize the shell's view and select only transitions whose packages
     // and data have been verified on this device. No release can nominate itself.
     const reconcile = Effect.fn("Desktop.reconcile")(function* () {
-        const state = (yield* choices.read)[0]!;
+        const state = (yield* choices.read).rows[0]!;
         const ready: Installation[] = [];
         const { status } = yield* retain(store.replica.demand.pins, catalogDemand(state.installations));
         const apps: Snapshot["apps"] = {};
@@ -207,7 +207,10 @@ export const makeDesktop = Effect.fn("Desktop.open")(function* (
         includeExisting: true,
         query: {
             observe: choices.observe,
-            read: gate.withPermit(reconcile()).pipe(Effect.tapError(report)),
+            read: gate.withPermit(reconcile()).pipe(
+                Effect.tapError(report),
+                Effect.map((rows) => ({ rows }))
+            ),
         },
         key: (row) => row.id,
         revision,
@@ -216,7 +219,7 @@ export const makeDesktop = Effect.fn("Desktop.open")(function* (
                 .withPermit(
                     Effect.gen(function* () {
                         // User intent may have changed while the runner recorded the occurrence.
-                        const state = (yield* choices.read)[0]!;
+                        const state = (yield* choices.read).rows[0]!;
                         const current = state.installations.find((item) => item.id === row.id);
                         if (!current || revision(current) !== revision(row)) return;
                         const id = appId(row.id);

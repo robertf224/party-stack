@@ -184,3 +184,5 @@ export { validatePolicy } from "./policy.js";
 export { resolveQuerySource, resolveQuerySources, type QuerySourceMapping } from "./sources.js";
 
 export { castScalar, supportsCast, type CastTarget } from "./conversions.js";
+
+export { planTemporalQuery, type TemporalQueryPlan } from "./temporal.js";

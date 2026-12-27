@@ -1,6 +1,6 @@
 import { BackendError, classifyBackendFailure } from "@party-stack/ontology-backend";
 import { validByteRange } from "@party-stack/ontology-spec";
-import { validateQueryDocument } from "@party-stack/ontology-spec/query/ir";
+import { planTemporalQuery, validateQueryDocument } from "@party-stack/ontology-spec/query/ir";
 import { hasBlobBytes } from "@party-stack/ontology-storage/blobs";
 import { Effect, Exit, Scope, Stream } from "effect";
 import type { ReplicaAttachments } from "./service.js";
@@ -33,7 +33,8 @@ function hasContent(items: readonly QuerySelection[]): boolean {
  * and restore it at delivery, so the provider's branch decision is definitive. */
 export function planContent(ir: OntologyIR, document: QueryDocument, pin = false) {
     if (!hasContent(document.select)) return;
-    const issues = validateQueryDocument(ir, document, { mode: pin ? "pin" : "projection" });
+    const resolved = pin ? document : (planTemporalQuery(document)?.snapshot(0) ?? document);
+    const issues = validateQueryDocument(ir, resolved, { mode: pin ? "pin" : "projection" });
     if (issues.length) throw invalid(issues[0]!.message);
     const names = new Set<string>();
     function reserve(items: readonly QuerySelection[]) {
