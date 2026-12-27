@@ -40,7 +40,7 @@ export interface PendingAction {
     /** Whether the local prediction is reflected in visible state. `dropped` means it is
      * not reflected locally: its last replay failed (`predictionFailure` says why), or
      * the queue is stopped at a blocked action (this one or an earlier one).
-     * `none` means it was never predicted here (confirmed visibility or a source prediction).
+     * `none` means it was never predicted here (confirmed visibility, no local implementation, or a source prediction).
      * Absent on entries stored before this field existed; treat as `optimistic ? "applied" : "none"`. */
     readonly prediction?: "applied" | "dropped" | "none";
     readonly predictionFailure?: BackendError["kind"];

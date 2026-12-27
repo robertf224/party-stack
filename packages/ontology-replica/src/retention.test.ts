@@ -115,6 +115,22 @@ const setup = Effect.fnUntraced(function* (execute: ReplicaOptions["execute"] = 
     return { replica, options, tables, put };
 });
 
+test("an optimistic request without a local implementation is queued without a prediction", async () => {
+    await Effect.runPromise(
+        Effect.scoped(
+            Effect.gen(function* () {
+                const { replica } = yield* setup();
+                const entry = yield* replica.enqueue(
+                    { id: "no-program", name: "queued", parameters: {} },
+                    { optimistic: true }
+                );
+                expect(entry).toMatchObject({ optimistic: true, prediction: "none", state: "queued" });
+                expect((yield* replica.pending)[0]?.prediction).toBe("none");
+            })
+        )
+    );
+});
+
 test("overlapping demands retain only their rows and the prefix influencing a bounded window", async () => {
     await Effect.runPromise(
         Effect.scoped(

@@ -891,6 +891,10 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
         catch: (cause) => fault("InvalidConfiguration", "Invalid ontology definition.", cause),
     }).pipe(Effect.withSpan("Replica.make.compileSchemas"));
     const definitions = new Map(options.ir.objectTypes.map((type) => [type.name, type]));
+    // A projected contract may allow submission but omit the implementation.
+    // Resolving defaults alone doesn't predict the result of the action.
+    const predictors = new Set(options.customActions);
+    for (const action of options.ir.actionTypes) if (action.logic.length) predictors.add(action.name);
     const encryptedProperties = new Map<string, readonly string[]>();
     const rowReaders = new Map<string, RowReader>();
     yield* Effect.sync(() => {
@@ -2051,7 +2055,10 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
         return {
             ...previous,
             invocation,
-            prediction: entry.optimistic ? ("applied" as const) : ("none" as const),
+            prediction:
+                entry.optimistic && (staged.size > 0 || predictors.has(invocation.name))
+                    ? ("applied" as const)
+                    : ("none" as const),
         };
     });
     // Source prediction: keep the invocation exactly as requested (the source resolves

@@ -30,8 +30,9 @@ export interface OntologyOutboxEntry {
      * `dropped`: not reflected locally. Either the latest replay failed (for example,
      * newer data changed what it reads; `predictionError` says why) and the action is
      * still pending and will be sent, or the queue is stopped at a blocked action (this
-     * one or an earlier one) until it is retried or removed. `none`: it was never predicted here, either because its visibility is
-     * `confirmed` or because a parent replica predicts it. */
+     * one or an earlier one) until it is retried or removed. `none` means there was no
+     * local prediction. Visibility may be `confirmed`, the local implementation may be
+     * absent, or a parent replica may be responsible for predicting the action. */
     prediction?: "applied" | "dropped" | "none";
     /** Why the prediction was dropped. */
     predictionError?: import("@party-stack/ontology-backend").BackendError;
