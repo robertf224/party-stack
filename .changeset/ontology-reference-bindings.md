@@ -32,3 +32,9 @@ Use `provide(workspace, ({ self }) => …)` to bind a child import to the enclos
 An action that creates an object from matching parameters can pass the whole parameter record to `createObject`.
 
 Compile typed queries, conditional fields and attachment selections correctly when the application and SDK bundle separate copies of the query builder. Conditional selections follow named fields in the compiled document.
+
+Use `Platform.layer(runtime, { executor: workerExecutor({ loader, compatibilityDate }) })`
+to run packaged JavaScript in fresh Dynamic Workers. The executor disables
+ambient networking and scopes host calls to the current invocation. Keep
+building TypeScript releases in a trusted build environment. Deployment still
+controls which imports, policies and external drivers a release can use.

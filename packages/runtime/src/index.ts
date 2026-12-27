@@ -1,4 +1,5 @@
 export { MemoryBlobBytesStore } from "./memory/MemoryBlobBytesStore.js";
+export { ExecutionError, type Executable, type Executor } from "./Executor.js";
 export { BrowserAuthenticationError } from "./BrowserAuthenticationError.js";
 export { GeolocationError, geolocationErrorCode } from "./Geolocation.js";
 export type { Geolocation, GeolocationOptions, GeolocationPosition } from "./Geolocation.js";

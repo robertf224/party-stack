@@ -4,6 +4,7 @@
     "main": "temp/worker.js",
     "compatibility_date": "2026-08-27",
     "compatibility_flags": ["nodejs_compat", "enable_abortsignal_rpc"],
+    "worker_loaders": [{ "binding": "LOADER" }],
     "durable_objects": {
         "bindings": [
             {

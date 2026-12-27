@@ -1,6 +1,7 @@
 import { Context, Effect, Layer, LayerMap, Schema } from "effect";
 import { Runtime } from "./Runtime.js";
 import { RuntimePartition, RuntimePartitionSchema } from "./RuntimePartition.js";
+import type { Executor } from "./Executor.js";
 import type { Geolocation } from "./Geolocation.js";
 import type { RuntimeService } from "./Runtime.js";
 import type { RuntimeAcquisitionError } from "./types.js";
@@ -22,6 +23,7 @@ export class Platform extends Context.Service<
     {
         readonly browserAuthentication?: BrowserAuthentication;
         readonly geolocation?: Geolocation;
+        readonly executor?: Executor;
         readonly acquire: Acquire;
         /** Optional stores explicitly granted by deployment configuration. */
         readonly stores?: ReadonlyMap<string, Acquire>;
@@ -51,6 +53,7 @@ export class Platform extends Context.Service<
         options: {
             readonly browserAuthentication?: BrowserAuthentication;
             readonly geolocation?: Geolocation;
+            readonly executor?: Executor;
         } = {}
     ) =>
         Layer.effect(
@@ -65,6 +68,7 @@ export class Platform extends Context.Service<
                 return Platform.of({
                     browserAuthentication: options.browserAuthentication,
                     geolocation: options.geolocation,
+                    executor: options.executor,
                     acquire: Effect.fnUntraced(function* (partition) {
                         const context = yield* partitions.contextEffect(encode(partition));
                         return Context.get(context, Runtime);

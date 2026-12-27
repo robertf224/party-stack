@@ -9,6 +9,13 @@ import { RuntimePartition } from "./RuntimePartition.js";
 
 test("platform browser capabilities are available without opening partition storage", async () => {
     let opened = 0;
+    const executor = {
+        inspect: () => Effect.succeed([]),
+        invoke: () => Effect.succeed("ok"),
+        stream: () => {
+            throw new Error("unused");
+        },
+    };
     const browserAuthentication = { start: () => Effect.die("unused") };
     const platform = Layer.effect(
         Runtime,
@@ -19,8 +26,9 @@ test("platform browser capabilities are available without opening partition stor
     );
     await Effect.runPromise(
         Effect.gen(function* () {
+            expect((yield* Platform).executor).toBe(executor);
             expect((yield* Platform).browserAuthentication).toBe(browserAuthentication);
-        }).pipe(Effect.provide(Platform.layer(platform, { browserAuthentication })))
+        }).pipe(Effect.provide(Platform.layer(platform, { browserAuthentication, executor })))
     );
     expect(opened).toBe(0);
 });

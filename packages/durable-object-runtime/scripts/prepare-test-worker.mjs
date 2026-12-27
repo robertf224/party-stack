@@ -2,6 +2,8 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { builtinModules } from "node:module";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { encodeGraph } from "@party-stack/ontology-storage/module";
+import { bundleDeployment } from "@party-stack/ontology/module/node";
 import { build } from "alchemy/Bundle/Bundle";
 import { Effect } from "effect";
 
@@ -30,3 +32,7 @@ await mkdir(resolve(packageRoot, "temp"), { recursive: true });
 for (const file of result.files) {
     await writeFile(resolve(packageRoot, "temp", file.path), file.content);
 }
+
+const graph = await Effect.runPromise(bundleDeployment(resolve(packageRoot, "test/isolatedFixture.ts")));
+if (!("nodes" in graph)) throw new Error("Expected a deployment graph.");
+await writeFile(resolve(packageRoot, "temp/isolated.graph"), encodeGraph(graph));

@@ -38,6 +38,7 @@ import {
 } from "./deployments.js";
 import { bindEgress, egressPins, egressCatalog, type EgressCheck, type EgressProvider } from "./egress.js";
 import { makeInstances } from "./instances.js";
+import { isolatedJavaScript } from "./isolated.js";
 import { makeParentObject, type ReferenceGrant } from "./parentObject.js";
 import { describePlan, type DeploymentPlan } from "./plan.js";
 import { validateContext } from "./policyDefinition.js";
@@ -229,8 +230,13 @@ export const makeHost = Effect.fn("Host.make")(function* (
             ([name, driver]) => [name, { open: driver.open.bind(driver), version: driver.version }] as const
         )
     );
+    if (platform.executor && options.loadJavaScript)
+        return yield* failure(
+            "InvalidConfiguration",
+            "An isolated platform cannot load JavaScript in the host."
+        );
     const execution: FunctionResolvers = {
-        loadJavaScript: options.loadJavaScript,
+        loadJavaScript: platform.executor ? isolatedJavaScript(platform.executor) : options.loadJavaScript,
         externalFunctions: options.externalFunctions,
     };
     const loadAdapter = makeAdapterLoader(execution.loadJavaScript);

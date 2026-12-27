@@ -65,4 +65,4 @@ export function localTarget(
     };
 }
 
-export { bundleModule } from "./bundle.js";
+export { bundleModule, bundleDeployment } from "./bundle.js";

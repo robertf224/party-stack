@@ -1,3 +1,4 @@
+export { workerExecutor, type WorkerExecutorOptions } from "./executor.js";
 export {
     makeDurableObjectRuntime,
     type DurableObjectRuntimeOptions,
