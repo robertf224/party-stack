@@ -39,6 +39,12 @@ const profile = queryBuilder<typeof directory.Type>()
 const app = s.ontology({
     id: "team",
     context: caller,
+    objectTypes: {
+        Note: s.objectType({ primaryKey: "id", properties: { id: s.string(), label: s.string() } }),
+    },
+    actionTypes: () => ({
+        remember: s.actionType({ parameters: { id: s.string() }, returnType: s.string() }),
+    }),
     functions: {
         lookup: s.functionSignature({ parameters: {}, returnType: s.string() }),
         answer: s.functionSignature({
@@ -48,10 +54,22 @@ const app = s.ontology({
         counts: s.functionSignature({ parameters: {}, returnType: s.stream(s.integer()) }),
     },
 });
+const notes = queryBuilder<typeof app.Type>().from({ note: "Note" });
 const api = module({
     ontology: app,
     imports: { directory },
     egress: { answer: ["model"] },
+    actions: {
+        remember: ({ id }, { ontology, context }) =>
+            Effect.gen(function* () {
+                const existing = yield* ontology.effect.query(notes);
+                const label = context.user + "-" + existing.length;
+                return {
+                    edits: [{ kind: "create" as const, objectType: "Note" as const, value: { id, label } }],
+                    result: label,
+                };
+            }),
+    },
     functions: {
         counts: () => Stream.make(1, 2, 3),
         answer: async function* (_, { ontology, env, context }) {

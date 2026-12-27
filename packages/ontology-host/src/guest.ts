@@ -119,7 +119,7 @@ function bridge(body: string, dispatch: Callback) {
     return {
         parameters,
         operation,
-        fn: { ...base, ontology: { ...root, effect: asEffect(root) } },
+        fn: { ...base, ontology: { ...root, context, effect: asEffect(root) } },
         adapter: { ...base, ontology, open: asEffect(root).open, egress: root.effect.egress },
     };
 }

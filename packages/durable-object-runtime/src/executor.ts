@@ -18,19 +18,32 @@ declare class Entry extends WorkerEntrypoint {
 const bootstrap = `
 import { WorkerEntrypoint, RpcTarget } from "cloudflare:workers";
 import * as mod from "./code.js";
-const asPort = dispatch => async message => {
-    if (typeof message!=="string") throw new Error("Denied");
-    const value=await dispatch(message);
-    if (value === null) throw new Error("Denied");
-    return value;
+const asPort = dispatch => {
+    const bodies=new Set();
+    const call=async message=>{
+        if (typeof message!=="string") throw new Error("Denied");
+        const value=await dispatch(message);
+        if (value === null) throw new Error("Denied");
+        if (value instanceof Response && value.body) bodies.add(value.body);
+        return value;
+    };
+    // A producer can finish while its guest still owns a transferred response.
+    // Release idle RPC bodies on both normal completion and early cancellation.
+    const close=async()=>{
+        await Promise.all(Array.from(bodies,body=>body.locked ? undefined : body.cancel().catch(()=>{})));
+        bodies.clear();
+    };
+    return {send:call,close};
 };
 class Channel extends RpcTarget {
     #iterator;
     #dispatch;
-    constructor(iterator,dispatch) {
+    #call;
+    constructor(iterator,dispatch,call) {
         super();
         this.#iterator=iterator;
         this.#dispatch=dispatch;
+        this.#call=call;
     }
     async pull() {
         try{
@@ -40,7 +53,7 @@ class Channel extends RpcTarget {
     }
     async close(){
         try { await this.#iterator.return?.(); }
-        catch {} finally {this[Symbol.dispose]();}
+        catch {} finally {await this.#call.close();this[Symbol.dispose]();}
     }
     [Symbol.dispose](){
         this.#dispatch?.[Symbol.dispose]();
@@ -51,20 +64,22 @@ export default class Entry extends WorkerEntrypoint {
     async stream(name,input,dispatch){
         if(!Object.hasOwn(mod,name) || typeof mod[name]!=="function") return null;
         const scoped=dispatch.dup();
+        const call=asPort(scoped);
         try {
-            const iterable=await mod[name](input,asPort(scoped));
-            return new Channel(iterable[Symbol.asyncIterator](),scoped);
-        } catch { scoped[Symbol.dispose]();return null; }
+            const iterable=await mod[name](input,call.send);
+            return new Channel(iterable[Symbol.asyncIterator](),scoped,call);
+        } catch { await call.close();scoped[Symbol.dispose]();return null; }
     }
     inspect() {
         return JSON.stringify(Object.keys(mod).filter(name => typeof mod[name] === "function"));
     }
     async invoke(name, input, dispatch) {
+        const call=asPort(dispatch);
         try {
             if (!Object.hasOwn(mod, name) || typeof mod[name] !== "function") return null;
-            const result = await mod[name](input, asPort(dispatch));
+            const result = await mod[name](input,call.send);
             return typeof result === "string" ? result : null;
-        } catch { return null; }
+        } catch { return null; } finally {await call.close();}
     }
 }`;
 

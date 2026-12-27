@@ -1,11 +1,11 @@
 import { cloneDefinition } from "./ir/clone.js";
 import { inputReferences, exprIr, type Expr, type Ref } from "./query/typed.js";
 import type { TypedOntology } from "./author.js";
-import type { FunctionContext } from "./client.js";
+import type { FunctionContext, OntologyClient, EffectOntologyClient } from "./client.js";
 import type { ModuleComposition, ModuleImports, PackagedModule } from "./composition.js";
 import type { FunctionEgress } from "./egress.js";
 import type { OntologyIR, Expression } from "./ir/index.js";
-import type { OntologyDefinition } from "./model.js";
+import type { OntologyDefinition, ObjectOf, PrimaryKeyOf } from "./model.js";
 import type { RecordExpression } from "./records.js";
 import type { Effect, Scope, Stream } from "effect";
 
@@ -89,6 +89,12 @@ export type FunctionSource =
           readonly export?: never;
       };
 
+export type ActionSource = Extract<FunctionSource, { readonly javascript: string }>;
+export interface ActionBinding {
+    readonly artifact: string;
+    readonly export: string;
+}
+
 export interface OntologyModule<IR extends OntologyIR = OntologyIR> {
     readonly imports?: ModuleImports;
     readonly version?: string;
@@ -100,6 +106,9 @@ export interface OntologyModule<IR extends OntologyIR = OntologyIR> {
     /** Fixed destinations for each handler's environment. Saved connections use the caller's view. */
     readonly egress?: FunctionEgress;
     readonly functions?: Readonly<Record<string, FunctionSource>>;
+    /** An authoritative handler replaces the action's portable program on
+     * the owner. Replicas can still run the latter as a prediction. */
+    readonly actions?: Readonly<Record<string, ActionSource>>;
 }
 export type FunctionBinding = { readonly egress?: readonly string[] } & (
     | {
@@ -143,6 +152,7 @@ export interface ReleaseManifest extends OntologyRevision {
     readonly implementation?: {
         readonly id: string;
         readonly functions?: Readonly<Record<string, FunctionBinding>>;
+        readonly actions?: Readonly<Record<string, ActionBinding>>;
     };
 }
 
@@ -175,6 +185,40 @@ export type FunctionHandlers<
         : FunctionResult<IR["Type"]["functions"][K]["returnType"]>;
 };
 
+/** Reads see the same authorized snapshot as the action. Only the owner
+ * validates and applies the returned edits. No storage or network handle crosses
+ * the execution boundary. */
+export interface ActionContext<O extends OntologyDefinition> {
+    readonly context: Readonly<NonNullable<O["context"]>>;
+    readonly ontology: Pick<OntologyClient<O>, "query" | "context"> & {
+        readonly effect: Pick<EffectOntologyClient<O>, "query">;
+    };
+}
+export type ActionEdit<O extends OntologyDefinition> = {
+    [T in keyof O["objectTypes"] & string]:
+        | { readonly kind: "create"; readonly objectType: T; readonly value: ObjectOf<O, T> }
+        | {
+              readonly kind: "update";
+              readonly objectType: T;
+              readonly key: PrimaryKeyOf<O, T>;
+              readonly changes: Partial<Omit<ObjectOf<O, T>, O["objectTypes"][T]["primaryKey"]>>;
+          }
+        | { readonly kind: "delete"; readonly objectType: T; readonly key: PrimaryKeyOf<O, T> };
+}[keyof O["objectTypes"] & string];
+type ActionOutput<O extends OntologyDefinition, R> = {
+    readonly edits: readonly ActionEdit<O>[];
+} & (void extends R ? { readonly result?: R } : { readonly result: R });
+export type ActionHandlers<O extends OntologyDefinition> = {
+    readonly [K in keyof O["actionTypes"]]?: (
+        parameters: O["actionTypes"][K]["parameters"],
+        invocation: ActionContext<O>
+    ) => FunctionResult<ActionOutput<O, O["actionTypes"][K]["returnType"]>>;
+};
+type Actions<IR extends OntologyIR> =
+    IR extends TypedOntology<infer O extends OntologyDefinition>
+        ? { readonly [K in keyof O["actionTypes"]]?: ActionSource | ActionHandlers<O>[K] }
+        : Readonly<Record<string, ActionSource>>;
+
 type Sources<IR extends OntologyIR, I extends ModuleImports, E extends FunctionEgress> =
     IR extends TypedOntology<infer O extends OntologyDefinition>
         ? {
@@ -190,10 +234,11 @@ type SourceModule<
     I extends ModuleImports = ModuleImports,
     E extends FunctionEgress = FunctionEgress,
 > = ModuleComposition<IR> &
-    Omit<OntologyModule<IR>, "functions" | "indexes"> & {
+    Omit<OntologyModule<IR>, "functions" | "actions" | "indexes"> & {
         readonly release?: never;
         readonly indexes?: readonly ModuleIndex[] | IndexFactory<IR>;
         readonly functions?: Sources<IR, I, E>;
+        readonly actions?: Actions<IR>;
     };
 
 export type ModuleInput<IR extends OntologyIR> = SourceModule<IR> | PackagedModule<IR>;
@@ -217,6 +262,9 @@ export function module<
     module: {
         readonly ontology: IR;
         readonly imports?: I;
+        readonly actions?: IR extends TypedOntology
+            ? Record<Exclude<keyof NonNullable<M["actions"]>, keyof IR["Type"]["actionTypes"]>, never>
+            : unknown;
         readonly egress?: E &
             (IR extends TypedOntology
                 ? Record<Exclude<keyof E, keyof IR["Type"]["functions"]>, never>

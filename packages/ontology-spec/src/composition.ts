@@ -53,6 +53,7 @@ export interface AdapterModule<IR extends OntologyIR = OntologyIR> extends Modul
 type Adaptable = ModuleComposition & {
     readonly ontology: OntologyIR;
     readonly functions?: never;
+    readonly actions?: never;
     readonly indexes?: never;
     readonly migrations?: never;
     readonly storage?: never;
@@ -363,10 +364,13 @@ export function parentObject<IR extends OntologyIR>(parent: ModuleSelf<IR>) {
     return Object.freeze({ ...parent, parentObject: true as const });
 }
 export type ModuleNode = (
-    | (Omit<OntologyModule, "functions"> & {
+    | (Omit<OntologyModule, "functions" | "actions"> & {
           readonly storage?: StorageLayout;
           readonly history?: OwnedHistory;
           /** Inline code survives assembly. The source bundler must replace it before publishing. */
+          readonly actions?: Readonly<
+              Record<string, NonNullable<OntologyModule["actions"]>[string] | ((...args: never[]) => unknown)>
+          >;
           readonly functions?: Readonly<
               Record<
                   string,

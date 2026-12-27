@@ -5,7 +5,7 @@ import { Effect } from "effect";
 import { build } from "esbuild";
 import { createJiti } from "jiti";
 import { Node, Project, SyntaxKind, VariableDeclarationKind } from "ts-morph";
-import type { FunctionSource, ModuleNode, ModuleBinding } from "@party-stack/ontology-spec";
+import type { ActionSource, FunctionSource, ModuleNode, ModuleBinding } from "@party-stack/ontology-spec";
 import type { SourceFile } from "ts-morph";
 
 // Resolve the literal backing a named/default module. Do not stringify runtime closures:
@@ -132,8 +132,12 @@ function entries(path: string, route: readonly string[]) {
             : undefined;
     const module = adapter ? undefined : literal(source, node);
     path = source.getFilePath();
-    const functions = module && literal(source, initializer(module.getProperty("functions")));
-    for (const record of [module, functions]) {
+    const records = { functions: module?.getProperty("functions"), actions: module?.getProperty("actions") };
+    const handlers = (key: keyof typeof records) =>
+        records[key] && literal(source, initializer(records[key]));
+    const functions = handlers("functions"),
+        actions = handlers("actions");
+    for (const record of [module, functions, actions]) {
         if (!record) continue;
         const names = new Set<string>();
         for (const property of record.getProperties()) {
@@ -147,8 +151,8 @@ function entries(path: string, route: readonly string[]) {
             names.add(name);
         }
     }
-    const render = (name?: string) => {
-        const property = functions?.getProperties().find((p) => {
+    const render = (name?: string, kind: "functions" | "actions" = "functions") => {
+        const property = (kind === "functions" ? functions : actions)?.getProperties().find((p) => {
             if (!Node.isPropertyAssignment(p) && !Node.isShorthandPropertyAssignment(p)) return false;
             const key = p.getNameNode();
             return (Node.isStringLiteral(key) ? key.getLiteralText() : key.getText()) === name;
@@ -259,7 +263,10 @@ const loadEntry = Effect.fnUntraced(function* (entry: string) {
     return yield* packageNode(path, input, []);
 });
 
-type Compiled = ModuleNode & { readonly functions?: Readonly<Record<string, FunctionSource>> };
+type Compiled = ModuleNode & {
+    readonly actions?: Readonly<Record<string, ActionSource>>;
+    readonly functions?: Readonly<Record<string, FunctionSource>>;
+};
 const packageNode = Effect.fnUntraced(function* (
     entry: string,
     input: ModuleNode,
@@ -277,7 +284,7 @@ const packageNode = Effect.fnUntraced(function* (
         input = { ...input, bindings };
     }
     let select: ReturnType<typeof entries> | undefined;
-    const bundle = (name?: string) =>
+    const bundle = (name?: string, kind?: "functions" | "actions") =>
         Effect.tryPromise({
             catch: buildError,
             try: async () => {
@@ -285,7 +292,7 @@ const packageNode = Effect.fnUntraced(function* (
                 const { path } = select;
                 const result = await build({
                     stdin: {
-                        contents: select.render(name),
+                        contents: select.render(name, kind),
                         sourcefile: basename(path),
                         loader: "ts",
                         resolveDir: dirname(path),
@@ -312,13 +319,21 @@ const packageNode = Effect.fnUntraced(function* (
         });
     if ("adapter" in input && typeof input.adapter === "function")
         return { ...input, adapter: { javascript: yield* bundle(), export: "default" } };
-    if (!("functions" in input)) return input as Compiled;
-    const sources: Record<string, FunctionSource> = Object.create(null);
-    for (const [name, value] of Object.entries(input.functions ?? {})) {
-        sources[name] =
-            typeof value === "function" ? { javascript: yield* bundle(name), export: "default" } : value;
+    if (!("functions" in input || "actions" in input)) return input as Compiled;
+    const compiled: Record<string, Record<string, FunctionSource>> = Object.create(null);
+    for (const kind of ["functions", "actions"] as const) {
+        const entries = input[kind];
+        if (!entries) continue;
+        const sources: Record<string, FunctionSource> = Object.create(null);
+        for (const [name, value] of Object.entries(entries)) {
+            sources[name] =
+                typeof value === "function"
+                    ? { javascript: yield* bundle(name, kind), export: "default" }
+                    : value;
+        }
+        compiled[kind] = sources;
     }
-    return { ...input, functions: sources };
+    return { ...input, ...compiled } as Compiled;
 });
 
 /** Build a single distributable module with its dependency requirements. */

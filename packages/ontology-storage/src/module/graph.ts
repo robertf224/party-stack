@@ -484,21 +484,24 @@ export function build(
                 }
             } else implementation = { kind: "upstream", mode: source.upstream, ontology: source.ontology };
         } else {
-            const { functions, ...data } = source;
-            const artifacts =
-                functions &&
+            const { functions, actions, ...data } = source;
+            const packaged = <A>(
+                kind: string,
+                record: Readonly<Record<string, A | ((...args: never[]) => unknown)>>
+            ) =>
                 Object.fromEntries(
-                    Object.entries(functions).map(([name, value]) => {
+                    Object.entries(record).map(([name, value]) => {
                         if (typeof value === "function")
                             throw new TypeError(
-                                "Bundle inline function " + name + " before building a release."
+                                "Bundle inline " + kind + " " + name + " before building a release."
                             );
-                        return [name, value] as const;
+                        return [name, value as A] as const;
                     })
                 );
             bundle = buildModule({
                 ...data,
-                ...(artifacts && { functions: artifacts }),
+                ...(functions && { functions: packaged("function", functions) }),
+                ...(actions && { actions: packaged("action", actions) }),
                 ...(version !== undefined && { version }),
                 ...(imports && { imports }),
             });

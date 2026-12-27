@@ -70,7 +70,8 @@ function needsGrants(ir: OntologyIR) {
         const types = new Map(ir.types.map((t) => [t.name, t.type]));
         usesReferences.set(
             ir,
-            ir.objectTypes.some((o) => o.properties.some((p) => hasOntologyReferences(p.type, types)))
+            ir.objectTypes.some((o) => o.properties.some((p) => hasOntologyReferences(p.type, types))) ||
+                ir.actionTypes.some((a) => a.returnType && hasOntologyReferences(a.returnType, types))
         );
     }
     return usesReferences.get(ir);

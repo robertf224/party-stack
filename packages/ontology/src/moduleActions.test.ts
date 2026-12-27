@@ -1,0 +1,220 @@
+import { it } from "@effect/vitest";
+import { loadDefinition, makeMetadataBackend } from "@party-stack/ontology-backend/meta";
+import { schema as s } from "@party-stack/ontology-spec";
+import { queryBuilder } from "@party-stack/ontology-spec/query";
+import { makeNetworkConnectivity, Platform, Runtime } from "@party-stack/runtime";
+import { makeTestRuntime, memoryRuntimeFixture } from "@party-stack/runtime/testing";
+import { Effect, Layer } from "effect";
+import { expect, expectTypeOf, test } from "vite-plus/test";
+import { original, oldTasks } from "./examples/module.js";
+import { makeOntologyReplica } from "./live/OntologyReplica.js";
+import { loadTrustedJavaScript } from "./module-node.js";
+import { module, buildModule, encodeRelease, decodeRelease, deploy, resolveRelease } from "./module.js";
+
+const implementation = {
+    javascript:
+        'export function edit({task,priority}){return {edits:[{kind:"update",objectType:"Task", key:task,changes:{priority:"verified:"+priority}}]}}',
+};
+const release = buildModule(module({ ontology: original, actions: { edit: implementation } }));
+const server = () => makeTestRuntime(memoryRuntimeFixture("host", "module-actions"));
+
+it.live(
+    "a replica predicts offline with the public program and reconciles the owner's private edit",
+    () =>
+        Effect.gen(function* () {
+            const runtime = yield* server();
+            const installed = yield* deploy(decodeRelease(encodeRelease(release)), {
+                loadJavaScript: loadTrustedJavaScript,
+            }).pipe(Effect.provideService(Runtime, runtime));
+            const backend = yield* installed.open;
+            const metadata = yield* loadDefinition(makeMetadataBackend(backend.storage.ir));
+            expect(metadata.actionTypes.find((a) => a.name === "edit")?.logic).toEqual(
+                original.actionTypes.find((a) => a.name === "edit")?.logic
+            );
+            expect(JSON.stringify(metadata)).not.toContain("verified:");
+            yield* backend.applyAction({
+                name: "create",
+                id: "seed",
+                parameters: { id: "A", priority: "1" },
+            });
+            const connectivity = yield* makeNetworkConnectivity(true);
+            const device = Platform.layer(
+                Layer.effect(
+                    Runtime,
+                    makeTestRuntime({ ...memoryRuntimeFixture("device", "test"), connectivity })
+                )
+            );
+            yield* Effect.gen(function* () {
+                const replica = yield* makeOntologyReplica({
+                    ir: metadata as typeof original,
+                    backend: { ...backend, networks: ["internet"] },
+                });
+                expect(yield* replica.query(oldTasks, { readFrom: "replica" })).toEqual([
+                    { id: "A", priority: "1" },
+                ]);
+                yield* connectivity.set(false);
+                yield* replica.actions.edit.enqueue(
+                    { task: "A", priority: "3" },
+                    { visibility: "optimistic", idempotencyKey: "edit" }
+                );
+                expect(yield* replica.query(oldTasks, { readFrom: "local" })).toEqual([
+                    { id: "A", priority: "3" },
+                ]);
+                expect(yield* replica.outbox.entries).toHaveLength(1);
+                yield* connectivity.set(true);
+                yield* replica.outbox.wait("edit");
+                expect(yield* replica.outbox.entries).toEqual([]);
+                expect(yield* replica.query(oldTasks, { readFrom: "replica" })).toEqual([
+                    { id: "A", priority: "verified:3" },
+                ]);
+                expect(yield* replica.query(oldTasks, { readFrom: "local" })).toEqual([
+                    { id: "A", priority: "verified:3" },
+                ]);
+            }).pipe(Effect.provide(device));
+        }),
+    15000
+);
+
+const ir = s.ontology({
+    id: "notes",
+    objectTypes: {
+        Note: s.objectType({ primaryKey: "id", properties: { id: s.string(), text: s.string() } }),
+    },
+    actionTypes: ({ objectReference }) => ({
+        create: s.actionType({ parameters: { id: s.string(), text: s.string() }, returnType: s.string() }),
+        remove: s.actionType({ parameters: { note: objectReference("Note") } }),
+    }),
+});
+const query = queryBuilder<typeof ir.Type>().from({ n: "Note" });
+const make = (text: string) =>
+    buildModule({
+        ontology: ir,
+        actions: {
+            create: { javascript: text },
+            remove: {
+                javascript:
+                    'export function remove({note}){return {edits:[{kind:"delete",objectType:"Note",key:note}]}}',
+            },
+        },
+    });
+const normal = make(
+    'export const create=({id,text})=>({edits:[{kind:"create",objectType:"Note",value:{id,text}}],result:id})'
+);
+const apply = { name: "create", parameters: { id: "a", text: "data" }, id: "first" };
+it.effect("private handlers use the action receipt and insert-only create, including on retries", () =>
+    Effect.gen(function* () {
+        const runtime = yield* server();
+        const installed = yield* deploy(normal, { loadJavaScript: loadTrustedJavaScript }).pipe(
+            Effect.provideService(Runtime, runtime)
+        );
+        const backend = yield* installed.open;
+        const first = yield* backend.applyAction(apply);
+        expect(yield* backend.applyAction(apply)).toEqual(first);
+        expect(first.result).toBe("a");
+        expect(
+            (yield* Effect.result(
+                backend.applyAction({
+                    ...apply,
+                    id: "second",
+                    parameters: { ...apply.parameters, text: "overwrite" },
+                })
+            ))._tag
+        ).toBe("Failure");
+        const rows = () => backend.storage.read((tx) => tx.get("Note", "a"));
+        expect(yield* rows()).toEqual({ id: "a", text: "data" });
+        yield* backend.applyAction({ name: "remove", id: "last", parameters: { note: "a" } });
+        expect(yield* rows()).toBeUndefined();
+    })
+);
+
+it.effect("a bad second edit rolls back the entire action and records no success", () =>
+    Effect.gen(function* () {
+        const bad = make(
+            'export const create=({id,text})=>({edits:[{kind:"create",objectType:"Note",value:{id,text}}, {kind:"update",objectType:"Note",key:id,changes:{id:"other"}}],result:id})'
+        );
+        const runtime = yield* server();
+        const installed = yield* deploy(bad, { loadJavaScript: loadTrustedJavaScript }).pipe(
+            Effect.provideService(Runtime, runtime)
+        );
+        const backend = yield* installed.open;
+        for (let i = 0; i < 2; i++) {
+            expect(yield* Effect.result(backend.applyAction(apply))).toMatchObject({
+                _tag: "Failure",
+                failure: { kind: "InvalidResponse" },
+            });
+            expect(yield* backend.storage.read((tx) => tx.get("Note", "a"))).toBeUndefined();
+        }
+    })
+);
+
+test("action identities cover artifacts, exports and handler names", async () => {
+    const other = make("export const create=()=>null");
+    expect(normal.id).not.toBe(other.id);
+    expect(normal.manifest.revision).toBe(other.manifest.revision);
+    expect(() => buildModule({ ontology: ir, actions: { absent: implementation } })).toThrow(
+        "Unknown or invalid action"
+    );
+    expect(() =>
+        decodeRelease(encodeRelease(normal).replace("export const create=", "export const bogus="))
+    ).toThrow();
+    await expect(Effect.runPromise(resolveRelease(normal))).rejects.toThrow("loader");
+    await expect(
+        Effect.runPromise(
+            resolveRelease(make("export const missing=()=>0"), { loadJavaScript: loadTrustedJavaScript })
+        )
+    ).rejects.toThrow("Missing JavaScript export");
+});
+
+test("typed actions receive a read-only local view and return typed object edits", () => {
+    const app = module({
+        ontology: ir,
+        actions: {
+            create: async ({ id, text }, { ontology }) => {
+                expectTypeOf(text).toEqualTypeOf<string>();
+                const notes = await ontology.query(query);
+                expectTypeOf(notes).toEqualTypeOf<{ id: string; text: string }[]>();
+                // @ts-expect-error a transaction cannot perform egress
+                ontology.egress.open({});
+                return { edits: [{ kind: "create", objectType: "Note", value: { id, text } }], result: id };
+            },
+        },
+    });
+    expect(typeof app.actions.create).toBe("function");
+});
+
+it.effect("a private implementation cannot invent a child in its return value", () =>
+    Effect.gen(function* () {
+        const ref = s.ontologyReference(ir);
+        const ontology = s.ontology({
+            id: "directory",
+            objectTypes: {},
+            actionTypes: { find: s.actionType({ parameters: {}, returnType: ref }) },
+        });
+        const release = buildModule({
+            ontology,
+            actions: {
+                find: {
+                    javascript:
+                        'export const find=()=>({edits:[],result:{ontology:"notes",id:"somebody-else"}})',
+                },
+            },
+        });
+        const runtime = yield* server();
+        const installed = yield* deploy(release, { loadJavaScript: loadTrustedJavaScript }).pipe(
+            Effect.provideService(Runtime, runtime)
+        );
+        const backend = yield* installed.open;
+        expect(
+            yield* Effect.result(backend.applyAction({ name: "find", id: "test", parameters: {} }))
+        ).toMatchObject({
+            _tag: "Failure",
+            failure: { kind: "Forbidden" },
+        });
+    })
+);
+
+test("a typed module rejects misspelled action names even alongside a valid action", () => {
+    const create = { javascript: "export const create=()=>null" };
+    // @ts-expect-error edits must implement a declared action
+    module({ ontology: ir, actions: { create, creat: create } });
+});

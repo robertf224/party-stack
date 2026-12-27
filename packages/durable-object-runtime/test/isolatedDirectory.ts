@@ -28,6 +28,8 @@ export default provide(
                             const registration = yield* api.fetch("/watch/start");
                             yield* Effect.promise(() => registration.text());
                             return Stream.concat(
+                                // The registration invalidates on headers. The invocation
+                                // must also dispose of a response the adapter never reads.
                                 Stream.fromEffect(Effect.asVoid(api.fetch("/watch/event"))),
                                 Stream.never
                             );

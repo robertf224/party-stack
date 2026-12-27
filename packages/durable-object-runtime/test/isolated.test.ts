@@ -56,6 +56,19 @@ it("a packaged function can query a packaged adapter with a separate worker for 
                 }
                 expect(seen).toEqual(["alice", "ben", "alice"]);
                 const view = yield* binding.get({ user: "alice" });
+                for (const [id, expected] of [
+                    ["one", "alice-0"],
+                    ["two", "alice-1"],
+                    ["one", "alice-0"],
+                ] as const) {
+                    const receipt = yield* view.backend.applyAction({
+                        name: "remember",
+                        id,
+                        parameters: { id },
+                    });
+                    expect(receipt.result).toBe(expected);
+                }
+                expect(seen).toEqual(["alice", "ben", "alice"]);
                 const tokens = view.backend.streamFunction!("answer", {});
                 expect(streaming).toBe(0);
                 expect(yield* tokens.pipe(Stream.take(1), Stream.runCollect)).toEqual([

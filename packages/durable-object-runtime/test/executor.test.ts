@@ -169,3 +169,33 @@ it("a stream reads only on demand, releases early and keeps each channel's grant
     expect(frames).toEqual(["first"]);
     expect(result.reason).toBe("Failed");
 });
+
+it("releases an unread RPC response on return and on early stream close", async () => {
+    const worker = executor();
+    const code = {
+        kind: "javascript",
+        source: `export async function status(_,call){return String((await call('response')).status)}
+        export async function* events(_,call){yield String((await call('response')).status);yield 'unused'}`,
+    } as const;
+    let cancelled = 0;
+    const serve = () =>
+        Effect.sync(
+            () =>
+                new Response(
+                    new ReadableStream<Uint8Array>({
+                        start(sink) {
+                            sink.enqueue(Uint8Array.of(1));
+                        },
+                        cancel() {
+                            cancelled++;
+                        },
+                    })
+                )
+        );
+    expect(await run(worker.invoke(code, "status", "", serve))).toBe("200");
+    expect(cancelled).toBe(1);
+    expect(
+        await run(worker.stream(code, "events", "", serve).pipe(Stream.take(1), Stream.runCollect))
+    ).toEqual(["200"]);
+    expect(cancelled).toBe(2);
+});

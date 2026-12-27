@@ -1469,6 +1469,14 @@ const ownedBinding = Effect.fnUntraced(function* (request: OwnedBackendOptions |
                 cause: Redacted.make(cause),
             }),
     });
+    for (const name of Object.keys(module?.implementation?.actions ?? {})) {
+        if (
+            !options.mutators ||
+            !Object.hasOwn(options.mutators, name) ||
+            typeof options.mutators[name] !== "function"
+        )
+            return yield* fault("module", "InvalidConfiguration", "Unresolved action binding " + name + ".");
+    }
     if (module?.implementation)
         for (const name of Object.keys(module.implementation.functions ?? {})) {
             if (
@@ -1595,7 +1603,21 @@ export const deploy = Effect.fn("Module.deploy")(function* (
                 ? undefined
                 : null;
     const resolved = yield* resolveRelease(release, { externalFunctions, loadJavaScript });
-    const request = { ...backend, ...resolved, namespace, expected };
+    for (const name of Object.keys(resolved.mutators ?? {})) {
+        if (backend.mutators && Object.hasOwn(backend.mutators, name))
+            return yield* fault(
+                "deploy",
+                "InvalidConfiguration",
+                "Conflicting action implementation " + name + "."
+            );
+    }
+    const request = {
+        ...backend,
+        ...resolved,
+        mutators: { ...backend.mutators, ...resolved.mutators },
+        namespace,
+        expected,
+    };
     const binding = yield* ownedBinding(request);
     yield* ownedBoundary(binding.blobs.recover);
     const {

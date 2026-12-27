@@ -18,6 +18,7 @@ import { revisionOf } from "./migration.js";
 import { compileUpgradePlan } from "./plan.js";
 import type {
     ModuleContract,
+    ActionBinding,
     FunctionEgress,
     FunctionBinding,
     FunctionDef,
@@ -53,6 +54,8 @@ const text = Schema.NonEmptyString;
 const external = Schema.Struct({ external: text, version: text });
 const uses = Schema.Array(text);
 const egress = Schema.optional(uses);
+const source = Schema.Struct({ javascript: text, export: Schema.optional(text) });
+const actions = Schema.Record(Schema.String, Schema.Struct({ artifact: text, export: text }));
 const functions = Schema.Record(
     Schema.String,
     Schema.Union([
@@ -146,12 +149,8 @@ const moduleSchema = Schema.Struct({
     ...common,
     ontology: OntologyIRSchema,
     revision: Schema.optional(text),
-    functions: Schema.optional(
-        Schema.Record(
-            Schema.String,
-            Schema.Union([external, Schema.Struct({ javascript: text, export: Schema.optional(text) })])
-        )
-    ),
+    actions: Schema.optional(Schema.Record(Schema.String, source)),
+    functions: Schema.optional(Schema.Record(Schema.String, Schema.Union([external, source]))),
 });
 const releaseSchema = Schema.Struct({
     id: text,
@@ -170,7 +169,7 @@ const releaseSchema = Schema.Struct({
         ),
         ...common,
         ...revision,
-        implementation: Schema.Struct({ id: text, functions }),
+        implementation: Schema.Struct({ id: text, functions, actions: Schema.optional(actions) }),
     }),
     artifacts: Schema.Record(Schema.String, text),
 });
@@ -245,6 +244,13 @@ export function buildModule<IR extends OntologyIR>(input: OntologyModule<IR>): M
         }
     }
     const functions = Object.fromEntries(bindings);
+    const actions: Record<string, ActionBinding> = Object.fromEntries(
+        Object.entries(module.actions ?? {}).map(([name, handler]) => {
+            const artifact = contentId(handler.javascript);
+            artifacts.set(artifact, handler.javascript);
+            return [name, { artifact, export: handler.export ?? name }];
+        })
+    );
     const manifest = {
         ...revisionOf(module),
         ...(module.version && { version: module.version }),
@@ -263,7 +269,10 @@ export function buildModule<IR extends OntologyIR>(input: OntologyModule<IR>): M
             }),
         ...(migrations?.length && { migrations }),
         ...(indexes?.length && { indexes }),
-        implementation: { id: fingerprint(functions), functions },
+        // Preserve release identities for function-only implementations.
+        implementation: Object.keys(actions).length
+            ? { id: fingerprint({ functions, actions }), functions, actions }
+            : { id: fingerprint(functions), functions },
     } as ReleaseManifest;
     const plan = compileUpgradePlan(manifest, manifest);
     return immutableDefinition({
@@ -297,8 +306,18 @@ export function verifyRelease(value: unknown, expectedId?: string): ModuleReleas
         )
             throw new TypeError("Function version mismatch for " + fn.name + ".");
     }
+    const actions = manifest.implementation.actions;
+    for (const [name, binding] of Object.entries(actions ?? {})) {
+        if (
+            !Object.hasOwn(artifacts, binding.artifact) ||
+            (!referenced.has(binding.artifact) &&
+                contentId(artifacts[binding.artifact]!) !== binding.artifact)
+        )
+            throw new TypeError("Invalid action artifact for " + name + ".");
+        referenced.add(binding.artifact);
+    }
     if (referenced.size !== Object.keys(artifacts).length) throw new TypeError("Unexpected artifact.");
-    if (manifest.implementation.id !== fingerprint(bindings))
+    if (manifest.implementation.id !== fingerprint(actions ? { functions: bindings, actions } : bindings))
         throw new TypeError("Implementation digest mismatch.");
     // The schema checks the expression union. The plan requires a record root and
     // verifies references, target types, determinism, identities and history.

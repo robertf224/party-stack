@@ -7,6 +7,7 @@ import {
     executeModuleStream,
     withFixedEgress,
 } from "./invocation.js";
+import { moduleAction } from "./moduleAction.js";
 import type { OwnedModuleOptions } from "./owned.js";
 import type { ModuleRelease } from "@party-stack/ontology-spec";
 
@@ -47,6 +48,8 @@ export const preflightRelease = Effect.fn("Module.preflight")(function* (
     });
     const functions = new Map<string, Handler>();
 
+    if (Object.keys(manifest.implementation.actions ?? {}).length && !bindings.loadJavaScript)
+        return yield* invalid("No JavaScript loader was supplied for module actions.");
     const references = Object.entries(manifest.implementation.functions);
     for (const [name, ref] of references) {
         if (ref.external === undefined) {
@@ -70,12 +73,13 @@ export const resolveRelease = Effect.fn("Module.resolve")(function* (
 ) {
     const { manifest, artifacts, functions } = yield* preflightRelease(bundle, bindings);
     const loaded = new Map<string, Readonly<Record<string, unknown>>>();
-    for (const [name, ref] of Object.entries(manifest.implementation.functions)) {
-        if (ref.artifact === undefined) continue;
+    const load = Effect.fnUntraced(function* (
+        name: string,
+        ref: { artifact: string; export: string },
+        streaming: boolean
+    ) {
         if (!bindings.loadJavaScript)
             return yield* invalid("No JavaScript loader was supplied for " + name + ".");
-        const streaming =
-            manifest.ontology.functions.find((fn) => fn.name === name)?.returnType.kind === "stream";
         const key = streaming ? "stream:" + ref.artifact : ref.artifact;
         let exports = loaded.get(key);
         if (!exports) {
@@ -89,13 +93,20 @@ export const resolveRelease = Effect.fn("Module.resolve")(function* (
         }
         const run = Object.hasOwn(exports, ref.export) ? exports[ref.export] : undefined;
         if (typeof run !== "function") return yield* invalid("Missing JavaScript export for " + name + ".");
+        return (params: Record<string, unknown>, api: unknown) => run(params, api) as unknown;
+    });
+    const actions = new Map<string, ReturnType<typeof moduleAction>>();
+    for (const [name, ref] of Object.entries(manifest.implementation.actions ?? {})) {
+        const action = manifest.ontology.actionTypes.find((a) => a.name === name)!;
+        actions.set(name, moduleAction(manifest, action, yield* load(name, ref, false)));
+    }
+    for (const [name, ref] of Object.entries(manifest.implementation.functions)) {
+        if (ref.artifact === undefined) continue;
+        const streaming =
+            manifest.ontology.functions.find((fn) => fn.name === name)?.returnType.kind === "stream";
+        const run = yield* load(name, ref, streaming);
         functions.set(name, (tx, parameters) =>
-            (streaming ? executeModuleStream : executeModuleFunction)(
-                manifest,
-                tx.snapshot,
-                parameters,
-                (params, api) => run(params, api) as unknown
-            )
+            (streaming ? executeModuleStream : executeModuleFunction)(manifest, tx.snapshot, parameters, run)
         );
     }
     for (const [name, handler] of functions) {
@@ -113,5 +124,9 @@ export const resolveRelease = Effect.fn("Module.resolve")(function* (
                 : restrict(run);
         });
     }
-    return { module: manifest, functions: Object.fromEntries(functions) };
+    return {
+        module: manifest,
+        functions: Object.fromEntries(functions),
+        ...(actions.size && { mutators: Object.fromEntries(actions) }),
+    };
 });
