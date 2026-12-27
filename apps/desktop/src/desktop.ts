@@ -1,18 +1,22 @@
-import { type EffectOntologyReplica, type OntologyReplica } from "@party-stack/ontology";
+import { definePin, type EffectOntologyReplica, type OntologyReplica } from "@party-stack/ontology";
 import { automate, ownedQuery, type AutomationHandle } from "@party-stack/ontology-automations";
 import { reconcilePin, type PinWrite, type ReplicaPins } from "@party-stack/ontology-replica";
 import { Runtime } from "@party-stack/runtime";
 import { Effect, Exit, Fiber, Schedule, Scope, Semaphore, Stream } from "effect";
 import { appId, grants, verify, type AppId, type Intent, type Manifest } from "./artifact";
 import { group, makeConnections, partition, type Connect, type Profile } from "./connections";
+import { observations } from "./journal";
 import { downloads, installations, releaseById, type Installation, type Workspace } from "./model";
 import { appDemand, audioPin, catalogDemand, packagePin, retain } from "./retain";
+import type { HostedReplica } from "@party-stack/ontology-host";
 
 export interface RunningApp {
     manifest: Manifest;
     data: OntologyReplica<Workspace>;
 }
+const notes = definePin("daybreak/guide/notes", { query: observations });
 interface WebApp {
+    open?: HostedReplica["view"];
     manifest: Manifest;
     html: string;
     data?: never;
@@ -47,7 +51,11 @@ export const makeDesktop = Effect.fn("Desktop.open")(function* (
     connect: Connect,
     hydrate?: string
 ) {
-    const { local, store, workspace, runtime, backend } = yield* makeConnections(profile, connect, hydrate);
+    const { local, store, workspace, runtime, backend, guests } = yield* makeConnections(
+        profile,
+        connect,
+        hydrate
+    );
     const owner = yield* Effect.scope;
     const gate = yield* Semaphore.make(1);
     const choices = ownedQuery(backend, { installations, downloads }, (state) => [state]);
@@ -75,6 +83,18 @@ export const makeDesktop = Effect.fn("Desktop.open")(function* (
         yield* watch(replica.replica.demand.pins, scope);
         sessions.set(key, { scope, replica });
         return replica;
+    });
+    let notebook: { scope: Scope.Closeable; host: HostedReplica } | undefined;
+    const acquireJournal = Effect.gen(function* () {
+        if (notebook) return notebook.host;
+        const scope = yield* Scope.fork(owner);
+        const host = yield* guests.get("journal").pipe(
+            Scope.provide(scope),
+            Effect.onError(() => Scope.close(scope, Exit.void))
+        );
+        yield* watch(host.replica.demand.pins, scope);
+        notebook = { scope, host };
+        return host;
     });
     const read = Effect.fn("Desktop.readPackage")(function* (app: AppId, id: string, group: string) {
         const [release] = yield* store.query(releaseById, { readFrom: "local", inputs: { id } });
@@ -105,12 +125,19 @@ export const makeDesktop = Effect.fn("Desktop.open")(function* (
         const apps: Snapshot["apps"] = {};
         const audio = new Map<string, "saving" | "saved" | "failed">();
         const keep = new Set<string>();
+        let keepJournal = false;
         const groups = Map.groupBy(state.installations, (row) => partition(profile, row));
         for (const [key, rows] of groups) {
             const standalone = rows.every((row) => grants[appId(row.id)].main === "web");
             const team = standalone ? undefined : yield* session(key);
+            let book: HostedReplica | undefined;
             const launch = (manifest: Manifest): RunningApp | WebApp => {
-                if (manifest.main.kind === "web") return { manifest, html: manifest.main.html };
+                if (manifest.main.kind === "web")
+                    return {
+                        manifest,
+                        html: manifest.main.html,
+                        open: manifest.main.contract ? book?.view : undefined,
+                    };
                 if (!team) throw new Error("Missing workspace.");
                 return { manifest, data: team.view };
             };
@@ -134,6 +161,18 @@ export const makeDesktop = Effect.fn("Desktop.open")(function* (
                         continue;
                     }
                     const manifest = result.success;
+                    if (manifest.main.kind === "web" && manifest.main.contract) {
+                        keepJournal = true;
+                        const get = yield* Effect.result(acquireJournal);
+                        if (get._tag === "Failure") {
+                            slot.error = message(get.failure);
+                            continue;
+                        }
+                        book = get.success;
+                        const pin = (yield* retain(book.replica.demand.pins, [notes])).status(notes);
+                        if (pin?.error) slot.error = pin.error.message;
+                        if (!pin?.ready && revision !== row.active) continue;
+                    }
                     demand.push(...appDemand(manifest));
                     if (revision === row.active) slot.current = launch(manifest);
                     else candidates.set(id, manifest);
@@ -169,6 +208,11 @@ export const makeDesktop = Effect.fn("Desktop.open")(function* (
                 ready.push(row);
             }
         }
+        if (!keepJournal && notebook && !(yield* notebook.host.replica.outbox.entries).length) {
+            yield* retain(notebook.host.replica.demand.pins, []);
+            yield* Scope.close(notebook.scope, Exit.void);
+            notebook = undefined;
+        }
         for (const id of packages.keys()) if (!keep.has(id)) packages.delete(id);
         for (const [key, entry] of sessions) {
             if (groups.has(key)) continue;
@@ -180,6 +224,16 @@ export const makeDesktop = Effect.fn("Desktop.open")(function* (
         return ready;
     });
 
+    // A static guide has no journal binding. A queued or blocked entry
+    // still needs the installed interactive app to sync or resolve it.
+    const checkJournal = Effect.fn("Desktop.checkJournal")(function* (id: AppId, next?: string) {
+        if (id !== "guide" || !notebook) return;
+        if (next && next === snapshot.apps.guide?.installation.active) return;
+        const target = next && packages.get(next)?.manifest.main;
+        if (target && target.kind === "web" && target.contract) return;
+        if ((yield* notebook.host.replica.outbox.entries).length)
+            return yield* Effect.fail(new Error("Sync pending edits before replacing or removing this app."));
+    });
     const revision = (row: Installation) => JSON.stringify([row.active, row.desired, row.group]);
     const report = (error: unknown) => Effect.sync(() => publish({ ...snapshot, error: message(error) }));
     const updates = yield* automate({
@@ -203,6 +257,7 @@ export const makeDesktop = Effect.fn("Desktop.open")(function* (
                         const current = state.installations.find((item) => item.id === row.id);
                         if (!current || revision(current) !== revision(row)) return;
                         const id = appId(row.id);
+                        yield* checkJournal(id, row.desired);
                         if (row.desired) {
                             yield* local.actions.activate({ id, active: row.desired }, { idempotencyKey });
                             return;
@@ -229,6 +284,7 @@ export const makeDesktop = Effect.fn("Desktop.open")(function* (
         const app = rows.find((row) => row.id === id);
         if (!app?.desired) return;
         const key = partition(profile, app);
+        yield* checkJournal(id);
         // Another app in this group can still sync the same outbox after a restart.
         // Never retire the last route back to pending or blocked changes.
         if (
@@ -258,7 +314,7 @@ export const makeDesktop = Effect.fn("Desktop.open")(function* (
         },
         request: (id: AppId, desired: string) =>
             desired
-                ? run(local.actions.request({ id, desired }))
+                ? run(Effect.andThen(checkJournal(id, desired), local.actions.request({ id, desired })))
                 : Promise.reject(new Error("Choose an app release.")),
         uninstall: (id: AppId) => run(uninstall(id)),
         download: (id: string) => run(local.actions.download({ id, app: "music", track: id })),

@@ -7,8 +7,12 @@ import {
 } from "@party-stack/ontology-replica/registry";
 import { Effect, Scope } from "effect";
 import { makeAddressMatcher, normalizePath, type AddressParams } from "./address.js";
+import { exposeBinding, makeHostProjector } from "./authorization.js";
+import { failure, identity } from "./deployments.js";
 import { makeInstancePool } from "./pool.js";
+import { replicaBackend } from "./replica.js";
 import { upstreamReplicaRegistration, type UpstreamReplicaRegistration } from "./upstream.js";
+import type { OpenOntology } from "./binding.js";
 import type { ReplicaService, PinRecord } from "@party-stack/ontology-replica";
 import type { Platform } from "@party-stack/runtime";
 
@@ -21,8 +25,13 @@ type Declaration<R, Path extends string> =
     | Load<R>
     | ((params: AddressParams<Path>) => Load<R>);
 
+/** Trusted owner controls stay with the shell. A web frame only receives the
+ * checked view of one account's downloaded, already projected remote contract. */
+export interface HostedReplica extends RegisteredReplica {
+    readonly view: OpenOntology;
+}
 export interface ReplicaHost {
-    readonly get: (name: string) => Effect.Effect<RegisteredReplica, BackendError, Scope.Scope>;
+    readonly get: (name: string) => Effect.Effect<HostedReplica, BackendError, Scope.Scope>;
     readonly invalidate: (name: string) => Effect.Effect<void, BackendError>;
     readonly forget: (name: string) => Effect.Effect<void, BackendError>;
     readonly partitions: Effect.Effect<readonly StoredReplicaPartition[], BackendError>;
@@ -44,6 +53,7 @@ export const makeReplicaHost = Effect.fn("Host.replicas")(function* <
     readonly resolve: ((name: string) => Load<R>) | { readonly [Name in Names]: Declaration<R, Name> };
 }): Effect.fn.Return<ReplicaHost, BackendError, R | Platform | Scope.Scope> {
     const store = yield* makeReplicaPartitionCatalog(options.scope);
+    const project = makeHostProjector();
     const resolve = options.resolve;
     const dynamic = typeof resolve === "function" ? resolve : undefined;
     const match = yield* makeAddressMatcher<Declaration<R, string>>(
@@ -70,11 +80,70 @@ export const makeReplicaHost = Effect.fn("Host.replicas")(function* <
                       ? yield* factory
                       : factory;
         }
-        const registration =
+        const registration: ReplicaRegistration =
             "upstream" in declaration
                 ? yield* upstreamReplicaRegistration(name, declaration, store)
                 : declaration;
-        return yield* store.open(name, registration);
+        const entry = yield* store.open(name, registration);
+        // The device selected a verified account. Do not make a raw local
+        // provider, an anonymous download or an unprojected policy a parent.
+        const account = declaration.context?.user;
+        const remote = "upstream" in declaration && registration.bootstrap?.replicaIdentity;
+        let active = true;
+        yield* Effect.addFinalizer(() =>
+            Effect.sync(() => {
+                active = false;
+            })
+        );
+        const check = Effect.suspend(() =>
+            active && entry.replica.ir === entry.ir
+                ? Effect.void
+                : Effect.fail(failure("ViewReplaced", "This replica is no longer active."))
+        );
+        const view = Effect.gen(function* () {
+            yield* check;
+            if (
+                !remote ||
+                !registration.bootstrap?.contractHash ||
+                registration.definition.kind !== "static" ||
+                entry.ir.policy ||
+                (typeof account !== "string" && typeof account !== "number") ||
+                (typeof account === "number" && !Number.isFinite(account)) ||
+                account === "" ||
+                account !== entry.context.user
+            )
+                return yield* failure(
+                    "InvalidConfiguration",
+                    "A child requires a fixed, hosted upstream for this account."
+                );
+            const key = identity([options.scope, name, account, remote.key]);
+            const access = identity([key, remote.access]);
+            const input = {
+                ir: entry.ir,
+                surface: entry.ir,
+                context: entry.context,
+                backend: replicaBackend(entry.replica, entry.backend),
+                guard: {
+                    user: account,
+                    receiptScope: key,
+                    receiptAccess: access,
+                    check,
+                    run: <A, B>(work: Effect.Effect<A, BackendError, B>) => Effect.andThen(check, work),
+                },
+            };
+            const projected = yield* project(input, "private-replica");
+            return exposeBinding(
+                {
+                    ...projected.view,
+                    replicaIdentity: { key, access },
+                    open: () =>
+                        Effect.fail(failure("NotFound", "This download serves only its own contract.")),
+                },
+                input,
+                "upstream"
+            );
+        });
+        return { ...entry, view };
     });
     const pool = yield* makeInstancePool(open, options);
     const get = (name: string) => Effect.flatMap(address(name), pool.get);

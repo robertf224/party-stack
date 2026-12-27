@@ -15,6 +15,7 @@ import { Shell } from "./shell";
 import type { Catalog } from "./model";
 
 const root = "./dist/client";
+const guideApp = await readFile("./dist/packages/field-guide.html", "utf8");
 const template = await readFile(root + "/index.html", "utf8");
 const assets = (await readdir(root + "/assets"))
     .filter((file) => !file.endsWith(".map"))
@@ -29,7 +30,7 @@ const revision = createHash("sha256")
     .digest("hex");
 
 const main = Effect.gen(function* () {
-    const cloud = yield* makeCloud();
+    const cloud = yield* makeCloud(guideApp);
     const render = Effect.scoped(
         Effect.gen(function* () {
             // Each request gets a fresh, in-memory replica of the projected public catalog.

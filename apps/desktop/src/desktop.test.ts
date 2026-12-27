@@ -29,8 +29,13 @@ const wait = (d: Desktop, check: (s: ReturnType<Desktop["getSnapshot"]>) => void
         },
         { timeout: 4500, interval: 15 }
     );
-const setup = Effect.fnUntraced(function* (connection = { online: true }, opened?: Set<string>) {
-    const cloud = yield* makeCloud();
+const setup = Effect.fnUntraced(function* (
+    connection = { online: true },
+    opened?: Set<string>,
+    guideApp?: string,
+    user = profile.user
+) {
+    const cloud = yield* makeCloud(guideApp);
     const platform = yield* Layer.build(memory());
     const connect: Connect = (name, opts) => {
         opened?.add(name);
@@ -44,7 +49,7 @@ const setup = Effect.fnUntraced(function* (connection = { online: true }, opened
             (client) => client.ontology(undefined, opts)
         );
     };
-    return yield* makeDesktop(profile, connect).pipe(Effect.provideContext(platform));
+    return yield* makeDesktop({ ...profile, user }, connect).pipe(Effect.provideContext(platform));
 });
 
 test.each([false, true])(
@@ -175,4 +180,34 @@ test(
             });
         }).pipe(Effect.provide(memory()), Effect.scoped, Effect.runPromise),
     10000
+);
+
+test(
+    "the interactive release prepares its own managed view before replacing the standalone guide",
+    () =>
+        Effect.gen(function* () {
+            const opened = new Set<string>();
+            const desktop = yield* setup(
+                { online: true },
+                opened,
+                "<script>" + " ".repeat(1680123) + "</script>",
+                "visitor"
+            );
+            yield* Effect.promise(async () => {
+                await desktop.install("guide", "guide@1");
+                await wait(desktop, ({ apps }) => expect(apps.guide?.current?.manifest.version).toBe(1));
+                await desktop.request("guide", "guide@2");
+                await wait(desktop, ({ apps }) => {
+                    expect(apps.guide?.error).toBeUndefined();
+                    expect(apps.guide?.current?.manifest.version).toBe(2);
+                });
+            });
+            const app = desktop.getSnapshot().apps.guide?.current;
+            if (!app || app.data || !app.open) throw new Error("Expected an app binding");
+            const guest = yield* app.open;
+            expect(guest.backend.speculative).toBeDefined();
+            expect(guest.ir.objectTypes.map((o) => o.name)).toEqual(["Observation"]);
+            expect([...opened]).toEqual(["catalog", "journal"]);
+        }).pipe(Effect.provide(memory()), Effect.scoped, Effect.runPromise),
+    12000
 );

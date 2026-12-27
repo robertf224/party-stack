@@ -7,7 +7,10 @@ export default defineAppConfig(
         ssr: { external: true },
         run: {
             tasks: {
-                build: { command: "vp build && vp build --ssr src/serve.ts --outDir dist/server" },
+                build: {
+                    command:
+                        "vp build && node scripts/package.mjs && vp build --ssr src/serve.ts --outDir dist/server",
+                },
                 dev: { command: "node dist/server/serve.js", dependsOn: ["build"] },
                 deadlines: { command: "node scripts/deadlines.mjs", dependsOn: ["build"], cache: false },
                 e2e: { command: "node scripts/browser.mjs", dependsOn: ["build"], cache: false },

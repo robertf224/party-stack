@@ -1,0 +1,57 @@
+{
+    "name": "@party-stack/web-apps",
+    "version": "0.0.0",
+    "description": "Bundle and run sandboxed web apps with a Party Stack ontology replica",
+    "repository": {
+        "type": "git",
+        "url": "git+https://github.com/robertf224/party-stack.git",
+        "directory": "packages/web-apps"
+    },
+    "files": [
+        "lib"
+    ],
+    "type": "module",
+    "sideEffects": false,
+    "exports": {
+        ".": {
+            "types": "./lib/index.d.ts",
+            "default": "./lib/index.js"
+        },
+        "./shell": {
+            "types": "./lib/shell.d.ts",
+            "default": "./lib/shell.js"
+        },
+        "./build": {
+            "types": "./lib/build.d.ts",
+            "default": "./lib/build.js"
+        }
+    },
+    "dependencies": {
+        "@effect/platform-browser": "^4.1.7",
+        "@party-stack/ontology": "workspace:*",
+        "@party-stack/ontology-backend": "workspace:*",
+        "@party-stack/ontology-host": "workspace:*",
+        "@party-stack/ontology-server": "workspace:*"
+    },
+    "devDependencies": {
+        "@effect/vitest": "^4.1.7",
+        "@party-stack/build-config": "workspace:*",
+        "@party-stack/runtime": "workspace:*",
+        "@types/node": "^24.10.1",
+        "effect": "^4.1.7",
+        "esbuild": "^0.28.1",
+        "typescript": "~7.0.2",
+        "vite": "catalog:",
+        "vite-plus": "catalog:",
+        "vitest": "catalog:"
+    },
+    "peerDependencies": {
+        "effect": "^4.1.7",
+        "esbuild": "^0.28.1"
+    },
+    "peerDependenciesMeta": {
+        "esbuild": {
+            "optional": true
+        }
+    }
+}

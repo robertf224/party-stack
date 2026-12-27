@@ -1,6 +1,8 @@
 import { BackendError } from "@party-stack/ontology-backend";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { makeReplicaPartitionCatalog } from "@party-stack/ontology-replica/registry";
+import { schema as s } from "@party-stack/ontology-spec";
+import { ontologyDefinitionContractHash } from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Table } from "@party-stack/ontology-storage/tables";
 import {
@@ -10,7 +12,7 @@ import {
     RuntimePartition,
     Platform,
 } from "@party-stack/runtime";
-import { Effect, Layer } from "effect";
+import { Effect, Layer, Stream } from "effect";
 import { expect, test, vi } from "vite-plus/test";
 import { makeReplicaHost } from "./managed.js";
 import type { StoredReplicaPartition } from "@party-stack/ontology-replica/registry";
@@ -69,6 +71,7 @@ test("registry shares scoped replicas and can forget a stored partition after cr
                         const first = yield* registry.get("issues");
                         const second = yield* registry.get("issues");
                         expect(first).toBe(second);
+                        expect(yield* Effect.isFailure(first.view)).toBe(true);
                     })
                 );
                 expect(resolved).toHaveBeenCalledTimes(1);
@@ -252,5 +255,65 @@ test("registry and catalog reject an explicitly empty scope", async () => {
                 ).toMatchObject({ _tag: "Failure", failure: { kind: "InvalidConfiguration" } });
             }).pipe(Effect.provide(Platform.layer(MemoryRuntime.layer)))
         )
+    );
+});
+
+test("a guest requires a contract verified for this account and loses old sessions on eviction", async () => {
+    await Effect.runPromise(
+        Effect.gen(function* () {
+            const ir = s.ontology({ id: "notes", context: { type: s.struct({ user: s.string() }) } });
+            const backend = yield* ownedFixture({
+                ir,
+                tables: yield* Memory.make(),
+                namespace: "remote",
+                mutators: {},
+            });
+            const contractHash = yield* ontologyDefinitionContractHash(ir);
+            const owner = yield* makeReplicaHost({
+                resolve: (name) =>
+                    Effect.succeed({
+                        ir,
+                        live: false,
+                        context: { user: name === "wrong" ? "bob" : "alice" },
+                        upstream: {
+                            client: {
+                                ontology: () =>
+                                    Effect.succeed({
+                                        backend,
+                                        description: {
+                                            version: 3 as const,
+                                            contractHash: name === "unverified" ? undefined : contractHash,
+                                            sourceId: backend.sourceId,
+                                            supportsIdempotency: false,
+                                            context: { user: "alice" },
+                                            replicaIdentity:
+                                                name === "anonymous"
+                                                    ? undefined
+                                                    : { key: "remote-account", access: "membership-1" },
+                                        },
+                                        definition: { changes: Stream.empty },
+                                    }),
+                            },
+                        },
+                    }),
+            });
+            for (const name of ["wrong", "anonymous", "unverified"]) {
+                const entry = yield* owner.get(name);
+                expect(yield* Effect.result(entry.view), name).toMatchObject({
+                    _tag: "Failure",
+                    failure: { kind: "InvalidConfiguration" },
+                });
+            }
+            const entry = yield* owner.get("guest");
+            const granted = yield* entry.view;
+            const open = granted.backend.speculative!.openClient();
+            yield* open;
+            yield* owner.invalidate("guest");
+            expect(yield* Effect.isFailure(entry.view)).toBe(true);
+            expect(yield* Effect.isFailure(open)).toBe(true);
+            const fresh = yield* (yield* owner.get("guest")).view;
+            yield* fresh.backend.speculative!.openClient();
+            expect(yield* Effect.isFailure(open)).toBe(true);
+        }).pipe(Effect.scoped, Effect.provide(Platform.layer(MemoryRuntime.layer)), Effect.timeout(5000))
     );
 });

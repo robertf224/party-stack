@@ -8,6 +8,7 @@ import { Preview } from "./documents";
 import { Downloads, Library, type Controls } from "./library";
 import { apps } from "./model";
 import { usePageQuery } from "./page";
+import { Embedded } from "./web";
 import { Frame, type WindowState } from "./window";
 
 const subscribe = () => () => {};
@@ -141,6 +142,8 @@ export function Shell({ desktop }: { desktop?: Desktop }) {
                                 <Library rows={rows} controls={controls} />
                             ) : id === "downloads" ? (
                                 <Downloads {...controls} />
+                            ) : app && !app.data && app.open ? (
+                                <Embedded html={app.html} open={app.open} key={app.manifest.version} />
                             ) : app && !app.data ? (
                                 <iframe
                                     title="Field Guide web app"

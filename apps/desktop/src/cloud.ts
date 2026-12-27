@@ -7,6 +7,7 @@ import { Effect } from "effect";
 import { Hono } from "hono";
 import { articleView, digest, webApp, type Package } from "./artifact";
 import { guide } from "./guide";
+import { journal } from "./journal";
 import { catalog, catalogExports, discussion, workspace } from "./model";
 import { ambience } from "./samples";
 import { article as preview, reading } from "./surface";
@@ -88,7 +89,11 @@ const tracks = [
 ] as const;
 
 // Seed through the same actions as a publisher. Never reset user edits on restart.
-const seed = Effect.fn("Desktop.seed")(function* (directory: BoundOntology, data: BoundOntology) {
+const seed = Effect.fn("Desktop.seed")(function* (
+    directory: BoundOntology,
+    data: BoundOntology,
+    guideApp?: string
+) {
     const keys = Effect.fnUntraced(function* (view: BoundOntology, type: string) {
         return new Set((yield* view.backend.query(objectSubset(type))).rows.map((row) => row.key));
     });
@@ -102,6 +107,14 @@ const seed = Effect.fn("Desktop.seed")(function* (directory: BoundOntology, data
             const artifact: Package = {
                 ...manifest,
                 version,
+                ...(app === "guide" &&
+                    version === 2 &&
+                    guideApp && {
+                        main: [
+                            { runtime: "web/2", payload: { html: guideApp, contract: journal.id } },
+                            webApp(guide),
+                        ],
+                    }),
                 ...(version === 2 && { accent: "violet" }),
                 ...(version === 2 &&
                     app === "documents" && {
@@ -170,7 +183,7 @@ const seed = Effect.fn("Desktop.seed")(function* (directory: BoundOntology, data
     }
 });
 
-export const makeCloud = Effect.fn("Desktop.cloud")(function* () {
+export const makeCloud = Effect.fn("Desktop.cloud")(function* (guideApp?: string) {
     const host = yield* makeHost();
     yield* host.deploy("store", build(module({ ontology: catalog })));
     yield* host.deploy(
@@ -181,11 +194,13 @@ export const makeCloud = Effect.fn("Desktop.cloud")(function* () {
             })
         )
     );
+    yield* host.deploy("journal", build(module({ ontology: journal })));
+    const logs = yield* host.bind("journal", journal);
     const store = yield* host.bind("store", catalog);
     const work = yield* host.bind("workspace", workspace);
     yield* Effect.scoped(
         Effect.gen(function* () {
-            yield* seed(yield* store.get({}), yield* work.get({ user: "publisher" }));
+            yield* seed(yield* store.get({}), yield* work.get({ user: "publisher" }), guideApp);
         })
     );
     // A local, single-user demo. Neither RPC route accepts a caller-supplied
@@ -198,7 +213,11 @@ export const makeCloud = Effect.fn("Desktop.cloud")(function* () {
     });
     const catalogHttp = yield* makeOntologyHttpHandler(directory);
     const teamHttp = yield* makeOntologyHttpHandler(team);
+    const logHttp = yield* makeOntologyHttpHandler(
+        yield* makeOntologyServer({ bind: () => logs.get({ user: "visitor" }), enableRealtime: true })
+    );
     const api = new Hono()
+        .all("/journal", (c) => logHttp(c.req.raw))
         .all("/catalog", (c) => catalogHttp(c.req.raw))
         .all("/workspace", (c) => teamHttp(c.req.raw));
     return { api, directory, team };

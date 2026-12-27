@@ -5,16 +5,18 @@ import {
 } from "@party-stack/ontology";
 import { OntologyDescriptionCodec } from "@party-stack/ontology-backend/description";
 import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
+import { makeReplicaHost } from "@party-stack/ontology-host";
 import { OntologyIRSchema } from "@party-stack/ontology-spec/effect";
 import { Table } from "@party-stack/ontology-storage/tables";
 import { Runtime, Platform, MemoryRuntime } from "@party-stack/runtime";
 import { Effect, Layer, Schema, type Scope } from "effect";
 import { appId, grants, type AppId } from "./artifact";
+import { journal } from "./journal";
 import { device, type Catalog, type Device, type Installation, type Workspace } from "./model";
 import type { BackendError } from "@party-stack/ontology-backend";
 
 export type Connect = (
-    name: "catalog" | "workspace",
+    name: "catalog" | "workspace" | "journal",
     options?: OntologyEndpointOptions
 ) => Effect.Effect<OntologyEndpoint, BackendError, Scope.Scope>;
 export type Profile = { site: string; user: string };
@@ -77,5 +79,16 @@ export const makeConnections = Effect.fn("Desktop.connections")(function* (
             writes: { defaultVisibility: "optimistic" },
         }).pipe(Effect.provideService(Platform, platform));
     });
-    return { store, local, workspace, runtime, backend };
+    const guests = yield* makeReplicaHost({
+        scope: partition(profile, { id: "guide", group: "" }),
+        idleRetentionMs: 0,
+        resolve: {
+            journal: {
+                ir: journal,
+                context: { user: profile.user },
+                upstream: { client: { ontology: (_, options) => connect("journal", options) } },
+            },
+        },
+    });
+    return { store, local, workspace, runtime, backend, guests };
 });

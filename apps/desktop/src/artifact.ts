@@ -34,7 +34,7 @@ const Package = Schema.Struct({
 });
 export type Package = typeof Package.Type;
 const decodePackage = Schema.decodeUnknownSync(Schema.fromJsonString(Package));
-type Start = { kind: "library" | "board" | "player" } | { kind: "web"; html: string };
+type Start = { kind: "library" | "board" | "player" } | { kind: "web"; html: string; contract?: string };
 export type Manifest = Omit<Package, "views" | "main"> & {
     readonly main: Start;
     readonly views: { readonly preview?: ViewTree; readonly reader?: ViewTree };
@@ -45,6 +45,12 @@ const renderers: Readers<Start> = {
     "daybreak.board/1": () => ({ kind: "board" }),
     "daybreak.library/1": () => ({ kind: "library" }),
     "daybreak.player/1": () => ({ kind: "player" }),
+    "web/2": (payload) => ({
+        kind: "web",
+        ...Schema.decodeUnknownSync(
+            Schema.Struct({ html: Schema.NonEmptyString, contract: Schema.NonEmptyString })
+        )(payload),
+    }),
     "web/1": (payload) => ({ kind: "web", html: Schema.decodeUnknownSync(Schema.NonEmptyString)(payload) }),
 };
 const views: Readers<ViewTree> = {
@@ -77,7 +83,8 @@ export async function verify(
     bytes: Blob,
     group = ""
 ): Promise<Manifest> {
-    if (bytes.size > 262144) throw new Error("Package too large.");
+    if (bytes.size > (release.app === "guide" ? 2 * 1024 * 1024 : 262144))
+        throw new Error("Package too large.");
     if ((await digest(await bytes.arrayBuffer())) !== release.sha256)
         throw new Error("Artifact checksum mismatch.");
     const artifact = decodePackage(await bytes.text());
@@ -89,6 +96,11 @@ export async function verify(
         values.every((value) => options.includes(value)) && new Set(values).size === values.length;
     if (
         allowed.main !== main.kind ||
+        (main.kind === "web" &&
+            main.contract &&
+            (release.app !== "guide" ||
+                release.version < 2 ||
+                main.contract !== "daybreak-listening-journal")) ||
         !permits(artifact.open, allowed.open) ||
         !permits(artifact.groups, allowed.groups) ||
         !permits(artifact.pins, allowed.pins) ||

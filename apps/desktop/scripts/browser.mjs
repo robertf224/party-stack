@@ -41,6 +41,8 @@ try {
     assert.match(html, /id="page"/);
     async function boot(profile, offline = false) {
         context = await chromium.launchPersistentContext(join(data, profile), {
+            // Headless Macs without an active display may stop producing frames at vsync.
+            args: ["--disable-gpu", "--disable-gpu-vsync", "--disable-frame-rate-limit"],
             viewport: profile === "independent" ? { width: 390, height: 844 } : { width: 1320, height: 850 },
         });
         if (offline) await context.setOffline(true);
@@ -110,7 +112,60 @@ try {
         await button("Close Field Guide").click();
     };
     await readGuide();
-
+    const notebook = () => page.frameLocator("iframe.web-app");
+    const updateGuide = async () => {
+        await launch("App Library");
+        await button("Manage Field Guide").click();
+        await button("Update to v2").click();
+        await page.getByRole("dialog").waitFor({ state: "hidden" });
+        await launch("Field Guide");
+        await button("Replica inspector")
+            .waitFor()
+            .catch(async (failure) => {
+                await launch("App Library");
+                await button("Manage Field Guide").click();
+                console.error("Field Guide activation", await page.getByRole("dialog").innerText());
+                throw failure;
+            });
+        await notebook().getByRole("heading", { name: "My sound log" }).waitFor();
+        await button("Replica inspector").getByText("ready", { exact: true }).waitFor();
+        const frame = page.locator("iframe.web-app");
+        assert.equal(
+            await frame.evaluate((el) => el.contentDocument === null && el.sandbox.value === "allow-scripts"),
+            true
+        );
+        assert.equal(
+            await frame
+                .contentFrame()
+                .locator("body")
+                .evaluate(() => {
+                    try {
+                        return parent.document !== undefined;
+                    } catch {
+                        return false;
+                    }
+                }),
+            false
+        );
+    };
+    const addNote = async (heard, status) => {
+        await notebook().getByRole("textbox", { name: "What can you hear?" }).fill(heard);
+        await button("Add sound", notebook()).click();
+        await notebook().getByText(heard, { exact: true }).waitFor();
+        await notebook().getByText(status, { exact: true }).waitFor();
+    };
+    const onlineNote = "First ferry across the water";
+    const offlineNote = "Branches tapping the window";
+    await updateGuide();
+    await addNote(onlineNote, "Synced");
+    await button("Replica inspector").click();
+    const inspector = page.getByRole("region", { name: "Replica activity" });
+    await inspector.getByText("LiveQuery").waitFor();
+    await inspector.getByText("Submit").waitFor();
+    assert(!(await inspector.textContent()).includes(onlineNote));
+    console.log("Installed interactive package. Isolated RPC and live inspector working.");
+    await shot("journal");
+    await button("Close Field Guide").click();
     await launch("Issues");
     await page.getByText("Record the station at sunrise").click();
     await page.getByText("First light", { exact: true }).first().waitFor();
@@ -182,8 +237,25 @@ try {
     await page.waitForFunction(() => document.querySelector("audio")?.currentTime > 0.1);
     await button("Pause").click();
     console.log("Played a saved track after cold offline launch.");
-    await readGuide();
-    console.log("Opened the sandboxed web app from its offline package.");
+    await launch("Field Guide");
+    await notebook().getByText(onlineNote, { exact: true }).waitFor();
+    await addNote(offlineNote, "Saved on device");
+    await shot("journal-offline");
+    await button("Close Field Guide").click();
+    await launch("Field Guide");
+    await notebook().getByText(offlineNote, { exact: true }).waitFor();
+    await button("Close Field Guide").click();
+    await launch("App Library");
+    for (const change of ["Restore v1", "Uninstall"]) {
+        await button("Manage Field Guide").click();
+        await button(change).click();
+        await page.getByRole("alert").filter({ hasText: "Sync pending edits" }).waitFor();
+        await button("Dismiss").click();
+    }
+    await launch("Field Guide");
+    await notebook().getByText(offlineNote, { exact: true }).waitFor();
+    await button("Close Field Guide").click();
+    console.log("Offline app retained its unsynced note through attempted rollback and removal.");
     await shot("offline");
     await launch("Documents");
     await context.setOffline(false);
@@ -200,6 +272,13 @@ try {
     await page.getByText("Bring spare batteries.", { exact: true }).waitFor();
     await button("Hide discussion").click();
     console.log("Verified committed edit from a separate profile.");
+    await launch("App Library");
+    await install("Field Guide");
+    await updateGuide();
+    await notebook().getByText(onlineNote, { exact: true }).waitFor();
+    await notebook().getByText(offlineNote, { exact: true }).waitFor();
+    console.log("Verified web app edits from a second profile with the original frame closed.");
+    await button("Close Field Guide").click();
     // A release requested without connectivity cannot replace the working one yet.
     await context.setOffline(true);
     await launch("App Library");
@@ -282,7 +361,8 @@ try {
 } catch (error) {
     if (page && !page.isClosed()) {
         console.log((await page.locator("body").innerText()).slice(0, 1000));
-        if (capture) await page.screenshot({ path: join(capture, "failed.png") });
+        if (capture)
+            await page.screenshot({ path: join(capture, "failed.png"), timeout: 1800 }).catch(() => {});
     }
     throw error;
 } finally {
