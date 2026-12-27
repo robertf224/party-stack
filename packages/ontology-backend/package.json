@@ -32,6 +32,10 @@
             "types": "./lib/delivery.d.ts",
             "default": "./lib/delivery.js"
         },
+        "./egress": {
+            "types": "./lib/egress.d.ts",
+            "default": "./lib/egress.js"
+        },
         "./owned": {
             "types": "./lib/owned.d.ts",
             "default": "./lib/owned.js"

@@ -37,18 +37,23 @@ Grant those scopes when registering the application.
 ## Pull the definition
 
 ```ts title="src/ontology/config.ts"
-import { makeFoundryPullBackend, type FoundryOntologyPullConfig } from "@party-stack/foundry-ontology/config";
+import { foundryTarget } from "@party-stack/foundry-ontology/config";
+import type { OntologyConfig } from "@party-stack/ontology";
 import { foundry } from "../app/foundry-config";
 
 export default {
-    backend: makeFoundryPullBackend({
-        baseUrl: foundry.baseUrl,
-        ontologyRid: foundry.ontologyId,
-        connection: { oauth: foundry.oauth },
-    }),
-    objectTypeNames: ["Issue", "Project"],
-    actionTypeNames: ["createIssue", "updateIssue"],
-} satisfies FoundryOntologyPullConfig;
+    targets: {
+        default: foundryTarget({
+            baseUrl: foundry.baseUrl,
+            ontologyRid: foundry.ontologyId,
+            connection: { oauth: foundry.oauth },
+            pull: {
+                objectTypeNames: ["Issue", "Project"],
+                actionTypeNames: ["createIssue", "updateIssue"],
+            },
+        }),
+    },
+} satisfies OntologyConfig;
 ```
 
 ```sh
@@ -57,12 +62,101 @@ pnpm exec ontology generate --namespace App
 ```
 
 Pull opens the CLI's browser authentication flow when needed. It writes
-`src/ontology/ontology.ts`, including `context.userId` and the explicit
-`context.partition: [["userId"]]` declaration. Generation
-writes typed helpers and the query builder to `src/ontology/generated`.
+`src/ontology/ontology.ts` and `src/ontology/generated/types.ts`. The signed-in
+Foundry subject is available as `context.user`. Generation writes the remaining
+typed helpers to `src/ontology/generated`.
 A basic pull needs no transform. Use a transform for application-specific schema
 changes, such as adding a User type or restricting attachment formats.
 For scripts, `connection: { token: process.env.FOUNDRY_TOKEN }` also works.
+
+## Deploy functions
+
+A named target can pull and deploy using the same connection. For direct
+publication, use a dedicated repository with a stock TypeScript v2 Functions
+build. Pin a function and version from that build for its runtime and dependency
+layers. Give the target a credential with permission to publish to that repository.
+Keep the token in the CLI environment.
+
+```ts title="src/ontology/config.ts"
+import { foundryTarget } from "@party-stack/foundry-ontology/config";
+
+export default {
+    targets: {
+        development: foundryTarget({
+            baseUrl: process.env.FOUNDRY_URL!,
+            ontologyRid: process.env.FOUNDRY_ONTOLOGY_RID!,
+            connection: { token: process.env.FOUNDRY_TOKEN! },
+            pull: { objectTypeNames: [], actionTypeNames: [], functionNames: ["greet"] },
+            deploy: {
+                repositoryRid: process.env.FOUNDRY_REPOSITORY_RID!,
+                runtime: { functionRid: process.env.FOUNDRY_RUNTIME_FUNCTION_RID!, version: "1.0.0" },
+            },
+        }),
+    },
+};
+```
+
+```ts title="src/ontology/module.ts"
+import { module } from "@party-stack/ontology/module";
+import * as s from "@party-stack/ontology/schema";
+
+const ontology = s.ontology({
+    id: "Greetings",
+    objectTypes: {},
+    functions: {
+        greet: s.functionSignature({ parameters: { name: s.string() }, returnType: s.stream(s.string()) }),
+    },
+});
+
+export default module({
+    ontology,
+    functions: {
+        greet: async function* ({ name }) {
+            yield "Hello, ";
+            yield name;
+        },
+    },
+});
+```
+
+```sh
+pnpm exec ontology build --out greetings.json
+pnpm exec ontology deploy --target development --release greetings.json
+pnpm exec ontology pull --target development
+```
+
+Foundry exposes both streams and lists as arrays in query metadata. The target
+records a terminal `@partyStack stream` declaration in the published function
+documentation. Pull recognizes and removes that line. To read an existing
+untagged stream, include its API name in both `pull.functionNames` and the
+target's `streamingFunctions`. Use an async iterator or an Effect Stream to
+consume the result. Network packets can carry multiple values.
+
+The target publishes **trusted, stateless JavaScript functions** with required
+string, boolean, integer, double and list values. An Effect or Stream handler
+is bundled as JavaScript. The module must be self-contained. Deployment rejects
+objects, actions, policies, context, ontology imports and dynamic egress references.
+Each function has its own image and version. A rerun skips matching versions and
+resumes a partially published release. Specify a stable `major.minor.patch` module
+version to pin the publication, or let the target increment the patch number when
+the implementation changes. To adopt a matching existing function, explicitly
+set its function ID to its Foundry RID.
+
+For a fixed HTTPS destination, declare `egress: { greet: ["api"] }` on the module,
+supply `provide(app, { api: egress("directory", { pathPrefix: "/people" }) })`
+from `@party-stack/ontology/module`, and configure
+`deploy.sources.directory` with `{ rid, origin: "https://directory.example" }`.
+A handler opens `ontology.egress.open(env.api)` and calls `fetch("/people")`
+on the resulting client. Configure the corresponding REST source with exactly
+one HTTPS domain, [code imports, exports and network egress](https://www.palantir.com/docs/foundry/functions/api-calls).
+Deployment checks these settings and only binds the selected sources. Foundry
+enforces network policy. The shared client enforces paths, methods and headers.
+Only deploy code you trust with the full permissions of its assigned sources.
+
+Direct publication is experimental. It uses internal registry and image APIs
+that can change independently of the public query API. The generated source
+locator identifies the bundled implementation by content. Publishing leaves
+the repository's Git history unchanged.
 
 ## Start the SharedWorker
 
@@ -117,7 +211,7 @@ const server = Effect.gen(function* () {
                         objectType: "OAuthConnection",
                         id: connectionId,
                     });
-                    const context = { userId: access.userId };
+                    const context = { user: access.userId };
                     return {
                         namespace: foundry.ontologyId,
                         definition: { kind: "static" as const, ir: ontology },

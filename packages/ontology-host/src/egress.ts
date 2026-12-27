@@ -1,3 +1,4 @@
+import { egressRequest, egressResponse, egressUrl } from "@party-stack/ontology-backend/egress";
 import { SourcedEgressReference } from "@party-stack/ontology-spec/effect";
 import { handleTypes } from "@party-stack/ontology-spec/utils";
 import { nodeOntology } from "@party-stack/ontology-storage/module";
@@ -86,81 +87,13 @@ const sanitize = (error: BackendError) =>
     error.kind === "Unauthenticated"
         ? failure("Unauthenticated", "Connection authentication required.")
         : unreachable();
-const requestHeaders = new Set(["accept", "content-type", "if-match", "if-none-match", "range"]);
-const responseHeaders = [
-    "content-type",
-    "content-length",
-    "content-range",
-    "etag",
-    "last-modified",
-    "retry-after",
-];
-function destination(origin: string, edge: EgressBinding, path: string) {
-    // The application supplies an absolute path, never a URL. Admit a small
-    // portable path alphabet. Keep escapes and user data in the query string.
-    const route = typeof path === "string" && path.split("?", 1)[0];
-    const prefix = edge.pathPrefix;
-    if (
-        !route ||
-        !/^\/[A-Za-z0-9._@~:/-]*$/.test(route) ||
-        route.includes("//") ||
-        route.split("/").some((p) => p === "." || p === "..") ||
-        /[\s#\\]/.test(path) ||
-        (route !== prefix && !route.startsWith(prefix.endsWith("/") ? prefix : prefix + "/"))
-    )
-        throw invalid();
-    const url = new URL(path, origin);
-    if (url.origin !== origin || url.pathname !== route) throw invalid();
-    return url;
-}
-
-function prepare(
-    origin: string,
-    edge: EgressBinding,
-    signal: AbortSignal,
-    path: string,
-    init?: EgressRequest
-) {
-    const method = init?.method ?? "GET";
-    if (!edge.methods.includes(method)) throw invalid();
-    const url = destination(origin, edge, path);
-    const headers = new Headers(init?.headers);
-    headers.forEach((_, key) => {
-        if (!requestHeaders.has(key)) throw invalid();
-    });
-    return new Request(url, {
-        method,
-        headers,
-        body: init?.body,
-        // Node requires an explicit duplex mode for a streamed request body.
-        ...(init?.body instanceof ReadableStream ? { duplex: "half" as const } : {}),
-        signal: init?.signal ? AbortSignal.any([signal, init.signal]) : signal,
-        credentials: "omit",
-        // Manual also works on older Workers compatibility dates. The response
-        // guard below rejects redirects without contacting a second origin.
-        redirect: "manual",
-        cache: "no-store",
-    });
-}
-
 const response = Effect.fnUntraced(function* (value: Response) {
-    if (
-        value.redirected ||
-        value.type === "opaqueredirect" ||
-        value.status < 200 ||
-        (value.status >= 300 && value.status < 400 && value.status !== 304)
-    ) {
-        yield* Effect.promise(async () => {
-            await value.body?.cancel().catch(() => {});
-        });
-        return yield* unreachable();
-    }
-    const headers = new Headers();
-    for (const key of responseHeaders) {
-        const header = value.headers.get(key);
-        if (header !== null) headers.set(key, header);
-    }
-    return new Response(value.body, { status: value.status, headers });
+    const result = egressResponse(value);
+    if (result) return result;
+    yield* Effect.promise(async () => {
+        await value.body?.cancel().catch(() => {});
+    });
+    return yield* unreachable();
 });
 
 type Admission = <A, R>(use: Effect.Effect<A, BackendError, R>) => Effect.Effect<A, BackendError, R>;
@@ -221,7 +154,7 @@ export function bindEgress(
                     const abort = new AbortController();
                     const outgoing = yield* Effect.try({
                         try: () =>
-                            prepare(
+                            egressRequest(
                                 origin,
                                 edge,
                                 AbortSignal.any([abort.signal, lifetime.signal]),
@@ -249,7 +182,7 @@ export function bindEgress(
                 if (!edge.webSocket || !connect) return yield* invalid();
                 const url = yield* Effect.try({
                     try: () => {
-                        const url = destination(origin, edge, path);
+                        const url = egressUrl(origin, edge, path);
                         url.protocol = "wss:";
                         return url.href;
                     },

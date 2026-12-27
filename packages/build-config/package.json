@@ -23,6 +23,10 @@
         "./tsconfig.json": "./tsconfig/library.json",
         "./app/tsconfig.json": "./tsconfig/app.json",
         "./scripts/tsconfig.json": "./tsconfig/scripts.json",
+        "./mixins/embed": {
+            "types": "./lib/mixins/embed.d.ts",
+            "default": "./lib/mixins/embed.js"
+        },
         "./mixins/effect": {
             "types": "./lib/mixins/effect.d.ts",
             "default": "./lib/mixins/effect.js"

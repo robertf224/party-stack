@@ -1,11 +1,15 @@
-import { makeConnectManager, acquireConfiguredConnection } from "@party-stack/connect";
+import { makeConnectManager, acquireConfiguredConnection, toWebEgress } from "@party-stack/connect";
 import { classifyBackendFailure } from "@party-stack/ontology-backend";
 import { Platform, Runtime } from "@party-stack/runtime";
 import { Effect } from "effect";
 import { makeFoundryMetadataBackend } from "../backend.js";
 import { makeFoundryServiceConnector } from "../serviceConnector.js";
+import { plan, type FoundryDeployment } from "./plan.js";
+import { publish } from "./publish.js";
 import type { FoundryOAuthConnectionOptions } from "../connectionOptions.js";
-import type { OntologyPullConfig } from "@party-stack/ontology-backend/meta";
+import type { OntologyPullConfig, OntologyTarget } from "@party-stack/ontology";
+
+export type { FoundryDeployment, FoundrySource } from "./plan.js";
 
 const DEFAULT_FOUNDRY_SCOPES = [
     "api:use-ontologies-read",
@@ -14,31 +18,31 @@ const DEFAULT_FOUNDRY_SCOPES = [
     "ontology:view-object-type",
 ];
 
-export interface FoundryOntologyPullConnectionOptions {
+export interface FoundryTargetConnection {
     oauth?: FoundryOAuthConnectionOptions;
     token?: string;
     userId?: string;
 }
 
-export interface FoundryPullBackendOptions {
+export interface FoundryTargetOptions {
     baseUrl: string;
     ontologyRid: string;
-    connection: FoundryOntologyPullConnectionOptions;
+    connection: FoundryTargetConnection;
     /** API names known to return streamed values. Ordinary lists remain lists. */
     streamingFunctions?: readonly string[];
+    pull?: Omit<OntologyPullConfig, "backend">;
+    /** Omit to expose a read-only target. */
+    deploy?: FoundryDeployment;
 }
 
-/** Acquire an authenticated metadata backend for the duration of the pull. */
-export const makeFoundryPullBackend = Effect.fn("Foundry.makePullBackend")(function* (
-    options: FoundryPullBackendOptions
-) {
+const connect = Effect.fn("Foundry.connect")(function* (options: FoundryTargetOptions) {
     const scopes = options.connection.oauth?.scopes ?? DEFAULT_FOUNDRY_SCOPES;
     const oauth = options.connection.oauth;
     const identity = `foundry:${options.baseUrl}:${oauth?.clientId ?? "api-key"}:${[...scopes].sort().join(",")}`;
     const platform = yield* Platform;
     const runtime = yield* platform
         .acquire({ owner: "connect", namespace: identity })
-        .pipe(Effect.mapError((cause) => classifyBackendFailure("pull.runtime", cause)));
+        .pipe(Effect.mapError((cause) => classifyBackendFailure("foundry.runtime", cause)));
     const manager = yield* makeConnectManager({
         services: [
             {
@@ -66,7 +70,7 @@ export const makeFoundryPullBackend = Effect.fn("Foundry.makePullBackend")(funct
         ],
     }).pipe(Effect.provideService(Runtime, runtime));
     yield* runtime.scheduler.start.pipe(
-        Effect.mapError((cause) => classifyBackendFailure("pull.runtime", cause))
+        Effect.mapError((cause) => classifyBackendFailure("foundry.runtime", cause))
     );
     const access = yield* acquireConfiguredConnection({
         manager,
@@ -76,12 +80,40 @@ export const makeFoundryPullBackend = Effect.fn("Foundry.makePullBackend")(funct
         oauth: oauth ? { applicationId: oauth.clientId, redirectUrl: oauth.redirectUrl } : undefined,
         browserAuthentication: platform.browserAuthentication ?? runtime.browserAuthentication,
     });
-    return yield* makeFoundryMetadataBackend({
-        baseUrl: options.baseUrl,
-        ontologyId: options.ontologyRid,
-        egress: access.egress,
-        ...(options.streamingFunctions && { streamingFunctions: options.streamingFunctions }),
-    });
+    return access.egress;
 });
 
-export type FoundryOntologyPullConfig = OntologyPullConfig<Platform>;
+/** Pull and publish with the same connection. Credentials never enter a release. */
+export function foundryTarget(options: FoundryTargetOptions) {
+    const destination = options.deploy;
+    const deploy: OntologyTarget["deploy"] =
+        destination &&
+        ((release) =>
+            Effect.gen(function* () {
+                const publication = yield* Effect.try({
+                    try: () => plan(release, options.ontologyRid, destination),
+                    catch: (cause) =>
+                        cause instanceof Error ? cause : new Error("Invalid Foundry publication."),
+                });
+                const { fetch } = yield* toWebEgress(yield* connect(options));
+                return yield* Effect.tryPromise({
+                    try: (signal) => publish(publication, options.baseUrl, fetch, signal),
+                    catch: (cause) =>
+                        cause instanceof Error ? cause : new Error("Foundry publication failed."),
+                });
+            }));
+    return {
+        pull: {
+            ...options.pull,
+            backend: Effect.gen(function* () {
+                return yield* makeFoundryMetadataBackend({
+                    baseUrl: options.baseUrl,
+                    ontologyId: options.ontologyRid,
+                    egress: yield* connect(options),
+                    ...(options.streamingFunctions && { streamingFunctions: options.streamingFunctions }),
+                });
+            }),
+        },
+        ...(deploy && { deploy }),
+    } satisfies OntologyTarget;
+}

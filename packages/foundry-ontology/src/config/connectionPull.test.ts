@@ -8,7 +8,7 @@ vi.mock("@party-stack/connect", async (original) => ({
     acquireConfiguredConnection: mocks.acquire,
 }));
 vi.mock("../backend.js", () => ({ makeFoundryMetadataBackend: mocks.metadata }));
-import { makeFoundryPullBackend } from "./index.js";
+import { foundryTarget } from "./index.js";
 
 const manager = { backend: "current-connect-backend" };
 const egress = { fetch: vi.fn(), createWebSocket: vi.fn() };
@@ -18,14 +18,14 @@ beforeEach(() => {
     mocks.acquire.mockReturnValue(Effect.succeed({ egress }));
     mocks.metadata.mockReturnValue(Effect.succeed({ name: "metadata" }));
 });
-const open = (connection: Parameters<typeof makeFoundryPullBackend>[0]["connection"]) =>
+const open = (connection: Parameters<typeof foundryTarget>[0]["connection"]) =>
     Effect.runPromise(
         Effect.scoped(
-            makeFoundryPullBackend({
+            foundryTarget({
                 baseUrl: "https://foundry.example",
                 ontologyRid: "ri.ontology.main",
                 connection,
-            })
+            }).pull.backend
         ).pipe(Effect.provide(Platform.layer(MemoryRuntime.layer)))
     );
 
