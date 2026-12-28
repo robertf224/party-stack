@@ -63,7 +63,7 @@ export function generateEffectSchemas(ir: OntologyIR, opts: GenerateEffectSchema
                     { name: "lon", schema: "__Schema.Finite" },
                 ]);
             case "unknown":
-                return "__Schema.Unknown";
+                return "__Values.Unknown";
             case "stream":
                 return render(type.value.elementType, references);
             case "list":

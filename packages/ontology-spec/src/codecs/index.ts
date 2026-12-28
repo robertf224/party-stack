@@ -9,6 +9,7 @@ export {
     Result,
     TemporalDate,
     TemporalTimestamp,
+    Unknown,
 } from "./codecs.js";
 export { checkType, compileEffectSchemas, compileEffectStruct } from "./compiler.js";
 export type { CompiledEffectSchemas } from "./compiler.js";

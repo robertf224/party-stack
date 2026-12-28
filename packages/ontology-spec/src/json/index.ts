@@ -102,9 +102,10 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
  * Encodes a value of any allowed type held in an `unknown` position, losslessly. JSON-native values (strings,
  * finite numbers, booleans, null, arrays, plain objects) stay as they are. A date or timestamp becomes
  * `{"$type": "date" | "timestamp", "value": "<ISO 8601>"}`. `$type` is reserved: a plain object that has it
- * can't be stored in an `unknown` position.
+ * can't be stored in an `unknown` position. Missing literals in expressions use a valueless undefined tag.
  */
 export function encodeUnknown(value: unknown): unknown {
+    if (value === undefined) return { [TYPE_KEY]: "undefined" };
     if (typeof value !== "object" || value === null) return value;
     const temporal = Reflect.get(value, Symbol.toStringTag) as unknown;
     if (temporal === "Temporal.Instant") return { [TYPE_KEY]: "timestamp", value: String(value) };
@@ -125,6 +126,9 @@ function decodeTypedScalar(kind: unknown, value: unknown): unknown {
         if (typeof value !== type) throw new Error(`Expected a ${type} value for "${String(kind)}".`);
     };
     switch (kind) {
+        case "undefined":
+            if (value !== undefined) throw new Error("An undefined literal cannot have a value.");
+            return undefined;
         case "timestamp":
             expect("string");
             return Temporal.Instant.from(value as string);

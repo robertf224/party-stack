@@ -26,11 +26,14 @@ import type { Query } from "@party-stack/ontology-storage";
 
 type Records = {
     ServiceInstance: ServiceInstanceRecord;
-    OAuthApplication: OAuthApplicationRecord;
-    OAuthConnection: OAuthConnectionRecord;
+    OAuthApplication: OAuthApplicationRecord & { refreshBeforeMs?: number };
+    OAuthConnection: OAuthConnectionRecord & {
+        owner?: string;
+        renewAt?: OAuthConnectionRecord["accessTokenExpiresAt"];
+    };
     OAuthAuthorizationAttempt: OAuthAuthorizationAttemptRecord;
-    ApiKeyConnection: ApiKeyConnectionRecord;
-    ExternalSessionConnection: ExternalSessionConnectionRecord;
+    ApiKeyConnection: ApiKeyConnectionRecord & { owner?: string };
+    ExternalSessionConnection: ExternalSessionConnectionRecord & { owner?: string };
 };
 /** Remote implementations may implement this boundary with trusted ontology actions.
  * transaction must atomically enforce the read/write decisions in its body.

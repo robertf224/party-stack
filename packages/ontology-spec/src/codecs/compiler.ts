@@ -11,6 +11,7 @@ import {
     Result,
     TemporalDate,
     TemporalTimestamp,
+    Unknown,
 } from "./codecs.js";
 import { structScope } from "./struct.js";
 import type { TypedOntology } from "../author.js";
@@ -151,7 +152,7 @@ function compile(source: OntologyIR): CompiledEffectSchemas {
             case "geopoint":
                 return Schema.Struct({ lat: Schema.Finite, lon: Schema.Finite });
             case "unknown":
-                return Schema.Unknown;
+                return Unknown;
             case "stream":
                 throw new TypeError("A stream cannot be encoded as a value.");
             case "list":

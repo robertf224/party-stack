@@ -1,0 +1,270 @@
+import {
+    implementation,
+    onEnter,
+    onSchedule,
+    projected,
+    schema as s,
+    type Expression,
+} from "@party-stack/ontology-spec";
+import { deleteObject, subscribe, updateObject } from "@party-stack/ontology-spec/program";
+import { and, eq, lte, ne, now, queryBuilder } from "@party-stack/ontology-spec/query";
+import * as q from "@party-stack/ontology-spec/query/ir";
+import { module } from "@party-stack/ontology-storage/module";
+import { connectAction, hostedActions, inventory } from "../core/module.js";
+import { connectSchema, type OAuthApplicationRecord, type ServiceInstanceRecord } from "../spec/index.js";
+
+const types = connectSchema.objectTypes;
+const ownedFields = { owner: s.string() };
+const application = {
+    ...types.OAuthApplication.fields,
+    refreshBeforeMs: s.optional(s.integer()),
+};
+const serviceApplication = {
+    id: application.id,
+    serviceInstance: application.serviceInstance,
+    title: application.title,
+    flow: application.flow,
+    clientId: application.clientId,
+    scopes: application.scopes,
+    redirectUrl: application.redirectUrl,
+    refreshBeforeMs: application.refreshBeforeMs,
+};
+
+const objects = {
+    ...types,
+    OAuthApplication: s.objectType({ ...types.OAuthApplication.options, properties: application }),
+    OAuthConnection: s.objectType({
+        ...types.OAuthConnection.options,
+        properties: {
+            ...types.OAuthConnection.fields,
+            ...ownedFields,
+            renewAt: s.optional(s.timestamp()),
+        },
+    }),
+    ApiKeyConnection: s.objectType({
+        ...types.ApiKeyConnection.options,
+        properties: {
+            ...types.ApiKeyConnection.fields,
+            ...ownedFields,
+        },
+    }),
+    ExternalSessionConnection: s.objectType({
+        ...types.ExternalSessionConnection.options,
+        properties: {
+            ...types.ExternalSessionConnection.fields,
+            ...ownedFields,
+        },
+    }),
+    ConnectTask: s.objectType({ primaryKey: "id", properties: { id: s.string(), work: s.subscription() } }),
+};
+const common = ["id", "owner", "title", "userId", "status"] as const;
+const accounts = {
+    OAuthConnection: [...common, "application", "accessTokenExpiresAt", "renewAt"],
+    ApiKeyConnection: [...common, "serviceInstance", "expiresAt"],
+    ExternalSessionConnection: [...common, "serviceInstance", "expiresAt"],
+} as const;
+const instances = Object.keys(types.ServiceInstance.fields);
+const apps = Object.keys(serviceApplication);
+const grant = (objectType: string, fields: readonly string[], where: Expression) =>
+    q.sub(objectType, {
+        from: { source: { objectType }, binding: "o" },
+        where,
+        select: fields.map((name) => q.selectField(name, q.field("o", name))),
+    });
+
+export interface ConnectModuleOptions {
+    /** Applies to the installer and to every new administrative invocation.
+     * Includes permission to configure services, credentials and background work. */
+    readonly manage: Expression;
+    /** Members may connect their own accounts. The default is administrators only. */
+    readonly use?: Expression;
+    readonly instances?: readonly ServiceInstanceRecord[];
+    /** Client secrets are supplied by the credential provider, never the release. */
+    readonly applications?: readonly (Omit<
+        OAuthApplicationRecord,
+        "clientSecret" | "connection" | "serviceAppId"
+    > & {
+        readonly refreshBeforeMs?: number;
+    })[];
+}
+
+function definition({ manage: allowAdmin, use }: ConnectModuleOptions) {
+    // A directory in this authority may allow signup. Connect itself
+    // never grants an anonymous user access to saved accounts.
+    const authenticated = q.ne(q.user(), q.literal(undefined));
+    const manage = q.and(authenticated, allowAdmin);
+    const member = q.and(authenticated, use ? q.or(allowAdmin, use) : allowAdmin);
+    const mine = q.or(manage, q.and(member, q.eq(q.field("o", "owner"), q.user())));
+    const selected = {
+        connectionId: s.objectReference("OAuthConnection"),
+        application: s.objectReference("OAuthApplication"),
+        expiresAt: s.optional(s.timestamp()),
+    };
+    const caller = [{ parameter: "principalId", expression: q.user() }];
+    return s.ontology({
+        id: "party-stack.connect",
+        user: s.optional(s.string()),
+        objectTypes: objects,
+        actionTypes: ({ createObject, objectReference }) => ({
+            ...connectSchema.actionTypes,
+            registerServiceInstance: s.actionType({
+                parameters: types.ServiceInstance.fields,
+                program: (args) => [createObject("ServiceInstance", args)],
+            }),
+            registerOAuthApplication: s.actionType({
+                parameters: serviceApplication,
+                program: (args) => [createObject("OAuthApplication", args)],
+            }),
+            createConnectTask: s.actionType({
+                parameters: { id: s.string(), rule: s.unknown() },
+                program: ({ id, rule }) => [createObject("ConnectTask", { id, work: subscribe(rule) })],
+            }),
+            updateConnectTask: s.actionType({
+                parameters: { task: objectReference("ConnectTask"), rule: s.unknown() },
+                program: ({ task, rule }) => [updateObject(task, { work: subscribe(rule) })],
+            }),
+            removeConnectTask: s.actionType({
+                parameters: { task: objectReference("ConnectTask") },
+                program: ({ task }) => [deleteObject(task)],
+            }),
+            expireCredentials: s.actionType({ parameters: {} }),
+            renewCredential: s.actionType({ parameters: selected }),
+            renewConnection: s.actionType({ parameters: selected, returnType: s.workflowRun() }),
+        }),
+        policy: {
+            objects: {
+                select: [
+                    grant("ServiceInstance", instances, member),
+                    grant(
+                        "OAuthApplication",
+                        apps,
+                        q.or(
+                            manage,
+                            q.and(member, q.eq(q.field("o", "flow"), q.literal("authorization-code")))
+                        )
+                    ),
+                    ...Object.entries(accounts).map(([name, fields]) => grant(name, fields, mine)),
+                    grant("ConnectTask", ["id", "work"], manage),
+                ],
+            },
+            actions: [
+                ...[
+                    "registerServiceInstance",
+                    "registerOAuthApplication",
+                    "createConnectTask",
+                    "updateConnectTask",
+                    "removeConnectTask",
+                    "connectClientCredentials",
+                    "refreshConnection",
+                    "renewConnection",
+                    "renewCredential",
+                    "expireCredentials",
+                ].map((actionType) => ({ actionType, check: manage })),
+                {
+                    actionType: "beginAuthorization",
+                    bind: caller,
+                    check: q.and(
+                        member,
+                        q.exists({
+                            from: { source: { objectType: "OAuthApplication" }, binding: "a" },
+                            where: q.and(
+                                q.eq(q.field("a", "id"), q.input("applicationId")),
+                                q.eq(q.field("a", "redirectUrl"), q.input("redirectUrl"))
+                            ),
+                        })
+                    ),
+                },
+                { actionType: "completeAuthorization", bind: caller, check: member },
+                ...[
+                    "connectApiKey",
+                    "attachExternalSession",
+                    "disconnectConnection",
+                    "forgetConnection",
+                    "disconnectApiKey",
+                    "forgetApiKey",
+                    "disconnectExternalSession",
+                    "forgetExternalSession",
+                ].map((actionType) => ({ actionType, check: member })),
+            ],
+        },
+    });
+}
+
+/** The package exports both the unplaced implementation for composition and
+ * a narrow view of it. One deployment can use either or both exports. */
+export function connectModule(options: ConnectModuleOptions) {
+    const ontology = definition(options);
+    const services =
+        options.instances?.map(({ id, title, service, instanceUrl }) => ({
+            id,
+            title,
+            service,
+            instanceUrl,
+        })) ?? [];
+    const applications =
+        options.applications?.map((row) => {
+            if (Object.keys(row).some((key) => !apps.includes(key)))
+                throw new TypeError("Only public registration fields belong in a Connect release.");
+            if (
+                row.refreshBeforeMs !== undefined &&
+                (!Number.isSafeInteger(row.refreshBeforeMs) || row.refreshBeforeMs < 0)
+            )
+                throw new TypeError("Expected a nonnegative refresh lead time in milliseconds.");
+            if (row.flow === "authorization-code" && !row.redirectUrl)
+                throw new TypeError("An interactive client needs a registered redirect URL.");
+            return { ...row };
+        }) ?? [];
+    const due = queryBuilder<typeof ontology.Type>()
+        .from({ c: "OAuthConnection" })
+        .where(({ c }) => and(eq(c.status, "active"), ne(c.renewAt, undefined), lte(c.renewAt, now())))
+        .select(({ c }) => ({
+            connectionId: c.id,
+            application: c.application,
+            expiresAt: c.accessTokenExpiresAt,
+        }));
+    const actions = Object.fromEntries(hostedActions.map((name) => [name, connectAction(name, true)]));
+    return module({
+        build() {
+            const connections = implementation({
+                ontology,
+                indexes: ({ ordered }) => ({
+                    renewals: ordered("OAuthConnection", (c) => [c.renewAt]),
+                    byOwner: ordered("OAuthConnection", (c) => [c.owner]),
+                }),
+                actions: {
+                    ...actions,
+                    renewConnection: {
+                        workflow: ({ parameters, invoke }) => {
+                            invoke("renewCredential", parameters);
+                        },
+                    },
+                },
+                objects: {
+                    ServiceInstance: services,
+                    OAuthApplication: applications,
+                    ConnectTask: [
+                        {
+                            id: "expiry",
+                            work: onSchedule({ every: { minutes: 10 } }, { actionType: "expireCredentials" }),
+                        },
+                        {
+                            id: "renew",
+                            work: onEnter(due, { actionType: "renewConnection", concurrency: 4 }),
+                        },
+                    ],
+                },
+            });
+            const state = { ...connections, indexes: [...inventory.indexes!, ...connections.indexes!] };
+            return {
+                connections: state,
+                accounts: projected(state, {
+                    objectTypes: {
+                        ...accounts,
+                        OAuthApplication: ["id", "title", "serviceInstance"],
+                        ServiceInstance: ["id", "title"],
+                    },
+                }),
+            };
+        },
+    });
+}

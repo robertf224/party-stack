@@ -1,5 +1,6 @@
 import { schema as s, implementation, projected } from "@party-stack/ontology-spec";
 import { deleteObject } from "@party-stack/ontology-spec/program";
+import { literal } from "@party-stack/ontology-spec/query";
 import { expect, test } from "vite-plus/test";
 import { planObjectAction } from "./objects.js";
 import { buildModule } from "./index.js";
@@ -51,4 +52,40 @@ test("public lifecycle metadata names only exported actions", () => {
     const visible = projected(ir, { objectTypes: ["Setting"], actionTypes: ["remove"] });
     expect(visible.objectTypes[0]?.lifecycle).toEqual({ delete: "remove" });
     expect(projected(ir, { objectTypes: ["Setting"] }).objectTypes[0]?.lifecycle).toEqual({});
+});
+
+test("only optional direct fields without action defaults can be omitted from a creation", () => {
+    const fields = { id: s.string(), label: s.optional(s.string()) };
+    const contract = (withDefault: boolean) =>
+        s.ontology({
+            id: "options",
+            objectTypes: { Setting: s.objectType({ primaryKey: "id", properties: fields }) },
+            actionTypes: (scope) => ({
+                create: s.actionType({
+                    parameters: {
+                        id: fields.id,
+                        label: {
+                            type: fields.label,
+                            ...(withDefault ? { defaultValue: literal("applied") } : {}),
+                        },
+                    },
+                    program: (args) => [scope.createObject("Setting", args)],
+                }),
+            }),
+        });
+    const plain = buildModule(implementation({ ontology: contract(false) })).manifest;
+    const minimal = { id: target.key };
+    expect(planObjectAction(plain, target, "createObject", minimal)).toEqual({
+        name: "create",
+        parameters: minimal,
+    });
+    expect(() => planObjectAction(plain, target, "createObject", {})).toThrow("compatible");
+    expect(() =>
+        planObjectAction(
+            buildModule(implementation({ ontology: contract(true) })).manifest,
+            target,
+            "createObject",
+            minimal
+        )
+    ).toThrow("compatible");
 });

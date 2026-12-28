@@ -61,11 +61,8 @@ export const connectPublicOntologyIR: OntologyIR = {
     },
 };
 
-/** Private device ports share an account inventory. A public server must instead
- * bind a caller-specific policy/context; this policy hides secrets but not accounts.
- * Keep the current generic executor behind this composition until owned workflows
- * provide its multi-transaction action lifecycle.
- */
+/** Private device ports share a single account inventory. For a multi-user
+ * server, install connectModule with an explicit management policy. */
 export function connectDeviceRoute(manager: Pick<ConnectManagerService, "backend">) {
     return {
         kind: "proxy" as const,

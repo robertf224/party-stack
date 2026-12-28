@@ -1,5 +1,7 @@
+import { Schema } from "effect";
 import { Temporal } from "temporal-polyfill";
 import { describe, expect, it } from "vitest";
+import { Unknown } from "../codecs/codecs.js";
 import { TypeDef as Type } from "../ir/generated/builders.js";
 import { decode, decodeUnknown, encode, encodeUnknown } from "./index.js";
 import type { OntologyIR } from "../ir/generated/types.js";
@@ -261,6 +263,22 @@ describe("ontology JSON codec", () => {
 
 describe("unknown values", () => {
     const roundTrip = (value: unknown) => decodeUnknown(JSON.parse(JSON.stringify(encodeUnknown(value))));
+
+    it("preserves missing literals, dates, and timestamps inside unknown action parameters", () => {
+        const when = Temporal.Instant.from("2026-03-04T10:11:12.123456Z");
+        const value = {
+            where: { kind: "literal", value: { value: undefined } },
+            times: [when, null, undefined],
+        };
+        const codec = Schema.toCodecJson(Schema.toEncoded(Schema.Struct({ rule: Unknown })));
+        const encoded = Schema.encodeSync(codec)({ rule: value });
+        expect(encoded).toEqual({ rule: encodeUnknown(value) });
+        const result = Schema.decodeUnknownSync(codec)(JSON.parse(JSON.stringify(encoded)));
+        expect(result.rule).toStrictEqual(value);
+        expect(roundTrip(value)).toStrictEqual(value);
+        expect(() => decodeUnknown({ $type: "undefined", value: "changed" })).toThrow();
+        expect(() => Schema.encodeSync(codec)({ rule: { tag: () => 1 } })).toThrow();
+    });
 
     it("keeps JSON-native values, strings included, as they are", () => {
         const value = {

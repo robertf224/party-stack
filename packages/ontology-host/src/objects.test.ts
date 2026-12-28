@@ -225,3 +225,52 @@ it.effect(
             expect(yield* label).toBe("current");
         }).pipe(Effect.provide(platform))
 );
+
+const directoryFields = {
+    id: s.string(),
+    managers: s.list(s.struct({ account: s.objectReference("Employee") })),
+    note: s.optional(s.string()),
+};
+const directory = s.ontology({
+    id: "directory",
+    objectTypes: { Employee: s.objectType({ primaryKey: "id", properties: directoryFields }) },
+    actionTypes: (scope) => ({
+        hire: s.actionType({
+            parameters: directoryFields,
+            program: (args) => [scope.createObject("Employee", args)],
+        }),
+    }),
+});
+const employees = (cycle: boolean) =>
+    build(
+        implementation({
+            ontology: directory,
+            objects: {
+                Employee: [
+                    { id: "a", managers: [{ account: "b" }, { account: "c" }] },
+                    { id: "b", managers: [{ account: "c" }], note: "director" },
+                    { id: "c", managers: cycle ? [{ account: "a" }] : [] },
+                ],
+            },
+        })
+    );
+it.effect(
+    "an install follows nested references regardless of order and rejects new cycles atomically",
+    ({ expect }) =>
+        Effect.gen(function* () {
+            const site = yield* host;
+            yield* site.deploy("people", employees(true), installer);
+            const open = (yield* site.bind("people", directory)).get(installer);
+            expect(yield* Effect.flip(open)).toMatchObject({
+                message: "Cannot install cyclic managed object references.",
+            });
+            yield* site.deploy("people", employees(false), installer);
+            const { backend } = yield* open;
+            const { rows } = yield* backend.query(objectSubset("Employee"));
+            expect(rows.map((row) => row.key).sort()).toEqual(["a", "b", "c"]);
+            expect(rows.find((row) => row.key === "b")?.value).toMatchObject({
+                managers: [{ account: "c" }],
+                note: "director",
+            });
+        }).pipe(Effect.provide(platform))
+);

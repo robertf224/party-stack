@@ -87,6 +87,9 @@ export interface ConnectCredentialValues {
 }
 export interface OAuthAuthorityOptions {
     store: ConnectStore;
+    /** A shared inventory scopes saved accounts by local owner. Each application
+     * can have many connections and remains immutable across sign-ins. */
+    hosted?: boolean;
     values: ConnectCredentialValues;
     oauth(input: {
         application: OAuthApplicationRecord;
@@ -104,6 +107,11 @@ export class OAuthAuthority extends Context.Service<OAuthAuthority, OAuthAuthori
         Layer.effect(OAuthAuthority, makeOAuthAuthority(options));
 }
 const instant = (milliseconds: number) => Temporal.Instant.fromEpochMilliseconds(milliseconds);
+export function renewalDeadline(expiresAt: Temporal.Instant, before: number, enteredAt: number) {
+    const expiry = expiresAt.epochMilliseconds;
+    const remaining = Math.max(0, expiry - enteredAt);
+    return Math.max(0, expiry - Math.min(before, Math.floor(remaining / 2)));
+}
 const expired = (time: Temporal.Instant | undefined, now: number) =>
     time !== undefined && time.epochMilliseconds <= now;
 const guardUrl = (value: string) =>
@@ -267,8 +275,21 @@ export const makeOAuthAuthority = (options: OAuthAuthorityOptions): Effect.Effec
                     "NeedsAuthentication",
                     "Provider identity changed; reconnect explicitly."
                 );
+            const application = options.hosted
+                ? yield* store.get("OAuthApplication", record.application)
+                : undefined;
+            const before = application?.refreshBeforeMs;
+            const at = yield* Clock.currentTimeMillis;
+            const renewAt =
+                before !== undefined &&
+                tokens.accessTokenExpiresAt &&
+                tokens.accessTokenExpiresAt.epochMilliseconds > at &&
+                (tokens.refreshToken || application?.flow === "client-credentials")
+                    ? instant(renewalDeadline(tokens.accessTokenExpiresAt, before, at))
+                    : undefined;
             const next: OAuthConnectionRecord = {
                 ...record,
+                ...(options.hosted && { renewAt }),
                 status: "active",
                 statusReason: undefined,
                 userId: tokens.userId,
@@ -486,6 +507,11 @@ export const makeOAuthAuthority = (options: OAuthAuthorityOptions): Effect.Effec
                     Effect.gen(function* () {
                         if (input.connectionId) {
                             const previous = yield* read(input.connectionId);
+                            if (options.hosted && previous.owner !== input.principalId)
+                                return yield* connectError(
+                                    "Forbidden",
+                                    "Only the owner may reconnect this account."
+                                );
                             if (previous.application !== input.applicationId)
                                 return yield* connectError(
                                     "Forbidden",
@@ -596,6 +622,11 @@ export const makeOAuthAuthority = (options: OAuthAuthorityOptions): Effect.Effec
                             const connectionId = requested?.id ?? reusable?.id ?? attempt.connectionId;
                             const current = yield* store.get("OAuthConnection", connectionId);
                             if (current) {
+                                if (options.hosted && current.owner !== attempt.principalId)
+                                    return yield* connectError(
+                                        "Forbidden",
+                                        "The account owner changed during sign-in."
+                                    );
                                 if (current.application !== attempt.application)
                                     return yield* connectError(
                                         "Forbidden",
@@ -618,7 +649,11 @@ export const makeOAuthAuthority = (options: OAuthAuthorityOptions): Effect.Effec
                             const latestConnector = yield* store.get("OAuthApplication", application.id);
                             if (!latestConnector)
                                 return yield* connectError("NotFound", "OAuth application is unavailable.");
-                            yield* store.put("OAuthApplication", { ...latestConnector, connection: next.id });
+                            if (!options.hosted)
+                                yield* store.put("OAuthApplication", {
+                                    ...latestConnector,
+                                    connection: next.id,
+                                });
                             yield* store.put("OAuthAuthorizationAttempt", {
                                 ...attempt,
                                 connectionId: next.id,
@@ -666,10 +701,19 @@ export const makeOAuthAuthority = (options: OAuthAuthorityOptions): Effect.Effec
                         "Configuration",
                         "This application does not use client credentials."
                     );
-                const connectionId = input.connectionId ?? application.connection ?? crypto.randomUUID();
+                const connectionId =
+                    input.connectionId ??
+                    (options.hosted
+                        ? JSON.stringify(["client-credentials", application.id, input.properties?.owner])
+                        : (application.connection ?? crypto.randomUUID()));
                 yield* store.transaction(
                     Effect.gen(function* () {
                         const existing = yield* store.get("OAuthConnection", connectionId);
+                        if (options.hosted && existing && existing.owner !== input.properties?.owner)
+                            return yield* connectError(
+                                "Forbidden",
+                                "Only the owner may reconnect this account."
+                            );
                         if (existing && existing.application !== application.id)
                             return yield* connectError(
                                 "Forbidden",
@@ -692,7 +736,8 @@ export const makeOAuthAuthority = (options: OAuthAuthorityOptions): Effect.Effec
                         const latest = yield* store.get("OAuthApplication", application.id);
                         if (!latest)
                             return yield* connectError("NotFound", "OAuth application is unavailable.");
-                        yield* store.put("OAuthApplication", { ...latest, connection: connectionId });
+                        if (!options.hosted)
+                            yield* store.put("OAuthApplication", { ...latest, connection: connectionId });
                     })
                 );
                 return yield* refresh(connectionId);

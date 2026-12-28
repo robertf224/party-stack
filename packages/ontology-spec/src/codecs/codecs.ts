@@ -1,7 +1,39 @@
 import { Effect, Result as EffectResult, Schema, SchemaIssue, SchemaTransformation } from "effect";
 import { Temporal } from "temporal-polyfill";
+import { encodeUnknown, decodeUnknown } from "../json/index.js";
 import type { Encrypted as EncryptedValue } from "../utils/values.js";
 
+/** Embedded query literals need the same lossless JSON representation in
+ * a receipt, generated SDK and RPC request. Unknown accepts any in-memory
+ * value. The tagged wire codec still requires a valid portable JSON value. */
+export const Unknown = Schema.declare((_value): _value is unknown => true, {
+    toCodecJson: () =>
+        Schema.link<unknown>()(
+            Schema.Json,
+            SchemaTransformation.transformEffect({
+                decode: (value, options) =>
+                    Effect.try({
+                        try: () => decodeUnknown(value),
+                        catch: () =>
+                            new SchemaIssue.InvalidValue(
+                                { expected: "a portable ontology value" },
+                                value,
+                                options
+                            ),
+                    }),
+                encode: (value, options) =>
+                    Effect.try({
+                        try: () => Schema.decodeUnknownSync(Schema.Json)(encodeUnknown(value)),
+                        catch: () =>
+                            new SchemaIssue.InvalidValue(
+                                { expected: "a portable ontology value" },
+                                value,
+                                options
+                            ),
+                    }),
+            })
+        ),
+});
 export const HandleSource = Schema.Struct({
     objectType: Schema.String,
     primaryKey: Schema.Union([Schema.String, Schema.Finite]),

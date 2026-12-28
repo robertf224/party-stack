@@ -179,22 +179,49 @@ export function planObjectAction(
         const parameters: Record<string, unknown> = Object.create(null);
         if (step.kind !== "createObject") parameters[step.value.object.name] = key;
         const remaining = new Set([...Object.keys(properties), ...Object.keys(subscriptions)]);
+        const omitted = new Set<string>();
         if (
             step.kind !== "deleteObject" &&
             !step.value.values.every(({ property, value }) => {
-                if (property.length !== 1 || !remaining.delete(property[0]!)) return false;
+                if (property.length !== 1) return false;
                 const field = property[0]!;
                 const allocate = value.kind === "subscribe";
                 if (allocate !== Object.hasOwn(subscriptions, field)) return false;
                 const input = value.kind === "subscribe" ? value.value.expression : value;
-                if (input.kind !== "inputReference" || Object.hasOwn(parameters, input.value.name))
+                if (
+                    input.kind !== "inputReference" ||
+                    Object.hasOwn(parameters, input.value.name) ||
+                    omitted.has(input.value.name)
+                )
                     return false;
+                if (!remaining.delete(field)) {
+                    // An absent optional input can create an absent property. It
+                    // cannot stand for a partial update or skip a default.
+                    const parameter = action.parameters.find((p) => p.name === input.value.name);
+                    const target = object.properties.find((p) => p.name === field);
+                    if (
+                        operation !== "createObject" ||
+                        allocate ||
+                        !parameter ||
+                        parameter.defaultValue ||
+                        !target ||
+                        resolveType(manifest.ontology, parameter.type).kind !== "optional" ||
+                        resolveType(manifest.ontology, target.type).kind !== "optional"
+                    )
+                        return false;
+                    omitted.add(parameter.name);
+                    return true;
+                }
                 parameters[input.value.name] = allocate ? subscriptions[field] : properties[field];
                 return true;
             })
         )
             continue;
-        if (remaining.size || action.parameters.some((p) => !Object.hasOwn(parameters, p.name))) continue;
+        if (
+            remaining.size ||
+            action.parameters.some((p) => !Object.hasOwn(parameters, p.name) && !omitted.has(p.name))
+        )
+            continue;
         matches.push({ name: action.name, parameters });
     }
     if (matches.length !== 1)

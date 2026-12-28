@@ -4,8 +4,8 @@ import { subscribeToQuery } from "@party-stack/ontology-subscriptions";
 import { Runtime } from "@party-stack/runtime";
 import { Effect } from "effect";
 import { Temporal } from "temporal-polyfill";
+import { renewalDeadline, type OAuthAuthorityService } from "./oauthAuthority.js";
 import type { ConnectOntology } from "../spec/index.js";
-import type { OAuthAuthorityService } from "./oauthAuthority.js";
 import type { OwnedBackendService } from "@party-stack/ontology-backend/owned";
 import type { RuntimeService } from "@party-stack/runtime";
 
@@ -126,11 +126,7 @@ export const maintainConnect = Effect.fn("Connect.schedule")(function* (
                       key: "id",
                       // The selection above excludes connections without a deadline.
                       revision: (row) => JSON.stringify([row.application, row.expiresAt!.toString()]),
-                      at: ({ expiresAt }, enteredAt) => {
-                          const expiry = expiresAt!.epochMilliseconds;
-                          const remaining = Math.max(0, expiry - enteredAt);
-                          return Math.max(0, expiry - Math.min(before, Math.floor(remaining / 2)));
-                      },
+                      at: ({ expiresAt }, enteredAt) => renewalDeadline(expiresAt!, before, enteredAt),
                       run: (row) =>
                           connect.refresh(row.id, {
                               application: row.application,

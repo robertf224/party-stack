@@ -1,16 +1,17 @@
 import { BackendError, makePropertyDecryption } from "@party-stack/ontology-backend";
+import { CurrentUser } from "@party-stack/ontology-backend/policy";
 import { and, eq, field } from "@party-stack/ontology-storage";
 import { buildModule } from "@party-stack/ontology-storage/module";
 import { Clock, Effect, Schema } from "effect";
 import { connectOntology } from "../spec/index.js";
 import { connectError } from "./errors.js";
 import { maintainConnect, type ConnectSchedule } from "./maintenance.js";
-import { connectAction, inventory } from "./module.js";
+import { atomicActions, connectAction, deviceActions, hostedActions, inventory } from "./module.js";
 import { makeOAuthAuthority, oauthOperations } from "./oauthAuthority.js";
 import { makeConnectPersistence, connectStore, connectTransaction, type ConnectStore } from "./store.js";
 import type { ServiceConnector } from "../ServiceConnector.js";
 import type { ConnectError } from "./errors.js";
-import type { OAuthAuthorityOptions } from "./oauthAuthority.js";
+import type { ConnectCredentialValues, OAuthAuthorityOptions } from "./oauthAuthority.js";
 import type { ActionRequest, OntologyBackendService } from "@party-stack/ontology-backend";
 import type { ExternalAction, OwnedStorageService } from "@party-stack/ontology-backend/owned";
 import type { Scope } from "effect";
@@ -43,28 +44,49 @@ export const connectBackendError = (error: ConnectError) =>
                 : "not-committed",
     });
 
-export type ConnectBindingsOptions = Omit<OAuthAuthorityOptions, "store" | "oauth"> & {
+export type ConnectBindingsOptions = {
     readonly oauth?: OAuthAuthorityOptions["oauth"];
     readonly services?: readonly ServiceConnector[];
 };
 
-const makeOperations = Effect.fn("Connect.operations")(function* (options: ConnectBindingsOptions) {
+type Owner = Pick<OAuthAuthorityOptions, "values" | "connectionProperties">;
+const makeOperations = Effect.fn("Connect.operations")(function* (
+    options: ConnectBindingsOptions,
+    device?: Owner
+) {
+    const hosted = !device;
+    const credentials = Effect.fnUntraced(function* (source: Pick<OwnedStorageService, "encryptedValues">) {
+        if (device) return device.values;
+        if (!source.encryptedValues)
+            return yield* connectBackendError(
+                connectError("Configuration", "The credential owner needs an encryption keyring.")
+            );
+        return { ...source.encryptedValues, evict: () => Effect.void };
+    });
     const services = new Map(options.services?.map((service) => [service.service, service]));
     if (services.size !== (options.services?.length ?? 0))
         return yield* connectBackendError(
             connectError("Configuration", "Service connector names must be unique.")
         );
 
-    const config = (store: ConnectStore): OAuthAuthorityOptions => ({
-        values: options.values,
-        connectionProperties: options.connectionProperties,
+    const config = (store: ConnectStore, values: ConnectCredentialValues): OAuthAuthorityOptions => ({
+        values,
+        hosted,
+        connectionProperties:
+            device?.connectionProperties ??
+            (hosted
+                ? (attempt) =>
+                      attempt.principalId
+                          ? Effect.succeed({ owner: attempt.principalId })
+                          : Effect.fail(connectError("Forbidden", "Missing account identity."))
+                : undefined),
         store,
         oauth:
             options.oauth ??
             ((input) => {
                 const service = services.get(input.serviceInstance.service);
                 return service?.oauth
-                    ? service.oauth({ ...input, values: options.values })
+                    ? service.oauth({ ...input, values })
                     : Effect.fail(connectError("Configuration", "This service does not support OAuth."));
             }),
     });
@@ -78,9 +100,17 @@ const makeOperations = Effect.fn("Connect.operations")(function* (options: Conne
 
     const open = Effect.fnUntraced(function* (storage: OwnedStorageService) {
         const store = connectStore(storage);
-        const connect = yield* makeOAuthAuthority(config(store));
+        const values = yield* credentials(storage);
+        const connect = yield* makeOAuthAuthority(config(store, values));
         const apply = Effect.fnUntraced(function* (request: ActionRequest) {
             const { name, parameters: args } = request;
+            const actor = hosted ? yield* CurrentUser : undefined;
+            if (hosted && (typeof actor !== "string" || actor === ""))
+                return yield* connectBackendError(
+                    connectError("Forbidden", "Expected an authenticated account.")
+                );
+            const principal = typeof actor === "string" ? actor : undefined;
+            const owner = principal === undefined ? {} : { owner: principal };
             const text = (name: string) => args[name] as string;
             const optionalText = (name: string) =>
                 typeof args[name] === "string" ? (args[name] as string) : undefined;
@@ -89,7 +119,7 @@ const makeOperations = Effect.fn("Connect.operations")(function* (options: Conne
                     case "beginAuthorization":
                         return yield* connect.begin({
                             applicationId: text("applicationId"),
-                            principalId: optionalText("principalId"),
+                            principalId: principal ?? optionalText("principalId"),
                             redirectUrl: text("redirectUrl"),
                             returnUrl: optionalText("returnUrl"),
                             connectionId: optionalText("connectionId"),
@@ -98,16 +128,26 @@ const makeOperations = Effect.fn("Connect.operations")(function* (options: Conne
                         return {
                             connectionId: (yield* connect.complete({
                                 callbackUrl: text("callbackUrl"),
-                                principalId: optionalText("principalId"),
+                                principalId: principal ?? optionalText("principalId"),
                             })).id,
                         };
                     case "connectClientCredentials":
                         return {
                             connectionId: (yield* connect.clientCredentials({
+                                properties: owner,
                                 applicationId: text("applicationId"),
                                 connectionId: optionalText("connectionId"),
                             })).id,
                         };
+                    case "renewCredential": {
+                        const expiresAt = args.expiresAt;
+                        if (!expiresAt) return;
+                        yield* connect.refresh(text("connectionId"), {
+                            application: text("application"),
+                            expiresAt: expiresAt as import("temporal-polyfill").Temporal.Instant,
+                        });
+                        return;
+                    }
                     case "refreshConnection":
                         return { connectionId: (yield* connect.refresh(text("connectionId"))).id };
                     case "connectApiKey": {
@@ -126,8 +166,10 @@ const makeOperations = Effect.fn("Connect.operations")(function* (options: Conne
                             identity.expiresAt.epochMilliseconds <= (yield* Clock.currentTimeMillis)
                         )
                             return yield* connectError("NeedsAuthentication", "The API key has expired.");
-                        const id = JSON.stringify([value.id, identity.userId]);
-                        const apiKey = yield* options.values
+                        const id = JSON.stringify(
+                            hosted ? [principal, value.id, identity.userId] : [value.id, identity.userId]
+                        );
+                        const apiKey = yield* values
                             .encrypt(Schema.String, text("apiKey"))
                             .pipe(
                                 Effect.mapError(() =>
@@ -135,6 +177,7 @@ const makeOperations = Effect.fn("Connect.operations")(function* (options: Conne
                                 )
                             );
                         yield* store.put("ApiKeyConnection", {
+                            ...owner,
                             id,
                             serviceInstance: value.id,
                             userId: identity.userId,
@@ -174,7 +217,11 @@ const makeOperations = Effect.fn("Connect.operations")(function* (options: Conne
                                     ),
                                     limit: 1,
                                 }))[0];
-                                if (sameSession && sameSession.userId !== identity.userId)
+                                if (
+                                    sameSession &&
+                                    (sameSession.userId !== identity.userId ||
+                                        (hosted && sameSession.owner !== principal))
+                                )
                                     return yield* connectError(
                                         "Forbidden",
                                         "The external session identity changed."
@@ -182,12 +229,20 @@ const makeOperations = Effect.fn("Connect.operations")(function* (options: Conne
                                 const previous = (yield* store.load("ExternalSessionConnection", {
                                     where: and(
                                         eq(field("serviceInstance"), value.id),
-                                        eq(field("userId"), identity.userId)
+                                        eq(field("userId"), identity.userId),
+                                        ...(hosted ? [eq(field("owner"), principal)] : [])
                                     ),
                                     limit: 1,
                                 }))[0];
-                                const id = previous?.id ?? JSON.stringify([value.id, identity.userId]);
+                                const id =
+                                    previous?.id ??
+                                    JSON.stringify(
+                                        hosted
+                                            ? [principal, value.id, identity.userId]
+                                            : [value.id, identity.userId]
+                                    );
                                 yield* store.put("ExternalSessionConnection", {
+                                    ...owner,
                                     id,
                                     serviceInstance: value.id,
                                     userId: identity.userId,
@@ -225,19 +280,27 @@ const makeOperations = Effect.fn("Connect.operations")(function* (options: Conne
         );
     // Detachment, receipt and journal must commit together. Remote logout
     // happens once after commit, even if the caller retries a failed logout.
-    const remove = Effect.fnUntraced(function* (store: ConnectStore, request: ActionRequest) {
+    const mutate = Effect.fnUntraced(function* (
+        store: ConnectStore,
+        request: ActionRequest,
+        values: ConnectCredentialValues
+    ) {
         const { name } = request;
         const id = request.parameters.connectionId as string;
         switch (name) {
+            case "expireCredentials": {
+                yield* (yield* makeOAuthAuthority(config(store, values))).collectExpired();
+                return;
+            }
             case "forgetConnection":
             case "disconnectConnection":
-                return yield* oauthOperations(config(store)).detach(id, name === "forgetConnection");
+                return yield* oauthOperations(config(store, values)).detach(id, name === "forgetConnection");
             case "forgetApiKey":
             case "disconnectApiKey": {
                 const current = yield* store.get("ApiKeyConnection", id);
                 if (!current) return yield* connectError("NotFound", "Connection is unavailable.");
                 if (current.apiKey)
-                    yield* options.values
+                    yield* values
                         .evict(current.apiKey)
                         .pipe(
                             Effect.mapError(() =>
@@ -274,16 +337,16 @@ const makeOperations = Effect.fn("Connect.operations")(function* (options: Conne
         }
     });
     const externalActions: Record<string, ExternalAction & { version: string }> = {};
-    for (const { name } of connectOntology.actionTypes) {
-        const { external, version } = connectAction(name);
-        externalActions[external] =
-            name.startsWith("disconnect") || name.startsWith("forget")
-                ? {
-                      version,
-                      mutate: (tx, request) =>
-                          request.name !== name
-                              ? Effect.fail(wrongAction())
-                              : remove(connectTransaction(tx), request).pipe(
+    for (const name of hosted ? hostedActions : deviceActions) {
+        const { external, version } = connectAction(name, hosted);
+        externalActions[external] = atomicActions.has(name)
+            ? {
+                  version,
+                  mutate: (tx, request) =>
+                      request.name !== name
+                          ? Effect.fail(wrongAction())
+                          : Effect.flatMap(credentials(tx), (values) =>
+                                mutate(connectTransaction(tx), request, values).pipe(
                                     Effect.mapError(connectBackendError),
                                     Effect.map((revoke) =>
                                         revoke
@@ -295,15 +358,16 @@ const makeOperations = Effect.fn("Connect.operations")(function* (options: Conne
                                               }
                                             : {}
                                     )
-                                ),
-                  }
-                : {
-                      version,
-                      run: (storage, request) =>
-                          request.name === name
-                              ? Effect.flatMap(open(storage), ({ apply }) => apply(request))
-                              : Effect.fail(wrongAction()),
-                  };
+                                )
+                            ),
+              }
+            : {
+                  version,
+                  run: (storage, request) =>
+                      request.name === name
+                          ? Effect.flatMap(open(storage), ({ apply }) => apply(request))
+                          : Effect.fail(wrongAction()),
+              };
     }
     return { open, externalActions };
 });
@@ -343,13 +407,13 @@ export const makeConnectBackend = Effect.fn("Connect.backend")(
                 });
         }
 
-        const { open, externalActions } = yield* makeOperations(options);
+        const { open, externalActions } = yield* makeOperations(options, options);
         const ir = options.ir ?? connectOntology;
         const actions = Object.fromEntries(
-            [
-                ...connectOntology.actionTypes.map((a) => a.name),
-                ...Object.keys(options.actionHandlers ?? {}),
-            ].map((name) => [name, connectAction(name)])
+            [...deviceActions, ...Object.keys(options.actionHandlers ?? {})].map((name) => [
+                name,
+                connectAction(name),
+            ])
         );
         for (const [name, callback] of Object.entries(options.actionHandlers ?? {})) {
             const { external, version } = connectAction(name);

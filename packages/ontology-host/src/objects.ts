@@ -1,3 +1,4 @@
+import { collectReferences, type Key } from "@party-stack/ontology-storage";
 import { moduleObjects, planObjectAction, type ModuleObject } from "@party-stack/ontology-storage/module";
 import { Table } from "@party-stack/ontology-storage/tables";
 import { Runtime } from "@party-stack/runtime";
@@ -6,7 +7,6 @@ import { attempt, failure, identity } from "./deployments.js";
 import type { BackendError, OntologyBackendService } from "@party-stack/ontology-backend";
 import type { OwnedBackendService } from "@party-stack/ontology-backend/owned";
 import type { ReleaseManifest } from "@party-stack/ontology-spec";
-import type { Key } from "@party-stack/ontology-storage";
 
 interface Managed {
     readonly objectType: string;
@@ -21,6 +21,48 @@ const conflict = () =>
         "Conflict",
         "A managed object collides with existing data or was edited outside this deployment."
     );
+
+/** Object keys in a release are canonicalized for hashing. Derive the
+ * actual installation order from declared references, including nested
+ * values. Existing rows are available immediately, even in a cycle. */
+function orderForInstallation<T extends ModuleObject>(
+    manifest: ReleaseManifest,
+    wanted: ReadonlyMap<string, T>,
+    existing: ReadonlySet<string>
+): Array<[string, T]> {
+    const ir = manifest.ontology;
+    const properties = new Map(ir.objectTypes.map((t) => [t.name, t.properties]));
+    const ready: string[] = [];
+    const pending = new Map<string, number>();
+    const dependents = new Map<string, string[]>();
+    for (const [id, object] of wanted) {
+        const dependencies = new Set<string>();
+        for (const field of properties.get(object.objectType) ?? []) {
+            for (const key of collectReferences(ir, field.type, object.properties[field.name], (leaf, item) =>
+                leaf.kind === "objectReference" ? JSON.stringify([leaf.value.objectType, item]) : undefined
+            )) {
+                if (wanted.has(key) && !existing.has(key)) dependencies.add(key);
+            }
+        }
+        if (!dependencies.size) ready.push(id);
+        else pending.set(id, dependencies.size);
+        for (const key of dependencies) {
+            const list = dependents.get(key);
+            if (list) list.push(id);
+            else dependents.set(key, [id]);
+        }
+    }
+    for (const key of ready) {
+        for (const dependent of dependents.get(key) ?? []) {
+            const count = pending.get(dependent)! - 1;
+            if (!count) ready.push(dependent);
+            pending.set(dependent, count);
+        }
+    }
+    if (ready.length !== wanted.size)
+        throw new TypeError("Managed objects cannot form a cycle of new references.");
+    return ready.map((id) => [id, wanted.get(id)!]);
+}
 
 /** The inventory proves ownership, never permission. Every change goes
  * through an ordinary action on the installer's fresh view. Its writes,
@@ -69,7 +111,12 @@ export const reconcileObjects = Effect.fn("Host.objects")(function* (
         });
     yield* owner.storage.transaction((tx) =>
         Effect.gen(function* () {
-            for (const { key: id, value: item } of yield* tables.query(inventory)) {
+            const known = yield* tables.query(inventory);
+            const ordered = yield* attempt(
+                () => orderForInstallation(manifest, wanted, new Set(known.map((row) => String(row.key)))),
+                "Cannot install cyclic managed object references."
+            );
+            for (const { key: id, value: item } of known) {
                 if (wanted.has(String(id))) continue;
                 if (manifest.ontology.objectTypes.some((t) => t.name === item.objectType)) {
                     const current = yield* tx.get(item.objectType, item.key, { forUpdate: true });
@@ -79,7 +126,7 @@ export const reconcileObjects = Effect.fn("Host.objects")(function* (
                 }
                 yield* tables.delete(inventory, id);
             }
-            for (const [id, object] of wanted) {
+            for (const [id, object] of ordered) {
                 const { objectType, key, properties, subscriptions, definitions, desired } = object;
                 const previous = yield* tables.get(inventory, id, { forUpdate: true });
                 if (previous?.desired === desired) continue;

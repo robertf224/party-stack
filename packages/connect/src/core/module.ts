@@ -26,4 +26,21 @@ export const inventory = implementation({
     }),
 });
 
-export const connectAction = (name: string) => ({ external: "party-stack.connect." + name, version: "1" });
+export const deviceActions = connectOntology.actionTypes.map((action) => action.name);
+export const hostedActions = [...deviceActions, "expireCredentials", "renewCredential"];
+/** These operations only write owner state. Any remote logout happens after
+ * a successful commit. All other providers run without a storage transaction. */
+export const atomicActions = new Set([
+    "forgetConnection",
+    "disconnectConnection",
+    "forgetApiKey",
+    "disconnectApiKey",
+    "forgetExternalSession",
+    "disconnectExternalSession",
+    "expireCredentials",
+]);
+
+export const connectAction = (name: string, hosted = false) => ({
+    external: (hosted ? "party-stack.connect.hosted." : "party-stack.connect.") + name,
+    version: "1",
+});

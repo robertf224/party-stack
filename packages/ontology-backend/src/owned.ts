@@ -27,7 +27,7 @@ import {
     byteRangeSize,
 } from "@party-stack/ontology-storage/blobs";
 import { configurationError, compiledModel } from "@party-stack/ontology-storage/driver";
-import { makeEncryptedValues } from "@party-stack/ontology-storage/encrypted";
+import { makeEncryptedValues, type EncryptedValuesService } from "@party-stack/ontology-storage/encrypted";
 import {
     installModuleIn,
     readModuleState,
@@ -200,6 +200,8 @@ export interface OwnedWriteTransaction extends OwnedTransaction {
     append(objectType: string, values: readonly Record<string, unknown>[]): Effect.Effect<void, BackendError>;
 }
 export interface OwnedStorageTransaction extends OwnedWriteTransaction {
+    /** A private capability for this authority. Its keys never cross the provider boundary. */
+    readonly encryptedValues?: EncryptedValuesService;
     /** Declare write intent before reading a contended shared object. */
     get(
         objectType: string,
@@ -211,6 +213,8 @@ export interface OwnedStorageTransaction extends OwnedWriteTransaction {
     ensureIndex(objectType: string, index: Index): Effect.Effect<void, BackendError>;
 }
 export interface OwnedStorageService {
+    /** A private capability for this authority. Its keys never cross the provider boundary. */
+    readonly encryptedValues?: EncryptedValuesService;
     readonly manageSubscriptions?: NonNullable<ReturnType<typeof subscriptionOwner>>["attach"];
     /** Upper bound on how long a dispatched action can safely be replayed. */
     readonly resultRetentionMs: number;
@@ -277,6 +281,8 @@ export interface OwnedStoreAdapter
 
 /** The core's options: rows, actions, journal, receipts and delivery over tables. */
 interface OwnedCoreOptions {
+    /** A private capability for this authority. Its keys never cross the provider boundary. */
+    readonly encryptedValues?: EncryptedValuesService;
     readonly indexIdleMs?: number;
     /** Optional storage engine capabilities for this binding. */
     readonly store?: OwnedStoreAdapter;
@@ -557,6 +563,7 @@ const makeOwnedCore = Effect.fnUntraced(function* (
                 })
             );
         const tx: OwnedStorageTransaction = {
+            encryptedValues: options.encryptedValues,
             append: (name, values) =>
                 boundary(
                     Effect.gen(function* () {
@@ -720,6 +727,7 @@ const makeOwnedCore = Effect.fnUntraced(function* (
         });
 
     const trustedStorage: OwnedStorageService = {
+        encryptedValues: options.encryptedValues,
         manageSubscriptions: subscriptions?.attach,
         inTransaction: (body) =>
             Effect.gen(function* () {
@@ -2060,6 +2068,7 @@ export const makeOwnedBackend = Effect.fn("OwnedBackend.make")(function* (
         ...Object.keys(options.externalActions ?? {}),
     ]);
     const revisions = installation && revisionHistory(installation, customActions);
+    const encryptedValues = encryptionKeyring ? makeEncryptedValues(namespace, encryptionKeyring) : undefined;
     const core: OwnedCoreService = yield* makeOwnedCore({
         indexIdleMs: maintenancePolicy?.indexIdleMs,
         store: options.store,
@@ -2077,26 +2086,25 @@ export const makeOwnedBackend = Effect.fn("OwnedBackend.make")(function* (
         ir: options.ir,
         tables,
         blobs,
+        encryptedValues,
         encrypted:
             options.encrypted ??
-            (encryptionKeyring
+            (encryptedValues
                 ? makePropertyDecryption({
                       ir: options.ir,
                       get: (type, key) => core.storage.read((tx) => tx.get(type, key)),
                       decrypt: (handle) =>
-                          makeEncryptedValues(namespace, encryptionKeyring)
-                              .decrypt(Schema.Unknown, handle)
-                              .pipe(
-                                  Effect.mapError(
-                                      () =>
-                                          new BackendError({
-                                              operation: "decrypt",
-                                              kind: "Unavailable",
-                                              retryable: false,
-                                              message: "Encrypted value is unavailable.",
-                                          })
-                                  )
-                              ),
+                          encryptedValues.decrypt(Schema.Unknown, handle).pipe(
+                              Effect.mapError(
+                                  () =>
+                                      new BackendError({
+                                          operation: "decrypt",
+                                          kind: "Unavailable",
+                                          retryable: false,
+                                          message: "Encrypted value is unavailable.",
+                                      })
+                              )
+                          ),
                   })
                 : undefined),
         actionScope,

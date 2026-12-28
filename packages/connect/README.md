@@ -17,6 +17,68 @@ HTTP or a worker port using the ontology server.
 Applications can extend its definitions and policy. There is no mandatory user or
 ACL schema in the core ontology.
 
+## Hosted Connect
+
+Install a private inventory per deployment or tenant. The package exports an
+ontology implementation called `connections` and a read-only projection called
+`accounts`. Use `connections` by itself or include it in
+`owned(compose({ id, imports: { people, connections } }))` to keep the directory
+and credentials in one authority. Keep provider code and secrets on the host.
+
+```ts
+import { connectModule, makeConnectBindings } from "@party-stack/connect/server";
+import { makeHost } from "@party-stack/ontology-host";
+import { provide } from "@party-stack/ontology-spec";
+import { eq, literal, user } from "@party-stack/ontology-spec/query/ir";
+import { build } from "@party-stack/ontology-storage/module";
+
+const { connections } = provide(
+    connectModule({
+        manage: eq(user(), literal("installer")),
+        use: literal(true), // All signed-in members can add their own accounts.
+        instances: [{ id: "crm", service: crm.service, title: "CRM", instanceUrl: "https://crm.example" }],
+        applications: [
+            {
+                id: "personal",
+                title: "Member login",
+                serviceInstance: "crm",
+                flow: "authorization-code",
+                clientId: "public-client",
+                redirectUrl: "https://app.example/callback",
+                refreshBeforeMs: 60_000,
+            },
+        ],
+    }),
+    {}
+);
+
+// In an Effect scope with a Platform and an owner encryption keyring.
+// crm is a trusted ServiceConnector supplied by the deployment.
+const host = yield * makeHost(yield * makeConnectBindings({ services: [crm] }));
+yield * host.deploy("workspace", build(connections), { user: "installer" });
+const workspace = yield * host.bind("workspace", connections.ontology);
+const { backend } = yield * workspace.get({ user: authenticatedUserId });
+```
+
+Derive the caller from authenticated application state. This implementation uses
+string user IDs. Anonymous access stays closed even when the containing ontology
+allows anonymous signup. Each saved account has a local owner distinct from the
+identity returned by the provider. Members see their own accounts. Administrators
+can register services, use service credentials and manage all accounts. Neither
+view exposes ciphertext, session selectors or authorization attempts. Restrict
+registrations and connector destinations to trusted services. A registration is
+created once. Changing a registration requires an explicit migration or a new ID.
+
+The installer creates two managed subscription handles. One runs expiry cleanup
+every ten minutes. The other starts a renewal workflow when an active account
+reaches its renewal time. Set `refreshBeforeMs` per application to opt in. The lead
+time is capped at half the token lifetime. The workflow runs under the installer's
+user ID and checks current permissions. Removing a directory account revokes that
+user's access when the directory supplies the authority's user reference. Review
+workflow status through the installer's `workflows` view. A lost token exchange
+response can require a new sign-in. The workflow records only the connection,
+application and selected expiry, never the tokens.
+
 ## Native owner
 
 `makeConnectManager` requires an Effect `Runtime` and `Scope`. Runtime supplies Tables and
@@ -265,30 +327,21 @@ export const openDeviceServer = Effect.gen(function* () {
 This convenience uses `connectPublicOntologyIR`, the device-local inventory policy.
 It does not isolate accounts between network callers. Public Connect deployments
 must supply their own authenticated context and caller-specific policy.
-Forget actions retain typed object-reference parameters and their normal
-existence/visibility checks. Connect's current workflow executor does not provide
-durable invocation receipts; a new command after account deletion can fail
-reference validation. Account queries still reflect committed local deletion if
-the command's reply is lost.
+Forget and disconnect actions use ordinary owned receipts. If a reply is lost,
+retry with the same invocation ID during the receipt window. A new command after
+account deletion can fail reference validation. Remote logout is best effort
+after commit and receipt replay never repeats it.
 
 ## OAuth workflow transactions
 
-Authentication uses a regular backend `applyAction` implementation that dispatches
-workflow commands. OAuth completion validates and claims its saved attempt in a
-transaction, exchanges the code outside the transaction, then commits encrypted credentials in a second transaction. Refresh uses the
-same claim/request/commit pattern. The remote exchange cannot be rolled back with
-local storage.
+OAuth completion claims the saved attempt in a transaction, exchanges the code
+outside the transaction, then commits encrypted credentials in a second
+transaction. Refresh uses the same sequence. A late response cannot overwrite a
+new login or revive a disconnected account. For hosted renewals, the durable
+workflow invokes the provider with the selected application and expiry. The
+credential owner skips stale selections and fences simultaneous exchanges.
 
-These workflows use normal owned persistence, but do not implement the native
-owned mutator's transaction-level authorization hook. Serve this generic backend
-with `kind: "proxy"` and a policy; the name describes its server interface, not a
-remote deployment. Policy checks happen before workflow execution. A public
-server must bind ownership/principal rules in addition to the device-local policy.
-Durable claims are not a general action-result/idempotency system, so these
-commands bypass the replica outbox and ordinary automatic action replay.
-
-This generic backend is temporary. A future owned implementation should use
-first-class durable workflows with persisted steps, separate transactions,
-configurable retries and compensations. No staged `prepare` hook is required for
-the current proxy path. Its storage commits already publish ordinary journal/watch
-notifications, independently of whether a command reply reaches the caller.
+The remote exchange cannot be rolled back with local storage. Execute interactive
+authentication commands directly. Keep single-use codes, API keys and tokens out
+of optimistic outboxes and ordinary automatic action replay. When a provider
+might have rotated a refresh token, unattended renewal stops for review.
