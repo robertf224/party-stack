@@ -1175,6 +1175,9 @@ importers:
       '@party-stack/ontology-backend':
         specifier: workspace:*
         version: link:../ontology-backend
+      '@party-stack/ontology-host':
+        specifier: workspace:*
+        version: link:../ontology-host
       '@party-stack/ontology-spec':
         specifier: workspace:*
         version: link:../ontology-spec
@@ -2303,9 +2306,6 @@ importers:
 
   packages/ontology-replica:
     dependencies:
-      '@party-stack/connect':
-        specifier: workspace:*
-        version: link:../connect
       '@party-stack/ontology-backend':
         specifier: workspace:*
         version: link:../ontology-backend

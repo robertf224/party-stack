@@ -68,6 +68,7 @@ const actions = Schema.Record(
     Schema.Union([
         Schema.Struct({ artifact: text, export: text }),
         Schema.Struct({ artifact: text, kind: Schema.Literal("workflow") }),
+        Schema.Struct({ ...external.fields, kind: Schema.Literal("external") }),
     ])
 );
 const functions = Schema.Record(
@@ -196,7 +197,7 @@ const moduleSchema = Schema.Struct({
     ontology: OntologyIRSchema,
     revision: Schema.optional(text),
     actions: Schema.optional(
-        Schema.Record(Schema.String, Schema.Union([source, Schema.Struct({ program: workflow })]))
+        Schema.Record(Schema.String, Schema.Union([source, external, Schema.Struct({ program: workflow })]))
     ),
     functions: Schema.optional(Schema.Record(Schema.String, Schema.Union([external, source]))),
 });
@@ -341,6 +342,11 @@ export function buildModule<IR extends OntologyIR>(input: OntologyImplementation
                 artifacts.set(artifact, source);
                 return [name, { artifact, kind: "workflow" as const }];
             }
+            if ("external" in handler)
+                return [
+                    name,
+                    { kind: "external" as const, external: handler.external, version: handler.version },
+                ];
             const artifact = contentId(handler.javascript);
             artifacts.set(artifact, handler.javascript);
             return [name, { artifact, export: handler.export ?? name }];
@@ -406,6 +412,7 @@ export function verifyRelease(value: unknown, expectedId?: string): ModuleReleas
     const actions = manifest.implementation.actions;
     const programs = new Map<string, WorkflowProgram>();
     for (const [name, binding] of Object.entries(actions ?? {})) {
+        if ("external" in binding) continue;
         if (
             !Object.hasOwn(artifacts, binding.artifact) ||
             (!referenced.has(binding.artifact) &&

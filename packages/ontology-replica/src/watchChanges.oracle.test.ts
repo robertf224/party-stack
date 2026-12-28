@@ -1,6 +1,5 @@
 import { it } from "@effect/vitest";
-import { watchObjects } from "@party-stack/ontology-backend";
-import { BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
+import { watchObjects, BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
 import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import { eq, evaluateQuery, field } from "@party-stack/ontology-storage";
@@ -8,8 +7,7 @@ import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Cause, Deferred, Effect, Fiber, Queue, Schema, Stream } from "effect";
 import { expect } from "vitest";
 import { makeReplica } from "./testing.js";
-import type { ConnectionLifecycle, ConnectionState } from "@party-stack/connect";
-import type { SubsetWatchEvent } from "@party-stack/ontology-backend";
+import type { ConnectionLifecycle, ConnectionState, SubsetWatchEvent } from "@party-stack/ontology-backend";
 import type { Query } from "@party-stack/ontology-storage";
 
 // Oracle: the source's own rows. Whatever mix of exact row changes, plain hints,

@@ -166,7 +166,7 @@ test("a durable program backs a regular action and ships as one verified artifac
     const release = buildModule(definition);
     const copy = decodeRelease(encodeRelease(release), release.id);
     const binding = copy.manifest.implementation.actions!.process!;
-    expect(binding.kind).toBe("workflow");
+    if (binding.kind !== "workflow") throw new Error("Missing workflow implementation.");
     expect(Object.keys(copy.artifacts)).toEqual([binding.artifact]);
     expect(moduleObjects(copy.manifest)[0]?.subscriptions.subscription).toMatchObject({
         kind: "onEnter",

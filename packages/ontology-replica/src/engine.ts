@@ -17,14 +17,18 @@ import { tableUsage, indexSweep } from "@party-stack/ontology-storage/tables";
 import { alwaysOnlineConnectivity } from "@party-stack/runtime";
 import { decodeHydration, encodeHydration, hydrationBinding } from "./hydration.js";
 import { pendingActionRecord, sessionOntology } from "./systemOntology.js";
-import type { ConnectionLifecycle, ConnectionMonitor } from "@party-stack/connect";
+import type { ConnectionLifecycle, ConnectionMonitor } from "@party-stack/ontology-backend";
 import type { DeliveryManager, DeliveryPosition } from "@party-stack/ontology-backend/delivery";
 import type { CompiledSubset } from "@party-stack/ontology-backend/subset";
 import type { NetworkConnectivity } from "@party-stack/runtime";
 
 export { makeCachedProxy } from "./proxy.js";
-import { BackendError, classifyBackendFailure, ActionReceiptSchema } from "@party-stack/ontology-backend";
-import { supportsActionRetry } from "@party-stack/ontology-backend";
+import {
+    BackendError,
+    classifyBackendFailure,
+    ActionReceiptSchema,
+    supportsActionRetry,
+} from "@party-stack/ontology-backend";
 import { clientRegistry } from "@party-stack/ontology-backend/clients";
 import {
     makeDeliveryManager,

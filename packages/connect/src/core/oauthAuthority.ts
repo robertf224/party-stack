@@ -175,39 +175,92 @@ const sameRedirectTarget = (expected: URL, callback: URL) =>
     expected.username === callback.username &&
     expected.password === callback.password;
 
+/** Both direct device commands and module actions use the same credential
+ * transaction. The returned callback uses a fresh reader after commit. No
+ * bearer, token or callback is ever part of the action receipt. */
+export function oauthOperations(options: OAuthAuthorityOptions) {
+    const { store, values } = options;
+    const read = Effect.fnUntraced(function* (id: string) {
+        const record = yield* store.get("OAuthConnection", id);
+        if (!record) return yield* connectError("NotFound", "Connection is unavailable.");
+        return record;
+    });
+    const configured = Effect.fnUntraced(function* (id: string, source: ConnectStore = store) {
+        const application = yield* source.get("OAuthApplication", id);
+        if (!application) return yield* connectError("NotFound", "OAuth application is unavailable.");
+        const serviceInstance = yield* source.get("ServiceInstance", application.serviceInstance);
+        if (!serviceInstance) return yield* connectError("NotFound", "Service instance is unavailable.");
+        return { application, oauth: yield* options.oauth({ application, serviceInstance }) };
+    });
+    const decrypt = (value: Encrypted<string>) =>
+        values.decrypt(Schema.String, value).pipe(
+            Effect.map(Redacted.make),
+            Effect.mapError(() => connectError("Storage", "Credential decryption failed."))
+        );
+    const encrypt = (value: string) =>
+        values
+            .encrypt(Schema.String, value)
+            .pipe(Effect.mapError(() => connectError("Storage", "Credential encryption failed.")));
+    const evict = (value: Encrypted<string> | undefined) =>
+        value
+            ? values
+                  .evict(value)
+                  .pipe(Effect.mapError(() => connectError("Storage", "Credential deletion failed.", true)))
+            : Effect.void;
+
+    const detach = Effect.fn("Connect.detach")(function* (id: string, forget: boolean) {
+        const removed = yield* store.transaction(
+            Effect.gen(function* () {
+                const current = forget ? yield* store.get("OAuthConnection", id) : yield* read(id);
+                const token = current?.refreshToken ?? current?.accessToken;
+                const plaintext = token
+                    ? yield* decrypt(token).pipe(Effect.catch(() => Effect.succeed(undefined)))
+                    : undefined;
+                if (forget) {
+                    const attempts = yield* store.load("OAuthAuthorizationAttempt", {
+                        where: eq(field("connectionId"), id),
+                    });
+                    for (const attempt of attempts) {
+                        yield* evict(attempt.codeVerifier);
+                        yield* store.delete("OAuthAuthorizationAttempt", attempt.id);
+                    }
+                    for (const application of yield* store.load("OAuthApplication", {
+                        where: eq(field("connection"), id),
+                    }))
+                        yield* store.put("OAuthApplication", { ...application, connection: undefined });
+                    if (current) yield* store.delete("OAuthConnection", id);
+                } else if (current) {
+                    yield* store.put("OAuthConnection", {
+                        ...current,
+                        status: "inactive",
+                        operationId: undefined,
+                        operationExpiresAt: undefined,
+                        accessToken: undefined,
+                        accessTokenExpiresAt: undefined,
+                        refreshToken: undefined,
+                        refreshTokenExpiresAt: undefined,
+                    });
+                }
+                yield* evict(current?.accessToken);
+                yield* evict(current?.refreshToken);
+                if (current && plaintext) return { application: current.application, plaintext };
+            })
+        );
+        return (source: ConnectStore) =>
+            Effect.gen(function* () {
+                if (!removed) return;
+                const { oauth } = yield* configured(removed.application, source);
+                if (oauth.revoke) yield* oauth.revoke(Redacted.value(removed.plaintext));
+            });
+    });
+    return { read, configured, decrypt, encrypt, evict, detach };
+}
+
 /** One credential authority, usable by both device and HTTP entry points. */
 export const makeOAuthAuthority = (options: OAuthAuthorityOptions): Effect.Effect<OAuthAuthorityService> =>
     Effect.sync(() => {
-        const { store, values } = options;
-        const read = Effect.fnUntraced(function* (id: string) {
-            const record = yield* store.get("OAuthConnection", id);
-            if (!record) return yield* connectError("NotFound", "Connection is unavailable.");
-            return record;
-        });
-        const configured = Effect.fnUntraced(function* (id: string) {
-            const application = yield* store.get("OAuthApplication", id);
-            if (!application) return yield* connectError("NotFound", "OAuth application is unavailable.");
-            const serviceInstance = yield* store.get("ServiceInstance", application.serviceInstance);
-            if (!serviceInstance) return yield* connectError("NotFound", "Service instance is unavailable.");
-            return { application, oauth: yield* options.oauth({ application, serviceInstance }) };
-        });
-        const decrypt = (value: Encrypted<string>) =>
-            values.decrypt(Schema.String, value).pipe(
-                Effect.map(Redacted.make),
-                Effect.mapError(() => connectError("Storage", "Credential decryption failed."))
-            );
-        const encrypt = (value: string) =>
-            values
-                .encrypt(Schema.String, value)
-                .pipe(Effect.mapError(() => connectError("Storage", "Credential encryption failed.")));
-        const evict = (value: Encrypted<string> | undefined) =>
-            value
-                ? values
-                      .evict(value)
-                      .pipe(
-                          Effect.mapError(() => connectError("Storage", "Credential deletion failed.", true))
-                      )
-                : Effect.void;
+        const { store } = options;
+        const { read, configured, decrypt, encrypt, evict, detach } = oauthOperations(options);
         const saveTokens = Effect.fnUntraced(function* (record: OAuthConnectionRecord, tokens: OAuthTokens) {
             if (record.userId && record.userId !== tokens.userId)
                 return yield* connectError(
@@ -645,70 +698,9 @@ export const makeOAuthAuthority = (options: OAuthAuthorityOptions): Effect.Effec
                 return yield* refresh(connectionId);
             }),
             refresh,
-            disconnect: Effect.fn("Connect.disconnect")(function* (id: string) {
-                // Detach credentials atomically first. Revocation failure must not restore local access.
-                const record = yield* store.transaction(
-                    Effect.gen(function* () {
-                        const current = yield* read(id);
-                        const token = current.refreshToken ?? current.accessToken;
-                        const plaintext = token
-                            ? yield* decrypt(token).pipe(Effect.catch(() => Effect.succeed(undefined)))
-                            : undefined;
-                        yield* store.put("OAuthConnection", {
-                            ...current,
-                            status: "inactive",
-                            operationId: undefined,
-                            operationExpiresAt: undefined,
-                            accessToken: undefined,
-                            accessTokenExpiresAt: undefined,
-                            refreshToken: undefined,
-                            refreshTokenExpiresAt: undefined,
-                        });
-                        yield* evict(current.accessToken);
-                        yield* evict(current.refreshToken);
-                        return { current, plaintext };
-                    })
-                );
-                if (record.plaintext) {
-                    const { oauth } = yield* configured(record.current.application);
-                    if (oauth.revoke) yield* oauth.revoke(Redacted.value(record.plaintext));
-                }
-            }),
-            forget: Effect.fn("Connect.forget")(function* (id: string) {
-                const removed = yield* store.transaction(
-                    Effect.gen(function* () {
-                        const current = yield* store.get("OAuthConnection", id);
-                        const token = current?.refreshToken ?? current?.accessToken;
-                        const plaintext = token
-                            ? yield* decrypt(token).pipe(Effect.catch(() => Effect.succeed(undefined)))
-                            : undefined;
-                        const attempts = yield* store.load("OAuthAuthorizationAttempt", {
-                            where: eq(field("connectionId"), id),
-                        });
-                        for (const attempt of attempts) {
-                            yield* evict(attempt.codeVerifier);
-                            yield* store.delete("OAuthAuthorizationAttempt", attempt.id);
-                        }
-                        const applications = yield* store.load("OAuthApplication", {
-                            where: eq(field("connection"), id),
-                        });
-                        for (const application of applications)
-                            yield* store.put("OAuthApplication", { ...application, connection: undefined });
-                        if (current) {
-                            yield* evict(current.accessToken);
-                            yield* evict(current.refreshToken);
-                            yield* store.delete("OAuthConnection", id);
-                        }
-                        return { current, plaintext };
-                    })
-                );
-                // Local deletion commits before remote revocation, including when
-                // revocation fails. Action reference validation remains at the boundary.
-                if (removed.current && removed.plaintext) {
-                    const { oauth } = yield* configured(removed.current.application);
-                    if (oauth.revoke) yield* oauth.revoke(Redacted.value(removed.plaintext));
-                }
-            }),
+
+            disconnect: (id) => Effect.flatMap(detach(id, false), (revoke) => revoke(store)),
+            forget: (id) => Effect.flatMap(detach(id, true), (revoke) => revoke(store)),
             releaseOperations: Effect.fn("Connect.releaseOperations")(function* () {
                 return yield* store.transaction(
                     Effect.gen(function* () {

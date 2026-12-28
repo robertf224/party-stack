@@ -8,6 +8,13 @@ import type { ByteInput, ByteRange } from "@party-stack/ontology-storage/blobs";
 import type { Scope, Effect, Stream } from "effect";
 
 export {
+    ConnectionStateSchema,
+    type ConnectionState,
+    type ConnectionStatus,
+    type ConnectionMonitor,
+    type ConnectionLifecycle,
+} from "./connection.js";
+export {
     schemaValidationIssues,
     BackendError,
     BackendErrorKindSchema,

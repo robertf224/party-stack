@@ -91,12 +91,13 @@ export type FunctionSource =
           readonly export?: never;
       };
 
-type JavaScriptAction = Extract<FunctionSource, { readonly javascript: string }>;
-export type ActionSource = JavaScriptAction | { readonly program: WorkflowProgram };
-export type ActionBinding = { readonly artifact: string } & (
-    | { readonly export: string; readonly kind?: never }
-    | { readonly kind: "workflow"; readonly export?: never }
-);
+/** A host import pins the operation and version. The resolved provider
+ * determines whether it uses an owned transaction or its own commit boundary. */
+export type ActionSource = FunctionSource | { readonly program: WorkflowProgram };
+export type ActionBinding =
+    | { readonly kind: "external"; readonly external: string; readonly version: string }
+    | { readonly artifact: string; readonly export: string; readonly kind?: never }
+    | { readonly artifact: string; readonly kind: "workflow"; readonly export?: never };
 
 export interface OntologyImplementation<IR extends OntologyIR = OntologyIR> {
     readonly imports?: ModuleImports;

@@ -30,7 +30,6 @@
         }
     },
     "dependencies": {
-        "@party-stack/connect": "workspace:*",
         "@party-stack/ontology-backend": "workspace:*",
         "@party-stack/ontology-spec": "workspace:*",
         "@party-stack/ontology-storage": "workspace:*",

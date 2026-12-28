@@ -149,7 +149,8 @@ export function planObjectAction(
         const implementation =
             handlers && Object.hasOwn(handlers, action.name) ? handlers[action.name] : undefined;
         if (implementation || action.logic.length !== 1) {
-            if (!declared || implementation?.kind === "workflow") continue;
+            if (!declared || implementation?.kind === "workflow" || implementation?.kind === "external")
+                continue;
             // An opaque implementation explicitly opted into the lifecycle.
             // Properties map by name. A single reference supplies the key for
             // edits. The installer verifies the final object before commit.

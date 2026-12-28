@@ -7,7 +7,7 @@ import { TestClock } from "effect/testing";
 import { expect } from "vitest";
 import { makeReplica, replicaStateSource } from "./testing.js";
 import type { TestParent as BoundParent } from "./testing.js";
-import type { ConnectionState } from "@party-stack/connect";
+import type { ConnectionState } from "@party-stack/ontology-backend";
 import type { OwnedTransaction } from "@party-stack/ontology-backend/owned";
 import type { OntologyIR } from "@party-stack/ontology-spec";
 

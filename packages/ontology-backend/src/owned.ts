@@ -80,7 +80,7 @@ import {
 } from "./query.js";
 import { planQuery, type QueryAdapter, type DocumentQuery, type MaintainQuery } from "./query.js";
 import { queryPlanner, validateMaintenance } from "./queryPlanner.js";
-import { resolveRelease, type FunctionResolvers } from "./resolveModule.js";
+import { isExternalAction, resolveRelease, type FunctionResolvers } from "./resolveModule.js";
 import {
     revisionBinding,
     revisionHistory,
@@ -305,6 +305,7 @@ interface OwnedCoreOptions {
     readonly history?: { readonly maxCommits?: number; readonly maxAgeMs?: number };
     /** Infinity retains results indefinitely; finite windows bound idempotency. */
     readonly resultRetentionMs?: number;
+    readonly externalActions?: Readonly<Record<string, ExternalAction>>;
     readonly mutators: Readonly<
         Record<
             string,
@@ -327,6 +328,33 @@ interface OwnedCoreOptions {
         invocation: ActionRequest
     ) => Effect.Effect<Effect.Effect<void, BackendError>, BackendError>;
 }
+/** A deployment can bind trusted host code to an action. A provider taking
+ * over execution owns its retries. A local mutation uses the same transaction,
+ * authorization and receipts as an action program.
+ */
+export type ExternalAction =
+    | {
+          readonly run: (
+              storage: OwnedStorageService,
+              request: ActionRequest
+          ) => Effect.Effect<unknown, BackendError, Scope.Scope>;
+      }
+    | {
+          readonly mutate: (
+              tx: OwnedStorageTransaction,
+              request: ActionRequest
+          ) => Effect.Effect<
+              {
+                  readonly result?: unknown;
+                  /** Non-durable cleanup, such as revoking a detached credential.
+                   * Runs only for a fresh successful commit. Never use for required
+                   * delivery. Use a subscription for work that must survive a crash. */
+                  readonly afterCommit?: (storage: OwnedStorageService) => Effect.Effect<void, BackendError>;
+              },
+              BackendError
+          >;
+      };
+
 interface OwnedCoreService extends OntologyBackendService {
     readonly storage: OwnedStorageService;
 }
@@ -337,6 +365,8 @@ const fault = (operation: string, kind: BackendError["kind"], message: string, c
         kind,
         message,
         retryable: false,
+        ...(operation === "applyAction" &&
+            kind === "NotImplemented" && { actionOutcome: "not-committed" as const }),
         cause: cause === undefined ? undefined : Redacted.make(cause),
     });
 const boundary = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
@@ -807,7 +837,7 @@ const makeOwnedCore = Effect.fnUntraced(function* (
             ? authorization.parameterSchemas[invocation.name]
             : schemas.actionParameterSchemas[invocation.name];
         if (!parameterSchema) return yield* fault("applyAction", "InvalidRequest", "Unknown action type.");
-        if (!options.mutators[invocation.name])
+        if (!Object.hasOwn(options.mutators, invocation.name) && !atomic.has(invocation.name))
             return yield* fault(
                 "applyAction",
                 "NotImplemented",
@@ -905,31 +935,11 @@ const makeOwnedCore = Effect.fnUntraced(function* (
         }
         return Effect.succeed(previous.receipt);
     };
-    const invokeIn = Effect.fnUntraced(function* (
-        native: StorageTransaction,
-        prepared: PreparedAction,
-        commitUploads: Effect.Effect<void, BackendError>,
-        creator: Parameters<typeof subscriptionDrafts>[0]
+    const authorizeAction = Effect.fnUntraced(function* (
+        reader: OwnedReadTransaction,
+        invocation: ActionRequest,
+        action: OntologyIR["actionTypes"][number]
     ) {
-        const { invocation } = prepared;
-        const action = options.ir.actionTypes.find((candidate) => candidate.name === invocation.name);
-        const mutator = options.mutators[invocation.name];
-        if (!action || !mutator)
-            return yield* fault(
-                "applyAction",
-                "NotImplemented",
-                `No action implementation for ${JSON.stringify(invocation.name)}.`
-            );
-        if (!invocation.id)
-            return yield* fault("applyAction", "InvalidRequest", "Actions require a stable invocation ID.");
-        const previous =
-            (yield* tables.get(receipts, prepared.receiptKey, { forUpdate: true })) ??
-            (prepared.legacyReceiptKey
-                ? yield* tables.get(receipts, prepared.legacyReceiptKey, { forUpdate: true })
-                : undefined);
-        if (previous && previous.completedAt > (yield* Clock.currentTimeMillis) - resultRetentionMs) {
-            return { receipt: yield* retained(previous, prepared), changed: false };
-        }
         const condition = yield* CurrentActionCondition;
         if (condition?.operationId === invocation.id) {
             if (condition.storage !== trustedStorage)
@@ -941,8 +951,8 @@ const makeOwnedCore = Effect.fnUntraced(function* (
             yield* condition.check;
         }
         const authorize = yield* CurrentActionAuthorization;
-        const authorization = authorize ? yield* authorize.apply(read(native), invocation) : undefined;
-        const permittedRead = authorization?.read ?? read(native);
+        const authorization = authorize ? yield* authorize.apply(reader, invocation) : undefined;
+        const permittedRead = authorization?.read ?? reader;
         const parameters = yield* Schema.decodeUnknownEffect(
             Schema.toEncoded(schemas.actionParameterSchemas[invocation.name]!)
         )(authorization?.parameters ?? invocation.parameters).pipe(
@@ -968,21 +978,13 @@ const makeOwnedCore = Effect.fnUntraced(function* (
                 actionOutcome: "not-committed",
                 issues,
             });
-        const { tx, changes } = mutation(native);
-        const issuance = subscriptions && subscriptionDrafts(creator);
-        const returned = yield* withHandlerContext(
-            mutator(
-                {
-                    ...permittedRead,
-                    subscribe: issuance?.subscribe,
-                    put: tx.put,
-                    patch: tx.patch,
-                    delete: tx.delete,
-                    append: tx.append,
-                },
-                { ...invocation, parameters }
-            )
-        );
+        return { parameters, permittedRead };
+    });
+    const actionResult = Effect.fnUntraced(function* (
+        invocation: ActionRequest,
+        returned: unknown,
+        outcome: "unknown" | "not-committed"
+    ) {
         const resultSchema = schemas.actionReturnSchemas[invocation.name];
         const result = resultSchema
             ? yield* Schema.encodeEffect(Schema.toCodecJson(resultSchema))(returned).pipe(
@@ -992,13 +994,113 @@ const makeOwnedCore = Effect.fnUntraced(function* (
                               operation: "applyAction.result",
                               kind: "InvalidResponse",
                               retryable: false,
-                              actionOutcome: "not-committed",
+                              actionOutcome: outcome,
                               message: "Action result does not match its definition.",
                               cause: Redacted.make(cause),
                           })
                   )
               )
             : undefined;
+        return { resultSchema, result };
+    });
+    const external = new Map<string, Extract<ExternalAction, { run: unknown }>["run"]>();
+    const atomic = new Map<string, Extract<ExternalAction, { mutate: unknown }>["mutate"]>();
+    for (const [name, binding] of Object.entries(options.externalActions ?? {})) {
+        if ("run" in binding) external.set(name, binding.run);
+        else atomic.set(name, binding.mutate);
+    }
+    const handoff = Effect.fn("OwnedBackend.externalAction")(function* (
+        invocation: ActionRequest,
+        run: Extract<ExternalAction, { run: unknown }>["run"]
+    ) {
+        if (yield* transactionMode(tables))
+            return yield* fault(
+                "applyAction",
+                "InvalidRequest",
+                "An external action cannot join an open transaction."
+            );
+        if (invocation.attachmentUploads?.length)
+            return yield* fault(
+                "applyAction",
+                "InvalidRequest",
+                "Stage attachments before an external action."
+            );
+        if (!invocation.id)
+            return yield* fault("applyAction", "InvalidRequest", "Actions require a stable invocation ID.");
+        const action = options.ir.actionTypes.find((a) => a.name === invocation.name);
+        if (!action) return yield* fault("applyAction", "InvalidRequest", "Unknown action type.");
+        // Check the caller's grant, references and any subscription condition
+        // together. Release every database lock before entering provider code.
+        const parameters = yield* trustedStorage.read((reader) =>
+            Effect.map(authorizeAction(reader, invocation, action), (result) => result.parameters)
+        );
+        const returned = yield* withHandlerContext(
+            Effect.scoped(run(trustedStorage, { ...invocation, parameters }))
+        );
+        const { resultSchema, result } = yield* actionResult(invocation, returned, "unknown");
+        return {
+            operationId: invocation.id,
+            outcome: "committed" as const,
+            ...(resultSchema ? { result } : {}),
+        };
+    });
+    const invokeIn = Effect.fnUntraced(function* (
+        native: StorageTransaction,
+        prepared: PreparedAction,
+        commitUploads: Effect.Effect<void, BackendError>,
+        creator: Parameters<typeof subscriptionDrafts>[0],
+        joined = false
+    ) {
+        const { invocation } = prepared;
+        const action = options.ir.actionTypes.find((candidate) => candidate.name === invocation.name);
+        const mutator = Object.hasOwn(options.mutators, invocation.name)
+            ? options.mutators[invocation.name]
+            : undefined;
+        const provider = atomic.get(invocation.name);
+        if (!action || (!mutator && !provider))
+            return yield* fault(
+                "applyAction",
+                "NotImplemented",
+                `No action implementation for ${JSON.stringify(invocation.name)}.`
+            );
+        if (!invocation.id)
+            return yield* fault("applyAction", "InvalidRequest", "Actions require a stable invocation ID.");
+        const previous =
+            (yield* tables.get(receipts, prepared.receiptKey, { forUpdate: true })) ??
+            (prepared.legacyReceiptKey
+                ? yield* tables.get(receipts, prepared.legacyReceiptKey, { forUpdate: true })
+                : undefined);
+        if (previous && previous.completedAt > (yield* Clock.currentTimeMillis) - resultRetentionMs) {
+            return { receipt: yield* retained(previous, prepared), changed: false };
+        }
+        const { parameters, permittedRead } = yield* authorizeAction(read(native), invocation, action);
+        const { tx, changes } = mutation(native);
+        const issuance = subscriptions && subscriptionDrafts(creator);
+        const request = { ...invocation, parameters };
+        const outcome = provider
+            ? yield* withHandlerContext(provider(tx, request))
+            : {
+                  result: yield* withHandlerContext(
+                      mutator!(
+                          {
+                              ...permittedRead,
+                              subscribe: issuance?.subscribe,
+                              put: tx.put,
+                              patch: tx.patch,
+                              delete: tx.delete,
+                              append: tx.append,
+                          },
+                          request
+                      )
+                  ),
+              };
+        if (joined && outcome.afterCommit)
+            return yield* fault(
+                "applyAction",
+                "InvalidRequest",
+                "An action with external cleanup requires its own commit."
+            );
+        const { resultSchema, result } = yield* actionResult(invocation, outcome.result, "not-committed");
         yield* commitUploads;
         if (subscriptions) yield* boundary(subscriptions.reconcile(read(native), changes, issuance?.drafts));
         const affected = new Map<string, Set<Key>>();
@@ -1024,6 +1126,7 @@ const makeOwnedCore = Effect.fnUntraced(function* (
         return {
             receipt,
             changed: true,
+            cleanup: outcome.afterCommit,
         };
     });
     yield* boundary(
@@ -1265,7 +1368,15 @@ const makeOwnedCore = Effect.fnUntraced(function* (
         storage: trustedStorage,
         sourceId: source,
         maintenance,
-        supportsIdempotency: true,
+        supportsIdempotency: !external.size,
+        ...(external.size && {
+            actionCapabilities: options.ir.actionTypes.map(({ name }) => ({
+                name,
+                supportsIdempotency: !external.has(name),
+                validate: true,
+                resolveParameters: true,
+            })),
+        }),
         // An owned reader can plan a complete document in one transaction,
         // even with no native document executor. Its Tables may still execute
         // joins, projections and grouped fragments inside that snapshot.
@@ -1371,6 +1482,8 @@ const makeOwnedCore = Effect.fnUntraced(function* (
                 )
         ),
         applyAction: Effect.fn("OwnedBackend.applyAction")(function* (invocation: ActionRequest) {
+            const operation = external.get(invocation.name);
+            if (operation) return yield* handoff(invocation, operation);
             const prepared = yield* prepare(invocation);
             // A managed object is an ordinary authorized action in the same
             // transaction as the installation record. Never acknowledge a
@@ -1383,7 +1496,7 @@ const makeOwnedCore = Effect.fnUntraced(function* (
                         "Stage uploads outside a transaction."
                     );
                 const creator = subscriptions && (yield* subscriptions.creator(invocation.name));
-                const result = yield* boundary(invokeIn(storage, prepared, Effect.void, creator)).pipe(
+                const result = yield* boundary(invokeIn(storage, prepared, Effect.void, creator, true)).pipe(
                     Effect.onError(() => beforeCommit(tables, Effect.fail("Joined action failed.")))
                 );
                 if (result.changed) yield* afterCommit(tables, notifyWrites);
@@ -1416,6 +1529,13 @@ const makeOwnedCore = Effect.fnUntraced(function* (
                 storage.transaction((native) => invokeIn(native, prepared, commitUploads, creator))
             );
             if (result.changed) yield* notifyWrites;
+            if (result.cleanup)
+                yield* withHandlerContext(result.cleanup(trustedStorage)).pipe(
+                    Effect.mapError(
+                        (error) =>
+                            new BackendError({ ...error, message: error.message, actionOutcome: "unknown" })
+                    )
+                );
             // Keep cleanup throughput proportional to writes, in addition to idle maintenance.
             // A maintenance failure cannot overwrite a successful commit outcome.
             yield* collectGarbage.pipe(
@@ -1648,11 +1768,21 @@ const ownedBinding = Effect.fnUntraced(function* (request: OwnedBackendOptions |
                 cause: Redacted.make(cause),
             }),
     });
-    for (const name of Object.keys(module?.implementation?.actions ?? {})) {
+    for (const name of Object.keys(options.externalActions ?? {})) {
         if (
-            !options.mutators ||
-            !Object.hasOwn(options.mutators, name) ||
-            typeof options.mutators[name] !== "function"
+            !options.ir.actionTypes.some((action) => action.name === name) ||
+            !isExternalAction(options.externalActions![name]!) ||
+            Object.hasOwn(options.mutators ?? {}, name) ||
+            (module && module.implementation?.actions?.[name]?.kind !== "external")
+        )
+            return yield* fault("module", "InvalidConfiguration", "Unexpected external action " + name + ".");
+    }
+    for (const [name, binding] of Object.entries(module?.implementation?.actions ?? {})) {
+        const handlers = binding.kind === "external" ? options.externalActions : options.mutators;
+        if (
+            !handlers ||
+            !Object.hasOwn(handlers, name) ||
+            (binding.kind !== "external" && typeof handlers[name] !== "function")
         )
             return yield* fault("module", "InvalidConfiguration", "Unresolved action binding " + name + ".");
     }
@@ -1761,7 +1891,8 @@ const installOwned = (
     );
 };
 
-export interface DeployOptions extends Omit<OwnedModuleOptions, "module" | "functions">, FunctionResolvers {}
+export interface DeployOptions
+    extends Omit<OwnedModuleOptions, "module" | "functions" | "externalActions">, FunctionResolvers {}
 
 /** Install once under a write fence, independently of a serving scope. Opening
  * later rechecks the installed generation and cannot reactivate superseded code. */
@@ -1770,7 +1901,7 @@ export const deploy = Effect.fn("Module.deploy")(function* (
     options: DeployOptions = {}
 ) {
     const runtime = yield* Runtime;
-    const { externalFunctions, loadJavaScript, ...backend } = options;
+    const { externalFunctions, externalActions, loadJavaScript, ...backend } = options;
     const namespace = backend.namespace ?? runtime.namespace;
     const previous = yield* ownedBoundary(readModuleState(runtime.tables, namespace));
     const expected =
@@ -1781,7 +1912,7 @@ export const deploy = Effect.fn("Module.deploy")(function* (
               : backend.adopt?.length
                 ? undefined
                 : null;
-    const resolved = yield* resolveRelease(release, { externalFunctions, loadJavaScript });
+    const resolved = yield* resolveRelease(release, { externalFunctions, externalActions, loadJavaScript });
     for (const name of Object.keys(resolved.mutators ?? {})) {
         if (backend.mutators && Object.hasOwn(backend.mutators, name))
             return yield* fault(
@@ -1924,7 +2055,10 @@ export const makeOwnedBackend = Effect.fn("OwnedBackend.make")(function* (
     });
     const release = "module" in request ? yield* installOwned(request, binding) : undefined;
     const installation = release?.installed;
-    const customActions = new Set(Object.keys(options.mutators ?? {}));
+    const customActions = new Set([
+        ...Object.keys(options.mutators ?? {}),
+        ...Object.keys(options.externalActions ?? {}),
+    ]);
     const revisions = installation && revisionHistory(installation, customActions);
     const core: OwnedCoreService = yield* makeOwnedCore({
         indexIdleMs: maintenancePolicy?.indexIdleMs,
@@ -1986,6 +2120,7 @@ export const makeOwnedBackend = Effect.fn("OwnedBackend.make")(function* (
             ...options.mutators,
         },
         functions: options.functions,
+        externalActions: options.externalActions,
         prepareUploads:
             options.prepareUploads ??
             Effect.fn("OwnedBackend.prepareUploads")((invocation) =>

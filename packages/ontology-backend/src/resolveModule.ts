@@ -12,6 +12,13 @@ import type { OwnedModuleOptions } from "./owned.js";
 import type { ModuleRelease } from "@party-stack/ontology-spec";
 
 type Handler = NonNullable<OwnedModuleOptions["functions"]>[string];
+type Operation = NonNullable<OwnedModuleOptions["externalActions"]>[string];
+export const isExternalAction = (value: Operation) =>
+    typeof value === "object" &&
+    value !== null &&
+    (("run" in value && typeof value.run === "function" && !("mutate" in value)) ||
+        ("mutate" in value && typeof value.mutate === "function" && !("run" in value)));
+
 export interface FunctionResolvers {
     /** Explicitly opt in to the host's JavaScript execution policy. Receives
      * only verified sources, once per distinct artifact in the bundle. */
@@ -23,6 +30,7 @@ export interface FunctionResolvers {
     }) => Effect.Effect<Readonly<Record<string, unknown>>, BackendError>;
     /** Host-specific resources stay outside the release. Resolve each import
      * by both its logical name and the exact version the author pinned. */
+    readonly externalActions?: Readonly<Record<string, { readonly version: string } & Operation>>;
     readonly externalFunctions?: Readonly<
         Record<string, { readonly version: string; readonly run: Handler }>
     >;
@@ -48,11 +56,20 @@ export const preflightRelease = Effect.fn("Module.preflight")(function* (
     });
     const functions = new Map<string, Handler>();
 
-    if (
-        Object.values(manifest.implementation.actions ?? {}).some((ref) => ref.kind !== "workflow") &&
-        !bindings.loadJavaScript
-    )
-        return yield* invalid("No JavaScript loader was supplied for module actions.");
+    const externalActions = new Map<string, Operation>();
+    for (const [name, ref] of Object.entries(manifest.implementation.actions ?? {})) {
+        if (ref.kind === "workflow") continue;
+        if (ref.kind !== "external") {
+            if (!bindings.loadJavaScript)
+                return yield* invalid("No JavaScript loader was supplied for module actions.");
+            continue;
+        }
+        const provider = bindings.externalActions;
+        const entry = provider && Object.hasOwn(provider, ref.external) ? provider[ref.external] : undefined;
+        if (!entry || entry.version !== ref.version || !isExternalAction(entry))
+            return yield* invalid("Unresolved action import for " + name + ".");
+        externalActions.set(name, entry);
+    }
     const references = Object.entries(manifest.implementation.functions);
     for (const [name, ref] of references) {
         if (ref.external === undefined) {
@@ -68,13 +85,13 @@ export const preflightRelease = Effect.fn("Module.preflight")(function* (
             return yield* invalid("Unresolved import for " + name + ".");
         functions.set(name, entry.run);
     }
-    return { manifest, artifacts, functions };
+    return { manifest, artifacts, functions, externalActions };
 });
 export const resolveRelease = Effect.fn("Module.resolve")(function* (
     bundle: ModuleRelease,
     bindings: FunctionResolvers = {}
 ) {
-    const { manifest, artifacts, functions } = yield* preflightRelease(bundle, bindings);
+    const { manifest, artifacts, functions, externalActions } = yield* preflightRelease(bundle, bindings);
     const loaded = new Map<string, Readonly<Record<string, unknown>>>();
     const load = Effect.fnUntraced(function* (
         name: string,
@@ -100,7 +117,7 @@ export const resolveRelease = Effect.fn("Module.resolve")(function* (
     });
     const actions = new Map<string, ReturnType<typeof moduleAction>>();
     for (const [name, ref] of Object.entries(manifest.implementation.actions ?? {})) {
-        if (ref.kind === "workflow") continue;
+        if (ref.kind === "workflow" || ref.kind === "external") continue;
         const action = manifest.ontology.actionTypes.find((a) => a.name === name)!;
         actions.set(name, moduleAction(manifest, action, yield* load(name, ref, false)));
     }
@@ -131,6 +148,7 @@ export const resolveRelease = Effect.fn("Module.resolve")(function* (
     return {
         module: manifest,
         functions: Object.fromEntries(functions),
+        ...(externalActions.size && { externalActions: Object.fromEntries(externalActions) }),
         ...(actions.size && { mutators: Object.fromEntries(actions) }),
     };
 });

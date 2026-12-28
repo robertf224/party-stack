@@ -1,5 +1,4 @@
-import { makeOntologyBackend } from "@party-stack/ontology-backend";
-import { BackendError } from "@party-stack/ontology-backend";
+import { makeOntologyBackend, BackendError } from "@party-stack/ontology-backend";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
 import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import { eq, field, ilike, evaluateQuery } from "@party-stack/ontology-storage";
@@ -11,7 +10,7 @@ import { expect, test, vi } from "vitest";
 import { makeReplicaDiagnostics } from "./status.js";
 import { makeReplica, makeReplicaMonitor } from "./testing.js";
 import type { ReplicaStatus } from "./testing.js";
-import type { ConnectionState } from "@party-stack/connect";
+import type { ConnectionState } from "@party-stack/ontology-backend";
 
 test("a failure during cancellation remains failed in load and sync diagnostics", async () => {
     await Effect.runPromise(

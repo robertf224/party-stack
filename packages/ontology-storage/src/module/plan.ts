@@ -69,8 +69,13 @@ function checkRequirements(module: ReleaseManifest) {
             if (
                 !ir.actionTypes.some((action) => action.name === name) ||
                 !binding ||
-                !specified(binding.artifact) ||
-                (binding.kind !== "workflow" && !specified(binding.export))
+                (binding.kind === "external"
+                    ? !specified(binding.external) ||
+                      !specified(binding.version) ||
+                      "artifact" in binding ||
+                      "export" in binding
+                    : !specified(binding.artifact) ||
+                      (binding.kind !== "workflow" && !specified(binding.export)))
             )
                 throw new Error("Unknown or invalid action implementation " + name + ".");
         }

@@ -1,7 +1,8 @@
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { Type } from "@party-stack/ontology-spec";
 import { makeEncryptedValues } from "@party-stack/ontology-storage/encrypted";
-import { MemoryBlobBytesStore } from "@party-stack/runtime";
+import { readModuleState } from "@party-stack/ontology-storage/module";
+import { makeMemoryEncryptionKeyring, MemoryBlobBytesStore } from "@party-stack/runtime";
 import { makeTestRuntime } from "@party-stack/runtime/testing";
 import { Effect, Exit, Schema, Scope } from "effect";
 import { Temporal } from "temporal-polyfill";
@@ -359,6 +360,66 @@ test("credential migration preserves ciphertext, identity and times and cannot r
                 expect((yield* reopened.store.get("OAuthConnection", "alice"))?.accessToken).toEqual(
                     replacement
                 );
+            })
+        )
+    );
+});
+
+test("adopting the unversioned v4 inventory keeps the existing ciphertext, lease, and module generation", async () => {
+    await Effect.runPromise(
+        Effect.scoped(
+            Effect.gen(function* () {
+                const runtime = yield* makeTestRuntime({
+                    owner: "test",
+                    namespace: "connect",
+                    blobBytes: new MemoryBlobBytesStore(),
+                });
+                const namespace = "saved";
+                const storage = JSON.stringify([namespace, "connect", 4]);
+                const values = makeEncryptedValues(namespace, yield* makeMemoryEncryptionKeyring());
+                const refreshToken = yield* values.encrypt(Schema.String, "opaque-before-adoption");
+                const lease = Temporal.Instant.fromEpochMilliseconds(60_000);
+                const saved = {
+                    id: "alice",
+                    userId: "alice",
+                    title: "Alice",
+                    status: "active",
+                    application: "app",
+                    refreshToken,
+                    operationId: "interrupted",
+                    operationExpiresAt: lease,
+                };
+                yield* Effect.scoped(
+                    Effect.gen(function* () {
+                        const legacy = yield* ownedFixture({
+                            tables: runtime.tables,
+                            namespace: storage,
+                            ir: connectOntology,
+                            mutators: {},
+                        });
+                        yield* legacy.storage.transaction((tx) => tx.put("OAuthConnection", saved));
+                    })
+                );
+                expect(yield* readModuleState(runtime.tables, storage)).toBeUndefined();
+                const open = Effect.scoped(
+                    Effect.gen(function* () {
+                        const { backend, store } = yield* makeConnectPersistence({ runtime, namespace });
+                        const connection = yield* store.get("OAuthConnection", "alice");
+                        expect(connection).toMatchObject(saved);
+                        expect(yield* values.decrypt(Schema.String, connection!.refreshToken!)).toBe(
+                            "opaque-before-adoption"
+                        );
+                        const { state, changed } = backend.installation!;
+                        expect(state.indexes.map((index) => index.name)).toContain("refreshDeadline");
+                        expect(JSON.stringify(state)).not.toContain(refreshToken.ciphertext);
+                        return { state, changed };
+                    })
+                );
+                const adopted = yield* open;
+                expect(adopted.state.adoptedRevision).toBeDefined();
+                const reopened = yield* open;
+                expect(reopened.changed).toBe(false);
+                expect(reopened.state).toEqual(adopted.state);
             })
         )
     );

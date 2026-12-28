@@ -256,7 +256,7 @@ test("a packaged app resolves each nested module's inline functions from their o
     }
 }, 30_000);
 
-test("bundleDeployment compiles a workflow alongside an inline action", async () => {
+test("bundleDeployment compiles workflows, inline actions and pinned provider imports", async () => {
     const directory = await mkdtemp(resolve(import.meta.dirname, "../.test-workflow-"));
     try {
         const path = resolve(directory, "module.ts");
@@ -266,8 +266,8 @@ test("bundleDeployment compiles a workflow alongside an inline action", async ()
                 'import {implementation} from "@party-stack/ontology/module";',
                 'import * as s from "@party-stack/ontology/schema";',
                 "const parameters={ticket:s.string()};",
-                'const ontology=s.ontology({id:"queue",actionTypes:{process:s.actionType({parameters, returnType:s.workflowRun()}),assign:s.actionType({parameters})}});',
-                'export default implementation({ontology,actions:{assign:()=>({edits:[]}),process:{workflow:({parameters,invoke})=>{invoke("assign",parameters)}}}});',
+                'const ontology=s.ontology({id:"queue",actionTypes:{process:s.actionType({parameters, returnType:s.workflowRun()}),assign:s.actionType({parameters}),notify:s.actionType({parameters})}});',
+                'export default implementation({ontology,actions:{assign:()=>({edits:[]}),notify:{external:"messages",version:"v2"},process:{workflow:({parameters,invoke})=>{invoke("assign",parameters)}}}});',
             ].join("\n")
         );
         const first = await Effect.runPromise(bundleModule(path));
@@ -276,9 +276,11 @@ test("bundleDeployment compiles a workflow alongside an inline action", async ()
         expect(graph.releases[first.id]).toEqual(first);
         const actions = first.manifest.implementation.actions!;
         expect(actions.process!.kind).toBe("workflow");
-        expect(actions.assign!.export).toBe("default");
+        expect(actions.notify).toEqual({ kind: "external", external: "messages", version: "v2" });
+        if (actions.assign?.kind || !actions.assign) throw new Error("Missing bundled action.");
+        expect(actions.assign.export).toBe("default");
         expect(Object.values(first.artifacts)).toHaveLength(2);
-        expect(first.artifacts[actions.assign!.artifact]).not.toContain("process:");
+        expect(first.artifacts[actions.assign.artifact]).not.toContain("process:");
     } finally {
         await rm(directory, { recursive: true, force: true });
     }

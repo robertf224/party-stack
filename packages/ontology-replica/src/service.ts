@@ -41,7 +41,7 @@ import type { ReplicaService as KernelService } from "./engine.js";
 import type { ObjectCachePolicy, ObjectCacheSweepOptions } from "./policies.js";
 import type { ReplicaStatus, ReplicaUsage } from "./status.js";
 import type { ReplicaPins } from "./systemControl.js";
-import type { ConnectionLifecycle, ConnectionMonitor } from "@party-stack/connect";
+import type { ConnectionLifecycle, ConnectionMonitor } from "@party-stack/ontology-backend";
 import type {
     ActionReceipt,
     ValidationReport,

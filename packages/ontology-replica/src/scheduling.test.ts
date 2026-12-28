@@ -1,6 +1,4 @@
-import { queryHandler } from "@party-stack/ontology-backend";
-import { makeOntologyBackend } from "@party-stack/ontology-backend";
-import { BackendError } from "@party-stack/ontology-backend";
+import { queryHandler, makeOntologyBackend, BackendError } from "@party-stack/ontology-backend";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
 import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import { evaluateQuery } from "@party-stack/ontology-storage";
@@ -10,8 +8,7 @@ import { Deferred, Effect, Exit, PubSub, Scope, Stream } from "effect";
 import { TestClock } from "effect/testing";
 import { expect, test } from "vitest";
 import { makeReplica, replicaStateSource } from "./testing.js";
-import type { ConnectionState } from "@party-stack/connect";
-import type { OntologyBackendService, ActionReceipt } from "@party-stack/ontology-backend";
+import type { ConnectionState, OntologyBackendService, ActionReceipt } from "@party-stack/ontology-backend";
 import type { OwnedTransaction } from "@party-stack/ontology-backend/owned";
 
 const ir: OntologyIR = {

@@ -22,3 +22,7 @@ Maintain joins across named replicas and across composed backends. Each source a
 Compose the Foundry directory from `@party-stack/foundry-ontology/admin`. The `/automate` subpath exposes native monitors and can create disabled drafts through the selected connection. Declare an installation in another ontology with `objects: [{ ontology, values }]`. The Automate adapter can discover the target action through the current connection. Native monitor publication remains unsupported.
 
 Use `storage.inTransaction` to join an active owned write on the same store. A joined failure aborts the entire write. Declare write intent with `get(type, key, { forUpdate: true })`. Index backfills release each object type's locks before starting the next.
+
+Pin trusted action providers with `{ external, version }`. Register them through `externalActions` at deployment. A local `mutate` joins the authority's receipt and journal transaction. A provider `run` executes after authorization, outside a database transaction, and owns its retry semantics. The optional cleanup returned by a mutation runs after a fresh commit and never on receipt replay. Use durable subscriptions for required delivery.
+
+Connect installs a versioned inventory in the existing credential namespace. Disconnect and forget actions now use owned receipts. If remote revocation fails, retry the same invocation ID to confirm local removal. Import connection lifecycle types from `@party-stack/ontology-backend` or the existing Connect exports.

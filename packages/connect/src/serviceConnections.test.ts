@@ -208,10 +208,21 @@ test("forgetting an external account removes it even when the service cannot rev
                 };
                 expect(yield* Effect.result(backend.applyAction(request))).toMatchObject({
                     _tag: "Failure",
-                    failure: { kind: "Unavailable" },
+                    failure: {
+                        kind: "Unavailable",
+                        message: "Revocation unavailable",
+                        actionOutcome: "unknown",
+                    },
                 });
                 expect(yield* store.get("ExternalSessionConnection", "alice")).toBeUndefined();
-                yield* backend.applyAction(request);
+                const receipt = yield* backend.applyAction(request);
+                expect(receipt).toMatchObject({
+                    outcome: "committed",
+                    affected: [{ objectType: "ExternalSessionConnection", keys: ["alice"] }],
+                });
+                expect(yield* Effect.isFailure(backend.applyAction({ ...request, id: "different" }))).toBe(
+                    true
+                );
                 expect(revoke).toHaveBeenCalledOnce();
             })
         )

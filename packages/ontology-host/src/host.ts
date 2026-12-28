@@ -215,6 +215,7 @@ export const makeHost = Effect.fn("Host.make")(function* (
                 "egress",
                 "loadJavaScript",
                 "externalFunctions",
+                "externalActions",
                 "idleRetentionMs",
             ].includes(key)
         )
@@ -251,6 +252,7 @@ export const makeHost = Effect.fn("Host.make")(function* (
     const execution: FunctionResolvers = {
         loadJavaScript: platform.executor ? isolatedJavaScript(platform.executor) : options.loadJavaScript,
         externalFunctions: options.externalFunctions,
+        externalActions: options.externalActions,
     };
     const loadAdapter = makeAdapterLoader(execution.loadJavaScript);
     const registry = yield* attempt(() => egressCatalog(options.egress), "Invalid egress provider.");
