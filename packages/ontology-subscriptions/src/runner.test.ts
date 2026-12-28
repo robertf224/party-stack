@@ -76,6 +76,38 @@ it.effect("schedule invalidation shares the action and storage commit even witho
     })
 );
 
+it.effect.each(["invalidate", "overflow"])(
+    "lost keys on %s rebuild durable membership and subsequent updates stay incremental",
+    (reason, { expect }) =>
+        Effect.gen(function* () {
+            const runtime = yield* (yield* fixture()).open;
+            const backend = yield* makeOwnedBackend({ ir }).pipe(Effect.provideService(Runtime, runtime));
+            const fired: string[] = [];
+            const handle = yield* runSubscription({
+                name: "invalidated",
+                query: ownedQuery(backend, ready),
+                key: "id",
+                run: ({ id }) => Effect.sync(() => fired.push(id)),
+            }).pipe(Effect.provideService(Runtime, runtime));
+            yield* runtime.scheduler.start;
+            yield* runtime.scheduler.wake;
+            yield* backend.storage.transaction((tx) =>
+                Effect.gen(function* () {
+                    if (reason === "overflow")
+                        for (let i = 0; i < 512; i++)
+                            yield* tx.put("Task", { id: String(i), at: 0, ready: false });
+                    yield* tx.put("Task", { id: "first", at: 0, ready: true });
+                })
+            );
+            if (reason === "invalidate") yield* handle.invalidate;
+            yield* runtime.scheduler.wake;
+            expect(fired).toEqual(["first"]);
+            yield* backend.storage.transaction((tx) => tx.put("Task", { id: "second", at: 0, ready: true }));
+            yield* runtime.scheduler.wake;
+            expect(fired).toEqual(["first", "second"]);
+        })
+);
+
 it.effect("a lost acknowledgement replays the same invocation after reopening both owners", ({ expect }) =>
     Effect.gen(function* () {
         const { open, slot } = yield* fixture();

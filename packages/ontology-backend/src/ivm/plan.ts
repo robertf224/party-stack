@@ -41,7 +41,13 @@ export const flatPlan = Effect.fnUntraced(function* (
         project(row.value, previous)
     );
 
-    return { name: item.value.name, state, request: { scan, probe, check }, limit: compiled.query?.limit };
+    return {
+        name: item.value.name,
+        state,
+        project,
+        request: { scan, probe, check },
+        limit: compiled.query?.limit,
+    };
 });
 
 /** A single incremental plan for a document. The caller decides whether

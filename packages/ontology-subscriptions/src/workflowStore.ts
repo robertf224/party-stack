@@ -4,6 +4,12 @@ import {
     type OwnedBackendService,
     type OwnedStorageTransaction,
 } from "@party-stack/ontology-backend/owned";
+import {
+    forgetQueryState,
+    mergeWrites,
+    type DurableResult,
+    type QueryWrites,
+} from "@party-stack/ontology-backend/query";
 import { and, eq, lte, now, queryBuilder } from "@party-stack/ontology-spec/query";
 import { replicaOwner, type UserId } from "@party-stack/ontology-spec/utils";
 import { transactionMode } from "@party-stack/ontology-storage/tables";
@@ -53,6 +59,8 @@ export interface Run extends WorkflowState {
     started?: number;
     interests?: string[];
     dirty?: boolean;
+    /** Identities pending since the last successful wait. Null requests a full read. */
+    writes?: QueryWrites | null;
     batch?: { index: number; count: number };
     /** Saved before crossing the action boundary. A crash leaves it in place. */
     dispatch?: Dispatch;
@@ -76,6 +84,7 @@ const expose = (run: Run): WorkflowState => {
         started: _s,
         interests: _o,
         dirty: _dirty,
+        writes: _writes,
         batch: _b,
         dispatch: _d,
         ...visible
@@ -88,24 +97,31 @@ const itemId = (run: Run, index: number) => JSON.stringify([run.id, run.step, in
 
 // Payloads belong to the interpreter. The schedule, cursor, lifecycle and
 // public fields have one source of truth, a normal WorkflowRun object.
-type Continuation = Pick<Run, "user" | "attempt" | "values" | "started" | "dispatch" | "batch" | "result">;
+type Continuation = Pick<
+    Run,
+    "user" | "attempt" | "values" | "started" | "dispatch" | "batch" | "result" | "writes"
+>;
 const instant = (ms: number) => Temporal.Instant.fromEpochMilliseconds(ms);
 const finished = (run: Run) =>
     run.status === "completed" || run.status === "failed" || run.status === "uncertain";
-function encode(run: Run, ms: number): Execution {
-    const { submission, deadline, status } = run;
-    const updatedAt = instant(ms);
-    const done = finished(run);
-    const continuation: Continuation = done
+function resumeData(run: Run): Continuation {
+    return finished(run)
         ? { attempt: run.attempt, values: {}, result: run.result }
         : {
               user: run.user,
+              writes: run.writes,
               attempt: run.attempt,
               values: run.values,
               started: run.started,
               dispatch: run.dispatch,
               batch: run.batch,
           };
+}
+function encode(run: Run, ms: number): Execution {
+    const { submission, deadline, status } = run;
+    const updatedAt = instant(ms);
+    const done = finished(run);
+    const continuation = resumeData(run);
     return {
         id: run.id,
         action: submission.action,
@@ -274,11 +290,17 @@ export const workflowStore = Effect.fn("Workflow.store")(function* (scope: strin
                     version: prior.version + 1,
                     deadline: ms + 60_000,
                     dirty: false,
-                    interests: [],
+                    // Leave the listener installed. A writer between this claim
+                    // and listen() belongs to the next pass as well.
+                    writes: undefined,
                     started: prior.started ?? ms,
                 };
                 yield* persist(tx, run);
-                return { run };
+                // A new wait, interrupted claim or failed read re-establishes
+                // evidence. A timed wake of a clean wait has no data changes.
+                const claimed =
+                    prior.status === "waiting" ? (prior.dirty ? (prior.writes ?? null) : []) : null;
+                return { run, claimed };
             })
         );
 
@@ -299,22 +321,29 @@ export const workflowStore = Effect.fn("Workflow.store")(function* (scope: strin
             source,
             tables,
             (where) => storage.inTransaction((tx) => tx.loadSubset("WorkflowRun", { where }, ["id"])),
-            (id) =>
+            (id, writes) =>
                 storage.inTransaction((tx) =>
                     Effect.gen(function* () {
                         const prior = yield* locked(tx, id);
-                        if (!prior || prior.dirty || !prior.interests?.length) return;
-                        yield* tx.patch("WorkflowRun", id, [{ path: ["dirty"], value: true }]);
+                        if (!prior?.interests?.length || (prior.dirty && prior.writes == null)) return;
+                        const pending = mergeWrites(prior.writes, writes);
+                        yield* tx.patch("WorkflowRun", id, [
+                            { path: ["dirty"], value: true },
+                            { path: ["continuation"], value: resumeData({ ...prior, writes: pending }) },
+                        ]);
                     })
                 )
         );
     });
-    const update = (run: Run, batch?: readonly WorkItem[]) =>
+    const waitState = (id: string) => ({ tables, scope: JSON.stringify(["wait", partition, id]) });
+    const update = (run: Run, batch?: readonly WorkItem[], evidence?: DurableResult<unknown>["commit"]) =>
         storage.transaction((tx) =>
             Effect.gen(function* () {
                 const current = finished(run) ? yield* lockSource(tx) : undefined;
                 const prior = yield* locked(tx, run.id);
                 if (!prior || prior.version !== run.version || prior.status !== "running") return false;
+                if (evidence && run.status === "waiting") yield* evidence;
+                else if (prior.interests?.length) yield* forgetQueryState(tables, waitState(run.id).scope);
                 if (batch?.length)
                     yield* tx.append(
                         "WorkflowItem",
@@ -329,8 +358,8 @@ export const workflowStore = Effect.fn("Workflow.store")(function* (scope: strin
                 yield* persist(
                     tx,
                     run.status === "waiting"
-                        ? { ...run, interests: prior.interests, dirty: prior.dirty }
-                        : { ...run, interests: [], dirty: false }
+                        ? { ...run, interests: prior.interests, dirty: prior.dirty, writes: prior.writes }
+                        : { ...run, interests: [], dirty: false, writes: undefined }
                 );
                 return true;
             })
@@ -347,7 +376,14 @@ export const workflowStore = Effect.fn("Workflow.store")(function* (scope: strin
         update,
         state,
         listen,
+        waitState,
         observe,
+        writes: (run: Run, claimed: QueryWrites | null) =>
+            Effect.map(find(run.id), (live) =>
+                live?.version === run.version && live.status === "running"
+                    ? (mergeWrites(claimed, live.dirty ? (live.writes ?? null) : undefined) ?? null)
+                    : null
+            ),
         definition: (key: string) => payload<Definition>("WorkflowProgram", key),
         item: (run: Run, index: number) => payload<WorkItem>("WorkflowItem", itemId(run, index)),
     };

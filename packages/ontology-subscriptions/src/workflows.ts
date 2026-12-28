@@ -1,6 +1,12 @@
 import { BackendError, supportsActionRetry } from "@party-stack/ontology-backend";
+import { maintainFromStorage } from "@party-stack/ontology-backend/owned";
 import { CurrentUser } from "@party-stack/ontology-backend/policy";
-import { queryInterests, planScheduledRead as planRead } from "@party-stack/ontology-backend/query";
+import {
+    durableSelection,
+    queryInterests,
+    planScheduledRead as planRead,
+    type QueryWrites,
+} from "@party-stack/ontology-backend/query";
 import {
     analyzeWorkflow,
     cloneDefinition,
@@ -33,6 +39,7 @@ import {
     type WorkflowState,
     type WorkItem,
 } from "./workflowStore.js";
+import type { QuerySnapshot } from "./types.js";
 import type { Submission } from "./workflowOntology.js";
 import type { UserId } from "@party-stack/ontology-spec/utils";
 
@@ -47,11 +54,11 @@ type PlanRow = Record<string, unknown>;
 export type WorkflowOptions = SubscriptionSource & {
     readonly ir: OntologyIR;
 };
-interface HostedWorkflows {
+export interface HostedWorkflows {
     readonly ir: OntologyIR;
     readonly identity: string;
     readonly owner: NonNullable<SubscriptionSource["owner"]>;
-    readonly forUser: (user: UserId) => SubscriptionSource["backend"];
+    readonly forUser: (user: UserId) => Pick<SubscriptionSource, "backend" | "maintain">;
 }
 export interface WorkflowRunner {
     readonly start: <P extends Values>(
@@ -218,10 +225,11 @@ export const activateWorkflows = Effect.fn("Workflow.activate")(function* (
             ? undefined
             : Math.min(Number.MAX_SAFE_INTEGER, run.started! + step.timeoutMs);
     const select = Effect.fnUntraced(function* (
-        backend: SubscriptionSource["backend"],
+        { backend, maintain }: Pick<SubscriptionSource, "backend" | "maintain">,
         run: Run,
         plan: Plan,
-        step: Waiting | Batch
+        step: Waiting | Batch,
+        claimed: QueryWrites | null
     ) {
         const until = step.kind === "waitFor" ? timeout(step, run) : undefined;
         if (until !== undefined && until <= (yield* Clock.currentTimeMillis))
@@ -231,14 +239,30 @@ export const activateWorkflows = Effect.fn("Workflow.activate")(function* (
             const dependencies = yield* queryInterests(ir, step.query, inputs);
             if (!(yield* store.listen(run, dependencies))) return false;
         }
-        const source = planRead(
-            backend.query,
-            ir,
-            step.query,
-            (data) => data[step.name] as PlanRow[],
-            inputs
-        );
-        const answer = yield* Effect.result(source.read);
+        const project = (value: Values) => value[step.name] as PlanRow[];
+        const source = planRead(backend.query, ir, step.query, project, inputs);
+        const read = Effect.gen(function* (): Effect.fn.Return<
+            QuerySnapshot<PlanRow>,
+            BackendError | RuntimeError
+        > {
+            // A wait resumes on its first match. Its committed prior result is
+            // always empty. A fanout, by contrast, consumes a full snapshot once.
+            const local = owner && owner === backend && !owner.readLimits && !ir.context && !ir.policy;
+            const plan = maintain ?? (local ? maintainFromStorage(owner.storage, { ir }) : undefined);
+            if (owner && step.kind === "waitFor" && plan) {
+                const delta = yield* plan(
+                    step.query,
+                    durableSelection(step.query, inputs, {
+                        ...store.waitState(run.id),
+                        contract: fingerprint([1, contract, run.program, run.user, run.step, inputs]),
+                        project,
+                    })
+                )(store.writes(run, claimed));
+                if (delta) return delta;
+            }
+            return yield* source.read;
+        });
+        const answer = yield* Effect.result(read);
         if (answer._tag === "Failure") return yield* failed(run, answer.failure, until);
         const { rows, next } = answer.success;
         if (!Array.isArray(rows)) return yield* finish(run, "failed", "InvalidResponse");
@@ -251,13 +275,17 @@ export const activateWorkflows = Effect.fn("Workflow.activate")(function* (
                 until ?? Infinity,
                 recheckMs === undefined ? Infinity : now + recheckMs
             );
-            return yield* store.update({
-                ...run,
-                status: "waiting",
-                deadline: wake === Infinity ? undefined : wake,
-                attempt: 0,
-                failure: undefined,
-            });
+            return yield* store.update(
+                {
+                    ...run,
+                    status: "waiting",
+                    deadline: wake === Infinity ? undefined : wake,
+                    attempt: 0,
+                    failure: undefined,
+                },
+                undefined,
+                answer.success.commit
+            );
         }
         if (!rows.length) return yield* advance(plan, run);
         const items = yield* Effect.result(Effect.try(() => fanout(step, rows)));
@@ -342,16 +370,12 @@ export const activateWorkflows = Effect.fn("Workflow.activate")(function* (
             return yield* finish(run, run.dispatch ? "uncertain" : "failed", "ContractChanged");
         if (step.kind === "sleep") return yield* sleep(run, plan, step);
         // No installer fallback, including after a restart or a revoked grant.
-        const backend = hosted
-            ? run.user === undefined
-                ? undefined
-                : options.forUser(run.user)
-            : options.backend;
-        if (!backend || backend.sourceId !== sourceId)
+        const source = hosted ? (run.user === undefined ? undefined : options.forUser(run.user)) : options;
+        if (!source || source.backend.sourceId !== sourceId)
             return yield* finish(run, run.dispatch ? "uncertain" : "failed", "Forbidden");
         if (step.kind === "waitFor" || (step.kind === "forEach" && !run.batch))
-            return yield* select(backend, run, plan, step);
-        return yield* dispatch(backend, run, plan, step);
+            return yield* select(source, run, plan, step, claim.claimed);
+        return yield* dispatch(source.backend, run, plan, step);
     });
     const session = yield* Scope.fork(yield* Effect.scope);
     yield* Effect.gen(function* () {

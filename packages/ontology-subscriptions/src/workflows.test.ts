@@ -662,3 +662,59 @@ it.effect(
             expect(reads).toBe(2);
         })
 );
+
+it.effect(
+    "waiting retains the union of committed keys across claims and rolls back concurrent invalidations",
+    ({ expect }) =>
+        Effect.gen(function* () {
+            const { owner, runtime, wake, approve } = yield* provide();
+            const store = yield* workflowStore(workflowScope("staff", ontology)).pipe(
+                Effect.provideService(Runtime, runtime)
+            );
+            const runner = yield* activateWorkflows(
+                { ir: ontology, identity: "staff", owner, backend: owner },
+                store
+            ).pipe(Effect.provideService(Runtime, runtime));
+            const any = workflow({
+                ontology,
+                parameters: { candidate: s.string() },
+                steps: ({ waitFor, query }) => {
+                    waitFor(
+                        query
+                            .from({ c: "Clearance" })
+                            .where(({ c }) => eq(c.verified, true))
+                            .select(({ c }) => ({ id: c.id }))
+                    );
+                },
+            });
+            const current = store.database.storage.read((tx) => tx.get("WorkflowRun", input.id));
+            yield* runtime.scheduler.start;
+            yield* runner.start(any, input);
+            yield* wake;
+            yield* approve(1, "a");
+            yield* approve(2, "a");
+            yield* approve(3, "b");
+            expect(yield* runner.state(input.id)).not.toHaveProperty("writes");
+            const first = (yield* store.claim({ id: input.id, version: Number((yield* current)?.version) }))!;
+            const a = { objectType: "Clearance", key: "report-a" };
+            const b = { objectType: "Clearance", key: "report-b" };
+            expect(first.claimed).toEqual([a, b]);
+            yield* approve(4, "c");
+            const c = { objectType: "Clearance", key: "report-c" };
+            expect(yield* store.writes(first.run, first.claimed)).toEqual([a, b, c]);
+            expect(
+                yield* Effect.isFailure(
+                    runtime.tables.withTransaction(
+                        approve(5, "rolledBack").pipe(Effect.andThen(Effect.fail("undo")))
+                    )
+                )
+            ).toBe(true);
+            yield* store.update({ ...first.run, status: "waiting", deadline: undefined });
+            const second = (yield* store.claim({ id: input.id, version: first.run.version }))!;
+            expect(second.claimed).toEqual([c]);
+            yield* TestClock.adjust(60000);
+            const interrupted = (yield* store.claim({ id: input.id, version: second.run.version }))!;
+            expect(interrupted.claimed).toBeNull();
+            expect(yield* store.update({ ...second.run, status: "completed" })).toBe(false);
+        })
+);

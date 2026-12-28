@@ -3,8 +3,8 @@ import { policyProperties, policyView } from "../policy.js";
 import { affected } from "../policy/changes.js";
 import { grantImpact, grantKeyLimit } from "../policy/planner.js";
 import { queryObjectTypes } from "../query.js";
-import { committedQuery, type QueryMaintenance } from "./committed.js";
 import type { OwnedStorageService } from "../owned.js";
+import type { QueryMaintenance } from "./committed.js";
 import type { OntologyIR } from "@party-stack/ontology-spec";
 import type { Key } from "@party-stack/ontology-storage";
 
@@ -21,12 +21,12 @@ export interface Projection {
  * changes to visible row identities. A grant transfer touches the children
  * even if they didn't change. An unproven restriction forces a new snapshot. */
 export function maintainAuthorizedQuery(
-    storage: OwnedStorageService,
+    storage: Pick<OwnedStorageService, "read">,
     projection: Projection
 ): QueryMaintenance {
     const { ir, context, visible, visibleContext } = projection;
     const properties = policyProperties(ir);
-    return (document, inputs) => {
+    return (document, compile) => {
         const names = queryObjectTypes(visible, document);
         // Dynamic masks need the evaluator's per-expression field check.
         if (
@@ -41,7 +41,7 @@ export function maintainAuthorizedQuery(
             })
         )
             return () => Effect.succeed(undefined);
-        const maintain = committedQuery({ ir: visible, context: visibleContext }, document, inputs);
+        const maintain = compile({ ir: visible, context: visibleContext });
         const plans = names.map((name) => ({ name, impact: grantImpact(ir, name) }));
         return (changes) =>
             storage.read(

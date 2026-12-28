@@ -13,11 +13,11 @@ import type { Expression, QueryDocument } from "@party-stack/ontology-spec";
 /** A resident aggregate never asks an upstream for every row. Use the
  * snapshot executor's exact lowering, including its per-measure filters.
  * More general projections can still use the ordinary query executor. */
-export const groupedQuery = Effect.fnUntraced(function* (
+export const groupPlans = Effect.fnUntraced(function* (
     source: InputSource,
     document: QueryDocument,
     settings: PlanOptions
-): Effect.fn.Return<IncrementalQuery | undefined, BackendError> {
+) {
     if (
         settings.readFrom !== "local" ||
         !document.select.length ||
@@ -26,8 +26,7 @@ export const groupedQuery = Effect.fnUntraced(function* (
         return;
     if (validateQueryDocument(source.ir, document).length) return;
     const executor = yield* prepareInputs(source, document, settings);
-    type Commit = (roots: Record<string, LiveQueryChange>) => void;
-    const plans: ((read: Read) => Effect.Effect<Commit, BackendError>)[] = [];
+    const plans = [];
     for (const item of document.select) {
         if (item.kind !== "sub") return;
         const { query, cardinality, name } = item.value;
@@ -81,6 +80,19 @@ export const groupedQuery = Effect.fnUntraced(function* (
         }
         const project = projectFields(select, "row");
         if (!project) return;
+        plans.push({ name, cardinality, page, orderBy, project, query: plan.query, objectType });
+    }
+    return plans;
+});
+export const groupedQuery = Effect.fnUntraced(function* (
+    source: InputSource,
+    document: QueryDocument,
+    settings: PlanOptions
+): Effect.fn.Return<IncrementalQuery | undefined, BackendError> {
+    const plans = yield* groupPlans(source, document, settings);
+    if (!plans) return;
+    const readers = plans.map((plan) => {
+        const { name, cardinality, objectType, project, orderBy, page } = plan;
         const groups = groupChanges(plan.query);
         const output = orderedChanges<GroupValue, Entity>(
             { orderBy },
@@ -91,27 +103,25 @@ export const groupedQuery = Effect.fnUntraced(function* (
             scan: { objectType, query: plan.query.where ? { where: plan.query.where } : undefined },
         };
         let initialized = false;
-        plans.push(
-            Effect.fnUntraced(function* (read: Read) {
-                const input = yield* read(request);
-                return (roots: Record<string, LiveQueryChange>) => {
-                    const { rows, removed } = groups(input.before, input.current);
-                    const delta = initialized
-                        ? output.update(rows, removed)
-                        : output.start(evaluateQuery(rows, { orderBy }));
-                    if (!initialized || delta.rows.length || delta.removed.length) {
-                        roots[name] =
-                            cardinality === "one"
-                                ? { kind: "value", value: delta.rows[0]?.value }
-                                : { kind: "rows", ...delta };
-                    }
-                    initialized = true;
-                };
-            })
-        );
-    }
+        return Effect.fnUntraced(function* (read: Read) {
+            const input = yield* read(request);
+            return (roots: Record<string, LiveQueryChange>) => {
+                const { rows, removed } = groups(input.before, input.current);
+                const delta = initialized
+                    ? output.update(rows, removed)
+                    : output.start(evaluateQuery(rows, { orderBy }));
+                if (!initialized || delta.rows.length || delta.removed.length) {
+                    roots[name] =
+                        cardinality === "one"
+                            ? { kind: "value", value: delta.rows[0]?.value }
+                            : { kind: "rows", ...delta };
+                }
+                initialized = true;
+            };
+        });
+    });
     return Effect.fnUntraced(function* (read: Read) {
-        const commits = yield* Effect.forEach(plans, (plan) => plan(read), { concurrency: "unbounded" });
+        const commits = yield* Effect.forEach(readers, (plan) => plan(read), { concurrency: "unbounded" });
         return () => {
             const roots: Record<string, LiveQueryChange> = Object.create(null);
             for (const commit of commits) commit(roots);

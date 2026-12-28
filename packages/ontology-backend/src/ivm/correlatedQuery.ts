@@ -79,9 +79,7 @@ const relationship = Effect.fnUntraced(function* (
     binding: string,
     parent: string,
     selection: Selection,
-    executor: InputPlan,
-    settings: PlanOptions,
-    limits: ReadLimits | undefined
+    executor: InputPlan
 ) {
     const { name, query, cardinality } = selection.value;
     const correlation = join(source.ir, binding, parent, query);
@@ -102,6 +100,12 @@ const relationship = Effect.fnUntraced(function* (
     const named =
         foreign.path.length === 1 && foreign.path[0] === pk && !filter?.offset && filter?.limit !== 0;
     const perParent = !named && (filter?.limit !== undefined || filter?.offset !== undefined);
+    return { name, cardinality, correlation, project, objectType, filter, pk, foreign, perParent };
+});
+type Relationship = NonNullable<Effect.Success<ReturnType<typeof relationship>>>;
+function liveRelationship(relationship: Relationship, settings: PlanOptions, limits: ReadLimits | undefined) {
+    const { name, cardinality, correlation, project, objectType, filter, pk, foreign, perParent } =
+        relationship;
     const state = correlatedChanges<Entity, Entity>(
         field(...correlation.parentPath),
         foreign,
@@ -172,14 +176,14 @@ const relationship = Effect.fnUntraced(function* (
         select,
         read: (read: Read) => Effect.forEach(partitions, (p) => read(p.request), { concurrency: 16 }),
     };
-});
+}
 
-export const correlatedQuery = Effect.fnUntraced(function* (
+export const correlationPlan = Effect.fnUntraced(function* (
     source: InputSource,
     document: QueryDocument,
     settings: PlanOptions,
     limits?: ReadLimits
-): Effect.fn.Return<IncrementalQuery | undefined, BackendError> {
+) {
     if (document.select.length !== 1) return;
     const raw = document.select[0]!;
     if (
@@ -230,27 +234,34 @@ export const correlatedQuery = Effect.fnUntraced(function* (
         });
         if (!scan) return;
         const parent = match.parentPath[0] === pk ? undefined : field(...match.parentPath);
-        const state = existenceChanges(parent, field(...match.path), child.page?.offset);
-        filters.push({ scan, state, negative });
+        filters.push({ scan, parent, foreign: field(...match.path), offset: child.page?.offset, negative });
     }
-    const tests = filters;
-    const matches = (row: SourceRow) => tests.every(({ state, negative }) => state.has(row) !== negative);
     const children = [];
     for (const part of select) {
         if (part.kind !== "sub") continue;
-        const link = yield* relationship(
-            source,
-            from.binding,
-            root.objectType,
-            part,
-            executor,
-            settings,
-            limits
-        );
+        const link = yield* relationship(source, from.binding, root.objectType, part, executor);
         if (!link) return;
         children.push(link);
     }
-    const mappings = children;
+    return { name, root, request, project, filters, children, page: membership ? query.page : undefined, pk };
+});
+
+export const correlatedQuery = Effect.fnUntraced(function* (
+    source: InputSource,
+    document: QueryDocument,
+    settings: PlanOptions,
+    limits?: ReadLimits
+): Effect.fn.Return<IncrementalQuery | undefined, BackendError> {
+    const plan = yield* correlationPlan(source, document, settings, limits);
+    if (!plan) return;
+    const { name, root, request, project, page } = plan;
+    const mappings = plan.children.map((link) => liveRelationship(link, settings, limits));
+    const tests = plan.filters.map(({ parent, foreign, offset, scan, negative }) => ({
+        scan,
+        negative,
+        state: existenceChanges(parent, foreign, offset),
+    }));
+    const matches = (row: SourceRow) => tests.every(({ state, negative }) => state.has(row) !== negative);
     const result = orderedChanges<Entity, Entity>(
         root.query ?? {},
         (row, previous) => {
@@ -264,7 +275,7 @@ export const correlatedQuery = Effect.fnUntraced(function* (
             }
             return next;
         },
-        membership ? query.page : undefined
+        page
     );
     let started = false;
     return Effect.fnUntraced(function* (read: Read) {
@@ -286,7 +297,7 @@ export const correlatedQuery = Effect.fnUntraced(function* (
                 return {
                     [name]: {
                         kind: "rows",
-                        ...result.start(membership ? snapshot.filter(matches) : snapshot),
+                        ...result.start(tests.length ? snapshot.filter(matches) : snapshot),
                     },
                 };
             }

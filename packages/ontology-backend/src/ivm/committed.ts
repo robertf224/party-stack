@@ -30,13 +30,27 @@ export const mergeWrites = (a: QueryWrites | null | undefined, b: QueryWrites | 
     return [...merged.values()];
 };
 
-export type QueryMaintenance = (
+/** Bind a plan to a snapshot and to the policy's own change proof. Both
+ * live streams and durable consumers go through the same authorization. */
+export type QueryReduction<A> = (
+    reader: QueryReader,
+    changes: QueryWrites | null
+) => Effect.Effect<A | undefined, BackendError>;
+export type QueryMaintenance = <A>(
     document: QueryDocument,
-    inputs?: Record<string, unknown>
-) => (
-    changes: Effect.Effect<QueryWrites | null, BackendError>
-) => Effect.Effect<LiveQueryBatch | undefined, BackendError>;
+    compile: (source: InputSource) => QueryReduction<A>
+) => (changes: Effect.Effect<QueryWrites | null, BackendError>) => Effect.Effect<A | undefined, BackendError>;
+
 const scans = Table.make<CompiledSubset>({ name: "maintained-scan" });
+
+/** Dirty keys carry no row contents. Always load from the receiving
+ * reader, including after a policy change or waking a cold instance. */
+export function readKeys(reader: QueryReader, objectType: string, keys: readonly Key[]) {
+    const pk = reader.ir.objectTypes.find((t) => t.name === objectType)!.primaryKey;
+    return keys.length
+        ? reader.loadSubset(objectType, { where: inArray(field(pk), [...keys]) })
+        : Effect.succeed<SourceRow[]>([]);
+}
 
 function inputWindow({ objectType, query = {} }: CompiledSubset) {
     const state = new QueryInput(query);
@@ -48,8 +62,7 @@ function inputWindow({ objectType, query = {} }: CompiledSubset) {
             state.apply({ reset: true, rows, removed: [] });
             started = true;
         } else if (changes.length) {
-            const pk = reader.ir.objectTypes.find((t) => t.name === objectType)!.primaryKey;
-            const rows = yield* reader.loadSubset(objectType, { where: inArray(field(pk), [...changes]) });
+            const rows = yield* readKeys(reader, objectType, changes);
             const byId = new Map(rows.map((row) => [row.key, row]));
             const delta = window.update(changes.map((key) => byId.get(key) ?? { key }));
             const extra = delta.refill ? yield* reader.loadSubset(objectType, delta.refill) : [];

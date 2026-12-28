@@ -4,6 +4,7 @@ import * as q from "@party-stack/ontology-spec/query/ir";
 import { Effect, Schema } from "effect";
 import { expect, test } from "vitest";
 import { correlatedQuery } from "./correlatedQuery.js";
+import { durableOracle } from "./durableOracle.js";
 import { QueryInput, type SourceRow } from "./queryInput.js";
 import { queryOracle } from "./queryOracle.js";
 import type { Key } from "@party-stack/ontology-storage";
@@ -98,17 +99,22 @@ const exercise = (document: QueryDocument, trial: Schema.Schema.Type<typeof scen
         for (let n = 0; n < 14; n++) put(tasks, "t" + n, String(n % 3), "p" + (n % 3));
         const rows = (name: string) => [...(name === "Task" ? tasks : projects).values()];
         const tick = queryOracle(ir, document, plan, rows, inputs);
+        const cold = yield* durableOracle(ir, document, (row) => String(row.id), rows, inputs);
         yield* tick(true, false);
+        yield* cold.advance(null);
         for (const commit of trial.commits) {
+            const changes = new Map<string, { objectType: string; key: string }>();
             for (const event of commit.edits) {
                 const { parent, id, label, owner } = event;
                 const target = parent ? projects : tasks;
                 const key = parent ? "p" + (id % 5) : "t" + id;
+                changes.set(key, { objectType: parent ? "Project" : "Task", key });
                 if (event.remove) target.delete(key);
                 else put(target, key, label, parent ? undefined : owner);
                 if (commit.retry) yield* tick(false, true);
             }
             yield* tick(commit.replacement, false);
+            yield* cold.advance([...changes.values()], { crash: commit.retry });
         }
     });
 

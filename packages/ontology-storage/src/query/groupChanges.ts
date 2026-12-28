@@ -43,46 +43,49 @@ interface Reduction {
  * every possible partial sum is an exact integer. Otherwise reduce this
  * one group's contributions in the same key order as the snapshot reader.
  * Return to the fast path once the unsafe values have gone. */
+export function emptyTotal() {
+    return { sum: 0, magnitude: 0, exact: true };
+}
+export function addToTotal(acc: ReturnType<typeof emptyTotal>, n: number, sign: Change) {
+    acc.magnitude += sign * Math.abs(n);
+    acc.exact &&= Number.isSafeInteger(n) && Number.isSafeInteger(acc.magnitude);
+    acc.sum += sign * n;
+}
 function total(average: boolean): Reduction {
     const values = new Map<Key, number>();
-    let sum = 0;
-    let magnitude = 0;
-    let exact = true;
-    const add = (n: number, sign: Change) => {
-        magnitude += sign * Math.abs(n);
-        exact &&= Number.isSafeInteger(n) && Number.isSafeInteger(magnitude);
-        sum += sign * n;
-    };
+    let total = emptyTotal();
     return {
         apply(key, value, change) {
             const n = numeric(value);
             if (change > 0) values.set(key, n);
             else values.delete(key);
-            if (exact) add(n, change);
+            if (total.exact) addToTotal(total, n, change);
         },
         value() {
-            if (!exact) {
-                sum = 0;
-                magnitude = 0;
-                exact = true;
-                for (const key of [...values.keys()].sort(compareScalar)) add(values.get(key)!, 1);
+            if (!total.exact) {
+                total = emptyTotal();
+                for (const key of [...values.keys()].sort(compareScalar))
+                    addToTotal(total, values.get(key)!, 1);
             }
             if (!values.size) return undefined;
-            return average ? sum / values.size : sum;
+            return average ? total.sum / values.size : total.sum;
         },
     };
 }
 
-type Entry = { readonly key: Key; readonly value: unknown };
-function ordered(kind: "min" | "max" | "percentile", fraction: number): Reduction {
+export type MeasureEntry = { readonly key: Key; readonly value: unknown };
+export function measureOrder(kind: "min" | "max" | "percentile") {
     // Include identity in the order so removing one occurrence of a tied value
     // leaves all the others. Ties use the first source key even for MAX.
     const direction = kind === "max" ? -1 : 1;
-    const order = Order.make<Entry>((a, b) =>
+    return Order.make<MeasureEntry>((a, b) =>
         Order.Number(direction * compareScalar(a.value, b.value) || compareScalar(a.key, b.key), 0)
     );
-    let tree: BTree.BTree<Entry>;
-    let initial: Entry[] | undefined = [];
+}
+function ordered(kind: "min" | "max" | "percentile", fraction: number): Reduction {
+    const order = measureOrder(kind);
+    let tree: BTree.BTree<MeasureEntry>;
+    let initial: MeasureEntry[] | undefined = [];
     const build = () => {
         if (initial) {
             tree = BTree.fromSorted(initial.sort(order));
@@ -154,25 +157,48 @@ function measure(e: Expression) {
     const include = e.value.where && compileFilter(e.value.where);
     const read = e.value.expression ? scalar(e.value.expression) : () => true;
     return {
+        expression: e,
         create: () => reduction(e),
-        apply(state: Reduction, key: Key, row: Entity, change: Change) {
+        value(row: Entity) {
             if (include && !include(row)) return;
             const value = read(row);
-            if (value != null) state.apply(key, value, change);
+            if (value == null) return;
+            return e.kind === "percentile" || e.kind === "sum" || e.kind === "avg" ? numeric(value) : value;
         },
     };
 }
 
 export type GroupValue = { keys: Entity; measures: Entity };
 
+/** A contribution is the only part of a source row needed to remove it
+ * from a group. Both resident and paged plans use identical filters, time
+ * buckets, grouping identity, missing-value and numeric semantics. */
+export function groupProjection(query: AggregateQuery) {
+    const keys = query.keys.map((k) => scalar(k.expression));
+    const measures = query.measures.map(({ expression }) => measure(expression));
+    const read = (row: Entity) => {
+        const values = keys.map((get) => get(row));
+        const id = keys.length ? JSON.stringify(values.map(scalarKey)) : "[]";
+        return { id, values, inputs: measures.map((m) => m.value(row)) };
+    };
+    return {
+        read,
+        measures,
+        keys: (values: readonly unknown[]) =>
+            Object.fromEntries(query.keys.map(({ name }, i) => [name, values[i]])),
+    };
+}
+export type GroupContribution = ReturnType<ReturnType<typeof groupProjection>["read"]>;
+
 /** Input rows satisfy query.where. Apply the old and new row as a single
  * transaction. A group that is emptied and refilled produces one update.
  * The identity is the same scalar tuple used for snapshot tie-breaking. */
 export function groupChanges(query: AggregateQuery) {
-    const keys = query.keys.map((k) => scalar(k.expression));
-    const measures = query.measures.map(({ expression }) => measure(expression));
+    const projection = groupProjection(query);
+    const { measures } = projection;
+    const keys = query.keys;
     const make = (values: readonly unknown[]) => ({
-        keys: Object.fromEntries(query.keys.map(({ name }, i) => [name, values[i]])),
+        keys: projection.keys(values),
         count: 0,
         reductions: measures.map((m) => m.create()),
     });
@@ -183,8 +209,7 @@ export function groupChanges(query: AggregateQuery) {
         touched.add("[]");
     }
     const apply = (row: Row<Entity>, change: Change) => {
-        const values = keys.map((get) => get(row.value));
-        const id = keys.length ? JSON.stringify(values.map(scalarKey)) : "[]";
+        const { id, values, inputs } = projection.read(row.value);
         let group = groups.get(id);
         if (!group) {
             if (change < 0) throw new Error("Cannot remove a row from an unknown group.");
@@ -193,8 +218,9 @@ export function groupChanges(query: AggregateQuery) {
         }
         group.count += change;
         touched.add(id);
-        for (let i = 0; i < measures.length; i++)
-            measures[i]!.apply(group.reductions[i]!, row.key, row.value, change);
+        for (let i = 0; i < measures.length; i++) {
+            if (inputs[i] != null) group.reductions[i]!.apply(row.key, inputs[i], change);
+        }
     };
     return (before: ReadonlyMap<Key, Row<Entity> | undefined>, current: ReadonlyMap<Key, Row<Entity>>) => {
         for (const [key, old] of before) {

@@ -1,13 +1,16 @@
 import { BackendError, supportsActionRetry } from "@party-stack/ontology-backend";
 import {
     subscriptionFields,
+    maintainAuthorizedQuery,
     type SubscriptionWriter,
     type OwnedBackendService,
 } from "@party-stack/ontology-backend/owned";
 import { policyView } from "@party-stack/ontology-backend/policy";
 import {
     boundedReader,
+    durableSelection,
     executeQuery,
+    forgetQueryState,
     planScheduledRead,
     queryInterests,
 } from "@party-stack/ontology-backend/query";
@@ -19,6 +22,7 @@ import { Runtime } from "@party-stack/runtime";
 import { Clock, Effect, Schema } from "effect";
 import { interestsIndex, observeInterests } from "./interests.js";
 import { checkpoints, markObservation, writeCheckpoint } from "./observation.js";
+import { subscriptionScope, subscriptionState } from "./owned.js";
 import { intervalQuery, entryKey, prepareRule } from "./rule.js";
 import { prepareMembers, retireRule, saveBaseline } from "./runner.js";
 import type { SubscriptionSource } from "./delivery.js";
@@ -114,6 +118,7 @@ export const manageSubscriptions = Effect.fn("Subscription.manage")(function* (
                         yield* tables.put(registrations, id, { ...item, path, interests: [] });
                         const signal = yield* tables.get(checkpoints, id, { forUpdate: true });
                         if (signal) yield* write(id)({ ...signal, at: null });
+                        yield* forgetQueryState(tables, subscriptionScope(id));
                         continue;
                     }
                     const plan = validation.success;
@@ -217,7 +222,25 @@ export const manageSubscriptions = Effect.fn("Subscription.manage")(function* (
                               plan.query,
                               (value) => value[plan.root.name] as Record<string, unknown>[]
                           );
-                    const snapshot = yield* Effect.mapError(read.read, rejected);
+                    // Prime the same plan used for subsequent deliveries. The
+                    // initial action still owns this snapshot and its rollback.
+                    const baseline =
+                        plan.kind === "onEnter" && !owner.readLimits
+                            ? yield* maintainAuthorizedQuery({ read: (body) => body(tx) }, projection)(
+                                  plan.query,
+                                  durableSelection(plan.query, undefined, {
+                                      ...subscriptionState(
+                                          { tables, scope: subscriptionScope(id) },
+                                          owner,
+                                          plan.query
+                                      ),
+                                      identify: key,
+                                      project: (value) => value[plan.root.name] as Record<string, unknown>[],
+                                  })
+                              )(Effect.succeed(null)).pipe(Effect.mapError(rejected))
+                            : undefined;
+                    if (baseline) yield* baseline.commit;
+                    const snapshot = baseline ?? (yield* Effect.mapError(read.read, rejected));
                     const entries = new Map<string, { revision: string }>();
                     for (const row of snapshot.rows) {
                         const identity = key(row);

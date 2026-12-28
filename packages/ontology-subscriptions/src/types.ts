@@ -1,5 +1,5 @@
 import type { BackendError } from "@party-stack/ontology-backend";
-import type { QueryWrites } from "@party-stack/ontology-backend/query";
+import type { QueryWrites, StateBinding, DurableResult } from "@party-stack/ontology-backend/query";
 import type { OntologyStorageError } from "@party-stack/ontology-storage";
 import type { Runtime } from "@party-stack/runtime";
 import type { Effect, Scope } from "effect";
@@ -10,6 +10,8 @@ export interface QuerySnapshot<Row> {
     readonly next?: number;
     /** Only these membership keys changed. Omission replaces the whole result. */
     readonly keys?: readonly string[];
+    /** Join state changes to the membership transaction. */
+    readonly commit?: DurableResult<Row>["commit"];
 }
 
 /** Subscribe before the first read. The notification must survive a crash
@@ -18,7 +20,8 @@ export interface ObservedQuery<Row> {
     readonly read: Effect.Effect<QuerySnapshot<Row>, unknown>;
     /** The reader and its prior values belong to one subscriber. */
     readonly incremental?: (
-        key: (row: Row) => string
+        key: (row: Row) => string,
+        state: Pick<StateBinding, "tables" | "scope">
     ) => (
         writes: Effect.Effect<QueryWrites | null, BackendError>,
         due: readonly string[]

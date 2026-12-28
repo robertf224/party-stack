@@ -14,6 +14,7 @@ import {
 } from "@party-stack/ontology-spec/query";
 import { Effect, Schema } from "effect";
 import { expect } from "vitest";
+import { durableOracle } from "./durableOracle.js";
 import { groupedQuery } from "./groupedQuery.js";
 import { queryOracle } from "./queryOracle.js";
 import type { SourceRow } from "./queryInput.js";
@@ -161,5 +162,97 @@ it.effect("aggregation never pulls an unbounded table from an upstream to mainta
         for (const readFrom of ["replica", "committed", undefined] as const) {
             expect(yield* groupedQuery({ ir, context: {} }, document, { readFrom })).toBeUndefined();
         }
+    })
+);
+
+it.effect(
+    "cold group changes maintain rankings, moves, filtered measures, fractional totals and distinct counts",
+    ({ expect }) =>
+        Effect.gen(function* () {
+            const data = new Map<string, SourceRow>();
+            const put = (row: Fact) => data.set(row.id, { key: row.id, value: row });
+            for (let i = 0; i < 360; i++)
+                put({
+                    id: "k" + i,
+                    team: "t" + (i % 6),
+                    label: "l" + (i % 9),
+                    score: i % 7,
+                    paid: i % 3 === 1,
+                });
+            const { advance, dirty } = yield* durableOracle(
+                ir,
+                { ...document, select: [document.select[0]!] },
+                (row) => String(row.team),
+                () => [...data.values()]
+            );
+            yield* advance(null);
+            for (let i = 0; i < 44; i++) {
+                const a = "k" + i;
+                const b = "k" + ((i * 37 + 14) % 360);
+                if (i % 3 === 0) data.delete(a);
+                else
+                    put({
+                        id: a,
+                        team: "new" + (i % 5),
+                        score: i % 4 === 0 ? i / 7 : undefined,
+                        label: "new",
+                        paid: i % 4 === 2,
+                    });
+                put({
+                    id: b,
+                    team: "t" + (i % 6),
+                    score: i % 3 === 0 ? 2.2 : -94 + i,
+                    label: "l1",
+                    paid: false,
+                });
+                const delta = yield* advance(dirty("Fact", a, b), { crash: i % 11 === 0 });
+                expect(delta.work.map((w) => w.count)).toEqual([data.has(a) ? 2 : 1]);
+            }
+            const ids = [...data.keys()];
+            data.clear();
+            yield* advance(dirty("Fact", ...ids));
+        })
+);
+it.effect("one cold write only reads one source row and re-emits its old and new groups", ({ expect }) =>
+    Effect.gen(function* () {
+        const { document: query } = compileQuery(
+            source
+                .groupBy(({ fact }) => ({ team: fact.team }))
+                .select(({ team, fact }) => ({
+                    team,
+                    rows: count(),
+                    total: sum(fact.score),
+                    average: avg(fact.score),
+                    distinct: count(fact.label, { distinct: true }),
+                    minimum: min(fact.score),
+                    maximum: max(fact.score),
+                    median: percentile(fact.score, 0.5),
+                }))
+        );
+        const size = 4096;
+        const data: SourceRow[] = Array.from({ length: size }, (_, i) => ({
+            key: String(i),
+            value: {
+                id: String(i),
+                team: i < size / 2 ? "a" : "b",
+                score: i,
+                label: "entry-" + (i % 5),
+                paid: true,
+            },
+        }));
+        const { advance, dirty } = yield* durableOracle(
+            ir,
+            query,
+            (r) => String(r.team),
+            () => data
+        );
+        yield* advance(null);
+        data[1] = { key: "1", value: { ...data[1]!.value, team: "b", score: 705 } };
+        const changed = yield* advance(dirty("Fact", "1"), { crash: true });
+        expect(changed.rows).toHaveLength(2);
+        expect(changed.work.map((w) => w.count)).toEqual([1]);
+        const due = yield* advance([], { due: ["a"] });
+        expect(due.rows.map((r) => r.team)).toEqual(["a"]);
+        expect(due.work).toHaveLength(0);
     })
 );

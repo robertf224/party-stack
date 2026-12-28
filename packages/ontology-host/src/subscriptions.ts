@@ -147,12 +147,13 @@ export const activateSubscriptions = Effect.fn("Host.subscriptions")(function* (
             executeFunction: (name, args, uploads) =>
                 authorized((b) => b.executeFunction(name, args, uploads)),
         };
-        const maintain: QueryMaintenance = (document, inputs) => {
-            let read: ReturnType<QueryMaintenance> | undefined;
+        const maintain: QueryMaintenance = (document, compile) => {
+            const open = (incremental: QueryMaintenance) => incremental(document, compile);
+            let read: ReturnType<typeof open> | undefined;
             return (writes) =>
                 Effect.flatMap(principal, ({ incremental }) => {
                     if (!incremental) return Effect.succeed(undefined);
-                    read ??= incremental(document, inputs);
+                    read ??= open(incremental);
                     return read(writes);
                 }).pipe(Effect.provideService(CurrentInvocation, undefined));
         };
@@ -192,7 +193,7 @@ export const activateSubscriptions = Effect.fn("Host.subscriptions")(function* (
     const execution = yield* protect(programs.open(identity(["workflows", address])));
     const dashboard = execution?.dashboard;
     const runs = execution?.activate
-        ? yield* protect(execution.activate({ owner, forUser: (id) => sourceFor(id).backend }))
+        ? yield* protect(execution.activate({ owner, forUser: sourceFor }))
         : undefined;
     return { runs, dashboard };
 }, outsideSession);

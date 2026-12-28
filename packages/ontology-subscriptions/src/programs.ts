@@ -11,10 +11,9 @@ import { Effect } from "effect";
 import { fingerprint } from "./identity.js";
 import { activateWorkflows, workflowScope, type WorkflowRunner } from "./workflows.js";
 import { workflowStore } from "./workflowStore.js";
-import type { OntologyBackendService } from "@party-stack/ontology-backend";
-import type { OwnedBackendService, OwnedModuleOptions } from "@party-stack/ontology-backend/owned";
+import type { HostedWorkflows } from "./workflows.js";
+import type { OwnedModuleOptions } from "@party-stack/ontology-backend/owned";
 import type { ModuleRelease, ReleaseManifest } from "@party-stack/ontology-spec";
-import type { UserId } from "@party-stack/ontology-spec/utils";
 
 const unbound = () =>
     new BackendError({
@@ -74,10 +73,9 @@ export function preparePrograms(input: ModuleRelease) {
         if (!programs && !store.initial) return;
         const dashboard = store.database;
         if (!programs && !store.initial?.active) return { dashboard };
-        const activate = Effect.fn("Program.activate")(function* (source: {
-            readonly forUser: (user: UserId) => OntologyBackendService;
-            readonly owner: OwnedBackendService;
-        }) {
+        const activate = Effect.fn("Program.activate")(function* (
+            source: Pick<HostedWorkflows, "owner" | "forUser">
+        ) {
             const runner = yield* activateWorkflows({ ...source, ir, identity }, store);
             yield* Effect.acquireRelease(
                 Effect.sync(() => {

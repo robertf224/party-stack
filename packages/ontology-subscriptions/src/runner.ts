@@ -1,11 +1,12 @@
 import { BackendError, classifyBackendFailure } from "@party-stack/ontology-backend";
-import { mergeWrites } from "@party-stack/ontology-backend/query";
+import { mergeWrites, forgetQueryState } from "@party-stack/ontology-backend/query";
 import { and, eq, field, gte, lte } from "@party-stack/ontology-storage";
 import { Table, type TablesService } from "@party-stack/ontology-storage/tables";
 import { Runtime, RuntimeError } from "@party-stack/runtime";
 import { Clock, Effect, Scope } from "effect";
 import { afterFailure, dispatchMarker, retryTime, type Dispatch } from "./delivery.js";
 import { forgetObservation, observation } from "./observation.js";
+import { subscriptionScope } from "./owned.js";
 import type { Subscriber, SubscriptionControl, QuerySnapshot, Occurrence, RunState } from "./types.js";
 import type { OntologyStorageError } from "@party-stack/ontology-storage";
 
@@ -61,6 +62,7 @@ export const saveBaseline = (
 export const retireRule = (tables: TablesService, name: string) =>
     Effect.gen(function* () {
         yield* forgetObservation(tables, name);
+        yield* forgetQueryState(tables, subscriptionScope(name));
         const keys = (yield* tables.query(members, { where: owned(name) })).map((row) => row.key);
         if (keys.length && tables.deleteMany) yield* tables.deleteMany(members, keys);
         else for (const key of keys) yield* tables.delete(members, key);
@@ -89,12 +91,17 @@ export const installRule = Effect.fn("Subscription.install")(function* <Row, E>(
         ? Effect.map(query, (rows) => ({ rows }))
         : query.read;
     const identify = (row: Row) => (typeof key === "function" ? key(row) : (row[key] as string));
-    const advance = source?.incremental?.(identify);
+    const { tables } = yield* Runtime;
+    const scope = subscriptionScope(name);
+    const advance = source?.incremental?.(identify, { tables, scope });
+    // If a new release or projection needs a snapshot, the next incremental
+    // tick must start from that snapshot or rebuild. Never revive an old index.
+    const commitSnapshot = (snapshot: QuerySnapshot<Row>) =>
+        snapshot.commit ?? forgetQueryState(tables, scope);
     if (!name || !Number.isSafeInteger(batchSize) || batchSize < 1 || batchSize > 1000)
         return yield* invalid("Choose a stable name and a batch size between 1 and 1000.");
     if (!Number.isSafeInteger(concurrency) || concurrency < 1 || concurrency > batchSize)
         return yield* invalid("Concurrency must be between 1 and the batch size.");
-    const { tables } = yield* Runtime;
     const scoped = (value: Membership) => membership(name, value);
     const dueFor = (until = Number.MAX_SAFE_INTEGER) =>
         and(owned(name), gte(deadline, 0), lte(deadline, until));
@@ -256,6 +263,7 @@ export const installRule = Effect.fn("Subscription.install")(function* <Row, E>(
             Effect.gen(function* () {
                 const signal = yield* observer.locked;
                 if (signal ? !signal.seeding : managed) return;
+                yield* commitSnapshot(snapshot);
                 if (desired.size) yield* saveBaseline(tables, name, desired);
                 const pending = signal?.pending;
                 yield* checkpoint({
@@ -284,6 +292,7 @@ export const installRule = Effect.fn("Subscription.install")(function* <Row, E>(
         const candidates = yield* tables.transaction((tx) =>
             Effect.gen(function* () {
                 if (!(yield* active)) return [];
+                yield* commitSnapshot(snapshot);
                 const previous = yield* keys
                     ? tx.getMany(
                           members,

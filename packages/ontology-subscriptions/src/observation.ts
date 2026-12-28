@@ -115,9 +115,11 @@ export const observation = Effect.fnUntraced(function* (
                 }
                 // Arm a recovery wake before crossing an IO boundary. A later
                 // invalidation replaces this lease, even during a slow query.
-                // A previous claim survived an interrupted pass. Rebuild from
-                // the committed snapshot even if the in-memory plan advanced.
-                const claimed = signal.claimed !== undefined ? null : (signal.pending ?? []);
+                // After interruption, re-read both batches from the last committed
+                // state. Only an absent batch means timers alone drove the wake.
+                // An explicit null (lost identities) must force a full read.
+                const changes = mergeWrites(signal.claimed, signal.pending);
+                const claimed = changes === undefined ? [] : changes;
                 yield* checkpoint({ at: start + Math.min(interval ?? 60_000, 60_000), claimed });
                 return { writes: claimed, due: due && claimed !== null ? yield* due(start) : [] };
             })

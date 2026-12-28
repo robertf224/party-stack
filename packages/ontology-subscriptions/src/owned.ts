@@ -1,5 +1,5 @@
 import { maintainFromStorage } from "@party-stack/ontology-backend/owned";
-import { planScheduledRead as planRead, type QueryWrites } from "@party-stack/ontology-backend/query";
+import { durableSelection, planScheduledRead as planRead } from "@party-stack/ontology-backend/query";
 import {
     compileQuery,
     type AnyTypedQuery,
@@ -8,11 +8,12 @@ import {
 } from "@party-stack/ontology-spec/query";
 import { Runtime } from "@party-stack/runtime";
 import { Effect } from "effect";
+import { fingerprint } from "./identity.js";
 import type { ObservedQuery } from "./types.js";
 import type { OntologyBackendService } from "@party-stack/ontology-backend";
 import type { OwnedBackendService, QueryMaintenance } from "@party-stack/ontology-backend/owned";
+import type { StateBinding } from "@party-stack/ontology-backend/query";
 import type { QueryDocument } from "@party-stack/ontology-spec";
-import type { Key } from "@party-stack/ontology-storage";
 
 /** Compile once for both execution and write dependency tracking. */
 export function ownedQuery<Row>(backend: OwnedBackendService, query: TypedQuery<Row[]>): ObservedQuery<Row>;
@@ -47,9 +48,10 @@ export function ownedDocument<Row>(
     targetedReads: boolean,
     authorized?: QueryMaintenance
 ): ObservedQuery<Row> {
-    const { read, watch, incremental } = planRead(backend.query, owner.storage.ir, document, project);
+    const { read, watch } = planRead(backend.query, owner.storage.ir, document, project);
     const root = document.select[0];
-    const local = backend === owner && !owner.storage.ir.context && !owner.storage.ir.policy;
+    const local =
+        backend === owner && !owner.readLimits && !owner.storage.ir.context && !owner.storage.ir.policy;
     const plan = authorized ?? maintainFromStorage(owner.storage, { ir: owner.storage.ir });
     return {
         read,
@@ -61,65 +63,32 @@ export function ownedDocument<Row>(
                 })
             ),
         incremental:
-            incremental &&
             targetedReads &&
             root?.kind === "sub" &&
             root.value.cardinality === "many" &&
             (local || authorized)
-                ? (key) => {
-                      const maintain = plan(document);
-                      // Query changes use physical row identities. A subscription
-                      // identifies occurrences by a selected field (which may move).
-                      const ids = new Map<Key, string>();
-                      const rows = new Map<string, Row>();
-                      return Effect.fnUntraced(function* (
-                          writes: Effect.Effect<
-                              QueryWrites | null,
-                              import("@party-stack/ontology-backend").BackendError
-                          >,
-                          due: readonly string[]
-                      ) {
-                          const batch = yield* maintain(writes);
-                          if (!batch) return yield* read;
-                          if (batch.reset) {
-                              ids.clear();
-                              rows.clear();
-                          }
-                          const change = batch.roots[root.value.name];
-                          const dirty = new Set(due);
-                          if (change?.kind === "value")
-                              return { rows: project({ [root.value.name]: change.value }) };
-                          if (change) {
-                              // Remove old bindings together before adding new ones.
-                              // Two rows may swap identities in the same commit.
-                              for (const id of [...change.removed, ...change.rows.map((r) => r.key)]) {
-                                  const prior = ids.get(id);
-                                  if (prior !== undefined) {
-                                      dirty.add(prior);
-                                      rows.delete(prior);
-                                      ids.delete(id);
-                                  }
-                              }
-                              const selected = project({
-                                  [root.value.name]: change.rows.map((r) => r.value),
-                              });
-                              for (const [i, row] of selected.entries()) {
-                                  const id = key(row);
-                                  if (!id || typeof id !== "string" || rows.has(id))
-                                      return yield* Effect.fail(
-                                          new Error("Duplicate or invalid subscription identity.")
-                                      );
-                                  ids.set(change.rows[i]!.key, id);
-                                  rows.set(id, row);
-                                  dirty.add(id);
-                              }
-                          }
-                          return {
-                              rows: [...dirty].flatMap((k) => (rows.has(k) ? [rows.get(k)!] : [])),
-                              keys: batch.reset ? undefined : [...dirty],
-                          };
-                      });
+                ? (identify, binding) => {
+                      const state = subscriptionState(binding, owner, document);
+                      return (writes, due) =>
+                          plan(
+                              document,
+                              durableSelection(document, undefined, { ...state, identify, project, due })
+                          )(writes).pipe(
+                              Effect.flatMap((result) => (result ? Effect.succeed(result) : read))
+                          );
                   }
                 : undefined,
     };
+}
+
+export const subscriptionScope = (name: string) => JSON.stringify(["subscription", name]);
+
+// A handle's principal, key and program are immutable. The registration
+// cannot be reassigned, and replacing the handle retires its state.
+export function subscriptionState(
+    binding: Pick<StateBinding, "tables" | "scope">,
+    owner: OwnedBackendService,
+    document: QueryDocument
+) {
+    return { ...binding, contract: fingerprint([1, owner.sourceId, owner.storage.ir, document]) };
 }

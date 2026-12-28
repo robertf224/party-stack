@@ -2,4 +2,4 @@
  * subscription property through an ordinary authorized action. */
 export { manageSubscriptions } from "./stored.js";
 export { hasWorkflowActions, preparePrograms } from "./programs.js";
-export type { WorkflowRunner } from "./workflows.js";
+export type { WorkflowRunner, HostedWorkflows } from "./workflows.js";

@@ -938,8 +938,8 @@ const project = Effect.fnUntraced(function* (
     const replication = storage?.projectReplication && (yield* storage.projectReplication(projectionBinding));
     const maintain = storage && !backend.readLimits && maintainAuthorizedQuery(storage, projectionBinding);
     const incremental: QueryMaintenance | undefined = maintain
-        ? (document, inputs) => {
-              const read = maintain(document, inputs);
+        ? (document, compile) => {
+              const read = maintain(document, compile);
               return (writes) => expose("query", read(writes));
           }
         : undefined;

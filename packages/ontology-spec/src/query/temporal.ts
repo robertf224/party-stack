@@ -1,5 +1,5 @@
 import { Temporal } from "temporal-polyfill";
-import { and, gt, gte, literal, not, or, selectedProperty, selectField, sub } from "./ir.js";
+import { and, gt, gte, literal, lt, lte, not, or, selectedProperty, selectField, sub } from "./ir.js";
 import type { Expression, QueryDocument, QuerySelection } from "../ir/generated/types.js";
 
 interface Boundary {
@@ -79,6 +79,9 @@ export interface TemporalQueryPlan {
     readonly dependencies: QueryDocument;
     /** A one-shot snapshot needs no additional time probes. */
     snapshot(ms: number): QueryDocument;
+    /** Inputs whose membership might have changed from time alone. The
+     * old head's lower bound and the new head's complement form a range. */
+    crossings(previousMs: number, ms: number): QueryDocument;
     /** Observe a fixed snapshot and these private result names together. */
     readonly heads: ReadonlySet<string>;
     at(ms: number): QueryDocument;
@@ -103,7 +106,11 @@ export function planTemporalQuery(document: QueryDocument): TemporalQueryPlan | 
         }
     }
     reserve(document.select);
-    const heads: { name: string; strict: boolean; bind: (clock: Expression) => QuerySelection }[] = [];
+    const heads: {
+        name: string;
+        strict: boolean;
+        bind: (clock: Expression, through?: Expression) => QuerySelection;
+    }[] = [];
     const stable = [...document.select];
     const roots = document.select.map((item, index) => {
         if (item.kind !== "sub" || !item.value.query.where) return () => item;
@@ -120,14 +127,14 @@ export function planTemporalQuery(document: QueryDocument): TemporalQueryPlan | 
             heads.push({
                 name,
                 strict,
-                bind(clock) {
+                bind(clock, through) {
                     const future = (strict ? gte : gt)(field, clock);
+                    const range = through ? and(future, (strict ? lt : lte)(field, through)) : future;
                     return sub(name, {
                         from,
-                        where: predicate.fixed ? and(predicate.fixed, future) : future,
+                        where: predicate.fixed ? and(predicate.fixed, range) : range,
                         select: [selectField("at", field)],
-                        orderBy: [{ expression: field }],
-                        page: { limit: 1 },
+                        ...(!through && { orderBy: [{ expression: field }], page: { limit: 1 } }),
                     });
                 },
             });
@@ -142,6 +149,11 @@ export function planTemporalQuery(document: QueryDocument): TemporalQueryPlan | 
         snapshot(ms) {
             const clock = literal(Temporal.Instant.fromEpochMilliseconds(ms));
             return { ...document, select: roots.map((root) => root(clock)) };
+        },
+        crossings(previousMs: number, ms: number): QueryDocument {
+            const lower = literal(Temporal.Instant.fromEpochMilliseconds(previousMs));
+            const upper = literal(Temporal.Instant.fromEpochMilliseconds(ms));
+            return { ...document, select: heads.map((head) => head.bind(lower, upper)) };
         },
         at(ms: number): QueryDocument {
             const clock = literal(Temporal.Instant.fromEpochMilliseconds(ms));

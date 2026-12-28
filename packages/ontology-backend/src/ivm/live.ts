@@ -8,8 +8,8 @@ import type { BackendQuery, MaintainQuery } from "../query.js";
 import type { InputSource } from "./inputPlan.js";
 
 export function maintainFromStorage(storage: OwnedStorageService, source: InputSource): QueryMaintenance {
-    return (document, inputs) => {
-        const maintain = committedQuery(source, document, inputs);
+    return (document, compile) => {
+        const maintain = compile(source);
         return (changes) =>
             storage.read(
                 (tx) => Effect.flatMap(changes, (writes) => maintain({ ir: source.ir, ...tx }, writes)),
@@ -39,7 +39,9 @@ export function liveFromStorage(
                         ...source,
                         context: (yield* CurrentExecutionContext) ?? source.context,
                     });
-                const maintain = plan(document, settings?.inputs);
+                const maintain = plan(document, (source) =>
+                    committedQuery(source, document, settings?.inputs)
+                );
                 const diff = resultChanges();
                 let pending: QueryWrites | null = null;
                 yield* storage.observeWrites(document, {
