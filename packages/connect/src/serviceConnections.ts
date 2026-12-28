@@ -10,7 +10,7 @@ import { createDefaultConnectionEgressHandlers } from "./createDefaultConnection
 import { connectOntology } from "./spec/index.js";
 import type { ConnectStore } from "./core/store.js";
 import type { ConnectionRef, SavedConnection, ServiceConnector } from "./ServiceConnector.js";
-import type { ConnectOntology, ServiceInstanceRecord } from "./spec/index.js";
+import type { ConnectOntology, ServiceInstanceRecord, OAuthConnectionRecord } from "./spec/index.js";
 import type {
     ConnectionEgress,
     ConnectionEgressHandlers,
@@ -71,6 +71,9 @@ export const makeServiceConnections = Effect.fn("Connect.connections")(function*
     readonly store: ConnectStore;
     readonly services: readonly ServiceConnector[];
     readonly handlers?: ConnectionEgressHandlers;
+    /** An owner-local transport can renew the precise credential just used.
+     * Device clients send the public refresh command to the owner. */
+    readonly renew?: (current: OAuthConnectionRecord) => Effect.Effect<void, BackendError>;
 }) {
     const backend = options.backend;
     const services = new Map(options.services.map((service) => [service.service, service]));
@@ -515,11 +518,13 @@ export const makeServiceConnections = Effect.fn("Connect.connections")(function*
                                 return;
                             }
                             const result = yield* Effect.result(
-                                backend.applyAction({
-                                    id: crypto.randomUUID(),
-                                    name: "refreshConnection",
-                                    parameters: { connectionId: ref.id },
-                                })
+                                options.renew
+                                    ? options.renew(current as OAuthConnectionRecord)
+                                    : backend.applyAction({
+                                          id: crypto.randomUUID(),
+                                          name: "refreshConnection",
+                                          parameters: { connectionId: ref.id },
+                                      })
                             );
                             // Publish now rather than when the row watch catches up, so a
                             // concurrent rejection of the old credential does not renew again.

@@ -28,11 +28,8 @@ const unavailable = () =>
         retryable: false,
     });
 
-/** Expose one pinned service through a readable property on a saved connection.
- * The host checks visibility and request constraints. Connect owns credentials,
- * renewal and authenticated egress. Neither a secret nor a URL travels in a row handle. */
-export function connectEgress(options: ConnectEgressOptions): EgressProvider {
-    const { version, resolve } = options;
+export function connectionTarget(options: Omit<ConnectEgressOptions, "resolve">) {
+    const { version } = options;
     const { id, service, instanceUrl } = options.instance;
     const url = new URL(instanceUrl);
     if (
@@ -47,6 +44,16 @@ export function connectEgress(options: ConnectEgressOptions): EgressProvider {
     )
         throw new TypeError("Expected a version and a named HTTPS service instance.");
     const base = url.href.replace(/\/+$/, "");
+    return { url, base, version: JSON.stringify([version, service, id, base]) };
+}
+
+/** Expose one pinned service through a readable property on a saved connection.
+ * The host checks visibility and request constraints. Connect owns credentials,
+ * renewal and authenticated egress. Neither a secret nor a URL travels in a row handle. */
+export function connectEgress(options: ConnectEgressOptions): EgressProvider {
+    const { resolve } = options;
+    const { id, service } = options.instance;
+    const { url, base, version } = connectionTarget(options);
     const root = url.pathname.replace(/\/+$/, "");
     const source = Object.freeze({ ...options.source });
     const matches = (current: Instance | undefined) =>
@@ -127,7 +134,7 @@ export function connectEgress(options: ConnectEgressOptions): EgressProvider {
         }
     );
     return Object.freeze({
-        version: JSON.stringify([version, service, id, base]),
+        version,
         origin: url.origin,
         source,
         fetch,

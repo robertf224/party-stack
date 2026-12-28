@@ -623,3 +623,72 @@ it.live("a provider evaluates an outer host policy in its current read transacti
         expect(yield* guest.backend.executeFunction("viaRecord", {})).toBe("[false,false]");
     }).pipe(Effect.scoped, Effect.provide(environment))
 );
+
+it.live("a driver bound to saved rows lives inside exactly one owned instance and stays out of grants", () =>
+    Effect.gen(function* () {
+        const { options } = fixture();
+        let starts = 0;
+        let stops = 0;
+        const platform = yield* Platform;
+        const disk = yield* Effect.scope;
+        const retained = Platform.of({ acquire: (key) => Scope.provide(platform.acquire(key), disk) });
+        const host = yield* makeHost({
+            ...options,
+            egress: {
+                ...options.egress,
+                crm: {
+                    version: "2",
+                    origin: "https://api.example",
+                    source,
+                    bind: (owner) =>
+                        Effect.gen(function* () {
+                            const number = ++starts;
+                            yield* Effect.addFinalizer(() =>
+                                Effect.sync(() => {
+                                    stops++;
+                                })
+                            );
+                            return {
+                                fetch: (_request, grant) =>
+                                    Effect.gen(function* () {
+                                        expect(grant).not.toHaveProperty("backend");
+                                        expect(grant).not.toHaveProperty("storage");
+                                        const key = grant.source!.primaryKey;
+                                        const row = yield* owner.storage.read((tx) =>
+                                            tx.get("Connection", key)
+                                        );
+                                        return new Response(number + "/" + row?.id);
+                                    }),
+                            };
+                        }),
+                },
+            },
+            idleRetentionMs: 0,
+        }).pipe(Effect.provideService(Platform, retained));
+        for (const name of ["west", "east"]) {
+            const plan = yield* host.plan(name, deployment);
+            expect(plan.egress?.crm).toMatchObject({ owned: true, source });
+            yield* host.deploy(plan);
+        }
+        expect(starts).toBe(0);
+        const who = { user: "alice" };
+        const east = yield* host.bind("east", app);
+        yield* Effect.scoped(
+            Effect.gen(function* () {
+                const a = yield* east.get(who);
+                const again = yield* east.get(who);
+                const b = yield* (yield* host.bind("west", app)).get(who);
+                yield* a.backend.applyAction(create);
+                yield* b.backend.applyAction({ ...create, parameters: { ...create.parameters, id: "two" } });
+                expect(yield* a.backend.executeFunction("viaRecord", {})).toBe("1/one");
+                expect(yield* again.backend.executeFunction("viaRecord", {})).toBe("1/one");
+                expect(yield* b.backend.executeFunction("viaRecord", {})).toBe("2/two");
+                expect(starts).toBe(2);
+                expect(stops).toBe(0);
+            })
+        );
+        expect(stops).toBe(2);
+        const reopened = yield* east.get(who);
+        expect(yield* reopened.backend.executeFunction("viaRecord", {})).toBe("3/one");
+    }).pipe(Effect.scoped, Effect.provide(environment))
+);

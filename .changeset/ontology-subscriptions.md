@@ -28,3 +28,5 @@ Pin trusted action providers with `{ external, version }`. Register them through
 Connect installs a versioned inventory in the existing credential namespace. Disconnect and forget actions now use owned receipts. If remote revocation fails, retry the same invocation ID to confirm local removal. Import connection lifecycle types from `@party-stack/ontology-backend` or the existing Connect exports.
 
 Install hosted Connect through `connectModule` and `makeConnectBindings` from `@party-stack/connect/server`. Manage public client registrations in releases, isolate personal accounts and renew credentials with a temporal subscription and a workflow. Credentials stay in the encrypted inventory. Deployment orders managed objects by their references. Unknown values now preserve undefined query literals and temporal values across generated schemas and JSON.
+
+Bind a row-scoped egress provider to an owned backend with `OwnedEgressProvider.bind`. Hosted Connect can issue per-account HTTP and WebSocket grants backed by the installed inventory. Each request still needs a visible grant and a matching origin. Replacing a login clears approvals.

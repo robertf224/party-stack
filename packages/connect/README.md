@@ -31,6 +31,7 @@ import { makeHost } from "@party-stack/ontology-host";
 import { provide } from "@party-stack/ontology-spec";
 import { eq, literal, user } from "@party-stack/ontology-spec/query/ir";
 import { build } from "@party-stack/ontology-storage/module";
+import { Effect } from "effect";
 
 const { connections } = provide(
     connectModule({
@@ -54,10 +55,12 @@ const { connections } = provide(
 
 // In an Effect scope with a Platform and an owner encryption keyring.
 // crm is a trusted ServiceConnector supplied by the deployment.
-const host = yield * makeHost(yield * makeConnectBindings({ services: [crm] }));
-yield * host.deploy("workspace", build(connections), { user: "installer" });
-const workspace = yield * host.bind("workspace", connections.ontology);
-const { backend } = yield * workspace.get({ user: authenticatedUserId });
+const openWorkspace = Effect.gen(function* () {
+    const host = yield* makeHost(yield* makeConnectBindings({ services: [crm] }));
+    yield* host.deploy("workspace", build(connections), { user: "installer" });
+    const workspace = yield* host.bind("workspace", connections.ontology);
+    return yield* workspace.get({ user: authenticatedUserId });
+});
 ```
 
 Derive the caller from authenticated application state. This implementation uses
@@ -78,6 +81,57 @@ user's access when the directory supplies the authority's user reference. Review
 workflow status through the installer's `workflows` view. A lost token exchange
 response can require a new sign-in. The workflow records only the connection,
 application and selected expiry, never the tokens.
+
+### Let code use a saved account
+
+Declare destinations on the account type. Supply the trusted connector to the
+host and bind public paths and methods on the implementation. The host creates
+one driver per destination in the credential owner's scope. No second manager
+or inventory lookup is needed.
+
+```ts
+import { egress as destination } from "@party-stack/ontology-spec";
+
+const instance = { id: "crm", service: crm.service, title: "CRM", instanceUrl: "https://crm.example" };
+const egress = { contacts: { objectType: "ApiKeyConnection", instance, version: "1" } } as const;
+const { connections } = provide(
+    connectModule({
+        manage: eq(user(), literal("installer")),
+        use: literal(true),
+        instances: [instance],
+        egress,
+    }),
+    {}
+);
+
+const release = build(
+    provide(connections, {
+        contacts: destination("contacts", { pathPrefix: "/api", methods: ["GET"] }),
+    })
+);
+
+const deployContacts = Effect.gen(function* () {
+    const bindings = yield* makeConnectBindings({ services: [crm], egress });
+    const host = yield* makeHost(bindings);
+    yield* host.deploy("contacts", release, { user: "installer" });
+    return yield* host.bind("contacts", connections.ontology);
+});
+```
+
+A signed-in member can run `connectApiKey` for the configured instance. An
+administrator can then invoke `setApiKeyAccess` with
+`{ connection: connectionId, access: { contacts: { egress: "contacts" } } }`.
+The owner can query `ApiKeyConnection.access` and open `access.contacts`
+through `ontology.egress.open`. The metadata projection excludes these grants.
+Administrator access to account metadata alone never grants use of a
+member's credential.
+
+`setOAuthAccess`, `setApiKeyAccess` and `setExternalSessionAccess` appear
+only for types with declared destinations. Each replaces the approved set.
+Pass `access: {}` to revoke all access for that connection. The host checks
+visibility and request bounds on every use, including through an open client.
+A new login or replacement key needs approval again. A routine token rotation
+keeps its existing grants.
 
 ## Native owner
 

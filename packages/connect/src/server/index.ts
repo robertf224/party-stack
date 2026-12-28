@@ -1,5 +1,5 @@
 export { connectModule, type ConnectModuleOptions } from "./module.js";
-export { makeConnectBindings, type ConnectBindingsOptions } from "../core/backend.js";
+export { makeConnectBindings, type ConnectBindingsOptions } from "./bindings.js";
 export { connectEgress, type ConnectEgressOptions } from "./egress.js";
 import { Clock, Effect, Schema } from "effect";
 import { connectError, type ConnectError } from "../core/errors.js";

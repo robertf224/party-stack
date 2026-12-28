@@ -9,7 +9,8 @@ import type { InstanceRequest } from "./binding.js";
 import type { BackendError } from "@party-stack/ontology-backend";
 import type {
     EgressProvider,
-    EgressTarget,
+    EgressTarget as Target,
+    OwnedBackendService,
     OpenEgress,
     OpenedEgress,
     ReferenceSnapshot,
@@ -17,9 +18,23 @@ import type {
 import type { EgressRequest, EgressReference, EgressBinding } from "@party-stack/ontology-spec";
 import type { ReleaseGraph, ReleaseNode } from "@party-stack/ontology-storage/module";
 
-export type { EgressProvider, EgressTarget, EgressGrant } from "@party-stack/ontology-backend/owned";
+export type { EgressProvider, EgressGrant } from "@party-stack/ontology-backend/owned";
 
-export function egressCatalog(input: Readonly<Record<string, EgressProvider>> = {}) {
+export type EgressTarget = Target & { readonly owned?: true };
+type Transport = Pick<EgressProvider, "fetch" | "createWebSocket">;
+/** Trusted code in an owned activation. The source property must be
+ * readable on each request. No backend travels in a grant or a release. */
+export interface OwnedEgressProvider extends Target {
+    readonly source: NonNullable<Target["source"]>;
+    readonly bind: (owner: OwnedBackendService) => Effect.Effect<Transport, BackendError, Scope.Scope>;
+}
+export type LocalEgress = ReadonlyMap<string, Transport>;
+const transport = (provider: Transport): Transport => ({
+    fetch: provider.fetch.bind(provider),
+    createWebSocket: provider.createWebSocket?.bind(provider),
+});
+
+export function egressCatalog(input: Readonly<Record<string, EgressProvider | OwnedEgressProvider>> = {}) {
     return new Map(
         Object.entries(input).map(([name, provider]) => {
             const { version, origin, source } = provider;
@@ -29,13 +44,17 @@ export function egressCatalog(input: Readonly<Record<string, EgressProvider>> = 
                 !version.trim() ||
                 url.protocol !== "https:" ||
                 url.origin !== origin ||
+                ("bind" in provider && !source) ||
                 (source && (!source.objectType.trim() || !source.property.trim()))
             )
                 throw new TypeError("Invalid egress target.");
             const pin: EgressTarget = Object.freeze({
                 version,
                 origin,
-                ...(provider.createWebSocket && { webSocket: true as const }),
+                ...("bind" in provider && { owned: true as const }),
+                ...(("bind" in provider ? provider.webSocket : provider.createWebSocket) && {
+                    webSocket: true as const,
+                }),
                 ...(source && {
                     source: Object.freeze({ objectType: source.objectType, property: source.property }),
                 }),
@@ -44,8 +63,8 @@ export function egressCatalog(input: Readonly<Record<string, EgressProvider>> = 
                 name,
                 {
                     pin,
-                    fetch: provider.fetch.bind(provider),
-                    createWebSocket: provider.createWebSocket?.bind(provider),
+                    driver: "bind" in provider ? undefined : transport(provider),
+                    bind: "bind" in provider ? provider.bind.bind(provider) : undefined,
                 },
             ] as const;
         })
@@ -53,12 +72,37 @@ export function egressCatalog(input: Readonly<Record<string, EgressProvider>> = 
 }
 type Registry = ReturnType<typeof egressCatalog>;
 
+/** Allocate a credential driver once per authority, within the same scope
+ * as its changes, encryption keys and storage. */
+export const localEgress = Effect.fnUntraced(function* (
+    node: ReleaseNode,
+    registry: Registry,
+    owner: OwnedBackendService
+) {
+    let drivers: Map<string, Transport> | undefined;
+    for (const { destination } of Object.values(node.egress ?? {})) {
+        const provider = registry.get(destination);
+        if (!provider?.bind || drivers?.has(destination)) continue;
+        const driver = yield* provider.bind(owner);
+        if (!!driver.createWebSocket !== !!provider.pin.webSocket)
+            return yield* failure("InvalidConfiguration", "Mismatched local egress transport.");
+        drivers ??= new Map();
+        drivers.set(destination, transport(driver));
+    }
+    return drivers;
+});
+
 export function egressPins(graph: ReleaseGraph, providers: Registry) {
     const pins = new Map<string, EgressTarget>();
     for (const node of Object.values(graph.nodes))
         for (const [slot, edge] of Object.entries(node.egress ?? {})) {
             const pin = providers.get(edge.destination)?.pin;
-            if (!pin || !!pin.source !== !!edge.reference || (edge.webSocket && !pin.webSocket))
+            if (
+                !pin ||
+                (pin.owned && node.implementation.kind !== "owned") ||
+                !!pin.source !== !!edge.reference ||
+                (edge.webSocket && !pin.webSocket)
+            )
                 throw new TypeError("Missing egress provider or mismatched source for " + slot + ".");
             const source = pin.source;
             if (source) {
@@ -108,6 +152,7 @@ export function bindEgress(
     node: ReleaseNode,
     request: InstanceRequest,
     registry: Registry,
+    local: () => LocalEgress | undefined,
     admit: Admission,
     verify: EgressCheck,
     forward: (ref: EgressReference) => ReturnType<OpenEgress>
@@ -118,15 +163,16 @@ export function bindEgress(
         ref?: EgressReference,
         snapshot?: ReferenceSnapshot
     ) {
-        const provider = registry.get(edge.destination);
+        const entry = registry.get(edge.destination);
+        const provider = entry?.driver ?? local()?.get(edge.destination);
         const pins = deployment.egress;
         const expected = pins && Object.hasOwn(pins, edge.destination) && pins[edge.destination];
-        if (!provider || !expected || identity(expected) !== identity(provider.pin))
+        if (!entry || !provider || !expected || identity(expected) !== identity(entry.pin))
             return yield* failure(
                 "InvalidConfiguration",
                 "The egress target changed. Deploy the reviewed target first."
             );
-        const { source, origin } = provider.pin;
+        const { source, origin } = entry.pin;
         if (
             source
                 ? source.objectType !== ref?.source?.objectType || source.property !== ref?.source?.property

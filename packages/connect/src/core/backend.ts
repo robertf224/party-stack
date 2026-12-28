@@ -4,6 +4,7 @@ import { and, eq, field } from "@party-stack/ontology-storage";
 import { buildModule } from "@party-stack/ontology-storage/module";
 import { Clock, Effect, Schema } from "effect";
 import { connectOntology } from "../spec/index.js";
+import { withoutApproval } from "./credential.js";
 import { connectError } from "./errors.js";
 import { maintainConnect, type ConnectSchedule } from "./maintenance.js";
 import { atomicActions, connectAction, deviceActions, hostedActions, inventory } from "./module.js";
@@ -44,14 +45,14 @@ export const connectBackendError = (error: ConnectError) =>
                 : "not-committed",
     });
 
-export type ConnectBindingsOptions = {
+export type ProviderOptions = {
     readonly oauth?: OAuthAuthorityOptions["oauth"];
     readonly services?: readonly ServiceConnector[];
 };
 
 type Owner = Pick<OAuthAuthorityOptions, "values" | "connectionProperties">;
-const makeOperations = Effect.fn("Connect.operations")(function* (
-    options: ConnectBindingsOptions,
+export const makeOperations = Effect.fn("Connect.operations")(function* (
+    options: ProviderOptions,
     device?: Owner
 ) {
     const hosted = !device;
@@ -310,7 +311,7 @@ const makeOperations = Effect.fn("Connect.operations")(function* (
                 if (name === "forgetApiKey") yield* store.delete("ApiKeyConnection", id);
                 else
                     yield* store.put("ApiKeyConnection", {
-                        ...current,
+                        ...withoutApproval(current, hosted),
                         apiKey: undefined,
                         status: "inactive",
                     });
@@ -321,7 +322,11 @@ const makeOperations = Effect.fn("Connect.operations")(function* (
                 const current = yield* store.get("ExternalSessionConnection", id);
                 if (!current) return yield* connectError("NotFound", "Connection is unavailable.");
                 if (name === "forgetExternalSession") yield* store.delete("ExternalSessionConnection", id);
-                else yield* store.put("ExternalSessionConnection", { ...current, status: "inactive" });
+                else
+                    yield* store.put("ExternalSessionConnection", {
+                        ...withoutApproval(current, hosted),
+                        status: "inactive",
+                    });
                 return (committed: ConnectStore) =>
                     Effect.gen(function* () {
                         const { value, service } = yield* instance(committed, current.serviceInstance);
@@ -372,12 +377,6 @@ const makeOperations = Effect.fn("Connect.operations")(function* (
     return { open, externalActions };
 });
 
-/** Trusted provider code lives in the host. A release only names the
- * versioned operations it imports. */
-export const makeConnectBindings = Effect.fn("Connect.bindings")(function* (options: ConnectBindingsOptions) {
-    const { externalActions } = yield* makeOperations(options);
-    return { externalActions };
-});
 /** Private credential authority exposed through ordinary ontology reads/actions.
  * Apply a server policy before serving untrusted callers: connection/token records,
  * principal binding, callback URLs and application access belong to that policy.

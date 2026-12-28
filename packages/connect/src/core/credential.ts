@@ -29,3 +29,10 @@ export function matchCredential(record: SavedConnection["value"]) {
 export const ObserveSocketCredential = Context.Reference<
     ((matches: ReturnType<typeof matchCredential>) => void) | undefined
 >("@party-stack/connect/ObserveSocketCredential", { defaultValue: () => undefined });
+
+/** Approval belongs to a login. Preserve it across token rotation, but
+ * never silently promote a fresh login just because its row ID is reused.
+ * Device extensions own their own fields. */
+export function withoutApproval<T extends object | undefined>(row: T, hosted?: boolean) {
+    return row && hosted && Object.hasOwn(row, "access") ? { ...row, access: undefined } : row;
+}

@@ -39,7 +39,16 @@ import {
     type Deployment,
     type Deployments,
 } from "./deployments.js";
-import { bindEgress, egressPins, egressCatalog, type EgressCheck, type EgressProvider } from "./egress.js";
+import {
+    bindEgress,
+    localEgress,
+    egressPins,
+    egressCatalog,
+    type LocalEgress,
+    type EgressCheck,
+    type EgressProvider,
+    type OwnedEgressProvider,
+} from "./egress.js";
 import { makeInstances } from "./instances.js";
 import { isolatedJavaScript } from "./isolated.js";
 import { makeParentObject, type ReferenceGrant } from "./parentObject.js";
@@ -63,7 +72,7 @@ export interface HostOptions extends FunctionResolvers {
     readonly deployments?: Deployments;
     /** Target-local drivers keyed by adapter binding name. The same ontology can use several. */
     readonly adapters?: Readonly<Record<string, BackendAdapter>>;
-    readonly egress?: Readonly<Record<string, EgressProvider>>;
+    readonly egress?: Readonly<Record<string, EgressProvider | OwnedEgressProvider>>;
     readonly idleRetentionMs?: number;
 }
 /** Trusted input from authentication, never from a release or RPC argument. */
@@ -465,12 +474,14 @@ export const makeHost = Effect.fn("Host.make")(function* (
         const request: InstanceRequest = Object.freeze({ ...invocation, partition });
         // A callback can outlive the initial lookup. Run the complete
         // grant again for every dispatch, including through parent references.
+        let drivers: LocalEgress | undefined;
         let upstreamEgress: BoundOntology["egress"];
         let egressGrant: EgressCheck = () => Effect.fail(failure("NotFound", "Resource not found."));
         const egress = bindEgress(
             node,
             request,
             registry,
+            () => drivers,
             (effect) => lock.read(check.pipe(Effect.andThen(effect)), true),
             (ref, snapshot) => egressGrant(ref, snapshot),
             (ref) => upstreamEgress?.open(ref) ?? Effect.fail(failure("NotFound", "Resource not found."))
@@ -566,6 +577,7 @@ export const makeHost = Effect.fn("Host.make")(function* (
                             expected: current ? revisionGuard(current) : null,
                         });
                         const backend = yield* installed.open;
+                        const drivers = yield* localEgress(node, registry, backend);
                         const active = catalog.check(deployment);
                         const scheduled = yield* activateSubscriptions(
                             graph.releases[impl.release]!.manifest,
@@ -582,10 +594,11 @@ export const makeHost = Effect.fn("Host.make")(function* (
                                 run: (work) => lock.read(active.pipe(Effect.andThen(work)), true),
                             }
                         );
-                        return { backend, ir, dashboard: scheduled?.dashboard };
+                        return { backend, ir, drivers, dashboard: scheduled?.dashboard };
                     }).pipe(Effect.provideService(Runtime, runtime)),
                 impl.storage
             );
+            drivers = instance.drivers;
             if (instance.dashboard && user !== undefined)
                 workflows = openWorkflows(instance.dashboard, user, guard);
             // Memory receipts cannot deduplicate retries after the instance exits.

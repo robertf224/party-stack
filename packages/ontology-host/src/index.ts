@@ -1,4 +1,4 @@
-export type { EgressProvider, EgressTarget, EgressGrant } from "./egress.js";
+export type { EgressProvider, OwnedEgressProvider, EgressTarget, EgressGrant } from "./egress.js";
 export type { DeploymentPlan, PlannedModule } from "./plan.js";
 export type { UserId } from "@party-stack/ontology-spec/utils";
 export { bindingReader } from "./authorization.js";

@@ -2,6 +2,7 @@ import { and, eq, field, gt, lte, ne, or } from "@party-stack/ontology-storage";
 import { Clock, Context, Effect, Layer, Schema, Redacted } from "effect";
 import * as oauth4webapi from "oauth4webapi";
 import { Temporal } from "temporal-polyfill";
+import { withoutApproval } from "./credential.js";
 import { connectError, type ConnectError } from "./errors.js";
 import type {
     ServiceInstanceRecord,
@@ -45,10 +46,10 @@ export interface BeginAuthorization {
     /** Trusted application fields; reserved attempt fields always take precedence. */
     properties?: Record<string, unknown>;
 }
-interface RefreshSelection {
-    readonly application: string;
-    readonly expiresAt: Temporal.Instant;
-}
+type RefreshSelection = { readonly application: string } & (
+    | { readonly expiresAt: Temporal.Instant }
+    | { readonly ciphertext: string | undefined }
+);
 export interface OAuthAuthorityService {
     connectionForApplication(
         applicationId: string
@@ -239,7 +240,7 @@ export function oauthOperations(options: OAuthAuthorityOptions) {
                     if (current) yield* store.delete("OAuthConnection", id);
                 } else if (current) {
                     yield* store.put("OAuthConnection", {
-                        ...current,
+                        ...withoutApproval(current, options.hosted),
                         status: "inactive",
                         operationId: undefined,
                         operationExpiresAt: undefined,
@@ -336,7 +337,9 @@ export const makeOAuthAuthority = (options: OAuthAuthorityOptions): Effect.Effec
                         selected &&
                         (current.status !== "active" ||
                             current.application !== selected.application ||
-                            !current.accessTokenExpiresAt?.equals(selected.expiresAt))
+                            ("expiresAt" in selected
+                                ? !current.accessTokenExpiresAt?.equals(selected.expiresAt)
+                                : current.accessToken?.ciphertext !== selected.ciphertext))
                     )
                         return current;
                     // A foreground request may retry an interrupted exchange. An unattended
@@ -638,7 +641,7 @@ export const makeOAuthAuthority = (options: OAuthAuthorityOptions): Effect.Effec
                             const next = yield* saveTokens(
                                 {
                                     ...extra,
-                                    ...current,
+                                    ...withoutApproval(current, options.hosted),
                                     id: connectionId,
                                     application: attempt.application,
                                     title: current?.title ?? application.title,
@@ -724,7 +727,7 @@ export const makeOAuthAuthority = (options: OAuthAuthorityOptions): Effect.Effec
                         if (existing) yield* busy(existing, true);
                         yield* store.put("OAuthConnection", {
                             ...input.properties,
-                            ...existing,
+                            ...withoutApproval(existing, options.hosted),
                             id: connectionId,
                             title: existing?.title ?? application.title,
                             application: application.id,

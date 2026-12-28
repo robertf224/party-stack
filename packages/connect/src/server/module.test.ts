@@ -1,12 +1,21 @@
 import { CurrentUser } from "@party-stack/ontology-backend/policy";
+import { materializeQuery } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { makeHost } from "@party-stack/ontology-host";
-import { compose, owned, implementation, schema as s, provide } from "@party-stack/ontology-spec";
+import {
+    egress as destination,
+    type EgressReference,
+    compose,
+    owned,
+    implementation,
+    schema as s,
+    provide,
+} from "@party-stack/ontology-spec";
 import { deleteObject } from "@party-stack/ontology-spec/program";
 import { eq, field, selectField, sub, literal, user } from "@party-stack/ontology-spec/query/ir";
 import { build, encodeGraph, decodeGraph } from "@party-stack/ontology-storage/module";
 import { MemoryRuntime, Platform } from "@party-stack/runtime";
-import { Clock, Effect } from "effect";
+import { Clock, Effect, Stream } from "effect";
 import { TestClock } from "effect/testing";
 import { Temporal } from "temporal-polyfill";
 import { expect, test } from "vite-plus/test";
@@ -357,3 +366,221 @@ testHosted(
         expect((yield* keys).rows[0]!.value.status).toBe("needs-auth");
     })
 );
+
+testHosted(
+    "the credential host rejects an unconfigured connector and invalid origins at binding time",
+    Effect.gen(function* () {
+        for (const target of [
+            { ...service, service: "missing" },
+            { ...service, instanceUrl: "http://crm.example.test" },
+        ]) {
+            const result = yield* Effect.flip(
+                makeConnectBindings({
+                    egress: { crm: { objectType: "ApiKeyConnection", version: "one", instance: target } },
+                    services: [{ service: "test", acquire: () => Effect.die("must not run") }],
+                })
+            );
+            expect(result).toMatchObject({ kind: "InvalidConfiguration" });
+        }
+    })
+);
+const crm = { instance: service, objectType: "ApiKeyConnection", version: "1" } as const;
+const accessDeployment = Effect.fnUntraced(function* () {
+    const egress = { crm };
+    const { connections } = provide(connectModule({ ...options, egress }), {});
+    const assembly = provide(connections, {
+        crm: destination("crm", { pathPrefix: "/api", methods: ["GET"] }),
+    });
+    const calls: { url: string; key: string }[] = [];
+    const host = yield* makeHost(
+        yield* makeConnectBindings({
+            egress,
+            services: [
+                {
+                    service: service.service,
+                    apiKey: () => Effect.succeed({ userId: "remote-account" }),
+                    acquire: ({ credential }) =>
+                        Effect.succeed({
+                            fetch: (request) =>
+                                Effect.gen(function* () {
+                                    calls.push({ url: request.url, key: yield* credential });
+                                    return new Response("OK");
+                                }),
+                            createWebSocket: () => Effect.die("Unexpected socket"),
+                        }),
+                },
+            ],
+        })
+    );
+    yield* host.deploy("saved", decodeGraph(encodeGraph(build(assembly))), caller);
+    const binding = yield* host.bind("saved", connections.ontology);
+    const admin = yield* binding.get(caller);
+    const alice = yield* binding.get({ user: "alice" });
+    const bob = yield* binding.get({ user: "bob" });
+    const login = {
+        id: "login",
+        name: "connectApiKey",
+        parameters: { serviceInstanceId: service.id, apiKey: "sensitive-key" },
+    };
+    const response = yield* alice.backend.applyAction(login);
+    const connection = (response.result as { connectionId: string }).connectionId;
+    const approve = (id: string, allow = true) => ({
+        id,
+        name: "setApiKeyAccess",
+        parameters: {
+            connection,
+            access: allow ? { crm: { egress: "crm" } } : {},
+        },
+    });
+    const document = {
+        select: [
+            sub("rows", {
+                from: { source: { objectType: "ApiKeyConnection" }, binding: "key" },
+                select: [
+                    selectField("id", field("key", "id")),
+                    selectField("access", field("key", "access")),
+                ],
+            }),
+        ],
+    };
+    const rows = alice.backend.query(document);
+    return { admin, alice, bob, connection, rows, calls, approve, login, document };
+});
+testHosted(
+    "an explicit approval lets the owner use the account and revocation fences an open client",
+    Effect.gen(function* () {
+        const { admin, alice, bob, connection, rows, calls, approve } = yield* accessDeployment();
+        const forged = {
+            egress: "crm",
+            source: { objectType: "ApiKeyConnection", primaryKey: connection, property: "access" },
+        };
+        expect(yield* Effect.isFailure(alice.egress!.open(forged))).toBe(true);
+        expect(yield* Effect.isFailure(alice.backend.applyAction(approve("self")))).toBe(true);
+        yield* admin.backend.applyAction(approve("grant"));
+        const [result] = (yield* rows).rows as [{ access: { crm: EgressReference } }];
+        expect(JSON.stringify(result)).not.toContain("sensitive");
+        expect(result.access).toMatchObject({ crm: forged });
+        const { crm } = result.access;
+        expect(yield* Effect.isFailure(bob.egress!.open(crm))).toBe(true);
+        expect(yield* Effect.isFailure(admin.egress!.open(crm))).toBe(true);
+        const client = yield* alice.egress!.open(crm);
+        expect(yield* Effect.isFailure(client.fetch("/other"))).toBe(true);
+        expect(yield* Effect.isFailure(client.fetch("/api/info", { method: "POST" }))).toBe(true);
+        expect(calls).toEqual([]);
+        expect((yield* client.fetch("/api/info")).status).toBe(200);
+        yield* admin.backend.applyAction(approve("revoke", false));
+        expect(yield* Effect.isFailure(client.fetch("/api/info"))).toBe(true);
+        expect(yield* Effect.isFailure(alice.egress!.open(crm))).toBe(true);
+        expect(calls).toEqual([{ url: service.instanceUrl + "/api/info", key: "sensitive-key" }]);
+    })
+);
+
+testHosted(
+    "a hosted HTTP request can renew its own token but a new login must be approved again",
+    Effect.gen(function* () {
+        const egress = { crm: { ...crm, objectType: "OAuthConnection" } } as const;
+        const { connections } = provide(connectModule({ ...options, egress }), {});
+        const graph = build(provide(connections, { crm: destination("crm") }));
+        const calls: string[] = [];
+        let issued = 0;
+        const host = yield* makeHost(
+            yield* makeConnectBindings({
+                egress,
+                services: [
+                    {
+                        service: service.service,
+                        oauth: () =>
+                            Effect.succeed({
+                                clientCredentials: Effect.sync(() => ({
+                                    accessToken: "token-" + ++issued,
+                                    accessTokenExpiresAt: tick(issued * 10_000),
+                                    userId: "provider",
+                                })),
+                                authorizationUrl: () => Effect.die("Unexpected login"),
+                                exchange: () => Effect.die("Unexpected exchange"),
+                                refresh: () => Effect.die("Unexpected refresh"),
+                            }),
+                        acquire: ({ credential }) =>
+                            Effect.succeed({
+                                fetch: () =>
+                                    Effect.gen(function* () {
+                                        calls.push(yield* credential);
+                                        return new Response("accepted");
+                                    }),
+                                createWebSocket: () => Effect.die("Unexpected socket"),
+                            }),
+                    },
+                ],
+            })
+        );
+        yield* host.deploy("crm", graph, caller);
+        const admin = yield* (yield* host.bind("crm", connections.ontology)).get(caller);
+        const login = (id: string) =>
+            admin.backend.applyAction({
+                name: "connectClientCredentials",
+                id,
+                parameters: { applicationId: robot.id },
+            });
+        const first = yield* login("first");
+        const { connectionId } = first.result as { connectionId: string };
+        yield* admin.backend.applyAction({
+            id: "grant",
+            name: "setOAuthAccess",
+            parameters: {
+                connection: connectionId,
+                access: { crm: { egress: "crm" } },
+            },
+        });
+        const handle = {
+            egress: "crm",
+            source: { objectType: "OAuthConnection", property: "access", primaryKey: connectionId },
+        };
+        const client = yield* admin.egress!.open(handle);
+        expect((yield* client.fetch("/api/me")).status).toBe(200);
+        // Renewal under the saved grant survives, even though it rotates the token.
+        expect(issued).toBe(2);
+        expect(calls).toEqual(["token-2"]);
+        yield* TestClock.adjust(9000);
+        expect(issued).toBe(2);
+        yield* admin.backend.applyAction({
+            id: "revoke",
+            name: "disconnectConnection",
+            parameters: { connectionId },
+        });
+        expect(yield* Effect.isFailure(client.fetch("/api/me"))).toBe(true);
+        expect((yield* login("next")).result).toEqual(first.result);
+        expect(yield* Effect.isFailure(client.fetch("/api/me"))).toBe(true);
+        expect(yield* Effect.isFailure(admin.egress!.open(handle))).toBe(true);
+        expect(calls).toEqual(["token-2"]);
+    })
+);
+
+test("a maintained query returns the same actionable handles as a snapshot and drops them on key replacement", () =>
+    Effect.runPromise(
+        Effect.gen(function* () {
+            const { admin, alice, document, rows, calls, approve, login } = yield* accessDeployment();
+            const stream = alice.backend.liveQuery?.(document);
+            if (!stream) throw new Error("Expected a maintained view");
+            const pull = yield* Stream.toPull(materializeQuery(stream));
+            expect(yield* pull).toEqual([yield* rows]);
+            yield* admin.backend.applyAction(approve("grant"));
+            const approved = yield* pull;
+            expect(approved).toEqual([yield* rows]);
+            const [key] = approved[0]!.rows as [{ access: { crm: EgressReference } }];
+            const client = yield* alice.egress!.open(key.access.crm);
+            yield* client.fetch("/api/me");
+            yield* alice.backend.applyAction({
+                ...login,
+                id: "change",
+                parameters: { ...login.parameters, apiKey: "replacement-key" },
+            });
+            const changed = yield* pull;
+            expect(changed).toEqual([yield* rows]);
+            expect(yield* Effect.isFailure(client.fetch("/api/me"))).toBe(true);
+            expect(calls).toHaveLength(1);
+        }).pipe(
+            Effect.scoped,
+            Effect.provide(Platform.layer(MemoryRuntime.layer)),
+            Effect.timeout("4 seconds")
+        )
+    ));
