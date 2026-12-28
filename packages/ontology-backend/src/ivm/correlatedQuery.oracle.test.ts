@@ -1,12 +1,13 @@
 import { it } from "@effect/vitest";
-import { Type as IRType, type OntologyIR, type QueryDocument } from "@party-stack/ontology-spec";
+import { Expression, Type as IRType, type OntologyIR, type QueryDocument } from "@party-stack/ontology-spec";
 import * as q from "@party-stack/ontology-spec/query/ir";
 import { Effect, Schema } from "effect";
+import { TestClock } from "effect/testing";
+import { Temporal } from "temporal-polyfill";
 import { expect, test } from "vitest";
-import { correlatedQuery } from "./correlatedQuery.js";
 import { durableOracle } from "./durableOracle.js";
 import { QueryInput, type SourceRow } from "./queryInput.js";
-import { queryOracle } from "./queryOracle.js";
+import { queryOracle, relationQuery, clockOracle } from "./queryOracle.js";
 import type { Key } from "@party-stack/ontology-storage";
 
 const ir: OntologyIR = {
@@ -87,7 +88,7 @@ const scenario = Schema.Struct({
 const exercise = (document: QueryDocument, trial: Schema.Schema.Type<typeof scenario>, local = false) =>
     Effect.gen(function* () {
         const inputs = document.inputs ? { omit: "3" } : undefined;
-        const plan = yield* correlatedQuery(
+        const plan = yield* relationQuery(
             { ir, context: {} },
             document,
             local ? { readFrom: "local", inputs } : {}
@@ -176,7 +177,7 @@ it.effect("maintaining local existence never widens a parent request on remote r
         const document = membership(false, false, true, 0, false, false);
         for (const readFrom of [undefined, "replica", "committed"] as const)
             expect(
-                yield* correlatedQuery({ ir, context: {} }, document, { readFrom, inputs: { omit: "3" } })
+                yield* relationQuery({ ir, context: {} }, document, { readFrom, inputs: { omit: "3" } })
             ).toBeUndefined();
     })
 );
@@ -194,7 +195,7 @@ test("a held input retains the original row until commit, even across an interme
 });
 
 test("cutting a key from the first page of a join leaves later batches live, and a shared key remains demanded", async () => {
-    const plan = await Effect.runPromise(correlatedQuery({ ir, context: {} }, query(false, true), {}));
+    const plan = await Effect.runPromise(relationQuery({ ir, context: {} }, query(false, true), {}));
     if (!plan) throw new Error("Expected maintained lookup");
     const tasks = new Map<Key, SourceRow>();
     for (let n = 0; n < 1000; n++) put(tasks, "t" + n, "0", "p" + n);
@@ -233,3 +234,54 @@ test("cutting a key from the first page of a join leaves later batches live, and
     expect([...initial].filter((id) => !changed.has(id))).toHaveLength(1);
     expect([...changed].join("")).not.toContain('"p0"');
 });
+
+it.effect("a clock admits and drops parents while retaining their child windows", ({ expect }) =>
+    Effect.gen(function* () {
+        const projects: SourceRow[] = Array.from({ length: 110 }, (_, i) => ({
+            key: String(i),
+            value: {
+                id: String(i),
+                label: "project-" + i,
+                until: Temporal.Instant.fromEpochMilliseconds(i + 1),
+            },
+        }));
+        const tasks: SourceRow[] = Array.from({ length: 550 }, (_, i) => ({
+            key: "task-" + i,
+            value: { id: "task-" + i, label: "child-" + i, owner: String(i % projects.length) },
+        }));
+        const timed = {
+            ...ir,
+            objectTypes: ir.objectTypes.map((t) =>
+                t.name !== "Project"
+                    ? t
+                    : {
+                          ...t,
+                          properties: [
+                              ...t.properties,
+                              { name: "until", displayName: "Until", type: IRType.timestamp({}) },
+                          ],
+                      }
+            ),
+        };
+        const root = query(true, false).select[0]!;
+        if (root.kind !== "sub") throw new Error("expected root");
+        const document = {
+            select: [
+                q.sub("root", { ...root.value.query, where: q.gt(q.field("p", "until"), Expression.now()) }),
+            ],
+        };
+        const run = clockOracle(timed, document, (t) => (t === "Project" ? projects : tasks));
+        yield* run(null);
+        yield* TestClock.setTime(1);
+        const work = yield* run([]);
+        expect(work).toBeLessThan(20);
+        projects[0] = {
+            key: "0",
+            value: { ...projects[0]!.value, until: Temporal.Instant.fromEpochMilliseconds(6) },
+        };
+        yield* run([{ objectType: "Project", key: "0" }]);
+        yield* TestClock.setTime(6);
+        tasks[1] = { key: "task-1", value: { ...tasks[1]!.value, owner: "12" } };
+        yield* run([{ objectType: "Task", key: "task-1" }]);
+    })
+);

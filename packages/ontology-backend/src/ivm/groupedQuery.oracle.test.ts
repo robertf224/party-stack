@@ -15,8 +15,7 @@ import {
 import { Effect, Schema } from "effect";
 import { expect } from "vitest";
 import { durableOracle } from "./durableOracle.js";
-import { groupedQuery } from "./groupedQuery.js";
-import { queryOracle } from "./queryOracle.js";
+import { queryOracle, relationQuery } from "./queryOracle.js";
 import type { SourceRow } from "./queryInput.js";
 
 const property = (name: string, type: Parameters<typeof Type.optional>[0]["type"]) => ({
@@ -87,7 +86,7 @@ const { document } = compileQuery({
     })),
 });
 const fixture = Effect.fnUntraced(function* () {
-    const plan = yield* groupedQuery({ ir, context: {} }, document, { readFrom: "local" });
+    const plan = yield* relationQuery({ ir, context: {} }, document, { readFrom: "local" });
     if (!plan) throw new Error("Expected maintained groups");
     const data = new Map<string, SourceRow>();
     const put = (row: Fact) => data.set(row.id, { key: row.id, value: row });
@@ -160,7 +159,7 @@ it.effect.prop(
 it.effect("aggregation never pulls an unbounded table from an upstream to maintain groups", () =>
     Effect.gen(function* () {
         for (const readFrom of ["replica", "committed", undefined] as const) {
-            expect(yield* groupedQuery({ ir, context: {} }, document, { readFrom })).toBeUndefined();
+            expect(yield* relationQuery({ ir, context: {} }, document, { readFrom })).toBeUndefined();
         }
     })
 );

@@ -1,7 +1,7 @@
 import { CurrentUser } from "@party-stack/ontology-backend/policy";
-import { materializeQuery } from "@party-stack/ontology-backend/query";
+import { liveQuery, materializeQuery, objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
-import { makeHost } from "@party-stack/ontology-host";
+import { makeHost, type BoundOntology } from "@party-stack/ontology-host";
 import {
     egress as destination,
     type EgressReference,
@@ -15,7 +15,7 @@ import { deleteObject } from "@party-stack/ontology-spec/program";
 import { eq, field, selectField, sub, literal, user } from "@party-stack/ontology-spec/query/ir";
 import { build, encodeGraph, decodeGraph } from "@party-stack/ontology-storage/module";
 import { MemoryRuntime, Platform } from "@party-stack/runtime";
-import { Clock, Effect, Stream } from "effect";
+import { Clock, Deferred, Effect, Option, Stream } from "effect";
 import { TestClock } from "effect/testing";
 import { Temporal } from "temporal-polyfill";
 import { expect, test } from "vite-plus/test";
@@ -48,7 +48,10 @@ const options = {
 };
 const caller = { user: "admin" };
 const tick = Temporal.Instant.fromEpochMilliseconds;
-const start = Effect.fnUntraced(function* (lostReply = false) {
+const start = Effect.fnUntraced(function* (
+    lostReply = false,
+    beforeRefresh: Effect.Effect<void> = Effect.void
+) {
     const { connections } = provide(connectModule(options), {});
     const graph = decodeGraph(encodeGraph(build(connections)));
     const requests: unknown[] = [];
@@ -56,6 +59,7 @@ const start = Effect.fnUntraced(function* (lostReply = false) {
         Effect.gen(function* () {
             const now = yield* Clock.currentTimeMillis;
             requests.push({ user: yield* CurrentUser, grant });
+            if (grant === "refresh") yield* beforeRefresh;
             if (lostReply && grant === "refresh") return yield* connectError("Provider", "Lost reply.", true);
             return {
                 userId: "shared-provider-account",
@@ -98,6 +102,28 @@ const start = Effect.fnUntraced(function* (lostReply = false) {
     return { host, plan, graph, binding, admin, requests, session, loggedOut };
 });
 
+// Advancing virtual time makes a renewal eligible. The encrypted store
+// can still be awaiting native I/O. Observe the outcome the user sees.
+const renewal = Effect.fnUntraced(function* (admin: BoundOntology) {
+    const activity = yield* admin.workflows!;
+    const document = objectDocument(objectSubset("WorkflowRun"), [
+        "status",
+        "action",
+        "attempts",
+        "requestedBy",
+    ]);
+    const frame = yield* materializeQuery(liveQuery(activity.backend, activity.ir, document)).pipe(
+        Stream.filter(({ rows }) =>
+            (rows as { status: string }[]).some((row) =>
+                ["completed", "failed", "uncertain", "retrying"].includes(row.status)
+            )
+        ),
+        Stream.runHead,
+        Effect.map(Option.getOrThrow)
+    );
+    return frame.rows;
+});
+
 test("a serialized installation provisions public client registrations and renews through a workflow", () =>
     Effect.runPromise(
         Effect.scoped(
@@ -123,7 +149,9 @@ test("a serialized installation provisions public client registrations and renew
                 yield* TestClock.adjust(8999);
                 expect(requests).toHaveLength(1);
                 yield* TestClock.adjust(1);
-                for (let i = 0; i < 100 && requests.length === 1; i++) yield* Effect.yieldNow;
+                expect(yield* renewal(yield* binding.get(caller))).toMatchObject([
+                    { status: "completed", action: "renewConnection", requestedBy: "admin" },
+                ]);
                 expect(requests).toEqual([
                     { user: "admin", grant: "client" },
                     { user: "admin", grant: "client" },
@@ -137,8 +165,11 @@ test("a serialized installation provisions public client registrations and renew
         ).pipe(Effect.provide(Platform.layer(MemoryRuntime.layer)), Effect.provide(TestClock.layer()))
     ));
 
-const setup = Effect.fnUntraced(function* (lostReply = false) {
-    const env = yield* start(lostReply);
+const setup = Effect.fnUntraced(function* (
+    lostReply = false,
+    beforeRefresh: Effect.Effect<void> = Effect.void
+) {
+    const env = yield* start(lostReply, beforeRefresh);
     const alice = yield* env.session("alice");
     const bob = yield* env.session("bob");
     const begin = (id: string, redirectUrl = oauth.redirectUrl, connectionId?: string) => ({
@@ -171,7 +202,12 @@ const testHosted = (
 testHosted(
     "OAuth grants are scoped to local owners even for an identical upstream identity",
     Effect.gen(function* () {
-        const { admin, alice, bob, begin, complete, requests } = yield* setup();
+        const requested = yield* Deferred.make<void>();
+        const reply = yield* Deferred.make<void>();
+        const { admin, alice, bob, begin, complete, requests, binding } = yield* setup(
+            false,
+            Deferred.succeed(requested, undefined).pipe(Effect.andThen(Deferred.await(reply)))
+        );
         expect(
             yield* Effect.isFailure(alice.applyAction(begin("foreign", "https://foreign.example.test")))
         ).toBe(true);
@@ -195,7 +231,17 @@ testHosted(
         yield* alice.applyAction(forget);
         expect((yield* alice.query(list)).rows).toHaveLength(0);
         yield* TestClock.adjust(9000);
-        for (let i = 0; i < 50 && requests.length < 3; i++) yield* TestClock.adjust(0);
+        // Hold the network response past the alarm. The owner can still
+        // serve reads while the provider is busy and has not rotated yet.
+        yield* Deferred.await(requested);
+        expect((yield* bob.query(list)).rows[0]?.value.renewAt).toEqual(tick(9000));
+        yield* Deferred.succeed(reply, undefined);
+        expect(yield* renewal(yield* binding.get(caller))).toMatchObject([
+            { status: "completed", action: "renewConnection", requestedBy: "admin" },
+        ]);
+        expect((yield* admin.query(list)).rows.map((row) => row.value)).toMatchObject([
+            { owner: "bob", renewAt: tick(18_000) },
+        ]);
         expect(requests).toEqual([
             { user: "alice", grant: "exchange" },
             { user: "bob", grant: "exchange" },
@@ -294,7 +340,7 @@ for (const remove of [true, false])
                 expect(yield* Effect.isFailure(binding.get(caller))).toBe(true);
             }
             yield* TestClock.adjust(10000);
-            for (let i = 0; i < 20 && calls === 1; i++) yield* TestClock.adjust(0);
+            if (!remove) expect(yield* renewal(admin)).toMatchObject([{ status: "completed" }]);
             expect(calls).toBe(remove ? 1 : 2);
         })
     );
@@ -305,10 +351,10 @@ testHosted(
         const { alice, begin, complete, requests, binding } = yield* setup(true);
         yield* alice.applyAction(complete(yield* alice.applyAction(begin("login"))));
         yield* TestClock.adjust(9000);
-        const activity = yield* (yield* binding.get(caller)).workflows!;
+        const admin = yield* binding.get(caller);
+        const activity = yield* admin.workflows!;
         const log = activity.backend.query(objectSubset("WorkflowRun"));
-        yield* TestClock.adjust(0);
-        expect((yield* log).rows.map((row) => row.value)).toMatchObject([
+        expect(yield* renewal(admin)).toMatchObject([
             { status: "uncertain", attempts: 1, requestedBy: "admin", action: "renewConnection" },
         ]);
         yield* TestClock.adjust(2 * 60_000);

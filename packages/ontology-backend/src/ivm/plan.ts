@@ -2,8 +2,8 @@ import { validateQueryDocument } from "@party-stack/ontology-spec/query/ir";
 import { orderedChanges } from "@party-stack/ontology-storage/query";
 import { Effect } from "effect";
 import { BackendError } from "../errors.js";
-import { correlatedQuery } from "./correlatedQuery.js";
-import { groupedQuery } from "./groupedQuery.js";
+import { correlationPlan, startCorrelation } from "./correlatedQuery.js";
+import { groupPlans, startGroups } from "./groupedQuery.js";
 import {
     exactInput,
     inputBinding,
@@ -58,9 +58,9 @@ export const flatPlan = Effect.fnUntraced(function* (
     };
 });
 
-/** A single incremental plan for a document. The caller decides whether
- * inputs come from leased replica demand or a local committed snapshot. */
-export const planIncremental = Effect.fnUntraced(function* (
+/** Compile physical inputs independently of their lifetime. Clock ticks
+ * rebind the root predicates without replacing any maintained results. */
+export const lowerIncremental = Effect.fnUntraced(function* (
     source: InputSource,
     document: QueryDocument,
     settings: PlanOptions,
@@ -68,8 +68,32 @@ export const planIncremental = Effect.fnUntraced(function* (
 ) {
     const flat = yield* flatPlan(source, document, settings, limits);
     if (flat) return { kind: "flat" as const, ...flat };
+    const groups = yield* groupPlans(source, document, settings);
+    if (groups) return { kind: "groups" as const, groups };
+    const relation = yield* correlationPlan(source, document, settings, limits);
+    if (relation) return { kind: "correlation" as const, relation };
+});
+
+type Lowered = NonNullable<Effect.Success<ReturnType<typeof lowerIncremental>>>;
+
+export function startIncremental(plan: Lowered, settings: PlanOptions) {
+    if (plan.kind === "flat") return plan;
     const evaluate =
-        (yield* groupedQuery(source, document, settings)) ??
-        (yield* correlatedQuery(source, document, settings, limits));
-    if (evaluate) return { kind: "relations" as const, evaluate };
+        plan.kind === "groups" ? startGroups(plan.groups) : startCorrelation(plan.relation, settings);
+    return { kind: "relations" as const, evaluate };
+}
+
+export function rootScans(plan: Lowered) {
+    const roots = plan.kind === "groups" ? plan.groups : [plan.kind === "flat" ? plan : plan.relation];
+    return new Map(roots.map(({ name, request }) => [name, request.scan]));
+}
+
+export const planIncremental = Effect.fnUntraced(function* (
+    source: InputSource,
+    document: QueryDocument,
+    settings: PlanOptions,
+    limits?: ReadLimits
+) {
+    const plan = yield* lowerIncremental(source, document, settings, limits);
+    if (plan) return startIncremental(plan, settings);
 });

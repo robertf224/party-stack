@@ -1,5 +1,5 @@
 import { compileEffectStruct } from "@party-stack/ontology-spec/effect";
-import { validateQueryDocument } from "@party-stack/ontology-spec/query/ir";
+import { planTemporalQuery, validateQueryDocument } from "@party-stack/ontology-spec/query/ir";
 import { field, local, selectField, sub, type ObjectSubset } from "@party-stack/ontology-spec/query/ir";
 import { fieldValues } from "@party-stack/ontology-storage";
 import { Effect, Stream, Schema } from "effect";
@@ -79,6 +79,9 @@ export function validateMaintenance(
     limits?: ReadLimits
 ): MaintainQuery {
     return (document, settings) => {
+        // Native adapter maintenance operates over deterministic documents.
+        // The outer clock planner supplies a bound document with its heads.
+        if (planTemporalQuery(document)) return;
         const issues = validateQueryDocument(ir, document);
         if (issues.length)
             return Stream.fail(

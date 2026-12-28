@@ -14,7 +14,7 @@ export function windowChanges<A>(query: Query) {
             : query.limit === undefined
               ? Infinity
               : Math.min(Number.MAX_SAFE_INTEGER, offset + query.limit);
-    const scan: Query =
+    let scan: Query =
         offset === 0
             ? query
             : {
@@ -22,7 +22,14 @@ export function windowChanges<A>(query: Query) {
                   offset: undefined,
                   limit: limit === Infinity ? undefined : limit,
               };
-    const matches = compileFilter(query.where);
+    let matches = compileFilter(query.where);
+    // Only the predicate may change. The caller must include every key
+    // crossing between the previous and the new predicate in this update.
+    const rebind = (where: Query["where"]) => {
+        if (scan.where === where) return;
+        scan = { ...scan, where };
+        matches = compileFilter(where);
+    };
     const index = orderedIndex<Row<A>>(scan);
     const skipped = () => new Set(index.slice(0, offset).map((cursor) => cursor.key));
     let hidden = new Set<Key>();
@@ -88,5 +95,14 @@ export function windowChanges<A>(query: Query) {
     };
     // A durable reader can restore cursors without copying row payloads.
     // It fetches any previously hidden rows that enter the result on demand.
-    return { scan, start, update, restore, position: (key: Key) => index.get(key)?.cursor };
+    return {
+        get scan() {
+            return scan;
+        },
+        start,
+        update,
+        restore,
+        rebind,
+        position: (key: Key) => index.get(key)?.cursor,
+    };
 }

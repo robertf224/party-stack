@@ -1,8 +1,17 @@
+import {
+    committedQuery,
+    localProgress,
+    maintainedResults,
+    mergeWrites,
+    type QueryReader,
+    type QueryWrites,
+} from "@party-stack/ontology-backend/query";
 import { getVisible, getVisibleMany } from "@party-stack/ontology-storage/overlay";
 import { afterCursor, compileFilter, windowChanges } from "@party-stack/ontology-storage/query";
 import { Table } from "@party-stack/ontology-storage/tables";
-import { Effect, Stream } from "effect";
+import { Effect, PubSub, Stream } from "effect";
 import type { BackendError } from "@party-stack/ontology-backend";
+import type { OntologyIR, QueryDocument } from "@party-stack/ontology-spec";
 import type { Key, Query, Row } from "@party-stack/ontology-storage";
 import type { Overlay } from "@party-stack/ontology-storage/overlay";
 import type { ReadTransaction, Transaction } from "@party-stack/ontology-storage/tables";
@@ -255,4 +264,54 @@ export function observeRows(options: {
             );
         })
     );
+}
+
+/** A resident view and a server view share the same reducers. The replica
+ * has a different snapshot fence and can include unconfirmed local edits.
+ * Attach before reading, then fall back to a fresh snapshot on any gap. */
+export function residentQuery(source: {
+    readonly ir: OntologyIR;
+    readonly context?: Record<string, unknown>;
+    readonly changes: Effect.Effect<PubSub.Subscription<VisibleCommit>, BackendError, Scope.Scope>;
+    readonly snapshot: <A>(
+        read: (revision: number, reader: QueryReader) => Effect.Effect<A, BackendError>
+    ) => Effect.Effect<A, BackendError>;
+}) {
+    return (document: QueryDocument, inputs?: Record<string, unknown>) =>
+        Stream.unwrap(
+            Effect.gen(function* () {
+                const changes = yield* source.changes;
+                const maintain = committedQuery(source, document, inputs);
+                let revision: number | undefined;
+                let pending: QueryWrites | null = null;
+                const wait = Effect.gen(function* () {
+                    for (;;) {
+                        let updated = false;
+                        for (const commit of yield* PubSub.takeAll(changes)) {
+                            if (revision !== undefined && commit.revision <= revision) continue;
+                            updated = true;
+                            pending =
+                                commit.reset || commit.previous !== revision
+                                    ? null
+                                    : (mergeWrites(pending, commit.changes) ?? null);
+                            revision = commit.revision;
+                        }
+                        if (updated) return;
+                    }
+                });
+                const read = source.snapshot((current, reader) =>
+                    Effect.gen(function* () {
+                        const tick = yield* maintain(reader, revision === current ? pending : null);
+                        revision = current;
+                        pending = [];
+                        if (tick)
+                            return {
+                                next: tick.next,
+                                batch: { ...tick.batch, ...localProgress, revision: current },
+                            };
+                    })
+                );
+                return maintainedResults(wait, read);
+            })
+        );
 }

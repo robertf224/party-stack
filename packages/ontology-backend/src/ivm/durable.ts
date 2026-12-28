@@ -2,11 +2,9 @@ import { planTemporalQuery } from "@party-stack/ontology-spec/query/ir";
 import { Clock, Effect } from "effect";
 import { BackendError } from "../errors.js";
 import { changedKeys, clockChanges, type DirtyKeys } from "./clock.js";
-import { correlationPlan } from "./correlatedQuery.js";
-import { groupPlans } from "./groupedQuery.js";
 import { groupState } from "./groupState.js";
 import { joinState } from "./joinState.js";
-import { flatPlan } from "./plan.js";
+import { lowerIncremental } from "./plan.js";
 import { selectChanges, type SelectionDelta } from "./selection.js";
 import { queryState, type QueryState, type StateBinding } from "./state.js";
 import type { QueryReduction } from "./committed.js";
@@ -89,17 +87,13 @@ export function durableSelection<Row>(
         Effect.fnUntraced(function* (reader, writes) {
             const at = yield* Clock.currentTimeMillis;
             const current = temporal?.snapshot(at) ?? document;
-            const flat = yield* flatPlan(source, current, { readFrom: "local", inputs });
-            const groups =
-                !flat && current.select.length === 1
-                    ? yield* groupPlans(source, current, { readFrom: "local", inputs })
-                    : undefined;
-            const group = groups?.[0];
-            const relation =
-                !flat && !group
-                    ? yield* correlationPlan(source, current, { readFrom: "local", inputs })
-                    : undefined;
-            if (!flat && !relation && (!group || group.cardinality !== "many")) return;
+            const plan = yield* lowerIncremental(source, current, { readFrom: "local", inputs });
+            if (
+                !plan ||
+                (plan.kind === "groups" &&
+                    (plan.groups.length !== 1 || plan.groups[0]!.cardinality !== "many"))
+            )
+                return;
             const state = yield* queryState(options, writes === null, at);
             const dirty: DirtyKeys = new Map();
             if (!state.first)
@@ -109,14 +103,17 @@ export function durableSelection<Row>(
                 : undefined;
             if (temporal && !time) return;
             const retry = yield* state.slot<Key>("result").get(options.due ?? []);
-            if (relation) {
+            if (plan.kind === "correlation") {
+                const { relation } = plan;
                 const result = yield* joinState(state, reader, relation, dirty, [...retry.values()]);
                 return yield* selectKeys(state, options, relation.name, result, time?.next);
             }
-            if (!flat) {
-                const result = yield* groupState(state, reader, group!, dirty, [...retry.values()]);
-                return yield* selectKeys(state, options, group!.name, result, time?.next);
+            if (plan.kind === "groups") {
+                const group = plan.groups[0]!;
+                const result = yield* groupState(state, reader, group, dirty, [...retry.values()]);
+                return yield* selectKeys(state, options, group.name, result, time?.next);
             }
+            const flat = plan;
             const keys = changedKeys(dirty, flat.request.scan.objectType);
             for (const key of retry.values()) keys.add(key);
             const result = yield* selectChanges(reader, state, flat.request.scan, [...keys], "window");

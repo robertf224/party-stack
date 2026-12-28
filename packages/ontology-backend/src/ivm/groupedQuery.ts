@@ -88,32 +88,29 @@ export const groupPlans = Effect.fnUntraced(function* (
             project,
             query: plan.query,
             objectType,
+            request: {
+                ontology: from.source.ontology,
+                scan: { objectType, query: plan.query.where ? { where: plan.query.where } : undefined },
+            },
         });
     }
     return plans;
 });
-export const groupedQuery = Effect.fnUntraced(function* (
-    source: InputSource,
-    document: QueryDocument,
-    settings: PlanOptions
-): Effect.fn.Return<IncrementalQuery | undefined, BackendError> {
-    const plans = yield* groupPlans(source, document, settings);
-    if (!plans) return;
+export function startGroups(
+    plans: NonNullable<Effect.Success<ReturnType<typeof groupPlans>>>
+): IncrementalQuery {
     const readers = plans.map((plan) => {
-        const { name, cardinality, objectType, project, orderBy, page } = plan;
+        const { name, cardinality, project, orderBy, page } = plan;
         const groups = groupChanges(plan.query);
         const output = orderedChanges<GroupValue, Entity>(
             { orderBy },
             (row, previous) => project(row.value, previous),
             page
         );
-        const request = {
-            ontology: plan.ontology,
-            scan: { objectType, query: plan.query.where ? { where: plan.query.where } : undefined },
-        };
+        const request = plan.request;
         let initialized = false;
         return Effect.fnUntraced(function* (read: Read) {
-            const input = yield* read(request);
+            const input = yield* read(request, name);
             return (roots: Record<string, LiveQueryChange>) => {
                 const { rows, removed } = groups(input.before, input.current);
                 const delta = initialized
@@ -137,4 +134,4 @@ export const groupedQuery = Effect.fnUntraced(function* (
             return roots;
         };
     });
-});
+}

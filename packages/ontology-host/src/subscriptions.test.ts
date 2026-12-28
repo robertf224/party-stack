@@ -1,6 +1,6 @@
 import { it } from "@effect/vitest";
 import { CurrentExecutionContext, CurrentUser } from "@party-stack/ontology-backend/policy";
-import { materializeQuery } from "@party-stack/ontology-backend/query";
+import { liveQuery, materializeQuery, type LiveQueryBatch } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { makeReplica } from "@party-stack/ontology-replica";
 import { onEnter, egress, provide } from "@party-stack/ontology-spec";
@@ -851,4 +851,44 @@ it.effect.each(["granted", "revoked", "redeployed", "restricted", "unrelated"] a
                 ]);
             }
         }).pipe(Effect.scoped, Effect.provide(platform))
+);
+
+it.effect("a projected clock observes only the authorized heads and removals", ({ expect }) =>
+    Effect.gen(function* () {
+        const host = yield* makeHost();
+        yield* host.deploy("calendar", build(scheduled));
+        const binding = yield* host.bind("calendar", ontology);
+        const { backend: edit } = yield* binding.get({ user: "editor" });
+        const robot = yield* binding.get({ user: "robot" });
+        const insert = (id: string, owner: string, at: number) =>
+            edit.applyAction({
+                id,
+                name: "add",
+                parameters: { id, owner, at: Temporal.Instant.fromEpochMilliseconds(at), sent: false },
+            });
+        yield* insert("hidden", "bob", 10);
+        yield* insert("mine", "robot", 20);
+        const frames: LiveQueryBatch[] = [];
+        const { document } = compileQuery({ due });
+        const consumer = yield* liveQuery(robot.backend, robot.ir, document).pipe(
+            Stream.runForEach((frame) =>
+                Effect.sync(() => {
+                    frames.push(frame);
+                })
+            ),
+            Effect.forkScoped
+        );
+        yield* TestClock.adjust(10);
+        expect(consumer.pollUnsafe()).toBeUndefined();
+        expect(frames).toMatchObject([{ reset: true, roots: { due: { rows: [] } } }]);
+        yield* TestClock.adjust(10);
+        expect(frames[1]).toMatchObject({
+            reset: false,
+            roots: { due: { rows: [{ value: { task: "mine" } }] } },
+        });
+        yield* robot.backend.applyAction({ id: "done", name: "finish", parameters: { task: "mine" } });
+        yield* TestClock.adjust(0);
+        expect(frames[2]).toMatchObject({ reset: false, roots: { due: { removed: ["mine"] } } });
+        expect(frames.map((b) => Object.keys(b.roots))).toEqual([["due"], ["due"], ["due"]]);
+    }).pipe(Effect.scoped, Effect.provide(platform))
 );

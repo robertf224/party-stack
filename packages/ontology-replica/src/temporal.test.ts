@@ -4,12 +4,14 @@ import { querySnapshots } from "@party-stack/ontology-backend/query";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { schema as s } from "@party-stack/ontology-spec";
 import { and, compileQuery, gt, lte, now, queryBuilder } from "@party-stack/ontology-spec/query";
+import { evaluateQuery } from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
-import { Clock, Effect, Exit, Fiber, Schema, Scope, Stream } from "effect";
+import { Clock, Effect, Exit, Fiber, PubSub, Schema, Scope, Stream } from "effect";
 import { TestClock } from "effect/testing";
 import { Temporal } from "temporal-polyfill";
 import { QueryDemandObserver } from "./queryRows.js";
 import { makeReplica } from "./service.js";
+import { residentQuery, type VisibleCommit } from "./visible.js";
 
 const ir = s.ontology({
     id: "schedule",
@@ -202,4 +204,79 @@ it.effect(
             yield* Fiber.interrupt(stream);
         }),
     10000
+);
+
+it.effect("clock ticks, backpressure and visible commit gaps share one local snapshot fence", ({ expect }) =>
+    Effect.gen(function* () {
+        const commits = yield* PubSub.sliding<VisibleCommit>(1);
+        let revision = 0;
+        const slot = (id: string, from: number, until: number) => ({
+            key: id,
+            value: {
+                id,
+                from: Temporal.Instant.fromEpochMilliseconds(from),
+                until: Temporal.Instant.fromEpochMilliseconds(until),
+                label: "",
+            },
+        });
+        const rows = new Map([slot("a", 0, 6), slot("b", 2, 20), slot("c", 5, 18)].map((r) => [r.key, r]));
+        const write = (id: string, from: number, until: number) => {
+            rows.set(id, slot(id, from, until));
+            const previous = revision++;
+            return PubSub.publish(commits, {
+                revision,
+                previous,
+                reset: false,
+                changes: [{ objectType: "Slot", key: id }],
+            });
+        };
+        const view = residentQuery({
+            ir,
+            changes: PubSub.subscribe(commits),
+            snapshot: (run) =>
+                Effect.suspend(() =>
+                    run(revision, {
+                        ir,
+                        loadSubset: (_, query) => Effect.succeed(evaluateQuery([...rows.values()], query)),
+                    })
+                ),
+        });
+        const pull = yield* Stream.toPull(view(document));
+        const frame = Effect.map(pull, (batch) => batch[0]!);
+        expect(yield* frame).toMatchObject({
+            reset: true,
+            revision: 0,
+            completeness: "local",
+            roots: { open: { rows: [{ key: "a" }] } },
+        });
+        // The subscriber is paused through three deadlines and a data edit.
+        yield* TestClock.adjust(7);
+        yield* write("d", 0, 11);
+        expect(yield* frame).toMatchObject({
+            reset: false,
+            revision: 1,
+            roots: { open: { removed: ["a"], rows: [{ key: "b" }, { key: "c" }, { key: "d" }] } },
+        });
+        yield* write("b", 0, 3);
+        expect(yield* frame).toMatchObject({
+            reset: false,
+            revision: 2,
+            roots: { open: { removed: ["b"] } },
+        });
+        // Overrun the single-entry history. A fresh snapshot must include
+        // the lost edit even when the last change concerned another key.
+        yield* write("c", 0, 6);
+        yield* write("e", 1, 30);
+        expect(yield* frame).toMatchObject({
+            reset: true,
+            revision: 4,
+            roots: { open: { rows: [{ key: "d" }, { key: "e" }] } },
+        });
+        yield* TestClock.adjust(5);
+        expect(yield* frame).toMatchObject({
+            reset: false,
+            revision: 4,
+            roots: { open: { removed: ["d"] } },
+        });
+    })
 );

@@ -148,7 +148,13 @@ export type { DemandPolicy } from "./demandCache.js";
 import { compareCursors } from "@party-stack/ontology-storage/query";
 import { queryCache, queryBinding, type ReplicaHead } from "./queryCache.js";
 import { affectsCoverage, markQuery, retentionQuery } from "./retention.js";
-import { trackVisible, observeRows, type VisibleCommit, type ReplicaRowsBatch } from "./visible.js";
+import {
+    trackVisible,
+    observeRows,
+    residentQuery,
+    type VisibleCommit,
+    type ReplicaRowsBatch,
+} from "./visible.js";
 import type { Evidence } from "./queryProgress.js";
 import type {
     ActionRequest,
@@ -257,6 +263,7 @@ export interface ReplicaService extends OwnedReadTransaction {
         ) => Effect.Effect<A, BackendError | OntologyStorageError>
     ) => Effect.Effect<A, BackendError>;
     readonly visibleChanges: Effect.Effect<Stream.Stream<void>, BackendError, Scope.Scope>;
+    readonly residentQuery: ReturnType<typeof residentQuery>;
     readonly visibleRevision: (tx: ReadTransaction) => Effect.Effect<number, OntologyStorageError>;
     /** Read a local observation fence from this replica's own storage. */
     readonly readVisibleRevision: Effect.Effect<number, BackendError>;
@@ -6448,6 +6455,24 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                 )
             )
         ),
+        residentQuery: residentQuery({
+            ir: options.ir,
+            context: options.context,
+            changes: access(PubSub.subscribe(visibleEvents)),
+            snapshot: (read) =>
+                access(
+                    tables.read((tx) =>
+                        Effect.gen(function* () {
+                            const { loadSubset } = reader(tx, false);
+                            return yield* read(yield* visibleRevision(tx), {
+                                ir: options.ir,
+                                loadSubset: (type, query) =>
+                                    Effect.map(loadSubset(type, query), (rows) => publicRows(type, rows)),
+                            });
+                        })
+                    )
+                ),
+        }),
         visibleRevision,
         readVisibleRevision: access(tables.read(visibleRevision)),
         defaultResultType: options.live === false ? "complete" : "cached",

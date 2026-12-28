@@ -1,12 +1,20 @@
+import { planTemporalQuery, type TemporalQueryPlan } from "@party-stack/ontology-spec/query/ir";
 import { Effect, Queue, Stream, type Scope } from "effect";
 import { CurrentExecutionContext } from "../policy.js";
 import { policyDependencies } from "../policy/planner.js";
 import { queryObjectTypes } from "../query.js";
 import { resultChanges } from "../queryChanges.js";
+import { observeClock } from "../queryClock.js";
 import { validateMaintenance } from "../queryPlanner.js";
 import { objectDocument } from "../queryPlanner.js";
 import { objectSubset } from "../subset.js";
-import { committedQuery, mergeWrites, type QueryWrites, type QueryMaintenance } from "./committed.js";
+import {
+    committedQuery,
+    maintainedResults,
+    mergeWrites,
+    type QueryWrites,
+    type QueryMaintenance,
+} from "./committed.js";
 import type { BackendError } from "../errors.js";
 import type { OwnedStorageService } from "../owned.js";
 import type { BackendQuery, MaintainQuery } from "../query.js";
@@ -130,15 +138,18 @@ function liveFromInputs(
     ir: OntologyIR,
     open: Effect.Effect<QueryMaintenance>
 ): MaintainQuery {
-    return validateMaintenance(ir, (document, settings) => {
-        if (settings?.readLimits) return;
-        const acquire = observe(document);
-        if (!acquire) return;
-        return Stream.unwrap(
+    const subscribe = (
+        document: QueryDocument,
+        settings: Parameters<MaintainQuery>[1],
+        acquire: NonNullable<ReturnType<ObserveInputs>>,
+        clock?: TemporalQueryPlan
+    ) =>
+        Stream.unwrap(
             Effect.gen(function* () {
                 const queue = yield* Queue.sliding<void>(1);
+                const wake = Effect.asVoid(Queue.offer(queue, undefined));
                 const plan = yield* open;
-                const maintain = plan(document, (source) =>
+                const maintain = plan(clock?.dependencies ?? document, (source) =>
                     committedQuery(source, document, settings?.inputs)
                 );
                 const diff = resultChanges();
@@ -146,7 +157,7 @@ function liveFromInputs(
                 const take = yield* acquire((error) =>
                     Effect.suspend(() => {
                         failed ??= error;
-                        return Effect.asVoid(Queue.offer(queue, undefined));
+                        return wake;
                     })
                 );
                 let first = true;
@@ -158,15 +169,29 @@ function liveFromInputs(
                         const result = yield* maintain(first ? Effect.succeed(null) : batch);
                         first = false;
                         if (result) return result;
+                        if (clock) return;
                         incremental = false;
                     }
-                    return diff(yield* query(document, settings));
+                    return { batch: diff(yield* query(document, settings)) };
                 });
-                return Stream.concat(Stream.make(undefined), Stream.fromQueue(queue)).pipe(
-                    Stream.mapEffect(() => read),
-                    Stream.filter((batch) => batch.reset || Object.keys(batch.roots).length > 0)
-                );
+                return maintainedResults(Queue.take(queue), read);
             })
         );
-    });
+    return (document, settings) => {
+        const clock = planTemporalQuery(document);
+        const openValidated: MaintainQuery = (_, bound) => {
+            if (bound?.readLimits) return;
+            const acquire = observe(clock?.dependencies ?? document);
+            if (!acquire) return;
+            const maintained = subscribe(document, bound, acquire, clock);
+            if (!clock) return maintained;
+            // Dynamic masks and residual predicates require the general
+            // executor. Release the incremental reader before opening it.
+            return Stream.concat(
+                maintained,
+                observeClock(clock, (snapshot) => subscribe(snapshot, bound, acquire))
+            );
+        };
+        return validateMaintenance(ir, openValidated)(clock?.snapshot(0) ?? document, settings);
+    };
 }

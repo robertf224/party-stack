@@ -9,7 +9,9 @@ import type { Effect } from "effect";
 
 export type Entity = Record<string, unknown>;
 export type SourceRow = Row<Entity>;
-export type Read = (request: BoundedInput) => Effect.Effect<QueryInput, BackendError>;
+/** Root predicates may be rebound to a later clock instant. Child
+ * requests keep their ordinary physical identity across clock ticks. */
+export type Read = (request: BoundedInput, root?: string) => Effect.Effect<QueryInput, BackendError>;
 export type Roots = Readonly<Record<string, LiveQueryChange>>;
 // Reading may suspend and retry. The synchronous commit runs exactly once,
 // after all inputs have settled and the result is ready to publish.

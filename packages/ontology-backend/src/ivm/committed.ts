@@ -1,9 +1,12 @@
+import { planTemporalQuery } from "@party-stack/ontology-spec/query/ir";
 import { field, inArray, type Key } from "@party-stack/ontology-storage";
 import { windowChanges } from "@party-stack/ontology-storage/query";
 import { Table } from "@party-stack/ontology-storage/tables";
-import { Effect } from "effect";
+import { Clock, Effect, Stream } from "effect";
+import { waitForQueryBoundary } from "../queryClock.js";
 import { complete } from "../queryProgress.js";
-import { planIncremental } from "./plan.js";
+import { changedKeys, clockChanges, type DirtyKeys } from "./clock.js";
+import { lowerIncremental, rootScans, startIncremental } from "./plan.js";
 import { QueryInput, type Entity, type Roots, type SourceRow } from "./queryInput.js";
 import type { BackendError } from "../errors.js";
 import type { QueryReader } from "../query.js";
@@ -70,7 +73,7 @@ function inputWindow({ objectType, query = {} }: CompiledSubset) {
         }
         return state;
     });
-    return { read, state };
+    return { read, state, rebind: window.rebind };
 }
 
 /** The reader supplies one committed snapshot for every input of a tick.
@@ -81,37 +84,54 @@ export function committedQuery(
     document: QueryDocument,
     inputs?: Record<string, unknown>
 ) {
-    const compile = planIncremental(source, document, { readFrom: "local", inputs });
-    type Plan = Effect.Success<typeof compile>;
-    let plan: Plan;
+    const settings = { readFrom: "local" as const, inputs };
+    const temporal = planTemporalQuery(document);
+    let previous: number | undefined;
+    let plan: ReturnType<typeof startIncremental> | undefined;
+    let rootsAt: ReturnType<typeof rootScans> | undefined;
     let opened = new Map<string, ReturnType<typeof inputWindow>>();
     const reset = () => {
         plan = undefined;
+        previous = undefined;
+        rootsAt = undefined;
         opened.clear();
     };
     return (
         reader: QueryReader,
         writes: QueryWrites | null
-    ): Effect.Effect<LiveQueryBatch | undefined, BackendError> =>
+    ): Effect.Effect<MaintainedTick | undefined, BackendError> =>
         Effect.gen(function* () {
-            if (writes === null) reset();
+            const at = temporal ? yield* Clock.currentTimeMillis : 0;
+            if (writes === null || (previous !== undefined && previous > at)) reset();
             const first = !plan;
-            const current = (plan ??= yield* compile);
-            if (!current) return;
-            const pending = new Map<string, Key[]>();
-            for (const { objectType, key } of writes ?? []) {
-                const keys = pending.get(objectType) ?? [];
-                keys.push(key);
-                pending.set(objectType, keys);
+            if (!plan || (temporal && at !== previous)) {
+                const bound = yield* lowerIncremental(source, temporal?.snapshot(at) ?? document, settings);
+                if (!bound) return;
+                plan ??= startIncremental(bound, settings);
+                if (temporal) rootsAt = rootScans(bound);
             }
+            const current = plan;
+            const pending: DirtyKeys = new Map();
+            for (const { objectType, key } of writes ?? []) changedKeys(pending, objectType).add(key);
+            const time = temporal
+                ? yield* clockChanges(source, inputs, reader, temporal, previous, at, pending)
+                : undefined;
+            if (temporal && !time) return;
             const retained = new Map<string, ReturnType<typeof inputWindow>>();
             const loading = new Map<string, Effect.Effect<QueryInput, BackendError>>();
-            const read = Effect.fnUntraced(function* ({ scan }: BoundedInput) {
-                const id = scans.encode(scan);
+            const read = Effect.fnUntraced(function* (request: BoundedInput, root?: string) {
+                // Two roots that happen to agree at one instant can diverge
+                // at the next. Children still share identical physical scans.
+                const bound = root === undefined ? undefined : rootsAt?.get(root);
+                const scan = bound ?? request.scan;
+                const id = bound ? "root:" + root : scans.encode(scan);
                 const prior = loading.get(id);
                 if (prior) return yield* prior;
                 const input = opened.get(id) ?? inputWindow(scan);
-                const once = yield* Effect.cached(input.read(reader, pending.get(scan.objectType) ?? []));
+                if (bound) input.rebind(scan.query?.where);
+                const once = yield* Effect.cached(
+                    input.read(reader, [...(pending.get(scan.objectType) ?? [])])
+                );
                 retained.set(id, input);
                 loading.set(id, once);
                 return yield* once;
@@ -119,7 +139,7 @@ export function committedQuery(
             let roots: Roots;
             if (current.kind === "flat") {
                 const { name, state, request } = current;
-                const input = yield* read(request);
+                const input = yield* read(request, name);
                 const rows: SourceRow[] = [],
                     removed: Key[] = [];
                 if (!first)
@@ -136,6 +156,40 @@ export function committedQuery(
             } else roots = (yield* current.evaluate(read))();
             for (const { state } of retained.values()) state.before.clear();
             opened = retained;
-            return { ...complete, reset: first, roots };
+            previous = at;
+            return { batch: { ...complete, reset: first, roots }, next: time?.next };
         }).pipe(Effect.onError(() => Effect.sync(reset)));
+}
+
+interface MaintainedTick {
+    readonly batch: LiveQueryBatch;
+    readonly next?: number;
+}
+
+/** Backpressure applies to the timer as well as to writes. When the consumer
+ * is ready for its next frame, an overdue deadline wakes immediately. The
+ * reducer may decline a shape, handing the stream to the snapshot planner. */
+export function maintainedResults(
+    wait: Effect.Effect<unknown, BackendError>,
+    read: Effect.Effect<MaintainedTick | undefined, BackendError>
+) {
+    return Stream.suspend(() => {
+        let first = true;
+        let boundary: number | undefined;
+        return Stream.fromEffectRepeat(
+            Effect.gen(function* () {
+                if (!first) {
+                    if (boundary === undefined) yield* wait;
+                    else yield* Effect.raceFirst(wait, waitForQueryBoundary(boundary));
+                }
+                first = false;
+                const result = yield* read;
+                boundary = result?.next;
+                return result?.batch;
+            })
+        ).pipe(
+            Stream.takeWhile((batch) => batch !== undefined),
+            Stream.filter((batch) => batch.reset || Object.keys(batch.roots).length > 0)
+        );
+    });
 }

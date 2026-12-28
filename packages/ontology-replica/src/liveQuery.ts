@@ -22,6 +22,7 @@ import { Table } from "@party-stack/ontology-storage/tables";
 import { Clock, Effect, Exit, Fiber, Option, Predicate, Queue, Scope, Stream } from "effect";
 import { planContent, contentError, contentLifetime, type ContentCache } from "./attachments/content.js";
 import { flatQuery } from "./flatQuery.js";
+import { replicaController } from "./internal.js";
 import { queryRows } from "./queryRows.js";
 import { querySources, type ReplicaSources, type QuerySources } from "./sources.js";
 import { outboxOntology, pendingActionRecord } from "./systemOntology.js";
@@ -242,7 +243,13 @@ function observeChanges(
             })
         );
     const temporal = planTemporalQuery(document);
-    return Stream.unwrap(
+    // A pull-through read must still acquire new demand at each boundary.
+    // Local time and edits can instead share one coherent visible snapshot.
+    const resident =
+        temporal && !sources.named && options.readFrom === "local" && !options.checkpoint
+            ? replicaController(replica).residentQuery(document, options.inputs)
+            : undefined;
+    const observations = Stream.unwrap(
         Effect.gen(function* () {
             const plan = temporal
                 ? undefined
@@ -271,6 +278,7 @@ function observeChanges(
             );
         })
     );
+    return resident ? Stream.concat(resident, observations) : observations;
 }
 
 const observe = Effect.fnUntraced(function* (
@@ -490,7 +498,7 @@ const observe = Effect.fnUntraced(function* (
             };
             type Commit = (revision: number | undefined, evidence: QueryProgress) => LiveQueryBatch;
             const evaluate: Effect.Effect<Commit, BackendError> = incremental
-                ? incremental(input).pipe(
+                ? incremental((request) => input(request)).pipe(
                       Effect.map((commit) => (revision, evidence) => ({
                           revision,
                           ...evidence,

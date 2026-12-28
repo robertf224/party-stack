@@ -47,7 +47,7 @@ export { referenceKeyHints };
 export { interestKey, queryInterests } from "./ivm/interests.js";
 export { durableSelection, type DurableResult } from "./ivm/durable.js";
 export { forgetQueryState, type StateBinding } from "./ivm/state.js";
-export { committedQuery, mergeWrites, type QueryWrites } from "./ivm/committed.js";
+export { committedQuery, maintainedResults, mergeWrites, type QueryWrites } from "./ivm/committed.js";
 export { planIncremental } from "./ivm/plan.js";
 export { QueryInput } from "./ivm/queryInput.js";
 export type { BoundedInput } from "./ivm/inputPlan.js";
@@ -635,9 +635,13 @@ export function liveQuery(
     settings?: Settings & { readonly waitFor?: LiveQueryBatch["completeness"] }
 ): Stream.Stream<LiveQueryBatch, BackendError> {
     return Stream.suspend(() => {
-        const temporal = planTemporalQuery(document);
-        if (temporal) return observeClock(temporal, (bound) => liveQuery(backend, ir, bound, settings));
         const native = backend.liveQuery?.(document, settings);
+        // A local maintained view or a remote authority can own the clock.
+        // Other providers only see concrete reads at successive instants.
+        if (!native) {
+            const temporal = planTemporalQuery(document);
+            if (temporal) return observeClock(temporal, (bound) => liveQuery(backend, ir, bound, settings));
+        }
         const updates = native
             ? waitForProgress(checkedResults(document, native), settings?.waitFor)
             : invalidatedReads(backend, ir, document, settings);

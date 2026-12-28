@@ -276,14 +276,10 @@ export const correlationPlan = Effect.fnUntraced(function* (
     return { name, root, request, project, filters, children, page: membership ? query.page : undefined, pk };
 });
 
-export const correlatedQuery = Effect.fnUntraced(function* (
-    source: InputSource,
-    document: QueryDocument,
-    settings: PlanOptions,
-    limits?: ReadLimits
-): Effect.fn.Return<IncrementalQuery | undefined, BackendError> {
-    const plan = yield* correlationPlan(source, document, settings, limits);
-    if (!plan) return;
+export function startCorrelation(
+    plan: NonNullable<Effect.Success<ReturnType<typeof correlationPlan>>>,
+    settings: PlanOptions
+): IncrementalQuery {
     const { name, root, request, project, page } = plan;
     const mappings = plan.children.map((link) => liveRelationship(link, settings));
     const tests = plan.filters.map(({ parent, foreign, offset, scan, negative, ontology }) => ({
@@ -310,7 +306,7 @@ export const correlatedQuery = Effect.fnUntraced(function* (
     );
     let started = false;
     return Effect.fnUntraced(function* (read: Read) {
-        const parents = yield* read(request);
+        const parents = yield* read(request, name);
         const related = yield* Effect.forEach(tests, ({ scan, ontology }) => read({ scan, ontology }), {
             concurrency: "unbounded",
         });
@@ -344,4 +340,4 @@ export const correlatedQuery = Effect.fnUntraced(function* (
             return delta.rows.length || delta.removed.length ? { [name]: { kind: "rows", ...delta } } : {};
         };
     });
-});
+}

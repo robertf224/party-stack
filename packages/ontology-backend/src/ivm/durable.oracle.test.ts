@@ -1,10 +1,23 @@
 import { it } from "@effect/vitest";
 import { schema as s } from "@party-stack/ontology-spec";
-import { and, compileQuery, eq, gt, gte, lt, lte, now, queryBuilder } from "@party-stack/ontology-spec/query";
+import {
+    and,
+    compileQuery,
+    count,
+    sum,
+    eq,
+    gt,
+    gte,
+    lt,
+    lte,
+    now,
+    queryBuilder,
+} from "@party-stack/ontology-spec/query";
 import { Effect } from "effect";
 import { TestClock } from "effect/testing";
 import { Temporal } from "temporal-polyfill";
 import { durableOracle } from "./durableOracle.js";
+import { clockOracle } from "./queryOracle.js";
 import { forgetQueryState } from "./state.js";
 
 const ir = s.ontology({
@@ -132,18 +145,62 @@ it.effect(
                     (r) => String(r.id),
                     () => rows
                 );
+                const running = clockOracle(ir, document, () => rows);
                 yield* advance(null);
+                yield* running(null);
                 for (const time of [11, 12, 14, 15, 23]) {
                     yield* TestClock.setTime(time);
                     const change = yield* advance([], { crash: time === 12 });
+                    expect(yield* running([])).toBeLessThan(8);
                     expect(change.work.reduce((n, w) => n + w.count, 0)).toBeLessThan(8);
                 }
                 rows[1] = item("1", 17, 50_000);
                 yield* advance(dirty("Task", "1"));
+                yield* running(dirty("Task", "1"));
                 yield* TestClock.setTime(8);
+                yield* running([]);
                 expect((yield* advance([])).keys).toBeUndefined();
                 yield* TestClock.setTime(150);
                 yield* advance([]);
+                yield* running([]);
+            }
+        })
+);
+
+it.effect(
+    "clock movement maintains offsets, bounded refills and independently changing aggregate roots",
+    ({ expect }) =>
+        Effect.gen(function* () {
+            const active = tasks.where(({ t }) => and(lte(t.starts, now()), gt(t.ends, now())));
+            const results = compileQuery({
+                buckets: active
+                    .groupBy(({ t }) => ({ state: t.active }))
+                    .select(({ state, t }) => ({ state, n: count(), total: sum(t.priority) })),
+                future: tasks.where(({ t }) => gt(t.starts, now())).aggregate(() => ({ n: count() })),
+                started: tasks.where(({ t }) => lte(t.starts, now())).aggregate(() => ({ n: count() })),
+            });
+            const page = compileQuery(
+                active
+                    .orderBy(({ t }) => t.priority)
+                    .offset(2)
+                    .limit(8)
+                    .select(({ t }) => ({ id: t.id }))
+            );
+            for (const { document } of [page, results]) {
+                const rows = fixture(230);
+                rows[0] = item("0", 0, 0, 4_000);
+                rows[4] = item("4", 4, 0, 3_000);
+                rows.push(item("new", 1, 2_000, 5_000), item("late", 7, 4_400, 7_000));
+                const step = clockOracle(ir, document, () => rows);
+                yield* TestClock.setTime(0);
+                yield* step(null);
+                for (const at of [2, 3, 4, 5, 6, 7, 9]) {
+                    yield* TestClock.setTime(at);
+                    if (at === 4) rows[5] = item("5", -1, 6_000);
+                    const work = yield* step(at === 4 ? [{ objectType: "Task", key: "5" }] : []);
+                    expect(work).toBeLessThan(20);
+                }
+                yield* step(null);
             }
         })
 );
