@@ -121,7 +121,7 @@ new work. Removing the owner prevents a pending owned action from committing.
 It cannot undo an effect that already left the transaction.
 
 A [workflow action](../ontology-host/README.md#workflows) can wait for a
-query, sleep or invoke more actions. Its durable run belongs to the submitting
+query, sleep, call a function or invoke more actions. Its durable run belongs to the submitting
 user. The read-only `workflowOntology` exposes that user's own progress.
 
 ## In-process maintenance

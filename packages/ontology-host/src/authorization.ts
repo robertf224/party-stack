@@ -775,6 +775,7 @@ const project = Effect.fnUntraced(function* (
                                 read: authorizeRead,
                                 check,
                             }),
+                            Effect.provideService(CurrentUser, input.guard?.user),
                             Effect.provideService(CurrentExecutionContext, functionContext)
                         )
                     )
@@ -795,6 +796,7 @@ const project = Effect.fnUntraced(function* (
                               );
                               return backend.streamFunction!(name, parameters).pipe(
                                   Stream.provideService(CurrentInvocation, invocation),
+                                  Stream.provideService(CurrentUser, input.guard?.user),
                                   Stream.provideService(CurrentQueryAuthorization, {
                                       read: authorizeRead,
                                       check,

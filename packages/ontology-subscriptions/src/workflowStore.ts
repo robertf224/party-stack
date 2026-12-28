@@ -78,6 +78,7 @@ export interface WorkItem {
     parameters: Values;
 }
 export interface Definition {
+    functions?: Readonly<Record<string, string>>;
     contract: string;
     program: WorkflowProgram;
 }

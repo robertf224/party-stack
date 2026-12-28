@@ -26,6 +26,7 @@ import type { timestamp } from "./utils/values.js";
  * performs one independently committed invocation per distinct key. */
 export type WorkflowStep =
     | { readonly kind: "invoke"; readonly action: string; readonly parameters: RecordExpression }
+    | { readonly kind: "call"; readonly function: string; readonly parameters: RecordExpression }
     | { readonly kind: "sleep"; readonly milliseconds: Expression }
     | { readonly kind: "sleepUntil"; readonly timestamp: Expression }
     | { readonly kind: "waitFor"; readonly query: QueryDocument; readonly timeoutMs?: number }
@@ -45,6 +46,11 @@ export interface WorkflowProgram<P = Record<string, unknown>> {
 }
 
 type Actions<O extends OntologyDefinition> = O["actionTypes"];
+type Functions<O extends OntologyDefinition> = O["functions"];
+type Callable<O extends OntologyDefinition> = {
+    [F in keyof Functions<O>]: Functions<O>[F] extends { stream: true } ? never : F;
+}[keyof Functions<O>] &
+    string;
 type Args<P> = { [K in keyof P]: Operand<P[K], "row"> };
 type Result<A> = A extends { returnType: infer T } ? (T extends void ? void : Ref<T>) : void;
 type Parameters<F extends Record<string, Value>> = { [K in keyof F]: F[K]["Type"] };
@@ -59,6 +65,14 @@ export interface ProgramScope<O extends OntologyDefinition, P> {
         action: A,
         parameters: Args<Actions<O>[NoInfer<A>]["parameters"]>
     ): Result<Actions<O>[A]>;
+    /** Call a non-streaming function as the submitting user. The returned
+     * value is checkpointed, so keep secrets in encrypted handles. A lost
+     * reply stops this run without repeating a possibly external effect. */
+    call<F extends Callable<O>>(
+        this: void,
+        name: F,
+        parameters: Args<Functions<O>[NoInfer<F>]["parameters"]>
+    ): Ref<Functions<O>[F]["returnType"]>;
     /** Relative to first reaching this step, including time spent offline. */
     sleep(this: void, milliseconds: Operand<number, "row">): void;
     /** Resume once the timestamp is reached. Past instants continue immediately. */
@@ -111,6 +125,13 @@ export function buildProgram<O extends OntologyDefinition, P>(
                     ? inputReferences<Record<string, unknown>>([name])[name]
                     : undefined
             ) as Result<Actions<O>[typeof action]>;
+        },
+        call(name, args) {
+            const field = binding(steps.length);
+            steps.push({ kind: "call", function: name, parameters: projectRecord([], () => args) });
+            return inputReferences<Record<string, unknown>>([field])[field] as Ref<
+                Functions<O>[typeof name]["returnType"]
+            >;
         },
         sleep(milliseconds) {
             steps.push({ kind: "sleep", milliseconds: lower(milliseconds) });
@@ -199,6 +220,17 @@ export function analyzeWorkflow(ir: OntologyIR, program: WorkflowProgram<unknown
                     parameters: evaluate,
                     result: action.returnType ? name : undefined,
                 };
+            }
+            case "call": {
+                const fn = ir.functions.find((f) => f.name === step.function);
+                if (!fn) throw new TypeError("Unknown workflow function " + step.function + ".");
+                if (resolveType(ir, fn.returnType).kind === "stream")
+                    throw new TypeError("A workflow cannot checkpoint a function stream.");
+                const { types, evaluate } = projection(ir, fields, step.parameters);
+                checkArguments(ir, fn.parameters, types);
+                const name = binding(index);
+                fields.push({ name, displayName: name, type: fn.returnType });
+                return { kind: step.kind, function: fn.name, parameters: evaluate, result: name };
             }
             case "sleep":
             case "sleepUntil": {

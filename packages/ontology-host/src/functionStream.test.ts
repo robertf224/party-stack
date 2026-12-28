@@ -1,4 +1,5 @@
 import { it } from "@effect/vitest";
+import { CurrentUser } from "@party-stack/ontology-backend/policy";
 import { egress, implementation, provide, schema as s } from "@party-stack/ontology-spec";
 import { deleteObject } from "@party-stack/ontology-spec/program";
 import { queryBuilder } from "@party-stack/ontology-spec/query";
@@ -141,4 +142,30 @@ it.live(
             ).toEqual(["one"]);
             expect(closed).toEqual(["answer", "read", "local"]);
         }).pipe(Effect.scoped, Effect.provide(Platform.layer(MemoryRuntime.layer)))
+);
+
+it.effect("external streams see the bound account, including when consumed from a different fiber", () =>
+    Effect.gen(function* () {
+        const service = s.ontology({ id: "identity", user: s.string(), functions: { who: signature } });
+        const host = yield* makeHost({
+            externalFunctions: {
+                account: { version: "1", run: () => Stream.fromEffect(Effect.map(CurrentUser, String)) },
+            },
+        });
+        yield* host.deploy(
+            "account",
+            build(
+                implementation({
+                    ontology: service,
+                    functions: { who: { external: "account", version: "1" } },
+                })
+            )
+        );
+        const bound = yield* host.bind("account", service);
+        const viewer = yield* bound.get({ user: "alice" });
+        const items = yield* Stream.runCollect(viewer.backend.streamFunction!("who", {})).pipe(
+            Effect.provideService(CurrentUser, "bob")
+        );
+        expect(items).toEqual(["alice"]);
+    }).pipe(Effect.scoped, Effect.provide(Platform.layer(MemoryRuntime.layer)))
 );

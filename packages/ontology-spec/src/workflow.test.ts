@@ -9,6 +9,13 @@ const ontology = s.ontology({
     objectTypes: {
         Package: s.objectType({ primaryKey: "id", properties: { id: s.string(), reservation: s.string() } }),
     },
+    functions: {
+        label: s.functionSignature({
+            parameters: { reservation: s.string() },
+            returnType: s.struct({ id: s.string() }),
+        }),
+        subscribe: s.functionSignature({ parameters: {}, returnType: s.stream(s.string()) }),
+    },
     actionTypes: () => ({
         reserve: s.actionType({ parameters: { order: s.string() }, returnType: s.string() }),
         ship: s.actionType({ parameters: { box: s.string(), reservation: s.string() } }),
@@ -116,4 +123,58 @@ test("sleeps have typed, deterministic deadlines", () => {
             },
         })
     ).toThrow(/timestamp/);
+});
+
+test("a workflow call flows through the same typed expressions as action results", () => {
+    const program = workflow({
+        ontology,
+        parameters: { order: s.string() },
+        steps: ({ parameters, invoke, call }) => {
+            const reservation = invoke("reserve", parameters);
+            const label = call("label", { reservation });
+            invoke("ship", { box: label.id, reservation });
+            return { box: label.id };
+        },
+    });
+    const parsed = JSON.parse(JSON.stringify(program)) as typeof program;
+    expect(parsed.steps[1]).toMatchObject({ kind: "call", function: "label" });
+    const { steps, result } = analyzeWorkflow(ontology, parsed);
+    const [start, print, finish] = steps;
+    if (start?.kind !== "invoke" || print?.kind !== "call" || finish?.kind !== "invoke")
+        throw new Error("Missing steps.");
+    const state = { [start.result!]: "reserved", [print.result]: { id: "parcel-1" } };
+    expect(print.parameters(state)).toEqual({ reservation: "reserved" });
+    expect(finish.parameters(state)).toEqual({ reservation: "reserved", box: "parcel-1" });
+    expect(result?.(state)).toEqual({ box: "parcel-1" });
+    expect(() => analyzeWorkflow({ ...ontology, functions: [] }, parsed)).toThrow(/function/);
+    expect(() =>
+        analyzeWorkflow(ontology, {
+            ...program,
+            steps: program.steps.map((step) =>
+                step.kind === "call" ? { ...step, function: "subscribe" } : step
+            ),
+        })
+    ).toThrow(/stream/);
+});
+test("the program rejects invalid arguments and forbids unbounded calls", () => {
+    expect(() =>
+        workflow({
+            ontology,
+            parameters: {},
+            steps: ({ call }) => {
+                // @ts-expect-error A function argument is required.
+                call("label", {});
+            },
+        })
+    ).toThrow(/reservation/);
+    expect(() =>
+        workflow({
+            ontology,
+            parameters: {},
+            steps: ({ call }) => {
+                // @ts-expect-error A stream cannot be a checkpoint value.
+                call("subscribe", {});
+            },
+        })
+    ).toThrow(/stream/);
 });

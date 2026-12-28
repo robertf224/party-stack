@@ -78,7 +78,10 @@ export function preparePrograms(input: ModuleRelease) {
         const activate = Effect.fn("Program.activate")(function* (
             source: Pick<HostedWorkflows, "owner" | "forUser">
         ) {
-            const runner = yield* activateWorkflows({ ...source, ir, identity }, store);
+            const runner = yield* activateWorkflows(
+                { ...source, ir, identity, functions: manifest.implementation.functions },
+                store
+            );
             yield* Effect.acquireRelease(
                 Effect.sync(() => {
                     active = runner;

@@ -203,7 +203,16 @@ intermediate results.
 
 Each `invoke` calls a normal action and commits independently. A later step
 can use its result. Calling another workflow returns that run's acceptance.
-A cycle of workflow submissions is rejected when packaging. `sleep(ms)` uses
+A cycle of workflow submissions is rejected when packaging.
+
+Use `call("label", { id })` for a function that returns a single value.
+The function runs with the submitting user's permission. After a lost
+reply the run becomes `uncertain`. Only a definite rejection before execution
+can be retried safely. A deployment that changes a pending function binding
+stops the run at that call. Results already saved can still feed subsequent
+actions. Use an encrypted handle for any credential a step must retain.
+
+`sleep(ms)` uses
 the first time the step starts, including time spent offline. `sleepUntil(at)`
 takes a timestamp and rounds up to the next millisecond if needed. Both
 support parameters and earlier action results. `waitFor` checks

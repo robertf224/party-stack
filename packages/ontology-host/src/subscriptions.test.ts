@@ -1,5 +1,5 @@
 import { it } from "@effect/vitest";
-import { CurrentExecutionContext } from "@party-stack/ontology-backend/policy";
+import { CurrentExecutionContext, CurrentUser } from "@party-stack/ontology-backend/policy";
 import { materializeQuery } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { makeReplica } from "@party-stack/ontology-replica";
@@ -621,4 +621,89 @@ it.effect(
             const current = yield* binding.get({ user: "robot" });
             expect((yield* current.backend.query(objectSubset("Automation"))).rows).toEqual([]);
         }).pipe(Effect.provide(platform))
+);
+
+it.effect(
+    "a packaged workflow calls functions and applies results under the submitting user's current policy",
+    ({ expect }) =>
+        Effect.gen(function* () {
+            const jobs = s.ontology({
+                id: "shipping",
+                user: s.string(),
+                objectTypes: {
+                    Shipment: s.objectType({
+                        primaryKey: "id",
+                        properties: { id: s.string(), label: s.string() },
+                    }),
+                },
+                functions: {
+                    label: s.functionSignature({ parameters: { id: s.string() }, returnType: s.string() }),
+                },
+                actionTypes: ({ createObject }) => ({
+                    print: s.actionType({ parameters: { id: s.string() }, returnType: s.workflowRun() }),
+                    save: s.actionType({
+                        parameters: { id: s.string(), label: s.string() },
+                        program: (params) => [createObject("Shipment", params)],
+                    }),
+                }),
+                policy: {
+                    objects: {
+                        select: [
+                            sub("shipments", {
+                                from: { source: { objectType: "Shipment" }, binding: "s" },
+                                select: ["id", "label"].map((k) => selectField(k, field("s", k))),
+                            }),
+                        ],
+                    },
+                    functions: [{ function: "label", check: is(user(), literal("alice")) }],
+                    actions: ["print", "save"].map((actionType) => ({ actionType, check: literal(true) })),
+                },
+            });
+            const graph = build(
+                implementation({
+                    ontology: jobs,
+                    functions: { label: { external: "printer", version: "one" } },
+                    actions: {
+                        print: {
+                            workflow: ({ parameters, call, invoke }) => {
+                                const label = call("label", parameters);
+                                invoke("save", { id: parameters.id, label });
+                            },
+                        },
+                    },
+                })
+            );
+            const calls: unknown[] = [];
+            const host = yield* makeHost({
+                externalFunctions: {
+                    printer: {
+                        version: "one",
+                        run: (_tx, params) =>
+                            Effect.gen(function* () {
+                                const context = yield* CurrentExecutionContext;
+                                calls.push({ user: yield* CurrentUser, context, id: params.id });
+                                return "printed";
+                            }),
+                    },
+                },
+            });
+            yield* host.deploy("shipping", graph, installer);
+            const binding = yield* host.bind("shipping", jobs);
+            for (const user of ["alice", "bob"]) {
+                const viewer = yield* binding.get({ user });
+                const dashboard = yield* viewer.workflows!;
+                yield* viewer.backend.applyAction({ name: "print", id: "same", parameters: { id: user } });
+                const state = yield* settled(dashboard.backend.query(listed), (r) =>
+                    r.rows.some((row) => ["failed", "completed"].includes(String(row.value.status)))
+                );
+                expect(state.rows).toMatchObject([
+                    { value: { status: user === "alice" ? "completed" : "failed" } },
+                ]);
+            }
+            expect(calls).toEqual([{ user: "alice", context: { user: "alice" }, id: "alice" }]);
+            const viewer = yield* binding.get({ user: "alice" });
+            expect((yield* viewer.backend.query(objectSubset("Shipment"))).rows).toMatchObject([
+                { value: { id: "alice", label: "printed" } },
+            ]);
+        }).pipe(Effect.scoped, Effect.provide(platform))
 );

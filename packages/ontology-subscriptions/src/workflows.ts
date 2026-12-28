@@ -12,8 +12,9 @@ import {
     cloneDefinition,
     type OntologyIR,
     type WorkflowProgram,
+    type ModuleRelease,
 } from "@party-stack/ontology-spec";
-import { compileEffectStruct } from "@party-stack/ontology-spec/effect";
+import { compileEffectSchemas, compileEffectStruct } from "@party-stack/ontology-spec/effect";
 import {
     ontologyDefinitionContractSignature,
     type OntologyStorageError,
@@ -33,6 +34,7 @@ import { fingerprint } from "./identity.js";
 import { runSubscription } from "./runner.js";
 import {
     invalid,
+    type Definition,
     type WorkflowStore,
     workflowStore,
     type Run,
@@ -44,17 +46,18 @@ import type { Submission } from "./workflowOntology.js";
 import type { UserId } from "@party-stack/ontology-spec/utils";
 
 type Values = Record<string, unknown>;
-type Plan = ReturnType<typeof analyzeWorkflow>;
+type Plan = ReturnType<typeof analyzeWorkflow> & Pick<Definition, "functions">;
 type Step = Plan["steps"][number];
 type Waiting = Extract<Step, { kind: "waitFor" }>;
 type Batch = Extract<Step, { kind: "forEach" }>;
-type Action = Extract<Step, { kind: "invoke" }> | Batch;
+type DispatchStep = Extract<Step, { kind: "invoke" | "call" }> | Batch;
 type PlanRow = Record<string, unknown>;
 
 export type WorkflowOptions = SubscriptionSource & {
     readonly ir: OntologyIR;
 };
 export interface HostedWorkflows {
+    readonly functions: ModuleRelease["manifest"]["implementation"]["functions"];
     readonly ir: OntologyIR;
     readonly identity: string;
     readonly owner: NonNullable<SubscriptionSource["owner"]>;
@@ -117,6 +120,22 @@ export const activateWorkflows = Effect.fn("Workflow.activate")(function* (
     const scope = workflowScope(identity, ir);
     const sourceId = hosted ? options.owner.sourceId : options.backend.sourceId;
     const contract = fingerprint([sourceId, ontologyDefinitionContractSignature(ir)]);
+    // Pin each function independently. A substitution can block a pending
+    // call, but must not strand a confirmed result before the next action.
+    const binding = (name: string) =>
+        hosted && Object.hasOwn(options.functions, name) ? fingerprint(options.functions[name]) : undefined;
+    const versions = (program: WorkflowProgram<unknown>) => {
+        if (!hosted) return;
+        const calls = program.steps.flatMap((s) => {
+            if (s.kind !== "call") return [];
+            const version = binding(s.function);
+            if (!version) throw new TypeError("Unbound workflow function.");
+            return [[s.function, version] as const];
+        });
+        return calls.length ? Object.fromEntries(calls) : undefined;
+    };
+    const revisionOf = ({ contract, program, functions }: Definition) =>
+        fingerprint(functions ? [contract, program, functions] : [contract, program]);
     const store = existing ?? (yield* workflowStore(scope));
     const cache = new Map<string, Plan>();
     const start: WorkflowRunner["start"] = (program, request) =>
@@ -128,15 +147,17 @@ export const activateWorkflows = Effect.fn("Workflow.activate")(function* (
             const prepared = yield* Effect.try({
                 try: () => {
                     const frozen = cloneDefinition(program);
-                    const revision = fingerprint([contract, frozen]);
-                    const plan = analyzeWorkflow(ir, frozen);
+                    const functions = versions(frozen);
+                    const definition = { contract, program: frozen, ...(functions && { functions }) };
+                    const revision = revisionOf(definition);
+                    const plan = { ...analyzeWorkflow(ir, frozen), functions };
                     const schema = Schema.toEncoded(compileEffectStruct(ir, frozen.parameters));
                     const values = Schema.decodeUnknownSync(schema)(parameters, {
                         onExcessProperty: "error",
                     }) as Values;
                     return {
                         revision,
-                        definition: { contract, program: frozen },
+                        definition,
                         values,
                         input: fingerprint([values, user]),
                         plan,
@@ -153,17 +174,13 @@ export const activateWorkflows = Effect.fn("Workflow.activate")(function* (
         const plan = cache.get(key);
         if (plan) return plan;
         const definition = yield* store.definition(key);
-        if (
-            !definition ||
-            definition.contract !== contract ||
-            fingerprint([contract, definition.program]) !== key
-        )
-            return;
+        if (!definition || definition.contract !== contract || revisionOf(definition) !== key) return;
         const parsed = yield* Effect.result(Effect.try(() => analyzeWorkflow(ir, definition.program)));
         if (parsed._tag === "Failure") return;
         if (cache.size >= 64) cache.clear();
-        cache.set(key, parsed.success);
-        return parsed.success;
+        const restored = { ...parsed.success, functions: definition.functions };
+        cache.set(key, restored);
+        return restored;
     });
 
     const finish = (run: Run, status: "failed" | "uncertain", failure: WorkflowState["failure"]) =>
@@ -306,20 +323,20 @@ export const activateWorkflows = Effect.fn("Workflow.activate")(function* (
         backend: SubscriptionSource["backend"],
         run: Run,
         plan: Plan,
-        step: Action
+        step: DispatchStep
     ) {
         const item = run.batch ? yield* store.item(run, run.batch.index) : undefined;
         if (run.batch && !item) return yield* finish(run, "failed", "InvalidProgram");
         const args = yield* Effect.result(
-            Effect.try(() => (step.kind === "invoke" ? step.parameters(run.values) : item!.parameters))
+            Effect.try(() => (step.kind === "forEach" ? item!.parameters : step.parameters(run.values)))
         );
         if (args._tag === "Failure") return yield* finish(run, "failed", "InvalidProgram");
-        const name = step.action;
+        const name = step.kind === "call" ? step.function : step.action;
         const parameters = args.success;
         const id = fingerprint([scope, run.id, run.program, run.step, item?.key]);
         const signature = fingerprint([name, parameters]);
         const now = yield* Clock.currentTimeMillis;
-        const windowMs = supportsActionRetry(backend, name) ? safeWindow : 0;
+        const windowMs = step.kind !== "call" && supportsActionRetry(backend, name) ? safeWindow : 0;
         const marker = dispatchMarker(run.dispatch, { id, signature, at: now, windowMs });
         if (!marker) return yield* finish(run, "uncertain", "Unconfirmed");
         const running: Run = {
@@ -331,6 +348,26 @@ export const activateWorkflows = Effect.fn("Workflow.activate")(function* (
         // Arm recovery before dispatching. A new owner will see this marker
         // even after a crash between the destination's commit and our receipt.
         if (!(yield* store.update(running))) return false;
+        if (step.kind === "call") {
+            // There is no action receipt for a function. The zero-length
+            // window above also covers crashes after an external side effect
+            // but before we could checkpoint its response.
+            const reply = yield* Effect.result(backend.executeFunction(name, parameters));
+            if (reply._tag === "Failure") {
+                const error = reply.failure;
+                if (error.retryable && error.actionOutcome !== "not-committed")
+                    return yield* finish(running, "uncertain", error.kind);
+                return yield* failed(running, error);
+            }
+            const codec = compileEffectSchemas(ir).functionReturnSchemas[name]!;
+            const decoded = yield* Effect.result(
+                Schema.decodeUnknownEffect(Schema.toEncoded(codec))(reply.success, {
+                    onExcessProperty: "error",
+                })
+            );
+            if (decoded._tag === "Failure") return yield* finish(running, "uncertain", "InvalidResponse");
+            return yield* advance(plan, running, { ...run.values, [step.result]: decoded.success });
+        }
         const reply = yield* Effect.result(
             dispatchAction(backend, { id, name, parameters }, run.dispatch && marker, owner)
         );
@@ -367,6 +404,14 @@ export const activateWorkflows = Effect.fn("Workflow.activate")(function* (
         const plan = yield* planFor(run.program);
         const step = plan?.steps[run.step];
         if (!plan || !step)
+            return yield* finish(run, run.dispatch ? "uncertain" : "failed", "ContractChanged");
+        if (
+            step.kind === "call" &&
+            hosted &&
+            (!plan.functions ||
+                !Object.hasOwn(plan.functions, step.function) ||
+                plan.functions[step.function] !== binding(step.function))
+        )
             return yield* finish(run, run.dispatch ? "uncertain" : "failed", "ContractChanged");
         if (step.kind === "sleep") return yield* sleep(run, plan, step);
         // No installer fallback, including after a restart or a revoked grant.

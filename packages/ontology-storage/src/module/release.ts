@@ -124,6 +124,7 @@ const workflow = Schema.Struct({
             Schema.Struct({ kind: Schema.Literal("sleep"), milliseconds: ExpressionSchema }),
             Schema.Struct({ kind: Schema.Literal("sleepUntil"), timestamp: ExpressionSchema }),
             Schema.Struct({ kind: Schema.Literal("invoke"), action: text, parameters: ExpressionSchema }),
+            Schema.Struct({ kind: Schema.Literal("call"), function: text, parameters: ExpressionSchema }),
             Schema.Struct({
                 kind: Schema.Literal("waitFor"),
                 query: QueryDocumentSchema,

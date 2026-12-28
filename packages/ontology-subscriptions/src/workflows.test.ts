@@ -808,3 +808,162 @@ it.effect(
             expect(row).toMatchObject({ program: "pinned", continuation: { values: { secret: "hidden" } } });
         })
 );
+
+const provider = s.ontology({
+    id: "external-job",
+    functions: {
+        lookup: s.functionSignature({
+            parameters: { candidate: s.string() },
+            returnType: s.struct({ reference: s.string() }),
+        }),
+    },
+});
+const withCall = workflow({
+    ontology: provider,
+    parameters: { candidate: s.string() },
+    steps: ({ call, parameters, sleep }) => {
+        const value = call("lookup", parameters);
+        sleep(100);
+        return { ref: value.reference };
+    },
+});
+const callHost = Effect.gen(function* () {
+    const { open } = yield* fixture();
+    return Effect.fnUntraced(function* (execute: OntologyBackendService["executeFunction"], version = "one") {
+        const runtime = yield* open;
+        const owner = yield* makeOwnedBackend({ ir: provider }).pipe(Effect.provideService(Runtime, runtime));
+        const runner = yield* activateWorkflows({
+            ir: provider,
+            identity: "jobs",
+            owner,
+            functions: { lookup: { external: "provider", version } },
+            forUser: (user) => ({
+                backend: {
+                    ...owner,
+                    executeFunction: (name, args) =>
+                        user === "alice" ? execute(name, args) : Effect.die("Unexpected execution identity."),
+                },
+            }),
+        }).pipe(Effect.provideService(Runtime, runtime));
+        yield* runtime.scheduler.start;
+        return {
+            launch: (program = withCall) =>
+                runner.start(program, input).pipe(Effect.provideService(CurrentUser, "alice")),
+            state: runner.state(input.id),
+            wake: runtime.scheduler.wake,
+        };
+    });
+});
+it.effect(
+    "a function result survives restart and later steps can consume it without repeating the call",
+    ({ expect }) =>
+        Effect.gen(function* () {
+            const host = yield* callHost;
+            const first = yield* Scope.fork(yield* Effect.scope);
+            let calls = 0;
+            const run = yield* Scope.provide(
+                host((name, args) =>
+                    Effect.sync(() => {
+                        calls++;
+                        expect(name).toBe("lookup");
+                        expect(args).toEqual(input.parameters);
+                        return { reference: "accepted" };
+                    })
+                ),
+                first
+            );
+            yield* run.launch();
+            yield* run.wake;
+            expect(yield* run.state).toMatchObject({ status: "sleeping", step: 1 });
+            yield* Scope.close(first, Exit.void);
+            const restarted = yield* host(() => Effect.die("Repeated a completed function."), "two");
+            yield* TestClock.adjust(100);
+            yield* restarted.wake;
+            expect(yield* restarted.state).toMatchObject({
+                status: "completed",
+                result: { ref: "accepted" },
+            });
+            expect(calls).toBe(1);
+        })
+);
+it.effect(
+    "a crash with a function in flight cannot replay it, even against an owner with action receipts",
+    ({ expect }) =>
+        Effect.gen(function* () {
+            const host = yield* callHost;
+            const first = yield* Scope.fork(yield* Effect.scope);
+            const sent = yield* Deferred.make<void>();
+            const run = yield* Scope.provide(
+                host(() => Effect.andThen(Deferred.succeed(sent, undefined), Effect.never)),
+                first
+            );
+            yield* run.launch();
+            yield* run.wake.pipe(Effect.forkIn(first));
+            yield* Deferred.await(sent);
+            yield* Scope.close(first, Exit.void);
+            const restarted = yield* host(() => Effect.die("Repeated an unconfirmed external effect."));
+            yield* TestClock.adjust(60_000);
+            yield* restarted.wake;
+            expect(yield* restarted.state).toMatchObject({
+                status: "uncertain",
+                step: 0,
+                failure: "Unconfirmed",
+            });
+        })
+);
+it.effect(
+    "a sleeping run refuses to dispatch against a replacement function with the same signature",
+    ({ expect }) =>
+        Effect.gen(function* () {
+            const host = yield* callHost;
+            const first = yield* Scope.fork(yield* Effect.scope);
+            const run = yield* Scope.provide(
+                host(() => Effect.die("Function ran early.")),
+                first
+            );
+            yield* run.launch(
+                workflow({
+                    ontology: provider,
+                    parameters: { candidate: s.string() },
+                    steps: ({ call, parameters, sleep }) => {
+                        sleep(100);
+                        call("lookup", parameters);
+                    },
+                })
+            );
+            yield* run.wake;
+            expect(yield* run.state).toMatchObject({ status: "sleeping" });
+            yield* Scope.close(first, Exit.void);
+            const restarted = yield* host(() => Effect.die("Dispatched to a new provider."), "two");
+            yield* TestClock.adjust(100);
+            yield* restarted.wake;
+            expect(yield* restarted.state).toMatchObject({ status: "failed", failure: "ContractChanged" });
+        })
+);
+it.effect.each(["timeout", "malformed", "rejected"] as const)(
+    "function dispatch treats a %s response conservatively",
+    (mode, { expect }) =>
+        Effect.gen(function* () {
+            const host = yield* callHost;
+            let calls = 0;
+            const run = yield* host(() =>
+                Effect.gen(function* () {
+                    calls++;
+                    if (mode === "malformed") return { reference: "ok", secret: "never persist" };
+                    if (mode === "rejected" && calls === 2) return { reference: "ok" };
+                    return yield* unavailable(mode === "rejected" ? "not-committed" : "unknown");
+                })
+            );
+            yield* run.launch();
+            yield* run.wake;
+            expect(yield* run.state).toMatchObject({
+                status: mode === "rejected" ? "retrying" : "uncertain",
+            });
+            yield* TestClock.adjust(1000);
+            yield* run.wake;
+            expect(calls).toBe(mode === "rejected" ? 2 : 1);
+            expect(yield* run.state).toMatchObject({
+                status: mode === "rejected" ? "sleeping" : "uncertain",
+            });
+        })
+);
