@@ -94,18 +94,21 @@ A snapshot source can miss transitions between observations.
 An owned write records affected keys or invalidates the result in the same
 transaction. This includes changes to grants reached through policy queries.
 Live queries, replicas and subscriptions share the incremental operators.
-Hot plans can be discarded. A cold plan reads the current authorized result
-and compares it with durable membership. A clock comparison such as
-`lte(t.dueAt, now())` can supply the next change time without an object write.
+For supported selections, ordered windows, groups and correlations, the
+owner stores operator state in Tables with the consumer checkpoint. After
+eviction it can read just the affected keys. A clock comparison such as
+`lte(t.dueAt, now())` supplies a deadline. At that time an indexed lookup
+finds the rows that crossed the boundary. A lost position or unsupported
+shape requires a fresh authorized result and comparison with saved membership.
 
 ## Identity, failure and wakeups
 
 Only the creator ID survives the request as execution identity. The host
 evaluates current policy for the initial snapshot, subsequent reads and
-actions. A task can check current
-membership through a link to the user. Optional session fields are absent
-unless a trusted resolver supplies fresh values. See [the host](../ontology-host/README.md#scheduled-actions)
-for external accounts and required fields.
+actions. An object-reference user must still exist. For scalar IDs, check
+membership in the policy. Optional session fields are absent during durable
+execution. See [the host](../ontology-host/README.md#scheduled-actions) for
+installer identity and authorization on wake.
 
 The runtime schedules the earliest pending deadline across subscriptions,
 workflow waits and storage maintenance. Start the scheduler after its sources

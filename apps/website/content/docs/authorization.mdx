@@ -18,25 +18,25 @@ uses that identity to decide what they can do. The examples below use `Project`,
 `Form`, and `FormRevision`, linked by `projectId` and `formId`; projects have an
 `adminIds` array.
 
-## Declare context and its storage partition
+## Declare who is calling
 
 ```ts
-import { o } from "@party-stack/ontology-spec";
+import { Expression, Type } from "@party-stack/ontology-spec";
 
-const contextDefinition = {
-    type: o.struct({
-        fields: [
-            { name: "userId", displayName: "User", type: o.string({}) },
-            { name: "tenantId", displayName: "Tenant", type: o.string({}) },
-        ],
-    }),
-    partition: [["tenantId"], ["userId"]],
-};
+const domain = { ...domainIR, user: Type.string() };
 ```
 
-`partition` determines which context values isolate local caches. Include all
-identity fields needed to prevent different callers sharing private cached data.
-Credentials stay in server services, outside the context returned to clients.
+The server binds the authenticated ID to `user`. Use `Type.integer()` for a numeric
+ID or `Type.objectReference("Account")` for an account in the same ontology.
+The owned authority checks that a referenced account exists even if the caller
+cannot read its record. Check suspension or project membership in the policy.
+Use `Type.optional(Type.string())` to allow anonymous requests.
+
+A host scopes a replica to the account and ontology instance. Open the tenant's
+instance before binding the user. A tenant claim alone does not isolate storage.
+Keep credentials outside the ontology's visible context. Declare any additional
+request fields in `context.type`. Durable work keeps only the user ID and checks
+current policy at the owner.
 
 ## Grant a project and its descendants
 
@@ -51,7 +51,7 @@ const projectObjects = compileQuery(
     {
         projects: query
             .from({ p: "Project" })
-            .where(({ p, $context }) => contains(p.adminIds, $context.userId))
+            .where(({ p }) => contains(p.adminIds, query.user()))
             .select(({ p }) => ({
                 id: p.id,
                 name: p.name,
@@ -74,8 +74,7 @@ const projectObjects = compileQuery(
 A record of typed queries compiles to a query document with one root per key, which
 is the shape a policy's `objects` takes. `entityMode: true` compiles it as a document that
 names objects rather than returning values; a query in it without `select` grants only
-the object's primary key. `$context` is typed by the ontology's
-context, so `$context.userId` must be declared there.
+the object's primary key. `query.user()` has the type of the declared user ID.
 
 This grants forms and revisions transitively through projects the user administers.
 These sources follow declared ontology links (`forms`, `revisions`, `person`, or
@@ -93,7 +92,7 @@ Give `createForm` a `project` parameter declared as an object reference:
 const projectParameter = {
     name: "project",
     displayName: "Project",
-    type: o.objectReference({ objectType: "Project" }),
+    type: Type.objectReference("Project"),
 };
 ```
 
@@ -107,8 +106,8 @@ import * as q from "@party-stack/ontology/query/ir";
 
 const targetProject = q.lookup(q.input("project"));
 const canAdministerTarget = q.contains(
-    o.Expression.getAt({ source: targetProject, path: ["adminIds"] }),
-    q.context("userId")
+    Expression.getAt({ source: targetProject, path: ["adminIds"] }),
+    q.user()
 );
 
 const policy = {
@@ -117,7 +116,7 @@ const policy = {
         {
             actionType: "createForm",
             check: canAdministerTarget,
-            bind: [{ parameter: "createdBy", expression: q.context("userId") }],
+            bind: [{ parameter: "createdBy", expression: q.user() }],
         },
     ],
 };
@@ -176,7 +175,7 @@ provider's permissions and transaction still apply.
 ```ts
 import { makeOntologyServer } from "@party-stack/ontology-server";
 
-const ir = { ...domainIR, context: contextDefinition, policy };
+const ir = { ...domain, policy };
 const openServer = makeOntologyServer({
     enableRealtime: true,
     kind: "owned",
@@ -187,8 +186,8 @@ const openServer = makeOntologyServer({
 ```
 
 Acquire `openServer` once in the server Layer. `authenticatedContext(request)` is your
-authentication Effect returning `{ userId, tenantId }` for each request; a missing or invalid
-session must fail. The server owns each request's policy binding. A cached proxy enforces the same policy on its final read
+authentication Effect returning `{ user: session.user.id }` for each request.
+A missing or invalid session must fail. The server owns each request's policy binding. A cached proxy enforces the same policy on its final read
 path, including cache hits.
 
 ## Grant a conditional property
@@ -211,8 +210,8 @@ row makes that property optional; inaccessible values are omitted.
 
 ## Project a provider for a token
 
-A public form might use a Post Approval token instead of a signed-in user.
-Replace the upstream context and policy with your token contract:
+For a public form, a verified token can identify a Post Approval. Bind its public
+ID as the caller of this scoped endpoint. Keep the bearer token private.
 
 ```ts
 import { compileQuery, eq, queryBuilder, related } from "@party-stack/ontology/query";
@@ -220,29 +219,18 @@ import * as q from "@party-stack/ontology/query/ir";
 import { Effect } from "effect";
 import type { PostsOntology } from "./ontology/generated/types";
 
-// The provider's generated types, with the token's context.
-const tokenQuery = queryBuilder<Omit<PostsOntology, "context"> & { context: { approval: string } }>();
+const tokenQuery = queryBuilder<Omit<PostsOntology, "context"> & { context: { user: string } }>();
 
 const tokenIR = {
     ...upstreamIR,
-    context: {
-        type: o.struct({
-            fields: [
-                {
-                    name: "approval",
-                    displayName: "Approval",
-                    type: o.objectReference({ objectType: "PostApproval" }),
-                },
-            ],
-        }),
-        partition: [["approval"]],
-    },
+    context: undefined,
+    user: Type.objectReference("PostApproval"),
     policy: {
         objects: compileQuery(
             {
                 approval: tokenQuery
                     .from({ a: "PostApproval" })
-                    .where(({ a, $context }) => eq(a.id, $context.approval))
+                    .where(({ a }) => eq(a.id, tokenQuery.user()))
                     .select(({ a }) => ({
                         id: a.id,
                         status: a.status,
@@ -266,13 +254,13 @@ const tokenIR = {
             {
                 actionType: "submitBid",
                 check: q.eq(
-                    o.Expression.getAt({
-                        source: q.lookup(q.context("approval")),
+                    Expression.getAt({
+                        source: q.lookup(q.user()),
                         path: ["status"],
                     }),
                     q.literal("open")
                 ),
-                bind: [{ parameter: "approval", expression: q.context("approval") }],
+                bind: [{ parameter: "approval", expression: q.user() }],
             },
         ],
     },
@@ -283,7 +271,7 @@ const openTokenServer = makeOntologyServer({
     backend: foundryBackend,
     ir: tokenIR,
     authenticate: (request) =>
-        verifyFormToken(request).pipe(Effect.map((token) => ({ approval: token.approvalId }))),
+        verifyFormToken(request).pipe(Effect.map((token) => ({ user: token.approvalId }))),
 });
 ```
 
@@ -323,8 +311,7 @@ with the public definition are omitted. This projection does not scrub arbitrary
 provider metadata or documentation. Remove private annotations/provider details
 when constructing the form IR if they should not be public.
 
-Treat the declared context as public: a bound approval ID is included in the token
-example. Keep bearer tokens, token secrets and service credentials outside it.
+Treat the declared context as public. The token example exposes the approval ID. Keep bearer tokens, token secrets and service credentials outside it.
 
 Read [Authorization boundaries](/docs/authorization-boundaries) for receipt
 visibility, error projection, watches, and privileged diagnostics.

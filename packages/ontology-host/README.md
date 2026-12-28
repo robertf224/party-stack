@@ -34,9 +34,7 @@ const editor = s.ontology({
 });
 const library = s.ontology({
     id: "library",
-    context: {
-        type: s.struct({ tenant: s.string(), user: s.string() }),
-    },
+    user: s.string(),
     objectTypes: {
         Entry: s.objectType({
             primaryKey: "id",
@@ -62,7 +60,7 @@ const program = Effect.gen(function* () {
     const books = yield* host.bind("books", library);
 
     // In a server, supply these values from a verified session.
-    const view = yield* books.get({ tenant: "team", user: "sam" });
+    const view = yield* books.get({ user: "sam" });
     yield* view.backend.applyAction({ name: "add", id: "create-1", parameters: { id: "intro" } });
     const { entries } = yield* view.backend.query({
         select: [
@@ -274,7 +272,7 @@ const entries = queryBuilder<typeof library.Type>().from({ e: "Entry" });
 const publishing = implementation({
     ontology: s.ontology({
         id: "publishing",
-        context: { type: s.struct({ user: s.string() }) },
+        user: s.string(),
         functions: { entryIds: s.functionSignature({ parameters: {}, returnType: s.list(s.string()) }) },
     }),
     imports: { catalog: { ontology: library, range: "^1.0.0" } },
@@ -478,6 +476,57 @@ messages. An overflow closes the socket and returns an error.
   loader with ambient egress access. Use platform controls to restrict other
   outbound calls. A function can run repeatedly, and sending a request cannot
   participate in its database transaction. Prefer read-only operations here.
+
+## Assemble a module
+
+An `implementation` supplies the behavior of one ontology. A `module` builds
+named exports from declared imports. Pick the export you want to deploy.
+For example, an issue tracker can share its task data with a read-only view.
+
+```ts
+import { schema as s } from "@party-stack/ontology-spec";
+import { build, implementation, module, projected, provide } from "@party-stack/ontology/module";
+
+const tasks = s.ontology({
+    id: "tasks",
+    objectTypes: {
+        Task: s.objectType({
+            primaryKey: "id",
+            properties: { id: s.string(), title: s.string(), notes: s.string() },
+        }),
+    },
+});
+const tracker = module({
+    imports: { source: tasks },
+    build({ source }) {
+        const preview = projected(source, { objectTypes: { Task: ["id", "title"] } });
+        return { source, preview };
+    },
+});
+
+const installed = provide(tracker, { source: implementation({ ontology: tasks }) });
+const graph = build(installed.preview);
+```
+
+`provide` checks the contract before calling the builder. An import can also
+require a package version using `{ ontology: tasks, range: "^1.0.0" }`.
+Building the preview includes its dependency but exposes only the projected
+fields. Deploying two graphs separately creates separate installations.
+
+### One transaction or independent providers
+
+Use `owned(compose({ id: "workspace", imports: { directory, tasks } }))`
+to combine unplaced local implementations. The owner shares a transaction,
+journal, receipt table and migration history. Combine disjoint schemas first,
+then choose storage and project the public surface. Use plain `compose` to
+query separately placed stores. A join across those stores has no common
+transaction.
+
+The [account removal test](src/identity.test.ts) exercises a directory and
+task implementation in one owner. The entry policy controls who can start a
+workflow. On wake the owner checks the saved user and the current policy for
+each operation. A policy on an enclosing view governs requests through that
+view. Put a check in the owner if it must also apply to background work.
 
 ## Combining sources
 

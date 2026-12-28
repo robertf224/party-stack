@@ -3,7 +3,7 @@ import { validate, type OntologyIR, type PolicyDef, type QuerySelection } from "
 import { grants } from "./query/ir.js";
 import { validatePolicy } from "./query/policy.js";
 import { publicUserType } from "./utils/context.js";
-import type { ObjectGroup, ObjectValues } from "./subscriptions.js";
+import type { ObjectGroup } from "./subscriptions.js";
 
 type Source = Extract<ModuleNode, { readonly ontology: OntologyIR }> & {
     readonly compose?: never;
@@ -70,28 +70,6 @@ function combinePolicies(parts: readonly Source[], domain?: PolicyDef): PolicyDe
     };
 }
 
-function managed(parts: readonly Source[]) {
-    const external: ObjectGroup[] = [];
-    const local: ObjectValues[] = [];
-    for (const part of parts) {
-        const groups: readonly ObjectGroup[] = !part.objects
-            ? []
-            : Array.isArray(part.objects)
-              ? part.objects
-              : [{ values: part.objects }];
-        for (const group of groups) {
-            if (group.ontology) external.push(group);
-            else local.push(group.values);
-        }
-    }
-    const values = Object.fromEntries(local.flatMap((m) => Object.entries(m)));
-    return external.length
-        ? [...external, ...(local.length ? [{ values }] : [])]
-        : local.length
-          ? values
-          : undefined;
-}
-
 /** Compile to an ordinary local implementation before packaging. There is one
  * writer, receipt table, journal, policy, migration history and alarm. */
 export function combineImplementations(composition: ModuleNode & ComposedModule): ModuleNode {
@@ -127,7 +105,15 @@ export function combineImplementations(composition: ModuleNode & ComposedModule)
     const actions = map((p) => p.actions);
     const functions = map((p) => p.functions);
     const egress = map((p) => p.egress);
-    const objects = managed(parts);
+    // Keep whole groups until the packager checks keys across every contributor.
+    const objects: ObjectGroup[] = [];
+    for (const { objects: declarations } of parts) {
+        if (!declarations) continue;
+        const groups: readonly ObjectGroup[] = Array.isArray(declarations)
+            ? declarations
+            : [{ values: declarations }];
+        for (const group of groups) objects.push(group);
+    }
     const indexes = parts.flatMap((p) => p.indexes ?? []);
     return {
         ontology,
@@ -135,6 +121,6 @@ export function combineImplementations(composition: ModuleNode & ComposedModule)
         ...(functions && { functions }),
         ...(egress && { egress }),
         ...(indexes.length && { indexes }),
-        ...(objects && { objects }),
+        ...(objects.length && { objects }),
     };
 }

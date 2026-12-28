@@ -1,5 +1,4 @@
-import { onEnter, onSchedule } from "@party-stack/ontology-spec";
-import { implementation, schema as s } from "@party-stack/ontology-spec";
+import { compose, implementation, onEnter, onSchedule, owned, schema as s } from "@party-stack/ontology-spec";
 import { and, eq, lte, now, queryBuilder } from "@party-stack/ontology-spec/query";
 import { expect, test } from "vite-plus/test";
 import { moduleObjects } from "./objects.js";
@@ -86,6 +85,64 @@ test("release validation rejects a source, key or destination that no longer fit
     expect(() => buildModule({ ontology: missing, objects: queue.objects })).toThrow(
         /revision|object|automation/i
     );
+});
+
+test("a shared authority preserves every managed occurrence across local object groups", () => {
+    const [first] = queue.objects.Automation;
+    const second = { ...first, id: "dispatch-more" };
+    const tasks = implementation({
+        ontology,
+        objects: [{ values: queue.objects }, { values: { Automation: [second] } }],
+    });
+    const combined = owned(compose({ id: "workspace", imports: { tasks } }));
+    const [release] = Object.values(build(combined).releases);
+    const { manifest } = release!;
+    expect(moduleObjects(manifest).map((object) => object.key)).toEqual(["dispatch", "dispatch-more"]);
+    expect(buildModule({ ontology: combined.ontology, objects: { Automation: [first, second] } }).id).toBe(
+        release!.id
+    );
+    const duplicate = implementation({
+        ontology,
+        objects: [{ values: queue.objects }, { values: queue.objects }],
+    });
+    expect(() => build(owned(compose({ id: "workspace", imports: { duplicate } })))).toThrow(
+        /unique.*primary key/i
+    );
+});
+
+test("two implementations can provision one external ontology with distinct subscription owners", () => {
+    const monitor = s.ontology({
+        id: "provider",
+        objectTypes: {
+            Monitor: s.objectType({
+                primaryKey: "id",
+                properties: { id: s.string(), work: s.subscription() },
+            }),
+        },
+    });
+    const schedule = (actionType: string, id: string) => ({
+        id,
+        work: onSchedule({ every: { minutes: 10 } }, { actionType }),
+    });
+    const cleaner = implementation({
+        ontology: s.ontology({ id: "cleaner", actionTypes: { clean: s.actionType({ parameters: {} }) } }),
+        objects: [{ ontology: monitor, values: { Monitor: [schedule("clean", "reap")] } }],
+    });
+    const writer = (id: string, contract: typeof monitor = monitor) =>
+        implementation({
+            ontology: s.ontology({ id: "writer", actionTypes: { post: s.actionType({ parameters: {} }) } }),
+            objects: [{ ontology: contract, values: { Monitor: [schedule("post", id)] } }],
+        });
+    const compile = (job: ReturnType<typeof writer>) =>
+        Object.values(build(owned(compose({ id: "team", imports: { cleaner, job } }))).releases)[0]!;
+    const release = compile(writer("send", { ...monitor }));
+    const { manifest } = decodeRelease(encodeRelease(release), release.id);
+    expect(moduleObjects(manifest)).toMatchObject([
+        { target: { id: "provider" }, key: "reap", subscriptions: { work: { actionType: "clean" } } },
+        { target: { id: "provider" }, key: "send", subscriptions: { work: { actionType: "post" } } },
+    ]);
+    expect(() => compile(writer("reap"))).toThrow(/unique.*primary key/i);
+    expect(() => compile(writer("send", { ...monitor, objectTypes: [] }))).toThrow(/conflicting/i);
 });
 
 export function typeTests() {

@@ -349,3 +349,33 @@ test("assembly inputs preserve the typed contract across a composed export", () 
     expectTypeOf<keyof Model["objectTypes"]>().toEqualTypeOf<"Entry">();
     expect(build(assembled.home).releases).toBeDefined();
 });
+
+test("a module can project a supplied implementation, release or placed release with the same contract", () => {
+    const pkg = module({
+        imports: { source: data },
+        build({ source }) {
+            const preview = projected(source, fields);
+            if (false) {
+                // @ts-expect-error The projection keeps the contract's property names.
+                projected(source, { objectTypes: { Entry: ["id", "secret"] } });
+            }
+            return { preview };
+        },
+    });
+    const local = implementation({ ontology: data, functions: directory.functions });
+    const release = buildModule(local);
+    const expected = projected(data, fields);
+    for (const source of [local, release, { release }]) {
+        const { preview } = provide(pkg, { source });
+        const app = compose({ id: "preview", imports: { preview } });
+        type Model = typeof app.ontology.Type;
+        expectTypeOf<keyof Model["objectTypes"]["Entry"]["properties"]>().toEqualTypeOf<"id" | "text">();
+        const graph = decodeGraph(encodeGraph(build(preview)));
+        expect(nodeContract(graph).ontology).toEqual(expected);
+    }
+    const publicOnly = projected({ release }, fields);
+    expect(() => {
+        // @ts-expect-error A second projection cannot regain the original private field.
+        projected(publicOnly, { objectTypes: { Entry: ["id", "internal"] } });
+    }).toThrow(/Unknown/);
+});

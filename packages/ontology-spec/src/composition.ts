@@ -790,25 +790,22 @@ export function projected<const IR extends OntologyIR, const S extends ModuleExp
     ontology: IR,
     selection: S
 ): Projected<IR, S>;
-export function projected<const IR extends OntologyIR, const S extends ModuleExports<NoInfer<IR>>>(
-    binding: ModuleSelf<IR> | (ModuleNode & { readonly ontology: IR }),
+export function projected<
+    const P extends ModuleProvider,
+    const S extends ModuleExports<NoInfer<ProviderIR<P>>>,
+>(
+    binding: P,
     selection: S
 ): {
-    readonly ontology: IR;
+    readonly ontology: ProviderIR<P>;
     readonly upstream: "proxy";
-    readonly imports: { readonly upstream: IR };
-    readonly bindings: { readonly upstream: ModuleProvider };
+    readonly imports: { readonly upstream: ProviderIR<P> };
+    readonly bindings: { readonly upstream: P };
     readonly exports: S;
 };
-export function projected(
-    input: OntologyIR | ModuleSelf | (ModuleNode & { readonly ontology: OntologyIR }),
-    selection: ModuleExports
-): unknown {
-    if (!("ontology" in input)) return exportedOntology(input, selection);
-    const ontology =
-        "exports" in input && input.exports
-            ? exportedOntology(input.ontology, input.exports)
-            : input.ontology;
+export function projected(input: OntologyIR | ModuleProvider, selection: ModuleExports): unknown {
+    if ("objectTypes" in input) return exportedOntology(input, selection);
+    const ontology = providerOntology(input);
     exportedOntology(ontology, selection);
     return immutableDefinition({ ...proxy(ontology), exports: selection, bindings: { upstream: input } });
 }

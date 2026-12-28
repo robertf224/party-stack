@@ -235,53 +235,61 @@ test("cutting a key from the first page of a join leaves later batches live, and
     expect([...changed].join("")).not.toContain('"p0"');
 });
 
-it.effect("a clock admits and drops parents while retaining their child windows", ({ expect }) =>
-    Effect.gen(function* () {
-        const projects: SourceRow[] = Array.from({ length: 110 }, (_, i) => ({
-            key: String(i),
-            value: {
-                id: String(i),
-                label: "project-" + i,
-                until: Temporal.Instant.fromEpochMilliseconds(i + 1),
-            },
-        }));
-        const tasks: SourceRow[] = Array.from({ length: 550 }, (_, i) => ({
-            key: "task-" + i,
-            value: { id: "task-" + i, label: "child-" + i, owner: String(i % projects.length) },
-        }));
-        const timed = {
-            ...ir,
-            objectTypes: ir.objectTypes.map((t) =>
-                t.name !== "Project"
-                    ? t
-                    : {
-                          ...t,
-                          properties: [
-                              ...t.properties,
-                              { name: "until", displayName: "Until", type: IRType.timestamp({}) },
-                          ],
-                      }
-            ),
-        };
-        const root = query(true, false).select[0]!;
-        if (root.kind !== "sub") throw new Error("expected root");
-        const document = {
-            select: [
-                q.sub("root", { ...root.value.query, where: q.gt(q.field("p", "until"), Expression.now()) }),
-            ],
-        };
-        const run = clockOracle(timed, document, (t) => (t === "Project" ? projects : tasks));
-        yield* run(null);
-        yield* TestClock.setTime(1);
-        const work = yield* run([]);
-        expect(work).toBeLessThan(20);
-        projects[0] = {
-            key: "0",
-            value: { ...projects[0]!.value, until: Temporal.Instant.fromEpochMilliseconds(6) },
-        };
-        yield* run([{ objectType: "Project", key: "0" }]);
-        yield* TestClock.setTime(6);
-        tasks[1] = { key: "task-1", value: { ...tasks[1]!.value, owner: "12" } };
-        yield* run([{ objectType: "Task", key: "task-1" }]);
-    })
+it.effect(
+    "a clock admits and drops parents while retaining their child windows",
+    ({ expect }) =>
+        Effect.gen(function* () {
+            const projects: SourceRow[] = Array.from({ length: 110 }, (_, i) => ({
+                key: String(i),
+                value: {
+                    id: String(i),
+                    label: "project-" + i,
+                    until: Temporal.Instant.fromEpochMilliseconds(i + 1),
+                },
+            }));
+            const tasks: SourceRow[] = Array.from({ length: 550 }, (_, i) => ({
+                key: "task-" + i,
+                value: { id: "task-" + i, label: "child-" + i, owner: String(i % projects.length) },
+            }));
+            const timed = {
+                ...ir,
+                objectTypes: ir.objectTypes.map((t) =>
+                    t.name !== "Project"
+                        ? t
+                        : {
+                              ...t,
+                              properties: [
+                                  ...t.properties,
+                                  { name: "until", displayName: "Until", type: IRType.timestamp({}) },
+                              ],
+                          }
+                ),
+            };
+            const root = query(true, false).select[0]!;
+            if (root.kind !== "sub") throw new Error("expected root");
+            const document = {
+                select: [
+                    q.sub("root", {
+                        ...root.value.query,
+                        where: q.gt(q.field("p", "until"), Expression.now()),
+                    }),
+                ],
+            };
+            const run = clockOracle(timed, document, (t) => (t === "Project" ? projects : tasks));
+            yield* run(null);
+            yield* TestClock.setTime(1);
+            const work = yield* run([]);
+            expect(work).toBeLessThan(20);
+            projects[0] = {
+                key: "0",
+                value: { ...projects[0]!.value, until: Temporal.Instant.fromEpochMilliseconds(6) },
+            };
+            yield* run([{ objectType: "Project", key: "0" }]);
+            yield* TestClock.setTime(6);
+            tasks[1] = { key: "task-1", value: { ...tasks[1]!.value, owner: "12" } };
+            yield* run([{ objectType: "Task", key: "task-1" }]);
+        }),
+    // Match the other correlation oracles. The reference path scans all
+    // children per parent, while the incremental path has its own read budget.
+    { timeout: 30_000 }
 );

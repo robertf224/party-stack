@@ -124,17 +124,20 @@ it.effect(
         })
 );
 
-it.effect(
-    "strict, inclusive and fractional boundaries only visit crossed keys and the next heads",
-    ({ expect }) =>
-        Effect.gen(function* () {
-            const filters = [
-                tasks.where(({ t }) => and(lte(t.starts, now()), gt(t.ends, now()))),
-                tasks.where(({ t }) => and(lt(t.starts, now()), gte(t.ends, now()))),
-                tasks.where(({ t }) => and(gte(now(), t.starts), lt(now(), t.ends))),
-                tasks.where(({ t }) => and(gt(now(), t.starts), lte(now(), t.ends))),
-            ];
-            for (const filter of filters) {
+// Each predicate gets an independent clock, cold store and replay. The read
+// counts below bound maintenance work independently of the reference scans.
+const active = tasks.where(({ t }) => and(lte(t.starts, now()), gt(t.ends, now())));
+const filters = {
+    "starts <= now < ends": active,
+    "starts < now <= ends": tasks.where(({ t }) => and(lt(t.starts, now()), gte(t.ends, now()))),
+    "now >= starts and now < ends": tasks.where(({ t }) => and(gte(now(), t.starts), lt(now(), t.ends))),
+    "now > starts and now <= ends": tasks.where(({ t }) => and(gt(now(), t.starts), lte(now(), t.ends))),
+};
+for (const [bounds, filter] of Object.entries(filters))
+    it.effect(
+        "only crossed keys and the next heads are read at fractional boundaries with " + bounds,
+        ({ expect }) =>
+            Effect.gen(function* () {
                 yield* TestClock.setTime(10);
                 const rows = fixture(150);
                 rows.push(item("first", 1, 11_000, 14_000), item("second", 2, 11_001, 14_999));
@@ -163,30 +166,32 @@ it.effect(
                 yield* TestClock.setTime(150);
                 yield* advance([]);
                 yield* running([]);
-            }
-        })
-);
+            }),
+        { timeout: 30_000 }
+    );
 
-it.effect(
-    "clock movement maintains offsets, bounded refills and independently changing aggregate roots",
-    ({ expect }) =>
-        Effect.gen(function* () {
-            const active = tasks.where(({ t }) => and(lte(t.starts, now()), gt(t.ends, now())));
-            const results = compileQuery({
-                buckets: active
-                    .groupBy(({ t }) => ({ state: t.active }))
-                    .select(({ state, t }) => ({ state, n: count(), total: sum(t.priority) })),
-                future: tasks.where(({ t }) => gt(t.starts, now())).aggregate(() => ({ n: count() })),
-                started: tasks.where(({ t }) => lte(t.starts, now())).aggregate(() => ({ n: count() })),
-            });
-            const page = compileQuery(
-                active
-                    .orderBy(({ t }) => t.priority)
-                    .offset(2)
-                    .limit(8)
-                    .select(({ t }) => ({ id: t.id }))
-            );
-            for (const { document } of [page, results]) {
+const results = compileQuery({
+    buckets: active
+        .groupBy(({ t }) => ({ state: t.active }))
+        .select(({ state, t }) => ({ state, n: count(), total: sum(t.priority) })),
+    future: tasks.where(({ t }) => gt(t.starts, now())).aggregate(() => ({ n: count() })),
+    started: tasks.where(({ t }) => lte(t.starts, now())).aggregate(() => ({ n: count() })),
+});
+const page = compileQuery(
+    active
+        .orderBy(({ t }) => t.priority)
+        .offset(2)
+        .limit(8)
+        .select(({ t }) => ({ id: t.id }))
+);
+for (const [shape, { document }] of Object.entries({
+    "offset and bounded refill": page,
+    "independent aggregate roots": results,
+}))
+    it.effect(
+        "clock movement maintains " + shape,
+        ({ expect }) =>
+            Effect.gen(function* () {
                 const rows = fixture(230);
                 rows[0] = item("0", 0, 0, 4_000);
                 rows[4] = item("4", 4, 0, 3_000);
@@ -201,6 +206,6 @@ it.effect(
                     expect(work).toBeLessThan(20);
                 }
                 yield* step(null);
-            }
-        })
-);
+            }),
+        { timeout: 30_000 }
+    );

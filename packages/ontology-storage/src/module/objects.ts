@@ -3,6 +3,7 @@ import {
     compileEffectStruct,
     validateSubscription,
 } from "@party-stack/ontology-spec/effect";
+import { equalValues } from "@party-stack/ontology-spec/query/ir";
 import { handleTypes, resolveType, unwrapType } from "@party-stack/ontology-spec/utils";
 import { Schema } from "effect";
 import { objectFor } from "./actions.js";
@@ -23,6 +24,7 @@ export interface ModuleObject {
     readonly properties: Record<string, unknown>;
     readonly subscriptions: Readonly<Record<string, SubscriptionDefinition>>;
 }
+type Rows = Record<string, Record<string, unknown>[]>;
 const decode = Schema.decodeUnknownSync(SubscriptionDefinitionSchema, { onExcessProperty: "error" });
 
 /** One interpretation at every target, before reading credentials or writing
@@ -34,13 +36,28 @@ export function moduleObjects({
     if (!objects) return [];
     const result: ModuleObject[] = [];
     const groups: readonly ObjectGroup[] = Array.isArray(objects) ? objects : [{ values: objects }];
-    const targets = new Set<string | undefined>();
+    // Independent modules can contribute to one target. Validate all its rows
+    // together so a key collision cannot replace a subscription owner.
+    const targets = new Map<string | undefined, { ontology?: OntologyIR; values: Rows }>();
     for (const { ontology: target, values } of groups) {
         if (target && (!target.id?.trim() || target.id === ir.id))
             throw new TypeError("Expected a distinct system ontology ID.");
-        if (targets.has(target?.id)) throw new TypeError("Group managed objects for each ontology together.");
-        targets.add(target?.id);
-        result.push(...readObjects(target ?? ir, values, ir).map((o) => (target ? { ...o, target } : o)));
+        let batch = targets.get(target?.id);
+        if (!batch) {
+            batch = { ontology: target, values: Object.create(null) as Rows };
+            targets.set(target?.id, batch);
+        } else if (!equalValues(batch.ontology, target)) {
+            throw new TypeError("Conflicting managed object contracts for " + target?.id);
+        }
+        for (const [name, rows] of Object.entries(values)) {
+            if (!Array.isArray(rows)) throw new TypeError("Expected managed objects for " + name);
+            const list = (batch.values[name] ??= []);
+            for (const row of rows) list.push(row);
+        }
+    }
+    for (const { ontology: target, values } of targets.values()) {
+        for (const object of readObjects(target ?? ir, values, ir))
+            result.push(target ? { ...object, target } : object);
     }
     return result;
 }
@@ -49,8 +66,7 @@ function readObjects(ir: OntologyIR, objects: ObjectGroup["values"], domain: Ont
     const types = new Map(ir.types.map((t) => [t.name, t.type]));
     for (const [name, rows] of Object.entries(objects)) {
         const type = ir.objectTypes.find((t) => t.name === name);
-        if (!type || !Array.isArray(rows))
-            throw new TypeError("Expected declarations for a known object type: " + name);
+        if (!type) throw new TypeError("Expected declarations for a known object type: " + name);
         const properties = type.properties.filter((p) => !Array.from(handleTypes(p.type, types)).length);
         const resources = type.properties.filter((p) => !properties.includes(p));
         const parse = Schema.decodeUnknownSync(Schema.toEncoded(compileEffectStruct(ir, properties)), {
@@ -98,7 +114,6 @@ function readObjects(ir: OntologyIR, objects: ObjectGroup["values"], domain: Ont
 export function canonicalObjects(
     manifest: Pick<ReleaseManifest, "ontology" | "objects">
 ): ModuleObjects | undefined {
-    type Rows = Record<string, Record<string, unknown>[]>;
     const groups = new Map<OntologyIR | undefined, Rows>();
     for (const row of moduleObjects(manifest)) {
         let batch = groups.get(row.target);

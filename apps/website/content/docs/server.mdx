@@ -19,12 +19,7 @@ import { defineOntology, Type, ActionLogicStep, Expression } from "@party-stack/
 
 export const ir = defineOntology({
     types: [],
-    context: {
-        type: Type.struct({
-            fields: [{ name: "userId", displayName: "User ID", type: Type.string({}) }],
-        }),
-        partition: [["userId"]],
-    },
+    user: Type.string(),
     objectTypes: [
         {
             name: "Issue",
@@ -95,7 +90,7 @@ const serverLayer = OntologyHttpServer.layer(
             enableRealtime: true,
             kind: "owned",
             backend,
-            context: { userId: "local" },
+            context: { user: "local" },
             dangerouslyAllowInternalAccess: true, // Full access for this local demo.
         });
     })
@@ -199,14 +194,14 @@ const openServer = Effect.gen(function* () {
                 catch: (cause) => classifyBackendFailure("authentication", cause),
             });
             if (!session) return yield* unauthenticated();
-            return { userId: session.user.id };
+            return { user: session.user.id };
         }),
     });
 });
 ```
 
 Here `auth` is your application's authentication service, such as Better Auth. The
-returned values must match the IR context type. Authentication runs for each HTTP
+returned values must match the declared user and session types. Authentication runs for each HTTP
 request; the server applies the IR policy to reads, actions, schema discovery, and
 attachments. The request binding stays alive through streamed response bodies and
 closes on completion or cancellation. Authentication failures return typed errors
@@ -346,7 +341,7 @@ export const openDeviceServer = Effect.fn("App.openDeviceServer")(function* (
             "workspaces/:workspaceId": ({ workspaceId }) =>
                 Effect.succeed({
                     upstream: { client, ontology: "workspaces/" + encodeURIComponent(workspaceId) },
-                    context: { userId },
+                    context: { user: userId },
                     onDefinitionChange: "reset" as const,
                 }),
         },
