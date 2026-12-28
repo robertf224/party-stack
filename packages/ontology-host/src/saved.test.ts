@@ -8,7 +8,7 @@ import { and, eq, lte, now, queryBuilder, compileQuery } from "@party-stack/onto
 import {
     and as all,
     exists,
-    context,
+    user,
     eq as is,
     field,
     literal,
@@ -28,16 +28,26 @@ const ruleFields = { ...saved, subscription: s.optional(s.subscription()) };
 const fields = { id: s.string(), reviewer: s.string(), due: s.timestamp() };
 const accessFields = { id: s.string(), reviewer: s.string() };
 const candidateFields = { ...fields, expired: s.boolean() };
-const actor = (user: string) => is(context("user"), literal(user));
+const actor = (id: string) => is(user(), literal(id));
 const hiring = s.ontology({
     id: "hiring",
-    context: { type: s.struct({ user: s.string() }) },
+    user: s.optional(s.objectReference("Account")),
+
     objectTypes: {
+        Account: s.objectType({ primaryKey: "id", properties: { id: s.string() } }),
         Access: s.objectType({ primaryKey: "id", properties: accessFields }),
         Rule: s.objectType({ primaryKey: "id", properties: ruleFields }),
         Candidate: s.objectType({ primaryKey: "id", properties: candidateFields }),
     },
     actionTypes: (scope) => ({
+        signup: s.actionType({
+            parameters: { id: s.string() },
+            program: (p) => [scope.createObject("Account", p)],
+        }),
+        remove: s.actionType({
+            parameters: { account: scope.objectReference("Account") },
+            program: ({ account }) => [deleteObject(account)],
+        }),
         propose: s.actionType({
             parameters: saved,
             program: (args) => [scope.createObject("Rule", args)],
@@ -74,6 +84,11 @@ const hiring = s.ontology({
     policy: {
         objects: {
             select: [
+                sub("accounts", {
+                    from: { source: { objectType: "Account" }, binding: "a" },
+                    where: actor("admin"),
+                    select: [selectField("id", field("a", "id"))],
+                }),
                 sub("access", {
                     from: { source: { objectType: "Access" }, binding: "a" },
                     where: actor("admin"),
@@ -87,12 +102,12 @@ const hiring = s.ontology({
                     from: { source: { objectType: "Candidate" }, binding: "c" },
                     where: or(
                         actor("editor"),
-                        is(field("c", "reviewer"), context("user")),
+                        is(field("c", "reviewer"), user()),
                         exists({
                             from: { source: { objectType: "Access" }, binding: "a" },
                             where: all(
                                 is(field("a", "id"), field("c", "id")),
-                                is(field("a", "reviewer"), context("user"))
+                                is(field("a", "reviewer"), user())
                             ),
                             select: [],
                         })
@@ -102,6 +117,8 @@ const hiring = s.ontology({
             ],
         },
         actions: [
+            { actionType: "signup", check: literal(true) },
+            { actionType: "remove", check: actor("admin") },
             { actionType: "propose", check: actor("editor") },
             { actionType: "grant", check: actor("admin") },
             { actionType: "revoke", check: actor("admin") },
@@ -140,18 +157,13 @@ const expiry = onEnter(
 );
 
 const install = Effect.fnUntraced(function* (installer: string) {
-    let enabled = true;
-    let checks = 0;
-    const host = yield* makeHost({
-        resolvePrincipal: ({ user }) =>
-            Effect.sync(() => {
-                checks++;
-                return enabled ? { user } : undefined;
-            }),
-    });
+    const host = yield* makeHost();
     const plan = yield* host.plan("tenant", graph, { user: installer });
     yield* host.deploy(plan, { user: installer });
     const app = yield* host.bind("tenant", hiring);
+    const publicView = yield* app.get({});
+    for (const id of ["editor", "admin", "robot"])
+        yield* publicView.backend.applyAction({ id: "signup-" + id, name: "signup", parameters: { id } });
     const { backend: editor } = yield* app.get({ user: "editor" });
     const { backend: admin } = yield* app.get({ user: "admin" });
     const add = (id: string, due: number, reviewer = "robot") =>
@@ -197,10 +209,7 @@ const install = Effect.fnUntraced(function* (installer: string) {
         admin,
         expired,
         settle,
-        disable: () => {
-            enabled = false;
-        },
-        checks: () => checks,
+        disable: admin.applyAction({ id: "disable", name: "remove", parameters: { account: "robot" } }),
     };
 });
 
@@ -233,7 +242,7 @@ it.effect(
 );
 it.effect("a saved rule cannot keep using a disabled principal when a timer fires", ({ expect }) =>
     Effect.gen(function* () {
-        const { add, propose, approve, disable, checks, expired, settle } = yield* setup;
+        const { add, propose, approve, disable, app, expired, settle } = yield* setup;
         yield* propose;
         yield* approve(true);
         yield* add("active", 100);
@@ -241,11 +250,10 @@ it.effect("a saved rule cannot keep using a disabled principal when a timer fire
         yield* TestClock.adjust(100);
         expect(yield* settle(1)).toEqual(["active"]);
         yield* TestClock.adjust(50);
-        disable();
-        const before = checks();
-        yield* TestClock.adjust(50);
-        for (let n = 0; n < 50 && checks() === before; n++) yield* TestClock.adjust(0);
-        expect(checks()).toBeGreaterThan(before);
+        yield* disable;
+        expect(yield* Effect.isFailure(app.get({ user: "robot" }))).toBe(true);
+        yield* TestClock.adjust(500);
+        yield* settle(2);
         expect(yield* expired).toEqual(["active"]);
     }).pipe(Effect.provide(Platform.layer(MemoryRuntime.layer)))
 );

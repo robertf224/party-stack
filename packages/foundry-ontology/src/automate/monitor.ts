@@ -92,20 +92,9 @@ export const compileMonitor = Effect.fn("Foundry.compileMonitor")(function* (
     if (!name.trim()) return unsupported("shape");
     if (rid(ir.id) && ir.id !== ontologyRid) return unsupported("identity");
     if (ir.policy) return unsupported("policy");
-    if (ir.context) {
-        // Metadata pulls declare the current user. A saved set must still
-        // be meaningful without a session. Reuse query validation to check
-        // every use of context, including nested expressions.
-        if (!ir.context.type) return unsupported("policy");
-        const context = resolveType(ir, ir.context.type);
-        if (
-            context.kind !== "struct" ||
-            context.value.fields.some(
-                (field) => field.name !== "user" || resolveType(ir, field.type).kind !== "string"
-            )
-        )
-            return unsupported("policy");
-    }
+    // Pulled Foundry ontologies declare a scalar user. A monitor's query
+    // must still stand on its own outside the interactive session.
+    if (ir.context || (ir.user && resolveType(ir, ir.user).kind !== "string")) return unsupported("policy");
     const rule = analyzeSubscription(ir, definition);
     const { action } = rule;
     if (manifest.implementation.actions?.[action.name]?.kind === "workflow") return unsupported("workflow");
@@ -138,7 +127,7 @@ export const compileMonitor = Effect.fn("Foundry.compileMonitor")(function* (
         });
     }
     if (planTemporalQuery(rule.query)) return unsupported("clock");
-    if (ir.context && validateQueryDocument({ ...ir, context: undefined }, rule.query).length)
+    if (ir.user && validateQueryDocument({ ...ir, user: undefined }, rule.query).length)
         return unsupported("policy");
     const { root } = rule;
     const read = objectRead(rule.query);

@@ -10,7 +10,7 @@ import { makeReplica } from "@party-stack/ontology-replica";
 import { makeCachedProxy } from "@party-stack/ontology-replica/infrastructure";
 import { immutableDefinition } from "@party-stack/ontology-spec";
 import { SourcedOntologyReference } from "@party-stack/ontology-spec/effect";
-import { replicaOwner, resolveType, userId, type UserId } from "@party-stack/ontology-spec/utils";
+import { callerType, replicaOwner, resolveType, userId, type UserId } from "@party-stack/ontology-spec/utils";
 import {
     compositionPlan,
     contractId,
@@ -45,12 +45,7 @@ import { makeParentObject, type ReferenceGrant } from "./parentObject.js";
 import { describePlan, type DeploymentPlan } from "./plan.js";
 import { validateContext } from "./policyDefinition.js";
 import { replicaBackend } from "./replica.js";
-import {
-    activateSubscriptions,
-    openWorkflows,
-    checkExecutionIdentity,
-    type ResolvePrincipal,
-} from "./subscriptions.js";
+import { activateSubscriptions, openWorkflows, checkInstallation } from "./subscriptions.js";
 import type {
     BoundOntology,
     Invocation,
@@ -65,8 +60,6 @@ import type { ModuleContract, EgressReference, OntologyIR } from "@party-stack/o
 type Values = Record<string, unknown>;
 export interface HostOptions extends FunctionResolvers {
     readonly deployments?: Deployments;
-    /** Resolve external claims or check account availability at each wake. With identity-only policies the stored user ID suffices. */
-    readonly resolvePrincipal?: ResolvePrincipal;
     /** Target-local drivers keyed by adapter binding name. The same ontology can use several. */
     readonly adapters?: Readonly<Record<string, BackendAdapter>>;
     readonly egress?: Readonly<Record<string, EgressProvider>>;
@@ -103,7 +96,8 @@ export interface Host {
 
 /** A child only receives the fields its contract declares. Unknown fields on the initial request fail. */
 const delegateContext = (ir: OntologyIR, principal: Values) => {
-    const type = ir.context?.type && resolveType(ir, ir.context.type);
+    const caller = callerType(ir);
+    const type = caller && resolveType(ir, caller);
     if (!type) return {};
     if (type.kind !== "struct") return principal;
     return Object.fromEntries(
@@ -168,8 +162,7 @@ const address = (path: Path) =>
 /** A verified account may be private to the host. Only the reserved user
  * field can be omitted from the root schema. Extra claims still fail closed. */
 const rootContext = Effect.fnUntraced(function* (ir: OntologyIR, input: Values) {
-    const type = ir.context?.type && resolveType(ir, ir.context.type);
-    const hidden = !type || (type.kind === "struct" && !type.value.fields.some((f) => f.name === "user"));
+    const hidden = !ir.user;
     if (hidden && input && Object.hasOwn(input, "user")) {
         const { user, ...visible } = input;
         const context = yield* validateContext(ir, visible);
@@ -217,7 +210,6 @@ export const makeHost = Effect.fn("Host.make")(function* (
         if (
             ![
                 "deployments",
-                "resolvePrincipal",
                 "adapters",
                 "egress",
                 "loadJavaScript",
@@ -230,7 +222,6 @@ export const makeHost = Effect.fn("Host.make")(function* (
     if (!Number.isSafeInteger(ttl) || ttl < 0)
         return yield* failure("InvalidConfiguration", "Invalid instance retention.");
     const platform = yield* Platform;
-    const { resolvePrincipal } = options;
     const catalog =
         options.deployments ??
         makeDeployments(
@@ -289,7 +280,7 @@ export const makeHost = Effect.fn("Host.make")(function* (
                         "InvalidConfiguration",
                         "A scheduled action needs persistent storage."
                     );
-                yield* checkExecutionIdentity(manifest, installedBy, resolvePrincipal);
+                yield* checkInstallation(manifest, installedBy);
             }
             if (node.implementation.kind !== "adapter") continue;
             if ("artifact" in node.implementation) {
@@ -574,7 +565,6 @@ export const makeHost = Effect.fn("Host.make")(function* (
                             programs,
                             {
                                 installedBy: deployment.installedBy,
-                                resolvePrincipal,
                                 deployment: deployment.name,
                                 node: path.node,
                                 instance: partition.namespace,

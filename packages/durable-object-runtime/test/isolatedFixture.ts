@@ -4,10 +4,9 @@ import { queryBuilder } from "@party-stack/ontology-spec/query";
 import { adapter, egress, module, provide } from "@party-stack/ontology/module";
 import { Effect, Stream } from "effect";
 
-const caller = { type: s.struct({ user: s.string() }) };
 const directory = s.ontology({
     id: "directory",
-    context: caller,
+    user: s.string(),
     objectTypes: { Profile: s.objectType({ primaryKey: "id", properties: { id: s.string() } }) },
 });
 const driver = adapter(
@@ -38,7 +37,7 @@ const profile = queryBuilder<typeof directory.Type>()
     .select(({ p }) => ({ id: p.id }));
 const app = s.ontology({
     id: "team",
-    context: caller,
+    user: s.string(),
     objectTypes: {
         Note: s.objectType({ primaryKey: "id", properties: { id: s.string(), label: s.string() } }),
     },

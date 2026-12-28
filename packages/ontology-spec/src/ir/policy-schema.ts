@@ -12,7 +12,7 @@ const struct = (name: string, description: string, fields: FieldDef[]): NamedTyp
 export const policyTypes: NamedTypeDef[] = [
     struct(
         "ContextDef",
-        "Trusted execution context. The optional user field identifies the authenticated account.",
+        "Additional request-scoped inputs. Durable work only inherits the authenticated user.",
         [field("type", optional(ref("TypeDef")))]
     ),
     struct(
@@ -57,6 +57,7 @@ export const policyTypes: NamedTypeDef[] = [
             field("ontologyId", optional(Type.string({}))),
             field("displayName", optional(Type.string({}))),
             field("description", optional(Type.string({}))),
+            field("user", optional(ref("TypeDef"))),
             field("context", optional(ref("ContextDef"))),
             field("policy", optional(ref("PolicyDef"))),
         ]

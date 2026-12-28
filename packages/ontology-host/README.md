@@ -139,20 +139,19 @@ use `yield* host.deploy("support", build(app), installer)`.
 The installer owns subscriptions created by the module. A subscription
 created through a later action belongs to the user who ran that action.
 An anonymous caller cannot create one. The host retains the verified ID
-even when the ontology omits `context.user`. For membership-based grants,
+even when the ontology omits `user`. For membership-based grants,
 declare `user` as an object reference and query current membership in policy.
 
 The request must be allowed to register the subscription. The host checks
 the definition against both the request's view and the creator's durable
 view. The latter supplies the initial membership and every subsequent read.
 A narrower session therefore cannot turn an existing row into a new entry.
-Optional session fields are omitted. Use `makeHost({ resolvePrincipal })`
-to check external account availability, or when the ontology requires more
-context. This callback receives `{ user, deployment, ontology, node, instance }`
-and returns an Effect of `{ user, ...claims }` or `undefined` for a disabled
-account. The ID must match. Only declared fields are visible to the ontology.
-An external permission change takes effect at the next read or action.
-Store permissions as ontology data when their changes should wake a query.
+Background work receives only the verified account ID. Any request inputs
+in `context` must be optional in an ontology with background work. For an
+owned ontology with an object reference in `user`, the account must still
+exist at admission and during each authorized read and write. For a scalar
+ID, express suspension or membership in the policy itself. Changes to
+those rows can wake a maintained query.
 
 Use a persistent runtime for unattended work. A deployment guard fences
 old executors after a release changes. The host checks the migrated owners

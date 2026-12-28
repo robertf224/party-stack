@@ -644,10 +644,8 @@ const ontology: OntologyIR = {
                             {
                                 property: ["createdBy"],
                                 value: {
-                                    kind: "contextReference",
-                                    value: {
-                                        name: "user",
-                                    },
+                                    kind: "user",
+                                    value: {},
                                 },
                             },
                             {
@@ -1524,24 +1522,6 @@ const ontology: OntologyIR = {
         },
     ],
     functions: [],
-    context: {
-        type: {
-            kind: "struct",
-            value: {
-                fields: [
-                    {
-                        name: "user",
-                        displayName: "User",
-                        type: {
-                            kind: "objectReference",
-                            value: {
-                                objectType: "User",
-                            },
-                        },
-                    },
-                ],
-            },
-        },
-    },
+    user: { kind: "objectReference", value: { objectType: "User" } },
 };
 export default ontology as TypedOntology<Definition>;

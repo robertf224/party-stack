@@ -119,6 +119,7 @@ export function QueryExpression({
             );
         return <OperandToken value={value} pattern={pattern} />;
     }
+    if (expression.kind === "user") return <span className="ps-query-field">user()</span>;
     if (expression.kind === "getAt") {
         const { root, path: fields } = fieldPath(expression);
         if (

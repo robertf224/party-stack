@@ -99,6 +99,7 @@ export function plan(input: ModuleRelease | ReleaseGraph, ontologyRid: string, t
         indexes?.length ||
         migrations?.length ||
         ontology.policy ||
+        ontology.user ||
         ontology.context ||
         ontology.types.length ||
         ontology.objectTypes.length ||

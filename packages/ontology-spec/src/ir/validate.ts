@@ -781,22 +781,40 @@ export function validate(ontology: OntologyIR): ValidationResult {
             linkTypes: [...ontology.linkTypes],
             actionTypes: [],
             functions: [],
+            user: ontology.user,
             context: ontology.context?.type ? { type: ontology.context.type } : undefined,
         },
     };
 
-    if (ontology.context?.type) {
-        const contextType = resolveType(ontology.context.type, valueTypes);
-        if (contextType?.kind === "struct") {
-            const field = contextType.value.fields.find((f) => f.name === "user");
-            const type = field && resolveType(field.type, valueTypes);
-            const account = type?.kind === "optional" ? resolveType(type.value.type, valueTypes) : type;
-            if (account && !["string", "integer", "objectReference"].includes(account.kind))
+    if (ontology.user) {
+        errors.push(...validateTypeDef(ontology.user, ["user"], valueTypeNames, objectTypeNames));
+        const user = resolveType(ontology.user, valueTypes);
+        const target = user?.kind === "optional" ? resolveType(user.value.type, valueTypes) : user;
+        if (target && !["string", "integer", "objectReference"].includes(target.kind))
+            errors.push({ message: "Expected a user identifier or an object reference.", path: ["user"] });
+        if (target?.kind === "objectReference") {
+            const object = objectTypes.get(target.value.objectType);
+            const key = object?.properties.find((p) => p.name === object.primaryKey);
+            const scalar = key && resolveType(key.type, valueTypes);
+            if (scalar && scalar.kind !== "string" && scalar.kind !== "integer")
                 errors.push({
-                    message: "context.user must be a stable string, integer, or object reference.",
-                    path: ["context", "type", "user"],
+                    message: "A user object requires a string or integer primary key.",
+                    path: ["user"],
                 });
         }
+    }
+    if (ontology.context?.type) {
+        const contextType = resolveType(ontology.context.type, valueTypes);
+        if (ontology.user && contextType?.kind !== "struct")
+            errors.push({
+                message: "Session inputs alongside user must be a record.",
+                path: ["context", "type"],
+            });
+        if (contextType?.kind === "struct" && contextType.value.fields.some((field) => field.name === "user"))
+            errors.push({
+                message: "Declare user on the ontology, outside context.",
+                path: ["context", "type", "user"],
+            });
         errors.push(
             ...validateTypeDef(ontology.context?.type, ["context", "type"], valueTypeNames, objectTypeNames)
         );
@@ -813,6 +831,16 @@ export function validate(ontology: OntologyIR): ValidationResult {
         const ot = ontology.objectTypes[i]!;
         const otPath = ["objectTypes", i] as (string | number)[];
 
+        for (const [op, action] of Object.entries(ot.lifecycle ?? {})) {
+            if (
+                !["create", "update", "delete"].includes(op) ||
+                !ontology.actionTypes.some((a) => a.name === action)
+            )
+                errors.push({
+                    message: "Unknown lifecycle action for " + ot.name + "." + op + ".",
+                    path: [...otPath, "lifecycle", op],
+                });
+        }
         // Validate properties
         errors.push(
             ...validateProperties(ot.properties, [...otPath, "properties"], valueTypeNames, objectTypeNames)

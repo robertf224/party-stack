@@ -440,10 +440,8 @@ describe("convertFoundryMetaActionType parameter validation", () => {
                         {
                             property: ["createdBy"],
                             value: {
-                                kind: "contextReference",
-                                value: {
-                                    name: "user",
-                                },
+                                kind: "user",
+                                value: {},
                             },
                         },
                     ],

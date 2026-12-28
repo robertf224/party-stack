@@ -200,7 +200,7 @@ test("a packaged app resolves each nested module's inline functions from their o
                 'import catalog from "./catalog.js";',
                 'const prefix="public-";',
                 'const books=queryBuilder<typeof catalog.ontology.Type>().from({b:"Book"});',
-                'const ontology=s.ontology({id:"reader",context:{type:s.struct({user:s.string()})},functions:{label:s.functionSignature({parameters:{},returnType:s.string()})}});',
+                'const ontology=s.ontology({id:"reader",user:s.string(),functions:{label:s.functionSignature({parameters:{},returnType:s.string()})}});',
                 'const app=module({ontology,imports:{library:catalog.ontology},egress:{label:["api"]},functions:{label:async (_,{env,context,ontology})=>{const lib=await ontology.open(env.library);const api=await ontology.egress.open(env.api);return prefix+context.user+(await lib.query(books)).length+await (await api.fetch("/status")).text()}}});',
                 'export default provide(app,()=>{const local=catalog;return {library:local,api:egress("health",{pathPrefix:"/status"})}});',
             ].join("\n")

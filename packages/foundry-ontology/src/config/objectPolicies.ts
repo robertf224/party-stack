@@ -62,10 +62,8 @@ function condition(
     const type = resolveType(ir, prop.type);
     const scalar = type.kind === "optional" ? resolveType(ir, type.value.type) : type;
     const value = property ? right : left;
-    if (value.kind === "contextReference" && value.value.name === "user" && scalar.kind === "string") {
-        const ctx = ir.context?.type && resolveType(ir, ir.context.type);
-        const user = ctx?.kind === "struct" && ctx.value.fields.find((f) => f.name === "user");
-        if (user && resolveType(ir, user.type).kind === "string")
+    if (value.kind === "user" && scalar.kind === "string") {
+        if (ir.user && resolveType(ir, ir.user).kind === "string")
             return { field: prop.name, equals: { userId: true } };
     }
     if (value.kind !== "literal") return;

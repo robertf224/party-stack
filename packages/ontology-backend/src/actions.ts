@@ -162,6 +162,8 @@ export const actionExpressions = (options: {
                     ? new Reference(type.value.objectType, value, isOptional)
                     : value;
             }
+            case "user":
+                return options.context?.user;
             case "contextReference":
                 return options.context?.[e.value.name];
             case "localReference":

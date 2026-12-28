@@ -6,6 +6,7 @@ import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { Type, ActionLogicStep, Expression } from "@party-stack/ontology-spec";
 import {
     and,
+    user as currentUser,
     context,
     eq,
     exists,
@@ -43,15 +44,14 @@ const property = (name: string, type: TypeDef = Type.string({})) => ({ name, dis
 function definition(): OntologyIR {
     const target = {
         from: { source: { objectType: "Item" }, binding: "target" },
-        where: and(eq(field("target", "id"), input("item")), eq(field("target", "owner"), context("user"))),
+        where: and(eq(field("target", "id"), input("item")), eq(field("target", "owner"), currentUser())),
         select: [selectField("id", field("target", "id"))],
     };
     return {
         types: [],
         linkTypes: [],
-        context: {
-            type: Type.struct({ fields: [property("user"), property("tenant"), property("role")] }),
-        },
+        user: Type.string({}),
+        context: { type: Type.struct({ fields: [property("tenant"), property("role")] }) },
         objectTypes: [
             {
                 name: "Item",
@@ -90,7 +90,7 @@ function definition(): OntologyIR {
                 select: [
                     sub("items", {
                         from: { source: { objectType: "Item" }, binding: "i" },
-                        where: eq(field("i", "owner"), context("user")),
+                        where: eq(field("i", "owner"), currentUser()),
                         select: [
                             ...["id", "owner", "title"].map((name) => selectField(name, field("i", name))),
                             selectCase({
@@ -117,7 +117,7 @@ function definition(): OntologyIR {
                 {
                     actionType: "edit",
                     check: exists(target),
-                    bind: [{ parameter: "owner", expression: context("user") }],
+                    bind: [{ parameter: "owner", expression: currentUser() }],
                 },
             ],
             functions: [
@@ -257,7 +257,7 @@ test("a projected query reads linked items once and drops a revoked parent on th
             select: [
                 sub("adminProjects", {
                     from: projects,
-                    where: eq(field("p", "admin"), context("user")),
+                    where: eq(field("p", "admin"), currentUser()),
                     select: [
                         id,
                         sub("visibleItems", {
@@ -615,7 +615,7 @@ test("a shared native backend uses each invocation's trusted context without ret
                     object: { name: "item" },
                     values: [
                         { property: ["title"], value: Expression.inputReference({ name: "title" }) },
-                        { property: ["owner"], value: Expression.contextReference({ name: "user" }) },
+                        { property: ["owner"], value: Expression.user() },
                     ],
                 }),
             ];
@@ -905,7 +905,7 @@ test("a token gateway replaces upstream context and policy, strips bindings and 
                     types: [],
                     linkTypes: [],
                     functions: [],
-                    context: { type: Type.struct({ fields: [property("user")] }) },
+                    user: Type.string({}),
                     objectTypes: [
                         object("PostApproval", ["person"]),
                         object("Person", ["name", "ssn"]),
@@ -921,7 +921,7 @@ test("a token gateway replaces upstream context and policy, strips bindings and 
                                 property("title"),
                                 {
                                     ...property("note", Type.optional({ type: Type.string({}) })),
-                                    defaultValue: context("user"),
+                                    defaultValue: currentUser(),
                                 },
                             ],
                             logic: [
@@ -931,7 +931,7 @@ test("a token gateway replaces upstream context and policy, strips bindings and 
                                         { property: ["id"], value: literal("new-bid") },
                                         { property: ["approval"], value: input("approval") },
                                         { property: ["title"], value: input("title") },
-                                        { property: ["createdBy"], value: context("user") },
+                                        { property: ["createdBy"], value: currentUser() },
                                     ],
                                 }),
                             ],
@@ -994,6 +994,7 @@ test("a token gateway replaces upstream context and policy, strips bindings and 
                     names.map((name) => selectField(name, field(binding, name)));
                 const tokenIR: OntologyIR = {
                     ...sourceIR,
+                    user: undefined,
                     context: {
                         type: Type.struct({
                             fields: [

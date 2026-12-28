@@ -430,7 +430,11 @@ export const upgradeReplica = Effect.fn("Replica.upgrade")(function* (
     const schemas = yield* checked("Invalid previous definition.", () => compileEffectSchemas(from));
     // A cached row cannot prove that it is still visible under a different policy.
     const scope = Table.make({ name: "authorization" });
-    const keep = !from.policy && !ir.policy && scope.encode(from.context) === scope.encode(ir.context);
+    const keep =
+        !from.policy &&
+        !ir.policy &&
+        scope.encode(from.user) === scope.encode(ir.user) &&
+        scope.encode(from.context) === scope.encode(ir.context);
     const keepBase = new Set<string>();
     const rewrites: RowRewrite[] = [];
     const dropIndexes = Effect.fnUntraced(function* <A>(table: Table<A>) {

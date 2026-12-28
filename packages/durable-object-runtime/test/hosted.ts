@@ -21,7 +21,6 @@ export class HostedPad extends DurableObject<unknown> {
                         storage: state.storage,
                         release,
                         installedBy: "service",
-                        resolvePrincipal: ({ user }) => Effect.succeed({ user, tenant: "runtime" }),
                         functions: {
                             externalFunctions: {
                                 preview: {

@@ -7,7 +7,14 @@ import { makeHost } from "@party-stack/ontology-host";
 import { schema as s } from "@party-stack/ontology-spec";
 import { SourcedEgressReference } from "@party-stack/ontology-spec/effect";
 import { compileQuery, queryBuilder } from "@party-stack/ontology-spec/query";
-import { context, eq, field, literal, selectField, sub } from "@party-stack/ontology-spec/query/ir";
+import {
+    user as currentUser,
+    eq,
+    field,
+    literal,
+    selectField,
+    sub,
+} from "@party-stack/ontology-spec/query/ir";
 import { MemoryBlobBytesStore, MemoryRuntime, Runtime, Platform } from "@party-stack/runtime";
 import { makeTestRuntime } from "@party-stack/runtime/testing";
 import { Clock, Effect, Schema } from "effect";
@@ -18,11 +25,11 @@ import { adapter, build, cachedProxy, compose, module, projected, provide, proxy
 
 const source = { objectType: "ExternalSessionConnection", property: "egress" } as const;
 const instance = { id: "workspace", service: "directory", instanceUrl: "https://directory.example" };
-const caller = { type: s.struct({ user: s.string() }) };
+
 const inventory = s.ontology({
     ...connectSchema,
     id: "inventory",
-    context: caller,
+    user: s.string(),
     objectTypes: {
         ...connectSchema.objectTypes,
         ExternalSessionConnection: s.objectType({
@@ -40,7 +47,7 @@ const inventory = s.ontology({
                 sub("mine", {
                     from: { source: { objectType: source.objectType }, binding: "c" },
                     select: ["id", "egress"].map((p) => selectField(p, field("c", p))),
-                    where: eq(field("c", "owner"), context("user")),
+                    where: eq(field("c", "owner"), currentUser()),
                 }),
             ],
         },
@@ -48,7 +55,7 @@ const inventory = s.ontology({
 });
 const app = s.ontology({
     id: "app",
-    context: caller,
+    user: s.string(),
     functions: { lookup: s.functionSignature({ parameters: {}, returnType: s.string() }) },
     policy: { objects: { select: [] }, functions: [{ function: "lookup", check: literal(true) }] },
 });

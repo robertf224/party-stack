@@ -36,7 +36,8 @@ const atlas = s.ontology({
 });
 const world = s.ontology({
     id: "world",
-    context: { type: s.struct({ tenant: s.string(), user: s.string() }) },
+    user: s.string(),
+    context: { type: s.struct({ tenant: s.string() }) },
     functions: { around: s.functionSignature({ parameters: coordinates, returnType: s.unknown() }) },
 });
 const map = module({

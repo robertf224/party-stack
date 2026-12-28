@@ -43,7 +43,7 @@ export const reconcileObjects = Effect.fn("Host.objects")(function* (
             ] as const;
         })
     );
-    // Avoid resolving credentials on unchanged cold starts. Recheck the
+    // Avoid opening an installer view on unchanged cold starts. Recheck the
     // inventory under lock before issuing any writes.
     const recorded = yield* tables.query(inventory);
     if (
@@ -62,7 +62,7 @@ export const reconcileObjects = Effect.fn("Host.objects")(function* (
         Effect.gen(function* () {
             const action = yield* attempt(
                 () => planObjectAction(manifest, target, operation, properties, subscriptions),
-                "Expected a unique " + operation + " action for " + target.objectType + "."
+                "No compatible " + operation + " action for " + target.objectType + "."
             );
             const receipt = yield* backend.applyAction({ ...action, id: crypto.randomUUID() });
             if (receipt.outcome !== "committed") return yield* conflict();

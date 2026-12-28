@@ -3,6 +3,7 @@ import { policyProperties } from "@party-stack/ontology-backend/policy";
 import { queryExecutor } from "@party-stack/ontology-backend/query";
 import { validate } from "@party-stack/ontology-spec";
 import { compileEffectStruct } from "@party-stack/ontology-spec/effect";
+import { callerType } from "@party-stack/ontology-spec/utils";
 import { Table } from "@party-stack/ontology-storage/tables";
 import { Effect, Schema } from "effect";
 import { projectOntologyDefinition } from "./definitionProjection.js";
@@ -30,7 +31,7 @@ function contextOnly(value: unknown): boolean {
 export const validateContext = Effect.fnUntraced(function* (
     ir: OntologyIR,
     context: Record<string, unknown>,
-    type = ir.context?.type
+    type = callerType(ir)
 ) {
     const codec = Table.make<Record<string, unknown>>({ name: "bound-ontology-context" });
     const snapshot = yield* Effect.try({

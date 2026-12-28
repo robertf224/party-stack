@@ -5,7 +5,15 @@ import { makeHost, type BackendAdapter } from "@party-stack/ontology-host";
 import { makeOntologyServer } from "@party-stack/ontology-server";
 import { schema as s } from "@party-stack/ontology-spec";
 import { queryBuilder, related } from "@party-stack/ontology-spec/query";
-import { and, context, eq, field, literal, selectField, sub } from "@party-stack/ontology-spec/query/ir";
+import {
+    and,
+    user as currentUser,
+    eq,
+    field,
+    literal,
+    selectField,
+    sub,
+} from "@party-stack/ontology-spec/query/ir";
 import { evaluateQuery } from "@party-stack/ontology-storage";
 import { MemoryRuntime, Platform } from "@party-stack/runtime";
 import { Effect, Layer } from "effect";
@@ -27,7 +35,8 @@ const crm = s.ontology({
 // ontology is opened separately. No session material is part of the handle.
 const workspace = s.ontology({
     id: "workspace",
-    context: { type: s.struct({ tenant: s.string(), user: s.string() }) },
+    user: s.string(),
+    context: { type: s.struct({ tenant: s.string() }) },
     objectTypes: {
         ...connectSchema.objectTypes,
         ExternalSessionConnection: s.objectType({
@@ -64,7 +73,7 @@ const workspace = s.ontology({
                 sub("connections", {
                     from: { source: { objectType: "ExternalSessionConnection" }, binding: "c" },
                     where: and(
-                        eq(field("c", "userId"), context("user")),
+                        eq(field("c", "userId"), currentUser()),
                         eq(field("c", "status"), literal("active"))
                     ),
                     select: ["id", "title", "target"].map((p) => selectField(p, field("c", p))),

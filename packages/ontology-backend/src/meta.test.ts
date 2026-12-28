@@ -64,6 +64,22 @@ test("runtime definition loading includes all entity kinds and their type depend
     expect(actual.context).toEqual(named.context);
 });
 
+test("a partial pull hides unselected lifecycle actions and projects an omitted directory to its key", async () => {
+    const definition: OntologyIR = {
+        ...named,
+        objectTypes: [{ ...named.objectTypes[0]!, lifecycle: { create: "begin" } }],
+        user: Type.optional(Type.objectReference({ objectType: "Item" })),
+    };
+    const backend = makeMetadataBackend(definition);
+    const items = await Effect.runPromise(pull(backend, { actionTypeNames: [], includeOmitted: true }));
+    expect(items.omitted).toEqual([]);
+    expect(items.ontology.objectTypes[0]?.lifecycle).toEqual({});
+    expect(items.ontology.user).toEqual(definition.user);
+    const hidden = await Effect.runPromise(pull(backend, { objectTypeNames: [] }));
+    expect(hidden.objectTypes).toEqual([]);
+    expect(hidden.user).toEqual(Type.optional(Type.string({})));
+});
+
 test.each([
     ["objectTypeNames", "MissingObject", "object types"],
     ["actionTypeNames", "MissingAction", "action types"],
@@ -182,7 +198,11 @@ test("pull validates after an app transform and rejects invalid transformed defi
         context: {
             type: Type.struct({
                 fields: [
-                    { name: "user", displayName: "User", type: Type.objectReference({ objectType: "User" }) },
+                    {
+                        name: "actor",
+                        displayName: "Actor",
+                        type: Type.objectReference({ objectType: "User" }),
+                    },
                 ],
             }),
         },

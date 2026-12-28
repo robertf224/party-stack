@@ -16,7 +16,8 @@ import {
 
 const home = s.ontology({
     id: "home",
-    context: { type: s.struct({ tenant: s.string(), user: s.string() }) },
+    user: s.string(),
+    context: { type: s.struct({ tenant: s.string() }) },
 });
 const contract = { ontology: board, version: "^1.0.0" };
 const game = module({ ontology: home, imports: { score: board, play: contract } });

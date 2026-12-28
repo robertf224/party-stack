@@ -1,6 +1,6 @@
 import { Type, projectFields, type OntologyIR, type TypeDef } from "@party-stack/ontology";
 import {
-    context,
+    user,
     eq,
     exists,
     field,
@@ -39,7 +39,7 @@ export const serverOntology: OntologyIR = {
                                   selectCase({
                                       branches: [
                                           {
-                                              condition: eq(field("User", "id"), context("user")),
+                                              condition: eq(field("User", "id"), user()),
                                               select: [selectField(p.name, field(type.name, p.name))],
                                           },
                                       ],
@@ -54,7 +54,7 @@ export const serverOntology: OntologyIR = {
             actionType: action.name,
             check: exists({
                 from: { source: { objectType: "User" }, binding: "principal" },
-                where: eq(field("principal", "id"), context("user")),
+                where: eq(field("principal", "id"), user()),
                 select: [selectField("id", field("principal", "id"))],
             }),
         })),

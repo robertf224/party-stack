@@ -14,7 +14,7 @@ import {
 import { createOntology, deleteObject, updateObject } from "@party-stack/ontology-spec/program";
 import { add, queryBuilder } from "@party-stack/ontology-spec/query";
 import {
-    context,
+    user as currentUser,
     field,
     eq,
     selectField,
@@ -59,7 +59,7 @@ const writing = s.ontology({
 });
 const cursors = s.ontology({
     id: "cursors",
-    context: { type: s.struct({ user: s.string() }) },
+    user: s.string(),
     objectTypes: { Presence },
     actionTypes: ({ createObject }) => ({
         join: s.actionType({
@@ -80,7 +80,7 @@ const cursors = s.ontology({
             {
                 actionType: "join",
                 check: literal(true),
-                bind: [{ parameter: "user", expression: context("user") }],
+                bind: [{ parameter: "user", expression: currentUser() }],
             },
         ],
     },
@@ -101,7 +101,8 @@ const editing = compose({ ontology: editor, imports: { document, writing, cursor
 const handle = s.ontologyReference(editor);
 const workspace = s.ontology({
     id: "workspace",
-    context: { type: s.struct({ tenant: s.string(), user: s.string() }) },
+    user: s.string(),
+    context: { type: s.struct({ tenant: s.string() }) },
     objectTypes: {
         Document: s.objectType({
             primaryKey: "id",

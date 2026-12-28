@@ -32,11 +32,13 @@ function resolveReferencePath(
     let type =
         node.kind === "inputReference"
             ? inputs.find((field) => field.name === node.value.name)?.type
-            : node.kind === "contextReference"
-              ? ir.context?.type
-              : node.kind === "localReference"
-                ? locals.get(node.value.name)
-                : undefined;
+            : node.kind === "user"
+              ? ir.user
+              : node.kind === "contextReference"
+                ? ir.context?.type
+                : node.kind === "localReference"
+                  ? locals.get(node.value.name)
+                  : undefined;
     if (node.kind === "contextReference") path.unshift(node.value.name);
     for (const name of path) {
         const source = resolve(type);

@@ -7,5 +7,14 @@ export * from "./types.js";
 export * from "./uncertain.js";
 export type * from "./validation.js";
 export type * from "./values.js";
-export { replicaOwner, userId, type UserId } from "./context.js";
+export {
+    callerType,
+    userObject,
+    userObjectName,
+    publicUserType,
+    projectLifecycle,
+    replicaOwner,
+    userId,
+    type UserId,
+} from "./context.js";
 export { aliasSurface, localName, type ContractAliases } from "./aliases.js";

@@ -1268,20 +1268,10 @@ describe("Ontology Validation", () => {
             properties: [{ name: "id", displayName: "ID", type: IRType.string({}) }],
         };
 
-        it("validates context.user references in action logic", () => {
+        it("validates user references in action logic", () => {
             const ontology: OntologyIR = {
                 ...emptyOntology,
-                context: {
-                    type: IRType.struct({
-                        fields: [
-                            {
-                                name: "user",
-                                displayName: "User",
-                                type: IRType.objectReference({ objectType: "User" }),
-                            },
-                        ],
-                    }),
-                },
+                user: IRType.objectReference({ objectType: "User" }),
                 objectTypes: [
                     userObjectType,
                     {
@@ -1316,9 +1306,7 @@ describe("Ontology Validation", () => {
                                     },
                                     {
                                         property: ["createdBy"],
-                                        value: IRExpression.contextReference({
-                                            name: "user",
-                                        }),
+                                        value: IRExpression.user(),
                                     },
                                 ],
                             }),
@@ -1330,7 +1318,7 @@ describe("Ontology Validation", () => {
             expectOk(validate(ontology));
         });
 
-        it("allows context.user to optionally reference any object type", () => {
+        it("allows user to optionally reference any object type", () => {
             expectOk(
                 validate({
                     ...emptyOntology,
@@ -1349,39 +1337,15 @@ describe("Ontology Validation", () => {
                             ],
                         },
                     ],
-                    context: {
-                        type: IRType.struct({
-                            fields: [
-                                {
-                                    name: "user",
-                                    displayName: "User",
-                                    type: IRType.optional({
-                                        type: IRType.objectReference({
-                                            objectType: "Membership",
-                                        }),
-                                    }),
-                                },
-                            ],
-                        }),
-                    },
+                    user: IRType.optional({ type: IRType.objectReference({ objectType: "Membership" }) }),
                 })
             );
         });
 
-        it("allows an ordinary declared string context.user", () => {
+        it("allows an ordinary declared string user", () => {
             const result = validate({
                 ...emptyOntology,
-                context: {
-                    type: IRType.struct({
-                        fields: [
-                            {
-                                name: "user",
-                                displayName: "User",
-                                type: IRType.string({}),
-                            },
-                        ],
-                    }),
-                },
+                user: IRType.string({}),
             });
 
             expectOk(result);

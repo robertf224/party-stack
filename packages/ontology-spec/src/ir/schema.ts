@@ -688,6 +688,18 @@ export default {
             }),
         },
         {
+            name: "ObjectLifecycle",
+            description:
+                "Action types that manage an object's lifecycle. A missing operation may be unsupported.",
+            type: IRType.struct({
+                fields: ["create", "update", "delete"].map((name) => ({
+                    name,
+                    displayName: name,
+                    type: IRType.optional({ type: IRType.string({}) }),
+                })),
+            }),
+        },
+        {
             name: "ObjectTypeDef",
             description: "An object type in the ontology.",
             type: IRType.struct({
@@ -745,7 +757,12 @@ export default {
                         name: "properties",
                         displayName: "Properties",
                         type: IRType.list({ elementType: IRType.reference({ name: "PropertyDef" }) }),
-                        description: "The object type's propertieo.",
+                        description: "The object's properties.",
+                    },
+                    {
+                        name: "lifecycle",
+                        displayName: "Lifecycle",
+                        type: IRType.optional({ type: IRType.reference({ name: "ObjectLifecycle" }) }),
                     },
                     {
                         name: "description",
@@ -1057,6 +1074,12 @@ export default {
             }),
         },
         {
+            name: "UserExpression",
+            description:
+                "The authenticated account identifier in this ontology, or absent for anonymous access.",
+            type: IRType.struct({ fields: [] }),
+        },
+        {
             name: "NowExpression",
             description: "Returns the current timestamp.",
             type: IRType.struct({
@@ -1125,6 +1148,10 @@ export default {
                     {
                         name: "uuid",
                         type: IRType.reference({ name: "UuidExpression" }),
+                    },
+                    {
+                        name: "user",
+                        type: IRType.reference({ name: "UserExpression" }),
                     },
                     {
                         name: "now",
@@ -1451,10 +1478,17 @@ export default {
                         type: IRType.optional({ type: IRType.reference({ name: "PolicyDef" }) }),
                     },
                     {
+                        name: "user",
+                        displayName: "User",
+                        type: IRType.optional({ type: IRType.reference({ name: "TypeDef" }) }),
+                        description:
+                            "Account id or object reference. Wrap in optional to allow anonymous callers.",
+                    },
+                    {
                         name: "context",
                         displayName: "Context",
                         type: IRType.optional({ type: IRType.reference({ name: "ContextDef" }) }),
-                        description: "Trusted context visible to ontology operations.",
+                        description: "Additional values bound for the lifetime of the current request.",
                     },
                 ],
             }),

@@ -19,9 +19,7 @@ const ir: OntologyIR = {
     linkTypes: [],
     actionTypes: [],
     functions: [],
-    context: {
-        type: Type.struct({ fields: [{ name: "user", displayName: "User", type: Type.string({}) }] }),
-    },
+    user: Type.string({}),
     objectTypes: [
         {
             name: "Project",
@@ -56,7 +54,7 @@ const ir: OntologyIR = {
             select: [
                 q.sub("projects", {
                     from: { source: { objectType: "Project" }, binding: "p" },
-                    where: q.eq(q.field("p", "owner"), q.context("user")),
+                    where: q.eq(q.field("p", "owner"), q.user()),
                     select: [
                         q.selectField("id", q.field("p", "id")),
                         q.sub("forms", {
@@ -691,10 +689,10 @@ test("lookup predicates conservatively watch all local target types", async () =
                 });
                 const definition: OntologyIR = {
                     ...ir,
+                    user: Type.string({}),
                     context: {
                         type: Type.struct({
                             fields: [
-                                { name: "user", displayName: "User", type: Type.string({}) },
                                 {
                                     name: "project",
                                     displayName: "Project",
@@ -713,7 +711,7 @@ test("lookup predicates conservatively watch all local target types", async () =
                                             source: q.lookup(q.context("project")),
                                             path: ["owner"],
                                         }),
-                                        q.context("user")
+                                        q.user()
                                     ),
                                     select: [q.selectField("id", q.field("f", "id"))],
                                 }),
@@ -774,7 +772,7 @@ test("related expression dependencies include both ends of the referenced link",
                                             }),
                                             path: ["owner"],
                                         }),
-                                        q.context("user")
+                                        q.user()
                                     ),
                                     select: [q.selectField("id", q.field("f", "id"))],
                                 }),

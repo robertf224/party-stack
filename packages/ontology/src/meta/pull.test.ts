@@ -1,6 +1,6 @@
 import { makeMetadataBackend } from "@party-stack/ontology-backend/meta";
 import { Type } from "@party-stack/ontology-spec";
-import { context, eq, field, selectField, sub } from "@party-stack/ontology-spec/query/ir";
+import { user, eq, field, selectField, sub } from "@party-stack/ontology-spec/query/ir";
 import { expect, test } from "vite-plus/test";
 import { pull } from "./pull.js";
 import type { OntologyIR } from "@party-stack/ontology-spec";
@@ -15,10 +15,17 @@ test("metadata pull preserves the descriptor contract and transitive context/val
             {
                 name: "Context",
                 type: Type.struct({
-                    fields: [{ name: "user", displayName: "User", type: Type.reference({ name: "Alias" }) }],
+                    fields: [
+                        {
+                            name: "workspace",
+                            displayName: "Workspace",
+                            type: Type.reference({ name: "Alias" }),
+                        },
+                    ],
                 }),
             },
         ],
+        user: Type.reference({ name: "Identity" }),
         context: { type: Type.reference({ name: "Context" }) },
         objectTypes: [
             {
@@ -37,7 +44,7 @@ test("metadata pull preserves the descriptor contract and transitive context/val
                 select: [
                     sub("items", {
                         from: { source: { objectType: "Item" }, binding: "i" },
-                        where: eq(field("i", "id"), context("user")),
+                        where: eq(field("i", "id"), user()),
                         select: [selectField("id", field("i", "id"))],
                     }),
                 ],

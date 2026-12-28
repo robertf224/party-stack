@@ -15,9 +15,7 @@ const ir: OntologyIR = {
     linkTypes: [],
     actionTypes: [],
     functions: [],
-    context: {
-        type: Type.struct({ fields: [{ name: "user", displayName: "User", type: Type.string({}) }] }),
-    },
+    user: Type.string({}),
     objectTypes: [
         {
             name: "Item",
@@ -36,7 +34,7 @@ const ir: OntologyIR = {
             select: [
                 q.sub("items", {
                     from: { source: { objectType: "Item" }, binding: "i" },
-                    where: q.eq(q.field("i", "owner"), q.context("user")),
+                    where: q.eq(q.field("i", "owner"), q.user()),
                     select: ["id", "title"].map((name) => q.selectField(name, q.field("i", name))),
                 }),
             ],

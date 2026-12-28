@@ -6,7 +6,7 @@ import { certain, uncertain } from "../utils/uncertain.js";
 import {
     caseExpression,
     contains,
-    context,
+    user as currentUser,
     eq,
     field,
     gt,
@@ -32,7 +32,8 @@ const definition = (): OntologyIR => ({
     types: [],
     linkTypes: [],
     functions: [],
-    context: { type: Type.struct({ fields: [property("user"), property("tenant")] }) },
+    user: Type.string({}),
+    context: { type: Type.struct({ fields: [property("tenant")] }) },
     objectTypes: [
         {
             name: "Project",
@@ -52,7 +53,7 @@ const document = (): QueryDocument => ({
     select: [
         sub("projects", {
             from: { source: { objectType: "Project" }, binding: "p" },
-            where: contains(field("p", "admins"), context("user")),
+            where: contains(field("p", "admins"), currentUser()),
             select: [selectField("id", field("p", "id")), selectField("title", field("p", "title"))],
         }),
     ],

@@ -301,7 +301,9 @@ const decorated = (label: string): OntologyIR => ({
             }),
         },
     ],
-    context: { type: Type.struct({ fields: [{ name: "user", displayName: label, type: Type.string({}) }] }) },
+    context: {
+        type: Type.struct({ fields: [{ name: "region", displayName: label, type: Type.string({}) }] }),
+    },
     policy: {
         objects: { inputs: [{ name: "input", displayName: label, type: Type.string({}) }], select: [] },
     },

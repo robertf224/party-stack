@@ -24,7 +24,8 @@ const fields = { id: s.string(), body: s.string() };
 const definition = (v2: boolean) =>
     s.ontology({
         id: "pad",
-        context: { type: s.struct({ tenant: s.string(), user: s.string() }) },
+        user: s.string(),
+        context: { type: s.struct({ tenant: s.string() }) },
         objectTypes: {
             Entry: s.objectType({
                 primaryKey: "id",
@@ -42,7 +43,8 @@ const first = definition(false),
     second = definition(true);
 const directory = s.ontology({
     id: "directory",
-    context: { type: s.struct({ tenant: s.string(), user: s.string() }) },
+    user: s.string(),
+    context: { type: s.struct({ tenant: s.string() }) },
     objectTypes: {
         Page: s.objectType({
             primaryKey: "id",
@@ -307,7 +309,8 @@ test("a stored reference reopens the right pad after closing every host, runtime
 test("one catalog deployment isolates workspace schemas and shares each workspace's document tables", async () => {
     const catalog = s.ontology({
         id: "catalog",
-        context: { type: s.struct({ tenant: s.string(), user: s.string() }) },
+        user: s.string(),
+        context: { type: s.struct({ tenant: s.string() }) },
         objectTypes: {
             Workspace: s.objectType({
                 primaryKey: "id",

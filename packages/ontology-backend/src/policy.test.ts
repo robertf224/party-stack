@@ -2,6 +2,7 @@ import { it } from "@effect/vitest";
 import { Type, Expression } from "@party-stack/ontology-spec";
 import {
     contains,
+    user as currentUser,
     context,
     eq,
     exists,
@@ -44,7 +45,7 @@ const definition = (): OntologyIR => ({
     linkTypes: [],
     actionTypes: [],
     functions: [],
-    context: { type: Type.struct({ fields: [property("user")] }) },
+    user: Type.string({}),
     objectTypes: [
         {
             name: "Project",
@@ -73,7 +74,7 @@ const fields = (binding: string): QuerySelection[] => [
     selectCase({
         branches: [
             {
-                condition: eq(context("user"), literal("admin")),
+                condition: eq(currentUser(), literal("admin")),
                 select: [selectField("secret", field(binding, "secret"))],
             },
         ],
@@ -102,7 +103,7 @@ function projectGrants() {
             select: [
                 sub("projects", {
                     from: { source: { objectType: "Project" }, binding: "p" },
-                    where: contains(field("p", "admins"), context("user")),
+                    where: contains(field("p", "admins"), currentUser()),
                     select: [
                         selectField("id", field("p", "id")),
                         sub("issues", {
@@ -170,7 +171,7 @@ describe("authorization planning", () => {
                 select: [
                     sub("projects", {
                         from: { source: { objectType: "Project" }, binding: "p" },
-                        where: contains(field("p", "admins"), context("user")),
+                        where: contains(field("p", "admins"), currentUser()),
                         select: [
                             sub("issues", {
                                 from: { source: { objectType: "Issue" }, binding: "i" },
@@ -246,7 +247,7 @@ describe("authorization planning", () => {
                         select: [
                             sub("projects", {
                                 from: { source: { objectType: "Project" }, binding: "p" },
-                                where: contains(field("p", "admins"), context("user")),
+                                where: contains(field("p", "admins"), currentUser()),
                                 select: [
                                     selectField("id", field("p", "id")),
                                     sub("issues", {
@@ -556,7 +557,7 @@ describe("authorization planning", () => {
         select.pop();
         parent.where = exists({
             from: { source: { objectType: "Project" }, binding: "witness" },
-            where: contains(field("witness", "admins"), context("user")),
+            where: contains(field("witness", "admins"), currentUser()),
             select: [],
         });
         expect(grantImpact(ir, "Issue").via).toBeUndefined();

@@ -295,8 +295,8 @@ Pass the authenticated installer ID as `installedBy` to `makeDurableObjectEndpoi
 when deploying a release with managed objects. A cold start of the same release
 can reuse the saved ID. Each subscription runs as its creator. A workflow uses
 the account that submitted its action. The host checks policy on reads and
-writes. Use `resolvePrincipal` when the contract requires additional context or
-when an external account service must confirm the user is still active.
+writes. Only the account ID survives a wake. Declare `user` as an object
+reference to require a live account, and read its current permissions in policy.
 
 Expose `workflows(verifiedUserId)` to trusted server code for a read-only
 view of the user's runs. The endpoint installs its sources before starting

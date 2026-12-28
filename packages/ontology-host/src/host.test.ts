@@ -12,7 +12,7 @@ import {
     provide,
     schema as s,
 } from "@party-stack/ontology-spec";
-import { context, field, eq, selectField, sub, literal } from "@party-stack/ontology-spec/query/ir";
+import { user, field, eq, selectField, sub, literal } from "@party-stack/ontology-spec/query/ir";
 import { build, generateMigration } from "@party-stack/ontology-storage/module";
 import { MemoryRuntime, Runtime, Platform } from "@party-stack/runtime";
 import { Effect, Layer, Stream, Fiber, Scope, Exit } from "effect";
@@ -23,7 +23,8 @@ import { makeHost, makeDeployments } from "./index.js";
 const principal = { tenant: "a", user: "alice" };
 const notes = s.ontology({
     id: "notes",
-    context: { type: s.struct({ tenant: s.string(), user: s.string() }) },
+    user: s.string(),
+    context: { type: s.struct({ tenant: s.string() }) },
     objectTypes: {
         Note: s.objectType({
             primaryKey: "id",
@@ -44,7 +45,7 @@ const notes = s.ontology({
             select: [
                 sub("all", {
                     from: { source: { objectType: "Note" }, binding: "n" },
-                    where: eq(field("n", "owner"), context("user")),
+                    where: eq(field("n", "owner"), user()),
                     select: ["id", "title", "owner", "internal"].map((name) =>
                         selectField(name, field("n", name))
                     ),
@@ -55,7 +56,7 @@ const notes = s.ontology({
             {
                 actionType: "post",
                 check: literal(true),
-                bind: [{ parameter: "owner", expression: context("user") }],
+                bind: [{ parameter: "owner", expression: user() }],
             },
             { actionType: "destroy", check: literal(true) },
         ],
@@ -152,9 +153,8 @@ it.effect(
                 const host = yield* makeHost();
                 const scoped = {
                     ...notes,
-                    context: {
-                        type: s.struct({ tenant: s.string(), user: s.string(), document: s.string() }).ir,
-                    },
+                    user: s.string().ir,
+                    context: { type: s.struct({ tenant: s.string(), document: s.string() }).ir },
                 };
                 const release = build({ ...module, ontology: scoped });
                 yield* host.deploy("editing", release);
@@ -288,11 +288,12 @@ it.effect("the same authority rechecks function access per principal and snapsho
     Effect.gen(function* () {
         const ontology = s.ontology({
             id: "team",
-            context: { type: s.struct({ tenant: s.string(), user: s.string() }) },
+            user: s.string(),
+            context: { type: s.struct({ tenant: s.string() }) },
             functions: { report: s.functionSignature({ parameters: {}, returnType: s.string() }) },
             policy: {
                 objects: { select: [] },
-                functions: [{ function: "report", check: eq(context("user"), literal("alice")) }],
+                functions: [{ function: "report", check: eq(user(), literal("alice")) }],
             },
         });
         const graph = build(

@@ -5,7 +5,7 @@ import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { Type, Expression, type OntologyIR } from "@party-stack/ontology-spec";
 import {
-    context,
+    user,
     contains,
     eq as expressionEq,
     field as expressionField,
@@ -29,9 +29,7 @@ test("action checks look up typed project references without exposing administra
         types: [],
         linkTypes: [],
         functions: [],
-        context: {
-            type: Type.struct({ fields: [{ name: "user", displayName: "User", type: Type.string({}) }] }),
-        },
+        user: Type.string({}),
         objectTypes: [
             {
                 name: "Project",
@@ -76,7 +74,7 @@ test("action checks look up typed project references without exposing administra
                     actionType: "createForm",
                     check: contains(
                         Expression.getAt({ source: lookup(input("project")), path: ["adminIds"] }),
-                        context("user")
+                        user()
                     ),
                 },
             ],
@@ -334,15 +332,13 @@ test("attachment reads re-find the handle in an authorized source row and declar
                 })
             ),
     });
-    ir.context = {
-        type: Type.struct({ fields: [{ name: "user", displayName: "User", type: Type.string({}) }] }),
-    };
+    ir.user = Type.string({});
     ir.policy = {
         objects: {
             select: [
                 sub("items", {
                     from: { source: { objectType: "Item" }, binding: "item" },
-                    where: expressionEq(expressionField("item", "owner"), context("user")),
+                    where: expressionEq(expressionField("item", "owner"), user()),
                     select: ["id", "owner", "files", "title"].map((name) =>
                         selectField(name, expressionField("item", name))
                     ),
@@ -469,15 +465,13 @@ test("projection filters rows before limits, blocks hidden-field probes, and own
             }),
         executeFunction: () => Effect.succeed(undefined),
     });
-    ir.context = {
-        type: Type.struct({ fields: [{ name: "user", displayName: "User", type: Type.string({}) }] }),
-    };
+    ir.user = Type.string({});
     ir.policy = {
         objects: {
             select: [
                 sub("items", {
                     from: { source: { objectType: "Item" }, binding: "item" },
-                    where: expressionEq(expressionField("item", "owner"), context("user")),
+                    where: expressionEq(expressionField("item", "owner"), user()),
                     select: ["id", "owner"].map((name) => selectField(name, expressionField("item", name))),
                 }),
             ],
@@ -485,8 +479,8 @@ test("projection filters rows before limits, blocks hidden-field probes, and own
         actions: [
             {
                 actionType: "save",
-                bind: [{ parameter: "owner", expression: context("user") }],
-                check: expressionEq(input("owner"), context("user")),
+                bind: [{ parameter: "owner", expression: user() }],
+                check: expressionEq(input("owner"), user()),
             },
         ],
     };
@@ -656,9 +650,7 @@ test.each([
         types: [],
         linkTypes: [],
         functions: [],
-        context: {
-            type: Type.struct({ fields: [{ name: "user", displayName: "User", type: Type.string({}) }] }),
-        },
+        user: Type.string({}),
         objectTypes: [
             {
                 name: "Item",
@@ -678,7 +670,7 @@ test.each([
                 select: [
                     sub("items", {
                         from: { source: { objectType: "Item" }, binding: "item" },
-                        where: expressionEq(expressionField("item", "owner"), context("user")),
+                        where: expressionEq(expressionField("item", "owner"), user()),
                         select: [selectField("id", expressionField("item", "id"))],
                     }),
                 ],
@@ -749,21 +741,21 @@ test.each([
     },
     {
         name: "the context-authorized primary key",
-        where: expressionEq(expressionField("item", "id"), context("user")),
+        where: expressionEq(expressionField("item", "id"), user()),
         keys: ["alice"],
         reads: 0,
         exposed: true,
     },
     {
         name: "an identity outside the context grant",
-        where: expressionEq(expressionField("item", "id"), context("user")),
+        where: expressionEq(expressionField("item", "id"), user()),
         keys: ["bob"],
         reads: 1,
         exposed: false,
     },
     {
         name: "a non-key property still needs a read",
-        where: expressionEq(expressionField("item", "owner"), context("user")),
+        where: expressionEq(expressionField("item", "owner"), user()),
         keys: ["alice"],
         reads: 1,
         exposed: true,
@@ -771,9 +763,7 @@ test.each([
 ])("receipt identity proof: $name", async ({ where, keys, reads, exposed }) => {
     const ir: OntologyIR = {
         ...watchIR,
-        context: {
-            type: Type.struct({ fields: [{ name: "user", displayName: "User", type: Type.string({}) }] }),
-        },
+        user: Type.string({}),
         objectTypes: [
             {
                 ...watchIR.objectTypes[0]!,
@@ -894,7 +884,7 @@ test("private store projection and live hooks never supply a public result or au
                     functions: [],
                     actionTypes: [],
                     linkTypes: [],
-                    context: { type: Type.struct({ fields: [field("user")] }) },
+                    user: Type.string({}),
                     objectTypes: [
                         {
                             name: "Item",
@@ -909,7 +899,7 @@ test("private store projection and live hooks never supply a public result or au
                             select: [
                                 sub("items", {
                                     from: { source: { objectType: "Item" }, binding: "i" },
-                                    where: expressionEq(expressionField("i", "owner"), context("user")),
+                                    where: expressionEq(expressionField("i", "owner"), user()),
                                     select: [selectField("id", expressionField("i", "id"))],
                                 }),
                             ],

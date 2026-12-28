@@ -2,6 +2,7 @@ import { declaredEgress, fixedEgress, type EgressBinding } from "./egress.js";
 import { linkTypeId, validate, type OntologyIR, type TypeDef } from "./ir/index.js";
 import { immutableDefinition, type OntologyModule, type ModuleRelease } from "./module.js";
 import { aliasSurface, type ContractAliases } from "./utils/aliases.js";
+import { publicUserType, projectLifecycle } from "./utils/context.js";
 import { referenceTargets, egressTargets } from "./utils/handleTypes.js";
 import type { TypedOntology, LinkModel } from "./author.js";
 import type { ModuleEnvironment } from "./client.js";
@@ -246,7 +247,7 @@ type Combined<Id extends string, I extends Imports> =
     Members<I> extends TypedOntology<infer O extends OntologyDefinition, infer T>
         ? TypedOntology<
               {
-                  context: Record<string, unknown>;
+                  context: Merge<NonNullable<O["context"]>>;
                   objectTypes: Merge<O["objectTypes"]>;
                   actionTypes: Merge<O["actionTypes"]>;
                   functions: Merge<O["functions"]>;
@@ -324,8 +325,13 @@ function combinedOntology(
         return items;
     }
     const byName = (item: { name: string }) => item.name;
+    const users = sources.flatMap(({ user }) => (user ? [user] : []));
+    const user = users[0];
+    if (users.some((type) => JSON.stringify(type) !== JSON.stringify(user)))
+        throw new TypeError("Choose an explicit user type for a composition with different identities.");
     return exportedOntology({
         id,
+        ...(user && { user }),
         types: unique(
             sources.flatMap((ir) => ir.types),
             byName
@@ -777,11 +783,15 @@ export function exportedOntology(ir: OntologyIR, selection?: ModuleExports): Ont
         if (call.returnType) visit(call.returnType);
     }
     if (ir.context?.type) visit(ir.context.type);
+    const user = publicUserType(ir, objectTypes);
+    if (user) visit(user);
+    const actions = new Set(actionTypes.map(byName));
     const { policy: _policy, ...rest } = ir;
     const result: OntologyIR = {
         ...rest,
         types: ir.types.filter((type) => reachable.has(type.name)),
-        objectTypes,
+        ...(user && { user }),
+        objectTypes: objectTypes.map((object) => projectLifecycle(object, actions)),
         actionTypes,
         functions,
         linkTypes,

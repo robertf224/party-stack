@@ -22,6 +22,7 @@ export {
     ne,
     not,
     now,
+    user,
     or,
     subtract,
     uuid,

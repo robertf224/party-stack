@@ -30,9 +30,7 @@ const ir: OntologyIR = {
     linkTypes: [],
     functions: [],
     actionTypes: [],
-    context: {
-        type: Type.struct({ fields: [{ name: "user", displayName: "User ID", type: Type.string({}) }] }),
-    },
+    user: Type.string({}),
     objectTypes: [record("Preference"), record("Workspace")],
 };
 

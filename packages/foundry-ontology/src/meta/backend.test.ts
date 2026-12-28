@@ -25,7 +25,7 @@ beforeEach(() => {
     mocks.values.mockResolvedValue([]);
 });
 
-test("pull declares the known Foundry current-user context without an app transform", async () => {
+test("pull declares the known Foundry current user without an app transform", async () => {
     const result = await Effect.runPromise(
         pull(backend(), {
             objectTypeNames: [],
@@ -33,9 +33,8 @@ test("pull declares the known Foundry current-user context without an app transf
             functionNames: [],
         })
     );
-    expect(result.context).toEqual({
-        type: Type.struct({ fields: [{ name: "user", displayName: "User ID", type: Type.string({}) }] }),
-    });
+    expect(result.user).toEqual(Type.string({}));
+    expect(result.context).toBeUndefined();
 });
 
 test.each([

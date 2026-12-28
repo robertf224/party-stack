@@ -1,3 +1,4 @@
+import { publicUserType, projectLifecycle } from "@party-stack/ontology-spec/utils";
 import {
     bindLookupScope,
     getActionTargetType,
@@ -158,6 +159,8 @@ function projectExpression(opts: {
     lookupScope?: LookupScope;
 }): Expression | undefined {
     switch (opts.expression.kind) {
+        case "user":
+            return opts.ir.user ? opts.expression : undefined;
         case "contextReference": {
             const { name } = opts.expression.value;
             // Declared context is the public contract. An absent optional value
@@ -707,6 +710,9 @@ export function projectOntologyDefinition<Ontology extends OntologyDefinition = 
               );
 
     const referencedNamedTypes = new Set<string>();
+    const user = publicUserType(opts.ir, objectTypes);
+    if (user) collectReferencedNamedTypes(user, opts.ir, referencedNamedTypes);
+    const names = new Set(actionTypes.map((a) => a.name));
     if (opts.ir.context?.type)
         collectReferencedNamedTypes(opts.ir.context.type, opts.ir, referencedNamedTypes);
     for (const objectType of objectTypes) {
@@ -733,7 +739,8 @@ export function projectOntologyDefinition<Ontology extends OntologyDefinition = 
         types: filterSchemaByAuthorization
             ? opts.ir.types.filter((type) => referencedNamedTypes.has(type.name))
             : opts.ir.types,
-        objectTypes,
+        ...(user && { user }),
+        objectTypes: objectTypes.map((object) => projectLifecycle(object, names)),
         linkTypes,
         actionTypes,
         functions,

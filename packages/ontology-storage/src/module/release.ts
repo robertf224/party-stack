@@ -230,6 +230,7 @@ export function objectSelection(contract: ModuleContract) {
     const ir = "ontology" in contract ? contract.ontology : contract;
     if (
         !ir.id ||
+        ir.user ||
         ir.context ||
         ir.objectTypes.length !== 1 ||
         ir.functions.length ||

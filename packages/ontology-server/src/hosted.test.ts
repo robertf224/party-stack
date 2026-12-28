@@ -15,9 +15,8 @@ import { makeOntologyLocalClient } from "./rpcLocal.js";
 const fields = { id: s.string(), text: s.string() };
 const document = s.ontology({
     id: "document",
-    context: {
-        type: s.struct({ tenant: s.string(), user: s.string(), document: s.string() }),
-    },
+    user: s.string(),
+    context: { type: s.struct({ tenant: s.string(), document: s.string() }) },
     objectTypes: { Run: s.objectType({ primaryKey: "id", properties: fields }) },
     actionTypes: ({ createObject }) => ({
         append: s.actionType({

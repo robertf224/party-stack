@@ -304,9 +304,7 @@ describe("evaluateExpression", () => {
                             },
                             {
                                 name: "actor",
-                                value: IRExpression.contextReference({
-                                    name: "user",
-                                }),
+                                value: IRExpression.user(),
                             },
                         ],
                     }),

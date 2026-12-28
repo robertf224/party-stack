@@ -12,7 +12,7 @@ import {
     type OntologyReference,
 } from "@party-stack/ontology-spec";
 import { createOntology, deleteObject, updateObject } from "@party-stack/ontology-spec/program";
-import { context, field, eq, selectField, sub, literal } from "@party-stack/ontology-spec/query/ir";
+import { user, field, eq, selectField, sub, literal } from "@party-stack/ontology-spec/query/ir";
 import { build, decodeGraph, encodeGraph } from "@party-stack/ontology-storage/module";
 import { MemoryRuntime, Runtime, Platform } from "@party-stack/runtime";
 import { Deferred, Effect, Fiber, Layer, Schema, Stream } from "effect";
@@ -27,7 +27,7 @@ const publicFields = (name: string, properties: string[]) => ({
 const text = { id: s.string(), text: s.string() };
 const editor = s.ontology({
     id: "editor",
-    context: { type: s.struct({ user: s.string() }) },
+    user: s.string(),
     objectTypes: { Run: s.objectType({ primaryKey: "id", properties: text }) },
     actionTypes: ({ createObject }) => ({
         append: s.actionType({
@@ -37,7 +37,7 @@ const editor = s.ontology({
     }),
     policy: {
         objects: { select: [sub("runs", publicFields("Run", ["id", "text"]))] },
-        actions: [{ actionType: "append", check: eq(context("user"), literal("alice")) }],
+        actions: [{ actionType: "append", check: eq(user(), literal("alice")) }],
     },
 });
 const editing = module({ ontology: editor });
@@ -45,7 +45,8 @@ const handle = s.ontologyReference(editor);
 const fields = { id: s.string(), owner: s.string() };
 const documents = s.ontology({
     id: "workspace",
-    context: { type: s.struct({ tenant: s.string(), user: s.string() }) },
+    user: s.string(),
+    context: { type: s.struct({ tenant: s.string() }) },
     objectTypes: {
         Document: s.objectType({
             primaryKey: "id",
@@ -82,7 +83,7 @@ const documents = s.ontology({
             select: [
                 sub("documents", {
                     ...publicFields("Document", ["id", "owner", "editor", "decoy"]),
-                    where: eq(field("row", "owner"), context("user")),
+                    where: eq(field("row", "owner"), user()),
                 }),
             ],
         },
@@ -90,7 +91,7 @@ const documents = s.ontology({
             {
                 actionType: "add",
                 check: literal(true),
-                bind: [{ parameter: "owner", expression: context("user") }],
+                bind: [{ parameter: "owner", expression: user() }],
             },
             ...["share", "replace", "remove"].map((actionType) => ({ actionType, check: literal(true) })),
         ],

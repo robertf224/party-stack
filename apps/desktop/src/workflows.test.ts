@@ -91,7 +91,7 @@ test.each(["manual", "automatic"])(
                 ? expected.map((parameters, i) => ({ id: "accept-" + i, name: "request", parameters }))
                 : [{ id: "queue", name: "enqueue", parameters: {} }];
         const boot = Effect.gen(function* () {
-            const host = yield* makeHost({ resolvePrincipal: ({ user }) => Effect.succeed({ user }) });
+            const host = yield* makeHost();
             yield* host.deploy("apps", release, { user: "installer" });
             const view = yield* (yield* host.bind("apps", catalog)).get({ user: "editor" });
             const worker = yield* (yield* host.bind("apps", catalog)).get({ user: "installer" });

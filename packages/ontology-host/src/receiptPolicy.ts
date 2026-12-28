@@ -9,6 +9,7 @@ import type { Expression, OntologyIR } from "@party-stack/ontology-spec";
 function keyAndContextOnly(expression: Expression, binding: string, primaryKey: string): boolean {
     switch (expression.kind) {
         case "literal":
+        case "user":
         case "contextReference":
             return true;
         case "getAt":

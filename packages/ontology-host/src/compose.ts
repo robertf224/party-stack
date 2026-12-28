@@ -53,11 +53,17 @@ export function composeBackend(
     // Only an independent fragment entirely owned by one child can move.
     // A cross-source join needs the composition's scope and residual reader.
     function owner(fragment: QueryDocument) {
-        if (ir.context) return;
+        if (ir.context || ir.user) return;
         const types = queryObjectTypes(ir, fragment);
         if (!types?.length) return;
         const part = object(types[0]!);
-        if (!part || part.view.ir.context || !types.every((type) => object(type) === part)) return;
+        if (
+            !part ||
+            part.view.ir.context ||
+            part.view.ir.user ||
+            !types.every((type) => object(type) === part)
+        )
+            return;
         const renamed = types.some((type) => type !== original(type));
         if (renamed && fragment.inputs?.length) return;
         const document = renamed

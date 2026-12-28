@@ -72,13 +72,13 @@ test("local selection uses ordinary routes, context and policy checks", async ()
             Effect.gen(function* () {
                 const definition: OntologyIR = {
                     ...ir,
-                    context: { type: Type.struct({ fields: [property("user")] }) },
+                    user: Type.string({}),
                     policy: {
                         objects: {
                             select: [
                                 q.sub("items", {
                                     from: { source: { objectType: "Item" }, binding: "i" },
-                                    where: q.eq(q.field("i", "owner"), q.context("user")),
+                                    where: q.eq(q.field("i", "owner"), q.user()),
                                     select: ["id", "owner", "title"].map((name) =>
                                         q.selectField(name, q.field("i", name))
                                     ),
@@ -92,7 +92,7 @@ test("local selection uses ordinary routes, context and policy checks", async ()
                                     from: { source: { objectType: "Item" }, binding: "i" },
                                     where: q.and(
                                         q.eq(q.field("i", "id"), q.input("item")),
-                                        q.eq(q.field("i", "owner"), q.context("user"))
+                                        q.eq(q.field("i", "owner"), q.user())
                                     ),
                                     select: [],
                                 }),

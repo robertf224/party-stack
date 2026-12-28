@@ -261,7 +261,7 @@ test("registry and catalog reject an explicitly empty scope", async () => {
 test("a guest requires a contract verified for this account and loses old sessions on eviction", async () => {
     await Effect.runPromise(
         Effect.gen(function* () {
-            const ir = s.ontology({ id: "notes", context: { type: s.struct({ user: s.string() }) } });
+            const ir = s.ontology({ id: "notes", user: s.string() });
             const backend = yield* ownedFixture({
                 ir,
                 tables: yield* Memory.make(),

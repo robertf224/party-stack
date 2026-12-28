@@ -20,7 +20,8 @@ import {
 
 const home = s.ontology({
     id: "workspace",
-    context: { type: s.struct({ tenant: s.string(), user: s.string() }) },
+    user: s.string(),
+    context: { type: s.struct({ tenant: s.string() }) },
 });
 const data = s.ontology({
     id: "directory",

@@ -13,7 +13,7 @@ import { adapter, build, decodeGraph, encodeGraph, verifyGraph, lockfile, provid
 
 const directory = s.ontology({
     id: "directory",
-    context: { type: s.struct({ user: s.string() }) },
+    user: s.string(),
     objectTypes: { Entry: s.objectType({ primaryKey: "id", properties: { id: s.string() } }) },
 });
 
@@ -54,7 +54,7 @@ test("a graph verifies and pins a self-contained adapter, then opens it against 
                 'import {makeOntologyBackend} from "@party-stack/ontology-backend";',
                 'import {Effect} from "effect";',
                 'const excluded="NEVER_PACKAGE_THIS";',
-                'const contract=s.ontology({id:"directory",context:{type:s.struct({user:s.string()})},objectTypes:{Entry:s.objectType({primaryKey:"id",properties:{id:s.string()}})}});',
+                'const contract=s.ontology({id:"directory",user:s.string(),objectTypes:{Entry:s.objectType({primaryKey:"id",properties:{id:s.string()}})}});',
                 'const format=(user)=>"reader-"+user;',
                 "export default adapter(contract,({ontology,context,egress,env})=>Effect.sync(()=>{",
                 '  return makeOntologyBackend({name:"directory",ir:ontology,sourceId:"directory",supportsIdempotency:false,',

@@ -125,6 +125,7 @@ function scopePulledOntology(ontology: OntologyIR): OntologyIR {
             })),
             returnType: scope(fn.returnType),
         })),
+        ...(ontology.user ? { user: scope(ontology.user) } : {}),
         context: ontology.context
             ? { ...ontology.context, type: ontology.context.type ? scope(ontology.context.type) : undefined }
             : undefined,

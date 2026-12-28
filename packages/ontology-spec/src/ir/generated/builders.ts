@@ -180,6 +180,7 @@ export const Expression = {
         Extract<t.Expression, { kind: "createOntology" }>["value"]
     >("createOntology", "ontology"),
     uuid: emptyVariant<"uuid", Extract<t.Expression, { kind: "uuid" }>["value"]>("uuid"),
+    user: emptyVariant<"user", Extract<t.Expression, { kind: "user" }>["value"]>("user"),
     now: emptyVariant<"now", Extract<t.Expression, { kind: "now" }>["value"]>("now"),
     literal: <const Value extends Extract<t.Expression, { kind: "literal" }>["value"]>(value: Value) => ({
         kind: "literal" as const,

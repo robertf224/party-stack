@@ -47,10 +47,11 @@ test("the app transform constrains issue images without losing Foundry metadata 
     expect(transformPulledOntology(transformed)).toEqual(transformed);
 });
 
-test("the app transform adds the user context when absent and reports removed attachment fields", () => {
-    const pulled: OntologyIR = { ...definition, context: undefined };
-    expect(transformPulledOntology(pulled).context).toMatchObject({
-        type: { kind: "struct", value: { fields: [{ name: "user" }] } },
+test("the app transform adds the user reference when absent and reports removed attachment fields", () => {
+    const pulled: OntologyIR = { ...definition, user: undefined };
+    expect(transformPulledOntology(pulled).user).toMatchObject({
+        kind: "objectReference",
+        value: { objectType: "User" },
     });
     expect(() => transformPulledOntology({ ...pulled, actionTypes: [] })).toThrow("createIssue.attachments");
 });

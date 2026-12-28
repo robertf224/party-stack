@@ -13,7 +13,11 @@ const fields = { id: s.string(), label: s.string() };
 const ontology = s.ontology({
     id: "maintenance",
     objectTypes: {
-        Preference: s.objectType({ primaryKey: "id", properties: fields }),
+        Preference: s.objectType({
+            primaryKey: "id",
+            properties: fields,
+            lifecycle: { create: "add", update: "set", delete: "remove" },
+        }),
         Job: s.objectType({ primaryKey: "id", properties: { ...fields, timer: s.subscription() } }),
     },
     actionTypes: (scope) => ({

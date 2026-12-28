@@ -11,9 +11,7 @@ import type { ObjectSubset } from "@party-stack/ontology-spec/query/ir";
 
 /** Account-visible inventory, separate from one selected ontology's type metadata. */
 export const foundryPlatformOntology = s.ontology({
-    context: {
-        type: s.struct({ user: { type: s.string(), displayName: "User ID" } }),
-    },
+    user: s.string(),
     objectTypes: {
         Ontology: s.objectType({
             properties: {

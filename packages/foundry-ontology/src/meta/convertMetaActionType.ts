@@ -1,6 +1,5 @@
 import { fromBlueprintIconName } from "@party-stack/icons-blueprint";
 import { Temporal } from "temporal-polyfill";
-import { FOUNDRY_CURRENT_USER_CONTEXT_FIELD } from "../context.js";
 import { toOntologyActionTypeName } from "../utils/actionTypeName.js";
 import {
     convertOmsActionParameterDefaults,
@@ -671,8 +670,8 @@ function convertLogicRuleArgument(
             };
         case "currentUser":
             return {
-                kind: "contextReference",
-                value: { name: FOUNDRY_CURRENT_USER_CONTEXT_FIELD },
+                kind: "user",
+                value: {},
             };
         default:
             throw new Error(`Unsupported Foundry action argument "${argument.type}".`);

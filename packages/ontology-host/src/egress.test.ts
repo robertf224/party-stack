@@ -18,7 +18,7 @@ import {
 } from "@party-stack/ontology-spec";
 import { createOntology, deleteObject, updateObject } from "@party-stack/ontology-spec/program";
 import { queryBuilder } from "@party-stack/ontology-spec/query";
-import { context, eq, field, literal, selectField, sub } from "@party-stack/ontology-spec/query/ir";
+import { user, eq, field, literal, selectField, sub } from "@party-stack/ontology-spec/query/ir";
 import {
     build,
     buildModule,
@@ -40,7 +40,7 @@ const all = {
 const fn = s.functionSignature({ parameters: {}, returnType: s.string() });
 const app = s.ontology({
     id: "app",
-    context: { type: s.struct({ user: s.string() }) },
+    user: s.string(),
     objectTypes: { Connection: s.objectType({ primaryKey: "id", properties }) },
     actionTypes: ({ createObject, objectReference }) => ({
         add: s.actionType({ parameters: properties, program: (args) => [createObject("Connection", args)] }),
@@ -51,7 +51,7 @@ const app = s.ontology({
     }),
     functions: { direct: fn, viaRecord: fn },
     policy: {
-        objects: { select: [sub("visible", { ...all, where: eq(context("user"), literal("alice")) })] },
+        objects: { select: [sub("visible", { ...all, where: eq(user(), literal("alice")) })] },
         actions: ["add", "remove"].map((actionType) => ({ actionType, check: literal(true) })),
         functions: [
             { function: "direct", check: literal(true) },
@@ -210,7 +210,7 @@ it.live("a policy grants and revokes code access while the connection stays visi
         const f = fixture();
         const authority = s.ontology({
             id: "accounts",
-            context: { type: s.struct({ user: s.string() }) },
+            user: s.string(),
             objectTypes: {
                 Connection: s.objectType({
                     primaryKey: "id",
@@ -237,7 +237,7 @@ it.live("a policy grants and revokes code access while the connection stays visi
                 },
                 actions: ["add", "approve"].map((actionType) => ({
                     actionType,
-                    check: eq(context("user"), literal("admin")),
+                    check: eq(user(), literal("admin")),
                 })),
                 functions: [
                     {

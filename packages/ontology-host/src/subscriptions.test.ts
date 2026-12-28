@@ -12,6 +12,7 @@ import {
     coalesce,
     ne,
     context,
+    user,
     eq as is,
     field,
     literal,
@@ -30,8 +31,9 @@ import { makeHost } from "./index.js";
 const fields = { id: s.string(), owner: s.string(), at: s.timestamp(), sent: s.boolean() };
 const ontology = s.ontology({
     id: "timed",
+    user: s.string(),
     context: {
-        type: s.struct({ user: s.string(), invitation: s.optional(s.string()) }),
+        type: s.struct({ invitation: s.optional(s.string()) }),
     },
     objectTypes: {
         Automation: s.objectType({
@@ -69,16 +71,16 @@ const ontology = s.ontology({
             select: [
                 sub("registered", {
                     from: { source: { objectType: "Automation" }, binding: "a" },
-                    where: is(context("user"), literal("robot")),
+                    where: is(user(), literal("robot")),
                     select: ["id", "subscription"].map((k) => selectField(k, field("a", k))),
                 }),
                 sub("tasks", {
                     from: { source: { objectType: "Task" }, binding: "t" },
                     where: or(
-                        is(context("user"), literal("editor")),
+                        is(user(), literal("editor")),
                         or(
                             all(
-                                is(field("t", "owner"), context("user")),
+                                is(field("t", "owner"), user()),
                                 ne(coalesce(context("invitation"), literal("")), literal("hide"))
                             ),
                             is(context("invitation"), literal("all"))
@@ -89,14 +91,14 @@ const ontology = s.ontology({
             ],
         },
         actions: [
-            { actionType: "register", check: is(context("user"), literal("robot")) },
-            { actionType: "cancel", check: is(context("user"), literal("robot")) },
-            { actionType: "add", check: is(context("user"), literal("editor")) },
+            { actionType: "register", check: is(user(), literal("robot")) },
+            { actionType: "cancel", check: is(user(), literal("robot")) },
+            { actionType: "add", check: is(user(), literal("editor")) },
             {
                 actionType: "schedule",
-                check: or(is(context("user"), literal("editor")), is(context("user"), literal("robot"))),
+                check: or(is(user(), literal("editor")), is(user(), literal("robot"))),
             },
-            { actionType: "finish", check: is(context("user"), literal("robot")) },
+            { actionType: "finish", check: is(user(), literal("robot")) },
         ],
     },
 });
@@ -225,49 +227,33 @@ it.effect(
             expect(yield* sent).toEqual(["later"]);
         }).pipe(Effect.provide(platform))
 );
-it.effect("resolve once when registering and skip resolution for the retained receipt", ({ expect }) =>
-    Effect.gen(function* () {
-        let account: string | undefined;
-        const seen: unknown[] = [];
-        const host = yield* makeHost({
-            resolvePrincipal: ({ user }) =>
-                Effect.map(CurrentExecutionContext, (session) => {
-                    seen.push({ user, session });
-                    return account ? { user: account } : undefined;
-                }),
-        });
-        yield* host.deploy("directory", build(module({ ontology })), installer);
-        const { backend } = yield* (yield* host.bind("directory", ontology)).get({
-            user: "robot",
-            invitation: "all",
-        });
-        const register = backend.applyAction({
-            id: "save",
-            name: "register",
-            parameters: { id: "listener", definition: onEnter(due, { actionType: "finish" }) },
-        });
-        // A missing account or one recycled under a different ID cannot establish a baseline.
-        for (const user of [undefined, "editor"]) {
-            account = user;
-            expect(yield* Effect.isFailure(register)).toBe(true);
-            expect((yield* backend.query(objectSubset("Automation"))).rows).toEqual([]);
-        }
-        account = "robot";
-        const receipt = yield* register;
-        expect(receipt.outcome).toBe("committed");
-        account = undefined;
-        expect((yield* register).operationId).toBe(receipt.operationId);
-        expect((yield* backend.query(objectSubset("Automation"))).rows).toHaveLength(1);
-        expect(seen).toEqual(Array(3).fill({ user: "robot", session: undefined }));
-    }).pipe(Effect.provide(platform))
+it.effect(
+    "registration binds the verified user once and replays a retained receipt without new work",
+    ({ expect }) =>
+        Effect.gen(function* () {
+            const host = yield* makeHost();
+            yield* host.deploy("directory", build(module({ ontology })), installer);
+            const binding = yield* host.bind("directory", ontology);
+            const { backend } = yield* binding.get({ user: "robot", invitation: "all" });
+            const request = {
+                id: "save",
+                name: "register",
+                parameters: { id: "listener", definition: onEnter(due, { actionType: "finish" }) },
+            };
+            const guest = yield* binding.get({ user: "editor" });
+            expect(yield* Effect.isFailure(guest.backend.applyAction(request))).toBe(true);
+            const receipt = yield* backend.applyAction(request);
+            expect(receipt.outcome).toBe("committed");
+            expect((yield* backend.applyAction(request)).operationId).toBe(receipt.operationId);
+            expect((yield* backend.query(objectSubset("Automation"))).rows).toHaveLength(1);
+        }).pipe(Effect.provide(platform))
 );
-it.effect("required context needs an authoritative source outside the session", ({ expect }) =>
+it.effect("durable work cannot require inputs from a live session", ({ expect }) =>
     Effect.gen(function* () {
         const contract = {
             ...ontology,
             context: {
-                type: s.struct({ user: s.string(), region: s.string(), invitation: s.optional(s.string()) })
-                    .ir,
+                type: s.struct({ region: s.string(), invitation: s.optional(s.string()) }).ir,
             },
         };
         const graph = build(module({ ontology: contract }));
@@ -275,10 +261,7 @@ it.effect("required context needs an authoritative source outside the session", 
         expect(yield* Effect.flip(host.plan("restricted", graph, installer))).toMatchObject({
             kind: "InvalidConfiguration",
         });
-        const trusted = yield* makeHost({
-            resolvePrincipal: ({ user }) => Effect.succeed({ user, region: "west" }),
-        });
-        expect((yield* trusted.plan("restricted", graph, installer)).installedBy).toBe("robot");
+        expect(yield* Effect.isFailure(host.deploy("restricted", graph, installer))).toBe(true);
     }).pipe(Effect.provide(platform))
 );
 
@@ -467,18 +450,9 @@ const add = (id: string) => ({
 });
 const schedule = (task: string) => ({ id: "run-" + task, name: "schedule", parameters: { task } });
 
-it.effect("installation identity is separate from the caller, release and fresh claims", ({ expect }) =>
+it.effect("installation identity cannot replace the caller who submitted the action", ({ expect }) =>
     Effect.gen(function* () {
-        let current: string | undefined = "robot";
-        const seen: string[] = [];
-        const host = yield* makeHost({
-            resolvePrincipal: ({ user, deployment }) =>
-                Effect.map(CurrentExecutionContext, (ambient) => {
-                    if (ambient) throw new Error("An invocation leaked into scheduled work.");
-                    seen.push(deployment + ":" + String(user));
-                    return current ? { user: current, secret: "only in the host" } : undefined;
-                }),
-        });
+        const host = yield* makeHost();
         const plan = yield* host.plan("accounts", delayed, installer);
         expect(yield* Effect.flip(host.deploy(plan))).toMatchObject({ kind: "Forbidden" });
         expect(yield* Effect.flip(host.deploy(plan, { user: "other" }))).toMatchObject({ kind: "Forbidden" });
@@ -546,22 +520,18 @@ it.effect("installation identity is separate from the caller, release and fresh 
             byStatus: [{ status: "sleeping", total: 1 }],
         });
         expect(yield* unrelated.backend.query(counts)).toEqual({ byStatus: [] });
-        expect(seen).toEqual([]);
-        current = undefined;
         yield* TestClock.adjust(1);
         const entry = (yield* settled(
             dashboard.backend.query(listed),
             (r) => r.rows[0]?.value.status === "failed"
         )).rows[0]!.value;
-        expect(entry).toMatchObject({ status: "failed", step: 1, attempts: 1, failure: "Forbidden" });
+        expect(entry).toMatchObject({ status: "failed", step: 1, attempts: 1, failure: "NotFound" });
         expect(entry.finishedAt).toBeDefined();
         expect(entry.wakeAt).toBeUndefined();
         expect(JSON.stringify(entry)).not.toContain(privateId);
         expect(JSON.stringify(entry)).not.toContain("secret");
         expect((yield* editor.backend.query(objectSubset("Task"))).rows[0]?.value.sent).toBe(false);
         expect(yield* editor.backend.applyAction(request)).toEqual(receipt);
-        expect(seen).toEqual(["accounts:editor"]);
-        current = "robot";
         yield* editor.backend.applyAction({ ...request, id: "another" });
         yield* TestClock.adjust(101);
         yield* settled(dashboard.backend.query(listed), (r) =>
@@ -630,62 +600,6 @@ it.effect(
             );
             expect((yield* view.backend.query(objectSubset("Task"))).rows[0]?.value.sent).toBe(true);
         }).pipe(Effect.provide(platform))
-);
-
-it.effect("disabled installers cannot mint a subscription on first open", ({ expect }) =>
-    Effect.gen(function* () {
-        let enabled = false;
-        let checks = 0;
-        const host = yield* makeHost({
-            resolvePrincipal: ({ user }) =>
-                Effect.sync(() => {
-                    checks++;
-                    return enabled ? { user } : undefined;
-                }),
-        });
-        yield* host.deploy("paused", graph, installer);
-        const bound = yield* host.bind("paused", ontology);
-        expect(yield* Effect.flip(bound.get({ user: "editor" }))).toMatchObject({ kind: "Forbidden" });
-        expect(checks).toBe(1);
-        enabled = true;
-        const { backend } = yield* bound.get({ user: "editor" });
-        yield* backend.applyAction(add("fresh"));
-        const sent = Effect.map(backend.query(objectSubset("Task")), (r) =>
-            r.rows.filter((row) => row.value.sent).map((row) => row.key)
-        );
-        expect(yield* settled(sent, (items) => !!items.length)).toEqual(["fresh"]);
-    }).pipe(Effect.provide(platform))
-);
-
-it.effect("a cached view cannot dispatch under a previous grant after a wait", ({ expect }) =>
-    Effect.gen(function* () {
-        let enabled = true;
-        let resolutions = 0;
-        const host = yield* makeHost({
-            resolvePrincipal: ({ user }) =>
-                Effect.sync(() => {
-                    resolutions++;
-                    return enabled ? { user } : undefined;
-                }),
-        });
-        yield* host.deploy("revocation", build(scheduled), installer);
-        const editor = yield* (yield* host.bind("revocation", ontology)).get({ user: "editor" });
-        const dashboard = yield* editor.workflows!;
-        const item = add("sensitive");
-        yield* editor.backend.applyAction({
-            ...item,
-            parameters: { ...item.parameters, at: Temporal.Instant.fromEpochMilliseconds(500) },
-        });
-        yield* editor.backend.applyAction(schedule("sensitive"));
-        const runs = dashboard.backend.query(listed);
-        expect((yield* settled(runs, (r) => r.rows[0]?.value.status === "waiting")).rows).toHaveLength(1);
-        expect(resolutions).toBeGreaterThan(0);
-        enabled = false;
-        yield* TestClock.adjust(500);
-        const first = (yield* settled(runs, (r) => r.rows[0]?.value.status === "failed")).rows[0]!.value;
-        expect(first).toMatchObject({ status: "failed", failure: "Forbidden", attempts: 0 });
-        expect((yield* editor.backend.query(objectSubset("Task"))).rows[0]?.value.sent).toBe(false);
-    }).pipe(Effect.provide(platform))
 );
 
 it.effect(

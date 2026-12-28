@@ -187,7 +187,8 @@ export function planDefinitionReset(previous: unknown, next: OntologyIR): Defini
         const shared = (ir: OntologyIR) =>
             ontologyDefinitionContractSignature({
                 ...emptyDefinition,
-                types: reachableTypes(ir, ir.context ? referencedTypes(ir.context) : []),
+                types: reachableTypes(ir, referencedTypes({ user: ir.user, context: ir.context })),
+                ...(ir.user ? { user: ir.user } : {}),
                 ...(ir.context ? { context: ir.context } : {}),
                 ...(ir.policy ? { policy: ir.policy } : {}),
             });

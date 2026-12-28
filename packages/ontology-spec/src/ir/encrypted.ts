@@ -33,6 +33,7 @@ export function nestedEncryptedIssues(ir: OntologyIR, fields?: readonly FieldDef
     if (
         !fields &&
         !ir.types.some((entry) => containsEncrypted(entry.type)) &&
+        !(ir.user && containsEncrypted(ir.user)) &&
         !(ir.context?.type && containsEncrypted(ir.context.type)) &&
         !ir.objectTypes.some((object) =>
             object.properties.some((property) => containsEncrypted(property.type))
@@ -99,6 +100,7 @@ export function nestedEncryptedIssues(ir: OntologyIR, fields?: readonly FieldDef
         fields.forEach((field, index) => visit(field.type, ["fields", index, "type"]));
         return issues;
     }
+    if (ir.user) visit(ir.user, ["user"]);
     if (ir.context?.type) visit(ir.context?.type, ["context", "type"]);
     ir.types.forEach((entry, index) => visit(entry.type, ["types", index, "type"]));
     ir.objectTypes.forEach((object, index) =>

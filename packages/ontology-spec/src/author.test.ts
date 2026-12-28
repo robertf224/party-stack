@@ -1,5 +1,5 @@
 import { describe, expect, expectTypeOf, it } from "vitest";
-import { createOntology } from "./program.js";
+import { createOntology, lookup } from "./program.js";
 import {
     ensureContent,
     compileQuery,
@@ -458,4 +458,31 @@ it("restricts streams to function results and infers the element, never an itera
         // @ts-expect-error A stream is not a parameter.
         s.functionSignature({ parameters: { events: updates }, returnType: s.string() });
     }
+});
+
+it("gives user() the declared key and the directory type in action programs", () => {
+    const model = s.ontology({
+        user: s.objectReference("Person", "integer"),
+        objectTypes: {
+            Person: s.objectType({ primaryKey: "id", properties: { id: s.integer(), name: s.string() } }),
+            Log: s.objectType({ primaryKey: "id", properties: { id: s.integer(), author: s.string() } }),
+        },
+        actionTypes: ({ user, createObject }) => ({
+            identify: s.actionType({
+                parameters: {},
+                program: () => [createObject("Log", { id: user(), author: lookup(user()).name })],
+            }),
+        }),
+    });
+    expect(validate(model).kind).toBe("ok");
+    const q = queryBuilder<typeof model.Type>();
+    const result = q
+        .from({ p: "Person" })
+        .where(({ p }) => eq(p.id, q.user()))
+        .select(() => ({ id: q.user() }));
+    expectTypeOf<QueryResult<typeof result>>().toEqualTypeOf<{ id: number }[]>();
+    expect(validateQueryDocument(model, compileQuery(result).document)).toEqual([]);
+    expect(validate({ ...model, user: undefined }).kind).toBe("err");
+    expect(validate({ ...model, user: IRType.boolean({}) }).kind).toBe("err");
+    expect(validate({ ...model, context: { type: s.struct({ user: s.integer() }).ir } }).kind).toBe("err");
 });

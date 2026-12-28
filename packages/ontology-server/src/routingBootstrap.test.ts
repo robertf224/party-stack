@@ -21,7 +21,7 @@ const ir = {
     linkTypes: [],
     actionTypes: [],
     functions: [],
-    context: { type: Type.struct({ fields: [property("user")] }) },
+    user: Type.string({}),
     objectTypes: [
         {
             name: "Note",
@@ -147,9 +147,8 @@ test("a context written in any key order reopens its retained bootstrap offline"
     // Stored contexts come back with their keys in order; the app may write them in any order.
     const accountIr = {
         ...ir,
-        context: {
-            type: Type.struct({ fields: [property("user"), property("tenant")] }),
-        },
+        user: Type.string({}),
+        context: { type: Type.struct({ fields: [property("tenant")] }) },
     };
     const account = { user: "alice", tenant: "acme" };
     await Effect.runPromise(

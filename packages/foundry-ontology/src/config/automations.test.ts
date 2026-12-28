@@ -14,7 +14,7 @@ const parameterRid = "ri.actions.main.parameter.target";
 const target = foundryTarget({ baseUrl: "https://foundry.example", ontologyRid, connection: {} });
 const ontology = s.ontology({
     id: ontologyRid,
-    context: { type: s.struct({ user: s.string() }) },
+    user: s.string(),
     objectTypes: {
         Ticket: s.objectType({
             id: objectTypeRid,
@@ -205,7 +205,7 @@ test("the native account may supply user, but a saved set cannot depend on the o
 });
 
 test("a local service context or a JS override cannot silently become a native action", async () => {
-    const context = { type: s.struct({ user: s.string(), region: s.string() }).ir };
+    const context = { type: s.struct({ region: s.string() }).ir };
     const withContext = buildModule({ ...batch, ontology: { ...ontology, context } });
     const local = (await Effect.runPromise(target.plan(withContext))).automations;
     expect(local.every((p) => p.kind === "unsupported" && p.reason === "policy")).toBe(true);

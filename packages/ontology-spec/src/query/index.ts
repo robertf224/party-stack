@@ -26,6 +26,7 @@ export {
     like,
     literal,
     now,
+    user,
     uuid,
     lt,
     lte,

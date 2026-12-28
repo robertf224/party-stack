@@ -81,6 +81,7 @@ export function resolveQuerySources(
             case "inputReference":
                 return mapping?.input?.(e.value.name) ?? e;
             case "literal":
+            case "user":
             case "contextReference":
             case "localReference":
             case "createOntology":

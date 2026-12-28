@@ -18,6 +18,7 @@ function independent(expression: Expression, binding: string): boolean {
     if (
         expression.kind === "literal" ||
         expression.kind === "inputReference" ||
+        expression.kind === "user" ||
         expression.kind === "contextReference"
     )
         return true;

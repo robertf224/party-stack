@@ -103,6 +103,7 @@ export function compileRecord(expression: RecordExpression) {
                 };
             }
             case "lookup":
+            case "user":
             case "contextReference":
             case "localReference":
             case "related":

@@ -14,7 +14,7 @@ export const interestKey = (objectType: string, key?: Key) =>
 function dependsOnContext(value: unknown): boolean {
     if (!value || typeof value !== "object") return false;
     if ("kind" in value && value.kind === "literal") return false;
-    if ("kind" in value && value.kind === "contextReference") return true;
+    if ("kind" in value && (value.kind === "contextReference" || value.kind === "user")) return true;
     return Object.values(value).some(dependsOnContext);
 }
 

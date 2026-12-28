@@ -77,7 +77,7 @@ const declare = Effect.fnUntraced(function* (
         dangerouslyAllowInternalAccess: true,
         authenticate: (request) =>
             request.headers.get("authorization") === "Bearer test"
-                ? Effect.succeed({})
+                ? Effect.succeed({ user: "tester" })
                 : Effect.fail(
                       new BackendError({
                           operation: "authentication",

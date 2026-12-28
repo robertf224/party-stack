@@ -1,27 +1,27 @@
 import { module, schema as s } from "@party-stack/ontology-spec";
 import { createOntology } from "@party-stack/ontology-spec/program";
 import { queryBuilder } from "@party-stack/ontology-spec/query";
-import { context, eq, field, literal, selectField, sub } from "@party-stack/ontology-spec/query/ir";
+import { user, eq, field, literal, selectField, sub } from "@party-stack/ontology-spec/query/ir";
 import { buildModule } from "@party-stack/ontology-storage/module";
 
 const properties = { id: s.string(), owner: s.string(), egress: s.egressReference("saved") };
 const objectTypes = { Account: s.objectType({ primaryKey: "id", properties }) };
-const caller = { type: s.struct({ user: s.string() }) };
+
 const all = {
     from: { source: { objectType: "Account" }, binding: "c" },
     select: ["id", "owner", "egress"].map((k) => selectField(k, field("c", k))),
 };
-const mine = { select: [sub("accounts", { ...all, where: eq(field("c", "owner"), context("user")) })] };
+const mine = { select: [sub("accounts", { ...all, where: eq(field("c", "owner"), user()) })] };
 export const inventory = s.ontology({
     id: "inventory",
     objectTypes,
-    context: caller,
+    user: s.string(),
     policy: { objects: mine },
 });
 export const vault = s.ontology({
     id: "vault",
     objectTypes,
-    context: caller,
+    user: s.string(),
     policy: { objects: mine },
 });
 const localProperties = { ...properties, vault: s.ontologyReference(vault) };
@@ -34,7 +34,7 @@ const signature = s.functionSignature({
 });
 const operations = {
     id: "reader",
-    context: caller,
+    user: s.string(),
     objectTypes: { Account: s.objectType({ primaryKey: "id", properties: localProperties }) },
     functions: { request: signature },
 };
@@ -47,7 +47,7 @@ export const reader = s.ontology({
         }),
     }),
     policy: {
-        objects: { select: [sub("accounts", { ...local, where: eq(field("c", "owner"), context("user")) })] },
+        objects: { select: [sub("accounts", { ...local, where: eq(field("c", "owner"), user()) })] },
         actions: [{ actionType: "add", check: literal(true) }],
         functions: [
             { function: "request", check: literal(true), additionalObjects: { select: [sub("all", local)] } },

@@ -24,7 +24,7 @@ import { expect } from "vite-plus/test";
 import { providerEnvironment } from "./projection.js";
 import { type BoundOntology, bindingReader, makeHost, type BackendAdapter } from "./index.js";
 
-const context = { type: s.struct({ tenant: s.string(), user: s.string() }) };
+const context = { type: s.struct({ tenant: s.string() }) };
 const caller = { tenant: "one", user: "alice" };
 const memory = Platform.layer(MemoryRuntime.layer);
 const parameters = { id: s.string(), points: s.integer() };
@@ -56,6 +56,7 @@ const game = adapter(
 );
 const lobby = s.ontology({
     id: "lobby",
+    user: s.string(),
     context,
     objectTypes: {
         Match: s.objectType({
@@ -297,9 +298,10 @@ it.live(
         Effect.gen(function* () {
             const directory = s.ontology({
                 id: "directory",
+                user: s.string(),
                 context: {
                     ...context,
-                    type: s.struct({ tenant: s.string(), user: s.string(), east: s.string() }),
+                    type: s.struct({ tenant: s.string(), east: s.string() }),
                 },
                 functions: { compare: s.functionSignature({ parameters: {}, returnType: s.unknown() }) },
             });

@@ -2,7 +2,7 @@ import { policyView } from "@party-stack/ontology-backend/policy";
 import { module, schema as s, type Expression, type QuerySelection } from "@party-stack/ontology-spec";
 import {
     and,
-    context,
+    user as currentUser,
     eq,
     field,
     literal,
@@ -20,7 +20,7 @@ import { draftFoundryObjectPolicy, foundryTarget } from "./index.js";
 const ontologyRid = "ri.ontology.main.ontology.help";
 const rid = "ri.ontology.main.object-type.ticket";
 const id = (name: string) => "ri.ontology.main.property." + name;
-const owner = eq(context("user"), field("t", "owner"));
+const owner = eq(currentUser(), field("t", "owner"));
 const stage = eq(field("t", "stage"), literal("OPEN"));
 const shared = eq(field("t", "shared"), literal(true));
 const where = or(owner, and(stage, shared));
@@ -36,7 +36,7 @@ const release = (select: QuerySelection[], objectRid = rid) =>
         module({
             ontology: s.ontology({
                 id: ontologyRid,
-                context: { type: s.struct({ user: s.string() }) },
+                user: s.string(),
                 objectTypes: {
                     Ticket: s.objectType({
                         id: objectRid,
@@ -154,7 +154,7 @@ test("positive user, string and boolean comparisons agree with the policy for ev
 
 test("unsupported branches and incomplete grants never become a broader draft", async () => {
     const cases = [
-        { roots: [grant(or(shared, ne(field("t", "owner"), context("user"))))], reason: "filter" },
+        { roots: [grant(or(shared, ne(field("t", "owner"), currentUser())))], reason: "filter" },
         { roots: [grant(shared), grant(stage, ["id", "owner"], "partial")], reason: "visibility" },
         { roots: [grant(eq(field("t", "owner"), field("t", "stage")))], reason: "filter" },
         { roots: [grant(where)], rid: "localTicket", reason: "identity" },

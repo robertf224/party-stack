@@ -199,7 +199,14 @@ export function analyzeQueryDocument(
                 if (!type) issue(`Unknown query input ${JSON.stringify(e.value.name)}.`, path);
                 return type ?? unknown;
             }
+            case "user":
+                if (!ir.user) issue("Declare user on the ontology before using user().", path);
+                return ir.user ?? unknown;
             case "contextReference": {
+                if (e.value.name === "user") {
+                    issue("Read the authenticated caller with user().", path);
+                    return unknown;
+                }
                 if (options.untypedContext) return unknown;
                 const type = ir.context?.type && at(ir.context.type, [e.value.name]);
                 if (!type) issue(`Unknown context field ${JSON.stringify(e.value.name)}.`, path);

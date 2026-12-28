@@ -23,9 +23,7 @@ import { increment, ir as baseIr } from "./replica-fixture.js";
 
 const ir = {
     ...baseIr,
-    context: {
-        type: Type.struct({ fields: [{ name: "user", displayName: "User", type: Type.string({}) }] }),
-    },
+    user: Type.string({}),
 };
 const identity = (globalThis as unknown as { name: string }).name;
 const Selection = Schema.Struct({

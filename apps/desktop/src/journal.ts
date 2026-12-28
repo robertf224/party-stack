@@ -6,7 +6,7 @@ import { queryBuilder } from "@party-stack/ontology/query";
 const observation = { id: s.string(), heard: s.string(), time: s.integer() };
 export const journal = s.ontology({
     id: "daybreak-listening-journal",
-    context: { type: s.struct({ user: s.string() }) },
+    user: s.string(),
     objectTypes: { Observation: s.objectType({ primaryKey: "id", properties: observation }) },
     actionTypes: ({ createObject }) => ({
         record: s.actionType({

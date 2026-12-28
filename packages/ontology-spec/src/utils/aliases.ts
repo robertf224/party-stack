@@ -74,9 +74,18 @@ export function aliasSurface(ir: OntologyIR, aliases: ContractAliases): Ontology
     };
     return {
         ...ir,
+        ...(ir.user && { user: type(ir.user) }),
         types: ir.types.map(field),
         objectTypes: ir.objectTypes.map((t) => ({
             ...rename(t, aliases.objectTypes),
+            ...(t.lifecycle && {
+                lifecycle: Object.fromEntries(
+                    Object.entries(t.lifecycle).map(([op, name]) => [
+                        op,
+                        localName(aliases.actionTypes, name),
+                    ])
+                ),
+            }),
             properties: t.properties.map(field),
         })),
         actionTypes: ir.actionTypes.map((a) => ({

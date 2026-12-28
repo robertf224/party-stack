@@ -173,7 +173,7 @@ export type QueryDocument = {
     select: Array<QuerySelection>;
 };
 
-/** Trusted execution context. The optional user field identifies the authenticated account. */
+/** Additional request-scoped inputs. Durable work only inherits the authenticated user. */
 export type ContextDef = {
     type?: TypeDef;
 };
@@ -212,6 +212,7 @@ export type OntologyDescriptor = {
     ontologyId?: string;
     displayName?: string;
     description?: string;
+    user?: TypeDef;
     context?: ContextDef;
     policy?: PolicyDef;
 };
@@ -602,6 +603,13 @@ export type PropertyDef = {
     deprecated?: Deprecation;
 };
 
+/** Action types that manage an object's lifecycle. A missing operation may be unsupported. */
+export type ObjectLifecycle = {
+    create?: string;
+    update?: string;
+    delete?: string;
+};
+
 /** An object type in the ontology. */
 export type ObjectTypeDef = {
     /** A stable identifier for this object type, assigned by its provider: it survives renames. Defaults to its name. */
@@ -619,8 +627,9 @@ export type ObjectTypeDef = {
     icon?: IconDescriptor;
     /** Optional display color independent of the icon. */
     color?: string;
-    /** The object type's propertieo. */
+    /** The object's properties. */
     properties: Array<PropertyDef>;
+    lifecycle?: ObjectLifecycle;
     /** Optional description. */
     description?: string;
     deprecated?: Deprecation;
@@ -722,6 +731,9 @@ export type SubscribeExpression = {
     expression: Expression;
 };
 
+/** The authenticated account identifier in this ontology, or absent for anonymous access. */
+export type UserExpression = Record<never, never>;
+
 /** Returns the current timestamp. */
 export type NowExpression = Record<never, never>;
 
@@ -744,6 +756,7 @@ export type Expression = v.Union<{
     subscribe: SubscribeExpression;
     createOntology: OntologyReferenceTypeDef;
     uuid: UuidExpression;
+    user: UserExpression;
     now: NowExpression;
     literal: LiteralExpression;
     eq: BinaryExpression;
@@ -879,6 +892,8 @@ export type OntologyIR = {
     displayName?: string;
     description?: string;
     policy?: PolicyDef;
-    /** Trusted context visible to ontology operations. */
+    /** Account id or object reference. Wrap in optional to allow anonymous callers. */
+    user?: TypeDef;
+    /** Additional values bound for the lifetime of the current request. */
     context?: ContextDef;
 };

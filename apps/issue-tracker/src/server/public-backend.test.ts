@@ -123,6 +123,14 @@ it("publishes real Better Auth sign-up as a public User change while hiding acco
                     })
                 );
                 yield* Fiber.join(notification).pipe(Effect.timeout("1 second"));
+                const server = yield* makeOntologyServer({
+                    kind: "owned",
+                    backend: owned,
+                    context: { user: signed.user.id },
+                });
+                const bound = yield* server.bind("");
+                expect(bound.options.ir?.objectTypes.map((type) => type.name)).toContain("User");
+                expect(bound.options.ir?.objectTypes.map((type) => type.name)).not.toContain("Session");
                 const page = yield* backend.changes!.pull({ cursor: before.cursor });
                 const changes = page.commits.flatMap((commit) => commit.changes);
                 expect(changes).toEqual([
@@ -152,7 +160,7 @@ it("publishes real Better Auth sign-up as a public User change while hiding acco
     );
 });
 
-it("constructs the real authenticated policy server and exposes its projected definition", async () => {
+it("requires a registered user to open the authenticated policy server", async () => {
     await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
@@ -162,11 +170,9 @@ it("constructs the real authenticated policy server and exposes its projected de
                     tables: yield* Memory.make(),
                     mutators: {},
                 });
-                const result = yield* Effect.result(
-                    makeOntologyServer({ kind: "owned", backend: owned, context: { user: "ada" } })
-                );
-                expect(result._tag === "Failure" ? result.failure.issues : []).toEqual([]);
-                expect(result._tag).toBe("Success");
+                const server = () =>
+                    makeOntologyServer({ kind: "owned", backend: owned, context: { user: "ada" } });
+                expect(yield* Effect.isFailure(server())).toBe(true);
             })
         )
     );

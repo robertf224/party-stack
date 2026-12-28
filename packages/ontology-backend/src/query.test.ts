@@ -4,7 +4,7 @@ import { compileEffectSchemas } from "@party-stack/ontology-spec/effect";
 import {
     related,
     local,
-    context,
+    user,
     contains,
     eq,
     and,
@@ -74,7 +74,7 @@ const ir: OntologyIR = {
             cardinality: "many",
         },
     ],
-    context: { type: IRType.struct({ fields: [p("user")] }) },
+    user: IRType.string({}),
     objectTypes: [
         {
             name: "Project",
@@ -102,7 +102,7 @@ const document = (): QueryDocument => ({
     select: [
         sub("projects", {
             from: { source: { objectType: "Project" }, binding: "p" },
-            where: contains(field("p", "admins"), context("user")),
+            where: contains(field("p", "admins"), user()),
             select: [
                 selectField("id", field("p", "id")),
                 sub("issues", issueQuery()),
@@ -670,7 +670,7 @@ it("backend queries use bound context and keep caller inputs separate", async ()
         inputs: [p("user")],
         select: [
             ...document().select,
-            selectField("principal", context("user")),
+            selectField("principal", user()),
             selectField("argument", input("user")),
         ],
     };
@@ -822,7 +822,7 @@ it("related policy grants authorize only linked rows and selected properties", a
                 select: [
                     sub("projects", {
                         from: { source: { objectType: "Project" }, binding: "p" },
-                        where: contains(field("p", "admins"), context("user")),
+                        where: contains(field("p", "admins"), user()),
                         select: [sub("issues", { ...issueQuery(), page: undefined })],
                     }),
                 ],
@@ -1351,7 +1351,7 @@ describe("finite hierarchical queries", () => {
                             selectCase({
                                 branches: [
                                     {
-                                        condition: eq(context("user"), literal("admin")),
+                                        condition: eq(user(), literal("admin")),
                                         select: [selectField("secret", field("i", "secret"))],
                                     },
                                 ],
@@ -1396,7 +1396,7 @@ describe("policies and nested queries", () => {
                 select: [
                     sub("mine", {
                         from: { source: { objectType: "Project" }, binding: "p" },
-                        where: contains(field("p", "admins"), context("user")),
+                        where: contains(field("p", "admins"), user()),
                         select: [
                             selectField("id", field("p", "id")),
                             sub("linked", {

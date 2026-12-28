@@ -43,7 +43,8 @@ const album = s.ontology({
 });
 const library = s.ontology({
     id: "library",
-    context: { type: s.struct({ tenant: s.string(), user: s.string() }) },
+    user: s.string(),
+    context: { type: s.struct({ tenant: s.string() }) },
     objectTypes: {
         Entry: s.objectType({
             primaryKey: "id",

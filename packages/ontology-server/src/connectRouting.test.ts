@@ -14,9 +14,7 @@ import { makeOntologyHttpClient, makeOntologyHttpHandler } from "./rpcHttp.js";
 import type { ServiceConnector } from "@party-stack/connect";
 
 const issuesIR = {
-    context: {
-        type: Type.struct({ fields: [{ name: "user", displayName: "User", type: Type.string({}) }] }),
-    },
+    user: Type.string({}),
     types: [],
     linkTypes: [],
     actionTypes: [],

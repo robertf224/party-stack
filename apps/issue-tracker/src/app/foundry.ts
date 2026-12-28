@@ -11,7 +11,7 @@ const directory = projectFoundryUsers("User", foundryUserToUser);
 // authority consumes the same authenticated ID as a scalar.
 const issues = {
     ...ontology,
-    context: { type: s.struct({ user: s.string() }).ir },
+    user: s.string().ir,
     objectTypes: ontology.objectTypes.filter((type) => type.name !== "User"),
 };
 

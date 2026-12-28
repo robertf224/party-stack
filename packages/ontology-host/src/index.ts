@@ -2,7 +2,6 @@ export type { EgressProvider, EgressTarget, EgressGrant } from "./egress.js";
 export type { DeploymentPlan, PlannedModule } from "./plan.js";
 export type { UserId } from "@party-stack/ontology-spec/utils";
 export { bindingReader } from "./authorization.js";
-export type { ResolvePrincipal, PrincipalRequest } from "./subscriptions.js";
 export { makeHost, type Host, type HostOptions } from "./host.js";
 export {
     type BoundOntology,

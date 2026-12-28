@@ -48,6 +48,8 @@ export interface ObjectSubset extends Subset {
 /** Pure low-level construction. Schema-aware proxy builders produce these same nodes. */
 export const literal = (value: unknown): Expression => IRExpression.literal({ value });
 export const input = (name: string): Expression => IRExpression.inputReference({ name });
+/** The authenticated user, typed by the ontology and never supplied as a query input. */
+export const user = (): Expression => IRExpression.user();
 export const context = (name: string, ...path: string[]): Expression => {
     const source = IRExpression.contextReference({ name });
     return path.length ? IRExpression.getAt({ source, path }) : source;

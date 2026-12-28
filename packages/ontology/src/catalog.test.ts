@@ -27,9 +27,10 @@ const editor = s.ontology({
         append: s.actionType({ parameters: { id }, program: (args) => [createObject("Run", args)] }),
     }),
 });
-const caller = { user: id, member: s.boolean(), provision: s.boolean() };
+const caller = { member: s.boolean(), provision: s.boolean() };
 const workspace = s.ontology({
     id: "workspace",
+    user: id,
     context: { type: s.struct(caller) },
     objectTypes: {
         LoginMethod: s.objectType({ primaryKey: "id", properties: { id } }),
@@ -60,6 +61,7 @@ const workspace = s.ontology({
 });
 const catalog = s.ontology({
     id: "catalog",
+    user: id,
     context: { type: s.struct({ ...caller, hostname: id }) },
     objectTypes: {
         Tenant: s.objectType({

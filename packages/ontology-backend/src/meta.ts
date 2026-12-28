@@ -1,6 +1,7 @@
 import { omitInvalid, withoutDefaultIds } from "@party-stack/ontology-spec";
 import metaOntology from "@party-stack/ontology-spec/meta";
 import * as q from "@party-stack/ontology-spec/query/ir";
+import { projectLifecycle, publicUserType, userObjectName } from "@party-stack/ontology-spec/utils";
 import { and, inArray, field } from "@party-stack/ontology-storage";
 import { Effect } from "effect";
 import { objectSubset } from "./subset.js";
@@ -160,11 +161,37 @@ const pullDefinitions = Effect.fn("Metadata.pull")(function* (
             return yield* invalid(`Missing requested metadata ${kind}: ${missing.join(", ")}.`);
     }
 
+    // Pulling a subset can exclude the account object. Keep only its key type in that
+    // case, as a projected server does, without making ordinary pulls read every type.
+    let user = descriptor.user;
+    if (user && objectTypeNames) {
+        const schema = { types: [...valueTypes.values()], user };
+        const name = yield* Effect.try({
+            try: () => userObjectName(schema),
+            catch: () => invalid("Invalid user type in metadata."),
+        });
+        if (name !== undefined && !objectTypeNames.includes(name)) {
+            const directory = yield* backend.query({
+                select: [q.sub("directory", select("ObjectType", { where: inArray(field("name"), [name]) }))],
+            });
+            const accounts = rows<ObjectType>(directory.directory);
+            user = yield* Effect.try({
+                try: () =>
+                    publicUserType(
+                        { ...schema, objectTypes: accounts, linkTypes: [], actionTypes: [], functions: [] },
+                        objectTypes
+                    ),
+                catch: () => invalid("Missing user object or primary key in metadata."),
+            });
+        }
+    }
+    const selectedActions = actionTypeNames && new Set(actionTypeNames);
     const valueTypeNames = Array.from(
         new Set([
             ...objectTypes.flatMap(getObjectTypeValueTypes),
             ...actionTypes.flatMap(getActionTypeValueTypes),
             ...functions.flatMap(getFunctionValueTypes),
+            ...(user ? getValueTypes(user) : []),
             ...(descriptor?.context?.type ? getValueTypes(descriptor.context.type) : []),
         ])
     );
@@ -193,13 +220,16 @@ const pullDefinitions = Effect.fn("Metadata.pull")(function* (
     // it was written. Provider ids are kept.
     const pulled: OntologyIR = withoutDefaultIds({
         types,
-        objectTypes,
+        objectTypes: selectedActions
+            ? objectTypes.map((o) => projectLifecycle(o, selectedActions))
+            : objectTypes,
         linkTypes,
         actionTypes,
         functions,
         ...(descriptor?.ontologyId === undefined ? {} : { id: descriptor.ontologyId }),
         ...(descriptor?.displayName === undefined ? {} : { displayName: descriptor.displayName }),
         ...(descriptor?.description === undefined ? {} : { description: descriptor.description }),
+        ...(user === undefined ? {} : { user }),
         ...(descriptor?.context === undefined ? {} : { context: descriptor.context }),
         ...(descriptor?.policy === undefined ? {} : { policy: descriptor.policy }),
     });

@@ -5,7 +5,7 @@ import { Effect, Stream } from "effect";
 
 const contract = s.ontology({
     id: "external",
-    context: { type: s.struct({ user: s.string() }) },
+    user: s.string(),
     objectTypes: { Profile: s.objectType({ primaryKey: "id", properties: { id: s.string() } }) },
     functions: { events: s.functionSignature({ parameters: {}, returnType: s.stream(s.string()) }) },
 });

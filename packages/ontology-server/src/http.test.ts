@@ -139,13 +139,9 @@ test.each(["predicate", "flag"] as const)(
             types: [],
             linkTypes: [],
             functions: [{ name: "actor", displayName: "Actor", parameters: [], returnType: Type.string({}) }],
+            user: Type.string({}),
             context: {
-                type: Type.struct({
-                    fields: [
-                        { name: "user", displayName: "User", type: Type.string({}) },
-                        { name: "role", displayName: "Role", type: Type.string({}) },
-                    ],
-                }),
+                type: Type.struct({ fields: [{ name: "role", displayName: "Role", type: Type.string({}) }] }),
             },
             objectTypes: [
                 {
@@ -177,7 +173,7 @@ test.each(["predicate", "flag"] as const)(
                     select: [
                         q.sub("notes", {
                             from: { source: { objectType: "Note" }, binding: "n" },
-                            where: q.eq(q.field("n", "owner"), q.context("user")),
+                            where: q.eq(q.field("n", "owner"), q.user()),
                             select: [
                                 q.selectField("id", q.field("n", "id")),
                                 q.selectField("owner", q.field("n", "owner")),
@@ -189,7 +185,7 @@ test.each(["predicate", "flag"] as const)(
                     {
                         actionType: "create",
                         check: q.ne(q.input("id"), q.literal("forbidden")),
-                        bind: [{ parameter: "owner", expression: q.context("user") }],
+                        bind: [{ parameter: "owner", expression: q.user() }],
                     },
                 ],
             },

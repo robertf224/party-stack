@@ -3,8 +3,7 @@ import { deploy, type FunctionResolvers } from "@party-stack/ontology-backend/ow
 import {
     activateSubscriptions,
     openWorkflows,
-    checkExecutionIdentity,
-    type ResolvePrincipal,
+    checkInstallation,
     CurrentInvocation,
     projectOntologyBackend,
 } from "@party-stack/ontology-host/projection";
@@ -107,7 +106,6 @@ export interface DurableObjectEndpointOptions extends Omit<
     readonly enableRealtime?: boolean;
     /** Account authenticated at deployment. Cold starts may reuse the stored installer. */
     readonly installedBy?: import("@party-stack/ontology-spec/utils").UserId;
-    readonly resolvePrincipal?: ResolvePrincipal;
 }
 
 /** One installed authority per object. Activate the trusted release on a cold
@@ -135,7 +133,7 @@ export const makeDurableObjectEndpoint = Effect.fn("DurableObject.endpoint")(fun
             user === undefined ? undefined : yield* Effect.try({ try: () => userId(user), catch: mismatch }),
         release: release.id,
     });
-    yield* checkExecutionIdentity(release.manifest, installedBy, options.resolvePrincipal);
+    yield* checkInstallation(release.manifest, installedBy);
     const programs = yield* Effect.try({ try: () => preparePrograms(release), catch: mismatch });
     const installed = yield* deploy(release, {
         mutators: programs.mutators,
@@ -145,7 +143,6 @@ export const makeDurableObjectEndpoint = Effect.fn("DurableObject.endpoint")(fun
     const backend = yield* installed.open;
     const scheduled = yield* activateSubscriptions(release.manifest, backend, programs, {
         installedBy,
-        resolvePrincipal: options.resolvePrincipal,
         deployment: ir.id,
         node: ir.id,
         instance: objectId,

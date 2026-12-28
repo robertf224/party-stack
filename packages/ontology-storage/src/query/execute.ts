@@ -247,6 +247,10 @@ export function queryExecutor<E>(options: QueryExecutionOptions<E>) {
                 return options.knownInputs && !options.knownInputs.has(e.value.name)
                     ? uncertain()
                     : certain(input[e.value.name]);
+            case "user":
+                return Object.hasOwn(context, "user") || resolve(ir.user)?.kind === "optional"
+                    ? certain(context.user)
+                    : uncertain();
             case "contextReference": {
                 if (Object.hasOwn(context, e.value.name)) return certain(context[e.value.name]);
                 const shape = resolve(ir.context?.type);
@@ -968,6 +972,7 @@ export function queryExecutor<E>(options: QueryExecutionOptions<E>) {
                 case "exists":
                 case "literal":
                 case "inputReference":
+                case "user":
                 case "contextReference":
                 case "localReference":
                 case "subscribe":

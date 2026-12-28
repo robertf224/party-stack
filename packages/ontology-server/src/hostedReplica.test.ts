@@ -11,7 +11,14 @@ import {
     replica,
     schema as s,
 } from "@party-stack/ontology-spec";
-import { context, eq, field, selectField, sub, literal } from "@party-stack/ontology-spec/query/ir";
+import {
+    user as currentUser,
+    eq,
+    field,
+    selectField,
+    sub,
+    literal,
+} from "@party-stack/ontology-spec/query/ir";
 import { build } from "@party-stack/ontology-storage/module";
 import { MemoryRuntime, Platform } from "@party-stack/runtime";
 import { Effect, Stream } from "effect";
@@ -23,7 +30,7 @@ import { makeOntologyLocalClient } from "./rpcLocal.js";
 const id = s.string();
 const notes = s.ontology({
     id: "notes",
-    context: { type: s.struct({ user: id }) },
+    user: id,
     objectTypes: { Note: s.objectType({ primaryKey: "id", properties: { id, owner: id } }) },
     actionTypes: ({ createObject }) => ({
         post: s.actionType({
@@ -36,7 +43,7 @@ const notes = s.ontology({
             select: [
                 sub("mine", {
                     from: { source: { objectType: "Note" }, binding: "n" },
-                    where: eq(field("n", "owner"), context("user")),
+                    where: eq(field("n", "owner"), currentUser()),
                     select: [selectField("id", field("n", "id"))],
                 }),
             ],
@@ -45,7 +52,7 @@ const notes = s.ontology({
             {
                 actionType: "post",
                 check: literal(true),
-                bind: [{ parameter: "owner", expression: context("user") }],
+                bind: [{ parameter: "owner", expression: currentUser() }],
             },
         ],
     },

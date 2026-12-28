@@ -42,8 +42,16 @@ import {
 } from "@party-stack/ontology-backend/subset";
 import { exportedOntology, immutableDefinition } from "@party-stack/ontology-spec";
 import { compileEffectSchemas } from "@party-stack/ontology-spec/effect";
-import { validatePolicy } from "@party-stack/ontology-spec/query/ir";
-import { resolveType } from "@party-stack/ontology-spec/utils";
+import {
+    and,
+    eq,
+    exists,
+    field as column,
+    selectCase,
+    user,
+    validatePolicy,
+} from "@party-stack/ontology-spec/query/ir";
+import { resolveType, userObject } from "@party-stack/ontology-spec/utils";
 import {
     field,
     inArray,
@@ -220,6 +228,39 @@ function fullSchema(source: OntologyIR, visible: OntologyIR) {
     return schema(source) === schema(visible);
 }
 
+/** The account predicate belongs to the data, so it participates in the
+ * same read snapshot, action transaction and live invalidation as a policy.
+ * Only the original authority can see a private directory. */
+const requireAccount = Effect.fnUntraced(function* (
+    ir: OntologyIR,
+    reader: QueryReader,
+    context: Record<string, unknown>
+) {
+    const account = userObject(ir);
+    if (!account || context.user === undefined) return ir;
+    const present = exists({
+        from: { source: { objectType: account.name }, binding: "caller" },
+        where: eq(column("caller", account.primaryKey), user()),
+    });
+    // Admission gives an immediate error on a deleted identity. Binding the
+    // condition below keeps an open client from retaining the old decision.
+    const check = yield* queryExecutor({ reader, context }).evaluate(present);
+    if (!permitted(check)) return yield* unavailable("user");
+    const policy = ir.policy!;
+    return {
+        ...ir,
+        policy: {
+            ...policy,
+            objects: {
+                ...policy.objects,
+                select: [selectCase({ branches: [{ condition: present, select: policy.objects.select }] })],
+            },
+            actions: policy.actions?.map((rule) => ({ ...rule, check: and(present, rule.check) })),
+            functions: policy.functions?.map((rule) => ({ ...rule, check: and(present, rule.check) })),
+        },
+    };
+});
+
 const project = Effect.fnUntraced(function* (
     input: OntologyProjectionOptions,
     execution: "owned" | "upstream" | "private-replica",
@@ -245,7 +286,10 @@ const project = Effect.fnUntraced(function* (
     }
     const definition = { ...shape, context };
     const ir = definition.ir;
-    const boundIr = definition.specialized;
+    const boundIr =
+        execution === "owned"
+            ? yield* requireAccount(definition.specialized, sourceReader, context)
+            : definition.specialized;
     if (storage)
         yield* storage.transaction((tx) =>
             Effect.forEach(
@@ -450,7 +494,11 @@ const project = Effect.fnUntraced(function* (
     // delegate a validated projection. A real policy, even if the current rows
     // appear unrestricted, needs the authorized reader and its field masks.
     const supports =
-        !input.ir.policy && !input.ir.context && backend.supports && fullSchema(input.ir, ir)
+        !input.ir.policy &&
+        !input.ir.context &&
+        !input.ir.user &&
+        backend.supports &&
+        fullSchema(input.ir, ir)
             ? backend.supports
             : undefined;
     const projected: OntologyBackendService = {

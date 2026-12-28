@@ -24,7 +24,6 @@ import {
 } from "@party-stack/ontology-storage/blobs";
 import { Effect, Stream, Schema, Redacted, type Types } from "effect";
 import { Temporal } from "temporal-polyfill";
-import { FOUNDRY_CURRENT_USER_CONTEXT_FIELD } from "../context.js";
 import { getFoundryActionOverrideParameterMapping } from "../meta/convertMetaActionType.js";
 import { getFoundryAttachmentKind } from "../meta/foundryAttachmentMetadata.js";
 import { toFoundryActionTypeName } from "../utils/actionTypeName.js";
@@ -854,7 +853,7 @@ export const makeFoundryOntologyBackend = Effect.fn("Foundry.makeBackend")(funct
             )
         )
             return yield* validateAction(name, parameters);
-        const value = live.context?.[FOUNDRY_CURRENT_USER_CONTEXT_FIELD];
+        const value = live.context?.user;
         const userId = typeof value === "string" ? value : undefined;
         if (!userId) return uncertain();
         // Criteria compare Foundry's values (a date is "2026-11-20"), so compare the draft in that

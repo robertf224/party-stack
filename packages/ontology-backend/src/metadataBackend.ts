@@ -36,6 +36,7 @@ export function makeMetadataBackend(
                                 ontologyId: ir.id,
                                 displayName: ir.displayName,
                                 description: ir.description,
+                                user: ir.user,
                                 context: ir.context,
                                 policy: ir.policy,
                             },

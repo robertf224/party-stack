@@ -63,9 +63,7 @@ test("framework composition retains platform/transport after acquisition, confir
         );
         const definition = {
             ...ir,
-            context: {
-                type: Type.struct({ fields: [{ name: "user", displayName: "User", type: Type.string({}) }] }),
-            },
+            user: Type.string({}),
         };
         const backend = yield* ownedFixture({
             ir: definition,
@@ -165,12 +163,10 @@ test("automatic client namespaces separate sources under the declared context ow
     const account = { user: "alice", tenant: "first" };
     const definition: OntologyIR = {
         ...ir,
+        user: Type.string({}),
         context: {
             type: Type.struct({
-                fields: [
-                    { name: "user", displayName: "User", type: Type.string({}) },
-                    { name: "tenant", displayName: "Tenant", type: Type.string({}) },
-                ],
+                fields: [{ name: "tenant", displayName: "Tenant", type: Type.string({}) }],
             }),
         },
     };

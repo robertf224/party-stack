@@ -7,6 +7,7 @@ import {
     type TypeAliasDeclarationStructure,
 } from "ts-morph";
 import { ImageMediaTypeOptions } from "../ir/generated/constants.js";
+import { callerType } from "../utils/context.js";
 import { hasAttachments, unwrapType } from "../utils/types.js";
 import { buildJsDocs } from "./utils/buildJsDocs.js";
 import { checkTypeName, modelNames, renderPropertyName, type ModelNames } from "./utils/modelNames.js";
@@ -406,11 +407,12 @@ function addOntologyContextType(
     names: ModelNames
 ): void {
     const objectTypes = new Map(ir.objectTypes.map((objectType) => [objectType.name, objectType]));
+    const caller = callerType(ir);
     aliases.push({
         name: `${outputTypeName}Context`,
         isExported: true,
-        type: ir.context?.type
-            ? `${generateForTypeDef(ir.context?.type, {
+        type: caller
+            ? `${generateForTypeDef(caller, {
                   objectTypes,
                   names,
               })} & Record<string, unknown>`

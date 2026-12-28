@@ -8,7 +8,14 @@ import {
 } from "@party-stack/ontology-spec";
 import { createOntology } from "@party-stack/ontology-spec/program";
 import { queryBuilder } from "@party-stack/ontology-spec/query";
-import { context, eq, field, literal, selectField, sub } from "@party-stack/ontology-spec/query/ir";
+import {
+    user as currentUser,
+    eq,
+    field,
+    literal,
+    selectField,
+    sub,
+} from "@party-stack/ontology-spec/query/ir";
 import { build } from "@party-stack/ontology-storage/module";
 import { MemoryRuntime, Platform } from "@party-stack/runtime";
 import { Effect } from "effect";
@@ -29,7 +36,7 @@ const documents = {
 };
 const workspace = s.ontology({
     id: "docs",
-    context: { type: s.struct({ user: id }) },
+    user: id,
     objectTypes: {
         Doc: s.objectType({ primaryKey: "id", properties: { id, notes: s.ontologyReference(notes) } }),
     },
@@ -45,7 +52,7 @@ const workspace = s.ontology({
     },
     policy: {
         objects: {
-            select: [sub("visible", { ...documents, where: eq(context("user"), literal("reader")) })],
+            select: [sub("visible", { ...documents, where: eq(currentUser(), literal("reader")) })],
         },
         actions: [{ actionType: "create", check: literal(true) }],
         functions: [

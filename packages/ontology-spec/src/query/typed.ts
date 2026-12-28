@@ -298,7 +298,9 @@ export const caseWhen = <const A extends CaseArgs>(
         otherwise?.else
     );
 };
-/** A literal value, for when a plain value would be ambiguous. */
+/** A constant for this invocation. Its type is fixed by the enclosing ontology. */
+export const user = <T extends string | number | undefined = string | number | undefined>(): Expr<T> =>
+    expr(IRExpression.user());
 export const now = (): Expr<timestamp> => expr(IRExpression.now());
 /** Allocate a logical identity in an action. No child is started by this expression. */
 export const createOntology = <
@@ -1333,7 +1335,9 @@ const contextRefs = new Proxy(
     {},
     {
         get: (_, key) =>
-            typeof key === "string" ? refOf(IRExpression.contextReference({ name: key })) : undefined,
+            typeof key === "string"
+                ? refOf(key === "user" ? IRExpression.user() : IRExpression.contextReference({ name: key }))
+                : undefined,
     }
 );
 const reserved: ReadonlySet<string> = new Set<Reserved>(["$inputs", "$context"]);
@@ -1359,6 +1363,9 @@ export interface QueryStart<O extends OntologyDefinition, I = never, E = QueryEn
  * that every query from it requires. Codegen exports one as `query`.
  */
 export interface QueryBuilder<O extends OntologyDefinition> extends QueryStart<O> {
+    readonly user: NonNullable<O["context"]>["user"] extends string | number | undefined
+        ? () => Expr<NonNullable<O["context"]>["user"]>
+        : never;
     /** A reusable row projection. Call it inside select (or another fragment).
      * It compiles to ordinary fields of the enclosing query, with no independent
      * subscription, registration or runtime object to dereference. */
@@ -1419,6 +1426,6 @@ export function queryBuilder<O extends OntologyDefinition>(ontology?: string): Q
         };
     return Object.assign(
         (options: { readonly inputs: State["inputs"] }) => ({ from: from(options.inputs) }),
-        { from: from({}), fragment: (_type: string, select: unknown) => select }
+        { from: from({}), user, fragment: (_type: string, select: unknown) => select }
     ) as never;
 }

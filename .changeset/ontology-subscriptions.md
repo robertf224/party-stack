@@ -13,7 +13,7 @@
 "@party-stack/durable-object-runtime": minor
 ---
 
-Use `onEnter(query, { actionType })` or `onSchedule({ every: { minutes: 10 } }, { actionType })` to define a subscription. Issue the handle with `subscribe` inside an action, or install the object through a module’s `objects`. Each handle runs as its creator. Removing its owner retires the work. Deploy managed objects with the verified installer’s `{ user }` and use `resolvePrincipal` only for external claims or account checks.
+Use `onEnter(query, { actionType })` or `onSchedule({ every: { minutes: 10 } }, { actionType })` to define a subscription. Issue the handle with `subscribe` inside an action, or install the object through a module’s `objects`. Each handle runs as its creator. Removing its owner retires the work. Deploy managed objects with the verified installer’s `{ user }` and declare `user` on the ontology. Use `user()` in queries and actions. A scalar ID lets policy name a caller. An object reference additionally requires a live account in the owning ontology. Session fields are optional for background work. Set `lifecycle` on an object type to select its create, update and delete actions explicitly.
 
 Share incremental query operators, grant dependencies and clock deadlines across live views and subscriptions. Keep membership and retry receipts in durable storage. Actions implemented as workflows can sleep, wait for query results and resume after eviction. Query the requester’s own runs through `workflowOntology`. Use `subscribeToQuery` for trusted maintenance such as Connect expiry and proactive renewal.
 

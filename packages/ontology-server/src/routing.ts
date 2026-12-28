@@ -331,7 +331,9 @@ const constructServer = Effect.fn("OntologyServer.make")(function* <R = never>(
                 options: configured,
                 handlers: yield* Layer.buildWithScope(ontologyRpcHandlers(configured), yield* Effect.scope),
                 executionContext:
-                    prepared.kind === "owned" && prepared.ir?.context?.type ? configured.context : undefined,
+                    prepared.kind === "owned" && (prepared.ir?.user || prepared.ir?.context?.type)
+                        ? configured.context
+                        : undefined,
             };
         }),
     });

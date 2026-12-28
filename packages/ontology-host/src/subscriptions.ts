@@ -29,23 +29,9 @@ import { attempt, failure, identity, protect, type Deployment } from "./deployme
 import { reconcileObjects } from "./objects.js";
 import type { ReleaseManifest } from "@party-stack/ontology-spec";
 
-/** The installation stores a user id. Resolve its live claims outside the
- * object's transaction each time it needs to read or submit an action. */
-export interface PrincipalRequest {
-    readonly user: UserId;
-    readonly deployment: string;
-    readonly ontology: string;
-    readonly node: string;
-    readonly instance: string;
-}
-export type ResolvePrincipal = (
-    request: PrincipalRequest
-) => Effect.Effect<({ readonly user: UserId } & Record<string, unknown>) | undefined, BackendError>;
-
-export const checkExecutionIdentity = Effect.fnUntraced(function* (
+export const checkInstallation = Effect.fnUntraced(function* (
     manifest: ReleaseManifest,
-    installedBy?: Deployment["installedBy"],
-    resolve?: ResolvePrincipal
+    installedBy?: Deployment["installedBy"]
 ) {
     if (installedBy !== undefined) yield* attempt(() => userId(installedBy), "Invalid installer.");
     const objects = moduleObjects(manifest);
@@ -61,27 +47,25 @@ export const checkExecutionIdentity = Effect.fnUntraced(function* (
     // Omit optional session fields on a wake. Never persist or invent a
     // tenant, role or other external claim.
     const { ontology: ir } = manifest;
-    if (
-        !resolve &&
-        (managed || subscriptionFields(ir).size || hasWorkflowActions(manifest)) &&
-        ir.context?.type
-    ) {
+    if ((managed || subscriptionFields(ir).size || hasWorkflowActions(manifest)) && ir.context?.type) {
         const type = resolveType(ir, ir.context.type);
         if (
             type.kind !== "struct" ||
-            type.value.fields.some((f) => f.name !== "user" && resolveType(ir, f.type).kind !== "optional")
+            type.value.fields.some((f) => resolveType(ir, f.type).kind !== "optional")
         )
             return yield* failure(
                 "InvalidConfiguration",
-                "Supply resolvePrincipal for required context fields beyond user."
+                "Background actions can require a user, but session inputs must be optional."
             );
     }
 });
 
-type Installation = Omit<PrincipalRequest, "user" | "ontology"> & {
+interface Installation {
+    readonly deployment: string;
+    readonly node: string;
+    readonly instance: string;
     readonly installedBy?: Deployment["installedBy"];
-    readonly resolvePrincipal?: ResolvePrincipal;
-};
+}
 
 // The first caller opening a lazy child can itself be an action. Neither
 // that invocation nor a session creating a rule should donate its claims.
@@ -104,25 +88,18 @@ export const activateSubscriptions = Effect.fn("Host.subscriptions")(function* (
     installation: Installation,
     guard?: OntologyProjectionOptions["guard"]
 ) {
-    const { installedBy, resolvePrincipal, ...address } = installation;
-    yield* checkExecutionIdentity(manifest, installedBy, resolvePrincipal);
+    const { installedBy, ...address } = installation;
+    yield* checkInstallation(manifest, installedBy);
     const ir = manifest.ontology;
-    const resolve: ResolvePrincipal = resolvePrincipal ?? (({ user }) => Effect.succeed({ user }));
-    // The installer and a running subscription have already resolved an
-    // execution account. Never resolve it again inside a joined install.
+    const projector = makeHostProjector();
+    // A managed object and its subscription share one admission. Keep the
+    // per-row checks inside the authority's actual read/write transaction.
     const resolved = new WeakSet<Projection>();
     const makeSource = (user: UserId) => {
         const key = identity(["subscription", { user }]);
-        const request = Object.freeze({ ...address, user, ontology: ir.id! });
-        const projector = makeHostProjector();
-        const type = ir.context?.type && resolveType(ir, ir.context.type);
-        const fields = type?.kind === "struct" ? type.value.fields.map((f) => f.name) : [];
-        // Compiling a view also plans the indexes for policy reads. Reuse it only
-        // while the current grant matches. Row-level checks still run in each
-        // read snapshot and in each action's transaction.
-        let last:
+        const context = ir.user ? { user } : {};
+        let cached:
             | {
-                  access: string;
                   projection: Projection;
                   backend: OntologyBackendService;
                   incremental?: QueryMaintenance;
@@ -130,16 +107,7 @@ export const activateSubscriptions = Effect.fn("Host.subscriptions")(function* (
             | undefined;
         const principal = Effect.gen(function* () {
             if (guard) yield* guard.check;
-            const actor = yield* resolve(request);
-            if (!actor || actor.user !== user) {
-                last = undefined;
-                return yield* failure("Forbidden", "The execution account is unavailable.");
-            }
-            const access = yield* attempt(() => identity(actor), "Invalid execution principal.");
-            if (last?.access === access) return last;
-            const context = Object.fromEntries(
-                fields.filter((k) => Object.hasOwn(actor, k)).map((k) => [k, actor[k]])
-            );
+            if (cached) return cached;
             const { view, incremental, projection } = yield* projector(
                 {
                     ir,
@@ -149,7 +117,7 @@ export const activateSubscriptions = Effect.fn("Host.subscriptions")(function* (
                     guard: {
                         user,
                         receiptScope: key,
-                        receiptAccess: access,
+                        receiptAccess: key,
                         check: guard?.check ?? Effect.void,
                         run: (work) => (guard ? guard.run(work) : work),
                     },
@@ -157,8 +125,8 @@ export const activateSubscriptions = Effect.fn("Host.subscriptions")(function* (
                 "owned"
             );
             resolved.add(projection);
-            last = { access, backend: view.backend, incremental, projection };
-            return last;
+            cached = { backend: view.backend, incremental, projection };
+            return cached;
         });
         const authorized = <A>(run: (backend: OntologyBackendService) => Effect.Effect<A, BackendError>) =>
             Effect.provideService(
@@ -180,20 +148,12 @@ export const activateSubscriptions = Effect.fn("Host.subscriptions")(function* (
                 authorized((b) => b.executeFunction(name, args, uploads)),
         };
         const maintain: QueryMaintenance = (document, inputs) => {
-            let current: QueryMaintenance | undefined;
             let read: ReturnType<QueryMaintenance> | undefined;
             return (writes) =>
                 Effect.flatMap(principal, ({ incremental }) => {
-                    if (!incremental) {
-                        current = undefined;
-                        read = undefined;
-                        return Effect.succeed(undefined);
-                    }
-                    if (current !== incremental) {
-                        current = incremental;
-                        read = incremental(document, inputs);
-                    }
-                    return read!(writes);
+                    if (!incremental) return Effect.succeed(undefined);
+                    read ??= incremental(document, inputs);
+                    return read(writes);
                 }).pipe(Effect.provideService(CurrentInvocation, undefined));
         };
         return {
@@ -204,8 +164,7 @@ export const activateSubscriptions = Effect.fn("Host.subscriptions")(function* (
             identity: key,
         };
     };
-    // Cache the compiled projection per user. Resolving the account and
-    // checking its current claims still happen on every read and write.
+    // Cache only the compiled policy. Membership and permissions remain data.
     const sources = new Map<UserId, ReturnType<typeof makeSource>>();
     const sourceFor = (user: UserId) => {
         const prior = sources.get(user);

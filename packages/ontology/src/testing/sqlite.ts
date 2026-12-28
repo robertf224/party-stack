@@ -18,6 +18,7 @@ import {
 } from "./sqliteBackend.js";
 
 const conformanceIR: OntologyIR = {
+    user: Type.string({}),
     types: [],
     objectTypes: [
         {
@@ -70,9 +71,7 @@ const conformanceIR: OntologyIR = {
                     name: "owner",
                     displayName: "Owner",
                     type: Type.string({}),
-                    defaultValue: Expression.contextReference({
-                        name: "user",
-                    }),
+                    defaultValue: Expression.user(),
                 },
             ],
             logic: [

@@ -1,5 +1,5 @@
 import { schema as s, type ObjectOf } from "@party-stack/ontology-spec";
-import { context, eq, field, selectField, sub } from "@party-stack/ontology-spec/query/ir";
+import { user, eq, field, selectField, sub } from "@party-stack/ontology-spec/query/ir";
 const properties = {
     id: s.string(),
     action: s.string(),
@@ -26,7 +26,7 @@ const properties = {
 
 const contract = {
     id: "party-stack.workflow",
-    context: { type: s.struct({ user: s.string() }) },
+    user: s.string(),
 };
 /** The client contract. Only the explicitly selected properties of a run
  * are visible to the user who submitted it. */
@@ -76,7 +76,7 @@ export const executionOntology = s.ontology({
             select: [
                 sub("runs", {
                     from: { source: { objectType: "WorkflowRun" }, binding: "r" },
-                    where: eq(field("r", "requestedBy"), context("user")),
+                    where: eq(field("r", "requestedBy"), user()),
                     select: Object.keys(properties).map((k) => selectField(k, field("r", k))),
                 }),
             ],

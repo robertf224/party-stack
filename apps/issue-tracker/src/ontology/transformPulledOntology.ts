@@ -46,12 +46,6 @@ export function transformPulledOntology(pulled: OntologyIR): OntologyIR {
         ...ontology.objectTypes.filter((type) => type.name !== "User"),
         createFoundryUserObjectType("User", foundryUserToUser),
     ];
-    ontology.context ??= {
-        type: Type.struct({
-            fields: [
-                { name: "user", displayName: "User", type: Type.objectReference({ objectType: "User" }) },
-            ],
-        }),
-    };
+    ontology.user = Type.objectReference({ objectType: "User" });
     return ontology;
 }

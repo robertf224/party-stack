@@ -2,7 +2,7 @@ import { onEnter } from "@party-stack/ontology-spec";
 import { module, schema as s } from "@party-stack/ontology-spec";
 import { createOntology, updateObject, subscribe } from "@party-stack/ontology-spec/program";
 import { eq as equal, queryBuilder } from "@party-stack/ontology-spec/query";
-import { context, field, literal, selectField, sub, eq } from "@party-stack/ontology-spec/query/ir";
+import { user, field, literal, selectField, sub, eq } from "@party-stack/ontology-spec/query/ir";
 import { buildModule } from "@party-stack/ontology-storage/module";
 
 const input = { id: s.string(), text: s.string() };
@@ -31,7 +31,8 @@ const schema = {
         }),
     },
     id: "pad",
-    context: { type: s.struct({ tenant: s.string(), user: s.string() }) },
+    user: s.string(),
+    context: { type: s.struct({ tenant: s.optional(s.string()) }) },
     objectTypes: {
         Automation: s.objectType({
             primaryKey: "id",
@@ -79,7 +80,7 @@ const owned = s.ontology({
             select: [
                 sub("registered", {
                     from: { source: { objectType: "Automation" }, binding: "a" },
-                    where: eq(context("user"), literal("service")),
+                    where: eq(user(), literal("service")),
                     select: ["id", "subscription"].map((p) => selectField(p, field("a", p))),
                 }),
                 sub("credits", {
@@ -93,13 +94,13 @@ const owned = s.ontology({
             ],
         },
         actions: [
-            { actionType: "register", check: eq(context("user"), literal("service")) },
-            { actionType: "review", check: eq(context("user"), literal("service")) },
-            { actionType: "acknowledge", check: eq(context("user"), literal("service")) },
+            { actionType: "register", check: eq(user(), literal("service")) },
+            { actionType: "review", check: eq(user(), literal("service")) },
+            { actionType: "acknowledge", check: eq(user(), literal("service")) },
             {
                 actionType: "append",
                 check: literal(true),
-                bind: [{ parameter: "author", expression: context("user") }],
+                bind: [{ parameter: "author", expression: user() }],
             },
         ],
     },

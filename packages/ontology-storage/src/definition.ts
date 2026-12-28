@@ -93,6 +93,7 @@ const decodeDefinition = (ir: OntologyIR): OntologyIR => {
     const definition = withoutDefaultIds(decodeStrict(ir));
     return {
         ...defined(definition),
+        ...(definition.user ? { user: canonicalType(definition.user) } : {}),
         ...(definition.context?.type === undefined
             ? {}
             : { context: { ...definition.context, type: canonicalType(definition.context.type) } }),
@@ -267,6 +268,7 @@ function contractSignature(definition: OntologyIR): string {
             parameters: query.parameters.map(contractField),
             returnType: contractType(query.returnType),
         })),
+        user: definition.user && contractType(definition.user),
         context: definition.context && {
             ...definition.context,
             type: definition.context.type && contractType(definition.context.type),

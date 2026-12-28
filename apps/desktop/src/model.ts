@@ -2,7 +2,7 @@ import { definePin } from "@party-stack/ontology";
 import { schema as s, type ObjectOf } from "@party-stack/ontology-spec";
 import { createOntology, deleteObject, updateObject } from "@party-stack/ontology-spec/program";
 import { and, ensureContent, eq, exists, queryBuilder } from "@party-stack/ontology-spec/query";
-import { context, eq as equal, literal, field, selectField, sub } from "@party-stack/ontology-spec/query/ir";
+import { user, eq as equal, literal, field, selectField, sub } from "@party-stack/ontology-spec/query/ir";
 
 const id = s.string();
 const app = { id, title: s.string(), description: s.string(), release: s.string(), latest: s.string() };
@@ -40,7 +40,7 @@ const readable = (name: string, properties: Record<string, unknown>) =>
     });
 const documentFields = { ...doc, discussion: s.ontologyReference(discussion) };
 export const workspace = s.ontology({
-    context: { type: s.struct({ user: s.string() }) },
+    user: s.string(),
     // A schema projection removes executable programs. Publish only the
     // visitor's permitted actions, including their portable predictions.
     policy: {
@@ -56,7 +56,7 @@ export const workspace = s.ontology({
                 actionType,
                 check: literal(true),
             })),
-            { actionType: "record", check: equal(context("user"), literal("publisher")) },
+            { actionType: "record", check: equal(user(), literal("publisher")) },
         ],
     },
     id: "daybreak-workspace",

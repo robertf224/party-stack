@@ -126,9 +126,8 @@ export function moduleSubscriptions(manifest: Pick<ReleaseManifest, "ontology" |
     );
 }
 
-/** Invert only a single, transparent write. Names of actions and parameters
- * are arbitrary. An extra write, a custom implementation or an ambiguous
- * choice requires explicit support before it can be installed automatically. */
+/** An explicit lifecycle selects the allowed operations. Otherwise infer only a
+ * unique transparent write. A prediction cannot prove what an override does. */
 export function planObjectAction(
     manifest: ReleaseManifest,
     target: Pick<ModuleObject, "objectType" | "key">,
@@ -137,10 +136,43 @@ export function planObjectAction(
     subscriptions: ModuleObject["subscriptions"] = {}
 ) {
     const { objectType, key } = target;
+    const object = manifest.ontology.objectTypes.find((t) => t.name === objectType);
+    if (!object) throw new TypeError("Unknown managed object type " + objectType);
+    const purpose = { createObject: "create", updateObject: "update", deleteObject: "delete" } as const;
+    const declared = object.lifecycle?.[purpose[operation]];
+    if (object.lifecycle && !declared)
+        throw new TypeError("No " + purpose[operation] + " action declared for " + objectType);
     const matches: { name: string; parameters: Record<string, unknown> }[] = [];
     for (const action of manifest.ontology.actionTypes) {
-        if (action.logic.length !== 1 || Object.hasOwn(manifest.implementation?.actions ?? {}, action.name))
+        if (declared && action.name !== declared) continue;
+        const handlers = manifest.implementation?.actions;
+        const implementation =
+            handlers && Object.hasOwn(handlers, action.name) ? handlers[action.name] : undefined;
+        if (implementation || action.logic.length !== 1) {
+            if (!declared || implementation?.kind === "workflow") continue;
+            // An opaque implementation explicitly opted into the lifecycle.
+            // Properties map by name. A single reference supplies the key for
+            // edits. The installer verifies the final object before commit.
+            const parameters: Record<string, unknown> = { ...properties, ...subscriptions };
+            if (operation !== "createObject") {
+                const refs = action.parameters.filter((p) => {
+                    const type = resolveType(manifest.ontology, p.type);
+                    return (
+                        type.kind === "objectReference" &&
+                        type.value.objectType === objectType &&
+                        !Object.hasOwn(parameters, p.name)
+                    );
+                });
+                if (refs.length !== 1) continue;
+                parameters[refs[0]!.name] = key;
+            }
+            if (
+                action.parameters.length === Object.keys(parameters).length &&
+                action.parameters.every((p) => Object.hasOwn(parameters, p.name))
+            )
+                matches.push({ name: action.name, parameters });
             continue;
+        }
         const step = action.logic[0]!;
         if (step.kind !== operation || objectFor(action, step) !== objectType) continue;
         const parameters: Record<string, unknown> = Object.create(null);
@@ -165,6 +197,6 @@ export function planObjectAction(
         matches.push({ name: action.name, parameters });
     }
     if (matches.length !== 1)
-        throw new TypeError("Expected exactly one portable " + operation + " action for " + objectType + ".");
+        throw new TypeError("Expected one compatible " + operation + " action for " + objectType + ".");
     return matches[0]!;
 }

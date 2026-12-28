@@ -21,10 +21,11 @@ for (const [types, fields] of [
 ] as const) {
     const properties = Object.fromEntries(Array.from({ length: fields }, (_, j) => ["f" + j, s.string()]));
     const context = {
-        type: s.struct({ tenant: s.string(), user: s.string(), site: s.integer() }),
+        type: s.struct({ tenant: s.string(), site: s.integer() }),
     };
     const ontology = s.ontology({
         id: "catalog",
+        user: s.string(),
         context,
         objectTypes: Object.fromEntries(
             Array.from({ length: types }, (_, i) => [
@@ -38,6 +39,7 @@ for (const [types, fields] of [
     const app = module({
         ontology: s.ontology({
             id: "app",
+            user: s.string(),
             context,
             functions: { inspect: s.functionSignature({ parameters: {}, returnType: s.string() }) },
         }),

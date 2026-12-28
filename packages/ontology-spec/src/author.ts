@@ -1,8 +1,8 @@
 import { TypeDef as IRType, StringConstraint, AttachmentContentConstraint } from "./ir/generated/builders.js";
 import { referenceTarget } from "./ir/ontologyReference.js";
 import { validate } from "./ir/validate.js";
-import { createFor, type ObjectParameter } from "./program.js";
-import { exprIr, inputReferences, type Expr, type Ref } from "./query/typed.js";
+import { createFor, type ObjectParameter, type UserReference } from "./program.js";
+import { exprIr, inputReferences, user as userExpression, type Expr, type Ref } from "./query/typed.js";
 import { resolveType } from "./utils/types.js";
 import type { ActionLogicStep } from "./ir/generated/types.js";
 import type {
@@ -83,9 +83,16 @@ export const ontologyReference = <
 /** The property itself declares a record-scoped egress requirement. */
 export const egressReference = <const N extends string = "egress">(name?: N) =>
     value<v.EgressReference<N>>(IRType.egressReference({ egress: name ?? "egress" }));
-export function objectReference(object: string, key?: "string"): Value<string>;
-export function objectReference(object: string, key: "integer"): Value<number>;
-export function objectReference<T extends string | number>(object: string, key: Value<T>): Value<T>;
+/** Keep the target in the type so a declared account can be looked up in a program. */
+type Target<N extends string> = {
+    readonly ir: { readonly kind: "objectReference"; readonly value: { readonly objectType: N } };
+};
+export function objectReference<const N extends string>(object: N, key?: "string"): Value<string> & Target<N>;
+export function objectReference<const N extends string>(object: N, key: "integer"): Value<number> & Target<N>;
+export function objectReference<const N extends string, T extends string | number>(
+    object: N,
+    key: Value<T>
+): Value<T> & Target<N>;
 export function objectReference(
     object: string,
     key: "string" | "integer" | Value<string | number> = "string"
@@ -344,7 +351,13 @@ export type TypedOntology<
     readonly Type: O;
     readonly Types: Named;
 };
-function bindings<B extends Objects, T extends Types, Id extends string>(
+type Account = Value<string | number | undefined, unknown>;
+type CallerExpression<B extends Objects, U extends Account> = [U] extends [never]
+    ? never
+    : () => Expr<U["Type"]> &
+          (U extends Target<infer N extends keyof B & string> ? UserReference<B[N]> : unknown);
+type Caller<C, U> = [U] extends [never] ? C : C & (undefined extends U ? { user?: U } : { user: U });
+function bindings<B extends Objects, T extends Types, Id extends string, U extends Account>(
     objects: B,
     types: NamedTypeDef[],
     declarations: T,
@@ -352,6 +365,7 @@ function bindings<B extends Objects, T extends Types, Id extends string>(
 ) {
     return {
         ...typeBindings(declarations, id),
+        user: userExpression as CallerExpression<B, U>,
         objectReference<N extends keyof B & string>(name: N) {
             const def = objects[name];
             const pk = def?.fields[def.options.primaryKey];
@@ -396,21 +410,24 @@ export function ontology<
     const A extends Calls<ActionOptions> = {},
     const F extends Calls<FunctionOptions> = {},
     const L extends readonly LinkTypeDef[] = [],
-    C extends Record<string, unknown> = Record<string, unknown>,
+    C extends Record<string, unknown> = Record<never, never>,
+    U extends Account = never,
 >(options: {
     /** Stable identity of this logical ontology across revisions and deployments. */
     id?: Id;
     types?: T;
     objectTypes?: B | ((scope: ReturnType<typeof typeBindings<T, Id>>) => B);
-    actionTypes?: A | ((scope: ReturnType<typeof bindings<B, T, Id>>) => A);
-    functions?: F | ((scope: ReturnType<typeof bindings<B, T, Id>>) => F);
+    actionTypes?: A | ((scope: ReturnType<typeof bindings<B, T, Id, U>>) => A);
+    functions?: F | ((scope: ReturnType<typeof bindings<B, T, Id, U>>) => F);
     linkTypes?: L;
+    /** The authenticated caller's stable id or object reference. */
+    user?: U;
     context?: Omit<ContextDef, "type"> & { type: Value<C, unknown> };
     policy?: OntologyIR["policy"];
     displayName?: string;
     description?: string;
 }): TypedOntology<
-    Definition<B, A, F, L, C>,
+    Definition<B, A, F, L, Caller<C, U["Type"]>>,
     { [K in keyof T]: Referred<T[K], "Type", Id, K & string> },
     Id,
     L
@@ -422,6 +439,7 @@ export function ontology<
         functions: functionTypes,
         linkTypes: links,
         context,
+        user,
         ...metadata
     } = options;
     const dependencies: Dependency[] = [];
@@ -432,7 +450,7 @@ export function ontology<
     });
     const objects =
         typeof objectTypes === "function" ? objectTypes(typeBindings(declared, options.id)) : objectTypes;
-    const scope = bindings(objects ?? ({} as B), types, declared, options.id);
+    const scope = bindings<B, T, Id, U>(objects ?? ({} as B), types, declared, options.id);
     const actions = typeof actionTypes === "function" ? actionTypes(scope) : actionTypes;
     const functions = typeof functionTypes === "function" ? functionTypes(scope) : functionTypes;
     const record = (items: Fields, action = false) => {
@@ -473,6 +491,10 @@ export function ontology<
             };
         }),
     };
+    if (user) {
+        dependencies.push(...user.dependencies);
+        definition.user = user.ir;
+    }
     if (context) {
         dependencies.push(...context.type.dependencies);
         definition.context = { ...context, type: context.type.ir };
@@ -504,7 +526,7 @@ export function ontology<
     const checked = validate(definition);
     if (checked.kind === "err") throw new TypeError(checked.value.map((i) => i.message).join("\n"));
     return definition as TypedOntology<
-        Definition<B, A, F, L, C>,
+        Definition<B, A, F, L, Caller<C, U["Type"]>>,
         { [K in keyof T]: Referred<T[K], "Type", Id, K & string> },
         Id,
         L

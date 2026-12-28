@@ -534,7 +534,7 @@ export function build(
                     const object = required?.object ?? (declared && objectSelection(declared)?.object);
                     if (!object)
                         throw new TypeError("Expected a single read-only object import for " + slot + ".");
-                    const { context: _context, ...parent } = child.ontology;
+                    const { context: _context, user: _user, ...parent } = child.ontology;
                     const ontology = exportedOntology(
                         { ...parent, id: object.id },
                         {

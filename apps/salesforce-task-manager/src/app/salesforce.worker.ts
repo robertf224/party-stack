@@ -21,9 +21,7 @@ import { instanceUrl, loginUrl, clientId, redirectUrl, apiVersion } from "./sale
 
 const metadata = {
     ...metaOntology,
-    context: {
-        type: Type.struct({ fields: [{ name: "user", displayName: "User", type: Type.string({}) }] }),
-    },
+    user: Type.string({}),
 };
 const server = Effect.gen(function* () {
     const runtime = yield* (yield* Platform).acquire({

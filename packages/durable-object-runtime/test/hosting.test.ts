@@ -14,7 +14,7 @@ import {
 } from "@party-stack/ontology-spec";
 import { createOntology, deleteObject } from "@party-stack/ontology-spec/program";
 import {
-    context,
+    user as currentUser,
     field,
     selectField,
     sub,
@@ -36,7 +36,8 @@ import type { HostedPad } from "./hosted.js";
 const namespace = (env as unknown as { HOSTED_PAD: DurableObjectNamespace<HostedPad> }).HOSTED_PAD;
 const library = s.ontology({
     id: "library",
-    context: { type: s.struct({ tenant: s.string(), user: s.string() }) },
+    user: s.string(),
+    context: { type: s.struct({ tenant: s.string() }) },
     objectTypes: {
         Page: s.objectType({
             primaryKey: "id",
@@ -58,14 +59,14 @@ const library = s.ontology({
             select: [
                 sub("pages", {
                     from: { source: { objectType: "Page" }, binding: "p" },
-                    where: ne(context("user"), literal("guest")),
+                    where: ne(currentUser(), literal("guest")),
                     select: ["id", "pad"].map((key) => selectField(key, field("p", key))),
                 }),
             ],
         },
         actions: ["add", "remove"].map((actionType) => ({
             actionType,
-            check: ne(context("user"), literal("guest")),
+            check: ne(currentUser(), literal("guest")),
         })),
     },
 });
@@ -234,7 +235,7 @@ it("a worker handler can open a readable row reference but never a guessed or su
                                     from: { source: { objectType: "Run" }, binding: "r" },
                                     where: exists({
                                         from: { source: { objectType: "Credit" }, binding: "c" },
-                                        where: eq(field("c", "author"), context("user")),
+                                        where: eq(field("c", "author"), currentUser()),
                                     }),
                                     select: ["id", "author", "text", "notes"].map((p) =>
                                         selectField(p, field("r", p))
@@ -377,7 +378,8 @@ it.each([
 it("one workspace endpoint can edit and preview a private Durable Object import", async () => {
     const workspace = s.ontology({
         id: "workspace",
-        context: { type: s.struct({ tenant: s.string(), user: s.string() }) },
+        user: s.string(),
+        context: { type: s.struct({ tenant: s.string() }) },
         actionTypes: { write: s.actionType({ parameters: { text: s.string() } }) },
         functions: { preview: s.functionSignature({ parameters: {}, returnType: s.list(s.string()) }) },
     });

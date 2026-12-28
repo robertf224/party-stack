@@ -2,7 +2,7 @@ import { it } from "@effect/vitest";
 import { egress, module, provide, schema as s } from "@party-stack/ontology-spec";
 import { deleteObject } from "@party-stack/ontology-spec/program";
 import { queryBuilder } from "@party-stack/ontology-spec/query";
-import { context, eq, exists, field, literal, sub, selectField } from "@party-stack/ontology-spec/query/ir";
+import { user, eq, exists, field, literal, sub, selectField } from "@party-stack/ontology-spec/query/ir";
 import { build } from "@party-stack/ontology-storage/module";
 import { MemoryRuntime, Platform } from "@party-stack/runtime";
 import { Effect, Stream } from "effect";
@@ -11,11 +11,11 @@ import { makeHost } from "./index.js";
 
 const signature = s.functionSignature({ parameters: {}, returnType: s.stream(s.string()) });
 const from = { source: { objectType: "Membership" }, binding: "m" };
-const where = eq(field("m", "id"), context("user"));
+const where = eq(field("m", "id"), user());
 const check = exists({ from, where });
 const app = s.ontology({
     id: "assistant",
-    context: { type: s.struct({ user: s.string() }) },
+    user: s.string(),
     objectTypes: { Membership: s.objectType({ primaryKey: "id", properties: { id: s.string() } }) },
     actionTypes: ({ createObject, objectReference }) => ({
         join: s.actionType({

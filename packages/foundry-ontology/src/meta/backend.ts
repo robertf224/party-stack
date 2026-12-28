@@ -6,9 +6,9 @@ import {
     type OntologyBackendService,
 } from "@party-stack/ontology-backend";
 import { compileObjectSubset, objectSubset } from "@party-stack/ontology-backend/subset";
+import { Type } from "@party-stack/ontology-spec";
 import metaOntology from "@party-stack/ontology-spec/meta";
 import { Effect, Redacted, Schema } from "effect";
-import { foundryContext } from "../context.js";
 import * as AsyncIterable from "../utils/AsyncIterable.js";
 import { withRequestSignal } from "../utils/withRequestSignal.js";
 import { convertFoundryMetaActionType } from "./convertMetaActionType.js";
@@ -69,7 +69,7 @@ export function makeFoundryMetadataBackend(options: {
             if (subset.objectType === "Ontology")
                 return {
                     complete: true,
-                    rows: [{ key: "ontology", value: { id: "ontology", context: foundryContext } }],
+                    rows: [{ key: "ontology", value: { id: "ontology", user: Type.string({}) } }],
                     fulfilledSubset: objectSubset("Ontology"),
                 };
             const candidates = planMetaLookup(subset.query?.where, { name: "name" })?.values;
