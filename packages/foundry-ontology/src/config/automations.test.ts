@@ -132,6 +132,7 @@ test("a disabled draft binds the saved set, user and affected object by stable r
     };
     const options = { saved, userId: "test-service", parentRid: "ri.compass.main.folder.sandbox" };
     const draft = draftFoundryMonitor(filtered, options);
+    const [effectId] = Object.keys(draft.metadata.subscribers[0]!.triggerEffects);
     expect(draft).toMatchObject({
         name: "dispatch",
         publishOnCreate: false,
@@ -148,11 +149,12 @@ test("a disabled draft binds the saved set, user and affected object by stable r
         },
         metadata: {
             disabled: { isDisabledIndefinitely: true },
+            globalEffectExecutionSettings: { effectOrdering: { defaultEffectOrdering: [effectId] } },
             subscribers: [
                 {
                     subscriberType: { type: "user", user: { userId: options.userId } },
                     triggerEffects: {
-                        invoke: {
+                        [effectId!]: {
                             action: {
                                 actionTypeRid,
                                 executionMode: { type: "perObject" },

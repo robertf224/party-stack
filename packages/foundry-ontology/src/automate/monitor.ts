@@ -197,6 +197,8 @@ export function draftFoundryMonitor(
 ) {
     if (!rid(parentRid) || !userId.trim()) throw new TypeError("Expected a destination and subscriber.");
     const { action, logic } = condition(plan, saved);
+    // Foundry uses the same UUID as the subscriber's effect key and in the execution order.
+    const effectId = crypto.randomUUID();
     return {
         parentRid,
         name: plan.name,
@@ -205,14 +207,25 @@ export function draftFoundryMonitor(
         shouldExecuteAfterCreate: false,
         logic,
         metadata: {
-            disabled: { isDisabledIndefinitely: true },
+            disabled: {
+                isDisabledIndefinitely: true,
+                reason: {
+                    type: "userProvided" as const,
+                    userProvided: { reason: "Created as a disabled, unpublished draft." },
+                },
+            },
+            expiry: {},
+            globalEffectExecutionSettings: {
+                batchSize: 1,
+                effectOrdering: { type: "defaultEffectOrdering" as const, defaultEffectOrdering: [effectId] },
+            },
             muted: { forUsers: [] as string[] },
             renderingV2: {},
             subscribers: [
                 {
                     subscriberType: { type: "user", user: { userId } },
                     recoveryEffects: {},
-                    triggerEffects: { invoke: { type: "action", action } },
+                    triggerEffects: { [effectId]: { type: "action", action } },
                 } as const,
             ],
         },
@@ -229,7 +242,15 @@ function condition(plan: Exclude<MonitorPlan, { kind: "unsupported" }>, saved: M
         );
         return {
             action: { actionTypeRid: plan.actionTypeRid, actionInputs },
-            logic: { type: "schedule", schedule: { cronExpression: plan.cron, timeZone: plan.timeZone } },
+            logic: {
+                type: "schedule",
+                schedule: {
+                    cronExpression: plan.cron,
+                    timeZone: plan.timeZone,
+                    displayMetadata: { useCronStringConfig: true },
+                    setStartTimeOnSave: false,
+                },
+            },
         } as const;
     }
     if (

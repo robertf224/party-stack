@@ -29,8 +29,8 @@ import type { ModuleRelease } from "@party-stack/ontology-spec";
 export interface FoundryAutomateOptions {
     readonly baseUrl: string;
     readonly egress: ConnectionEgress;
-    /** Service root on this Foundry enrollment, including its API path. */
-    readonly monitorApi: string;
+    /** Override the same-origin service root if this enrollment uses a custom path. */
+    readonly monitorApi?: string;
     /** Read and create monitors in this folder only. */
     readonly parentRid: string;
     /** Domain contract providing the query roots and destination actions. */
@@ -81,7 +81,7 @@ export const makeFoundryAutomateBackend = Effect.fn("Foundry.automate.open")(fun
     const { api, release } = yield* Effect.try({
         try: () => {
             const base = new URL(options.baseUrl);
-            const api = new URL(options.monitorApi, base);
+            const api = new URL(options.monitorApi ?? "/object-sentinel/api", base);
             if (
                 base.protocol !== "https:" ||
                 base.username ||
@@ -133,10 +133,22 @@ export const makeFoundryAutomateBackend = Effect.fn("Foundry.automate.open")(fun
                 try: () => draftFoundryMonitor(plan, { parentRid, userId, saved }),
                 catch: () => invalid("Invalid saved set, folder or current user.", "InvalidConfiguration"),
             });
+            // Validate the exact payload before the non-idempotent create.
+            const validation = yield* Effect.tryPromise({
+                try: (signal) => monitors.validate(draft, signal),
+                catch: (cause) => {
+                    const error = classifyFoundryFailure("foundry.automate.validate-create", cause);
+                    return invalid("Could not validate the monitor draft. " + error.message, error.kind);
+                },
+            });
+            if (validation.errors.length || validation.projectScopeIssues.length)
+                return yield* invalid("Foundry rejected the monitor configuration or project scope.");
             const locator = yield* Effect.tryPromise({
                 try: (signal) => monitors.create(draft, signal),
                 catch: (cause) =>
-                    cause instanceof BackendError && cause.operation === "foundry.automate.monitors"
+                    cause instanceof BackendError &&
+                    cause.operation === "foundry.automate.monitors" &&
+                    cause.actionOutcome !== undefined
                         ? cause
                         : new BackendError({
                               operation: "foundry.automate.create",

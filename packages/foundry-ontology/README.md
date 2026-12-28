@@ -234,18 +234,21 @@ at the top of every hour and break a seven-minute interval. An unsupported
 plan includes the reason. The compiler also refuses to embed session data
 in a saved filter.
 
-`makeFoundryAutomateBackend({ baseUrl, egress, monitorApi, parentRid, ontologyRid, release })`
-opens a view of the selected folder. Specify the enrollment's same-origin
-monitor service root, including its API path. The folder and monitor APIs
-must both grant access. Each `Automation` has a provider RID, a title and
-an opaque `subscription` handle for the current version. The backend neither
-stores a local copy nor registers a local deadline.
+`makeFoundryAutomateBackend({ baseUrl, egress, parentRid, ontologyRid, release })`
+opens a view of the selected folder. The monitor service defaults to
+`/object-sentinel/api`. Use `monitorApi` to override it on the same origin.
+The folder and monitor APIs must both grant access. Each `Automation` has a
+provider RID, a title and an opaque `subscription` handle for the current
+version. The backend reads each version directly from Foundry.
 
-Applying a supported `createAutomation` action sends a **disabled, unpublished
-draft**. The connected account supplies the subscriber. For an object trigger,
+Applying a supported `createAutomation` action validates the draft with
+Foundry first. If validation reports errors or project scope issues, creation
+stops. Otherwise, the adapter creates a **disabled, unpublished draft**.
+The connected account supplies the subscriber. For an object trigger,
 provide `resolveObjectSet` to read back the saved versioned set and its ontology
 so the adapter can verify an exact match. The action returns the new RID.
-A lost response may leave a draft in the folder. Look it up before retrying.
+A lost response or an HTTP 400 during creation can leave a folder entry,
+even if the monitor is missing. Inspect the folder before retrying.
 Use `draftFoundryMonitor` for a local preview of the request. The deployment
 target still refuses to publish monitors. A mixed release with unsupported
 resources fails preflight before function publication.

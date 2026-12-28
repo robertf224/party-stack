@@ -5,7 +5,7 @@ import { queryBuilder } from "@party-stack/ontology-spec/query";
 import { eq, field, inArray } from "@party-stack/ontology-storage";
 import { buildModule } from "@party-stack/ontology-storage/module";
 import { Effect } from "effect";
-import { foundryTarget, draftFoundryMonitor } from "../config/index.js";
+import { foundryTarget } from "../config/index.js";
 import { foundryAutomateOntology, makeFoundryAutomateBackend } from "./index.js";
 import type { ConnectionEgress } from "@party-stack/connect";
 
@@ -18,6 +18,7 @@ const sweepId = "ri.actions.main.action-type.sweep";
 const rid = "ri.object-sentinel.main.monitor.first";
 const nextRid = "ri.object-sentinel.main.monitor.second";
 const actor = { id: "operator" };
+const valid = { errors: [], warnings: [], projectScopeIssues: [] };
 const saved = { locator: { rid, version: 1 }, failures: [] };
 const resource = {
     rid,
@@ -95,6 +96,7 @@ it.effect(
         Effect.gen(function* () {
             const { options, calls } = setup(
                 actor,
+                valid,
                 saved,
                 { data: { [rid]: resource } },
                 snapshot(2),
@@ -122,23 +124,47 @@ it.effect(
                 affected: [{ objectType: "Automation", keys: [rid] }],
             });
             expect(calls[0]!.url).toBe(baseUrl + "/api/v2/admin/users/getCurrent");
-            expect(calls[1]!.url).toBe(baseUrl + monitorApi + "/registry/v0/monitors");
+            expect(calls[1]!.url).toBe(baseUrl + monitorApi + "/validation/v0/validate-create");
             expect(calls[1]!.method).toBe("POST");
-            const payload = yield* Effect.promise(() => calls[1]!.json());
-            expect(payload).toEqual(draftFoundryMonitor(plan, { parentRid, userId: "operator" }));
+            expect(calls[2]!.url).toBe(baseUrl + monitorApi + "/registry/v0/monitors");
+            expect(calls[2]!.method).toBe("POST");
+            const payload = yield* Effect.promise(() => calls[2]!.json());
+            expect(yield* Effect.promise(() => calls[1]!.json())).toEqual({ request: payload });
+            const effects = Object.keys(payload.metadata.subscribers[0].triggerEffects);
+            expect(effects).toEqual([
+                expect.stringMatching(
+                    /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+                ),
+            ]);
             expect(payload).toMatchObject({
                 publishOnCreate: false,
                 shouldExecuteAfterCreate: false,
                 parentRid,
                 name: title,
-                logic: { type: "schedule", schedule: { timeZone: "UTC", cronExpression: "*/10 * * * *" } },
+                logic: {
+                    type: "schedule",
+                    schedule: {
+                        timeZone: "UTC",
+                        cronExpression: "*/10 * * * *",
+                        displayMetadata: { useCronStringConfig: true },
+                        setStartTimeOnSave: false,
+                    },
+                },
                 metadata: {
-                    disabled: { isDisabledIndefinitely: true },
+                    disabled: {
+                        isDisabledIndefinitely: true,
+                        reason: { type: "userProvided", userProvided: { reason: expect.any(String) } },
+                    },
+                    expiry: {},
+                    globalEffectExecutionSettings: {
+                        batchSize: 1,
+                        effectOrdering: { type: "defaultEffectOrdering", defaultEffectOrdering: effects },
+                    },
                     subscribers: [
                         {
                             subscriberType: { type: "user", user: { userId: "operator" } },
                             triggerEffects: {
-                                invoke: {
+                                [effects[0]!]: {
                                     action: {
                                         actionTypeRid: sweepId,
                                         actionInputs: {
@@ -176,18 +202,18 @@ it.effect(
                     },
                 ]);
             }
-            expect(calls[2]!.url).toBe(baseUrl + "/api/v2/filesystem/resources/getBatch");
-            expect(yield* Effect.promise(() => calls[2]!.json())).toEqual([{ resourceRid: rid }]);
-            expect(calls[3]!.method).toBe("PUT");
-            expect(calls[3]!.url).toBe(baseUrl + monitorApi + "/registry/v0/monitors-getMonitors");
-            expect(yield* Effect.promise(() => calls[3]!.json())).toEqual({ monitorRids: [rid] });
+            expect(calls[3]!.url).toBe(baseUrl + "/api/v2/filesystem/resources/getBatch");
+            expect(yield* Effect.promise(() => calls[3]!.json())).toEqual([{ resourceRid: rid }]);
+            expect(calls[4]!.method).toBe("PUT");
+            expect(calls[4]!.url).toBe(baseUrl + monitorApi + "/registry/v0/monitors-getMonitors");
+            expect(yield* Effect.promise(() => calls[4]!.json())).toEqual({ monitorRids: [rid] });
         })
 );
 it.effect(
     "only a host-verified object set in the destination ontology can drive an entry trigger",
     ({ expect }) =>
         Effect.gen(function* () {
-            const { options, calls } = setup(actor, saved);
+            const { options, calls } = setup(actor, valid, saved);
             const action = { ...request, parameters: { title, definition: enter } };
             const without = yield* makeFoundryAutomateBackend(options);
             expect(yield* Effect.flip(without.applyAction(action))).toMatchObject({
@@ -202,7 +228,7 @@ it.effect(
             });
             const receipt = yield* backend.applyAction(action);
             expect(receipt.result).toBe(rid);
-            expect(yield* Effect.promise(() => calls[1]!.json())).toMatchObject({
+            expect(yield* Effect.promise(() => calls[2]!.json())).toMatchObject({
                 logic: {
                     event: {
                         eventType: { objectSetEvent: { versionedObjectSetRid, eventType: "OBJECT_ADDED" } },
@@ -238,23 +264,46 @@ it.effect(
             expect(calls).toHaveLength(0);
         })
 );
+it.effect("validate the draft before creating anything in Compass", ({ expect }) =>
+    Effect.gen(function* () {
+        for (const reply of [
+            { ...valid, errors: [{}] },
+            { ...valid, projectScopeIssues: [{}] },
+            {},
+            new Response(null, { status: 400 }),
+        ]) {
+            const { options, calls } = setup(actor, reply);
+            const backend = yield* makeFoundryAutomateBackend({ ...options, monitorApi: undefined });
+            expect(yield* Effect.flip(backend.applyAction(request))).toMatchObject({
+                actionOutcome: "not-committed",
+            });
+            expect(calls.map((call) => call.url)).toEqual([
+                baseUrl + "/api/v2/admin/users/getCurrent",
+                baseUrl + "/object-sentinel/api/validation/v0/validate-create",
+            ]);
+        }
+    })
+);
 it.effect("never retry ambiguous or malformed responses as a fresh create", ({ expect }) =>
     Effect.gen(function* () {
         for (const reply of [
+            // Even a 400 from create can leave a resource in the folder.
+            new Response(null, { status: 400 }),
             new Response(null, { status: 503 }),
+            new Response("not JSON"),
             {},
             { ...saved, failures: ["bad"] },
             { ...saved, locator: { ...saved.locator, branchRid: "branch" } },
         ]) {
-            const { options, calls } = setup(actor, reply);
+            const { options, calls } = setup(actor, valid, reply);
             const backend = yield* makeFoundryAutomateBackend(options);
             expect(yield* Effect.flip(backend.applyAction(request))).toMatchObject({
                 actionOutcome: "unknown",
                 retryable: false,
             });
-            expect(calls).toHaveLength(2);
+            expect(calls).toHaveLength(3);
         }
-        const { options } = setup(actor, new Response(null, { status: 403 }));
+        const { options } = setup(actor, valid, new Response(null, { status: 403 }));
         const backend = yield* makeFoundryAutomateBackend(options);
         expect(yield* Effect.flip(backend.applyAction(request))).toMatchObject({
             kind: "Forbidden",

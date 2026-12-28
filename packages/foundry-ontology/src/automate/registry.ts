@@ -11,6 +11,10 @@ const operation = "foundry.automate.read";
 const id = Schema.String.check(Schema.makeFilter((v) => rid(v) || "Expected a resource RID."));
 const version = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 const locator = Schema.Struct({ rid: id, version, branchRid: Schema.optional(Schema.NullOr(Schema.String)) });
+const validation = Schema.Struct({
+    errors: Schema.Array(Schema.Unknown),
+    projectScopeIssues: Schema.Array(Schema.Unknown),
+});
 const created = Schema.Struct({ locator, failures: Schema.Array(Schema.Unknown) });
 const monitors = Schema.Struct({
     monitors: Schema.Record(
@@ -40,10 +44,15 @@ type Draft = ReturnType<typeof draftFoundryMonitor>;
  * including point lookups. Use the account's SDK client for Compass. The
  * monitor service has its own Conjure prefix and no exported JS client. */
 export function registry(client: Client, fetch: typeof globalThis.fetch, api: URL, parentRid: string) {
-    const request = async (path: string, body: unknown, signal: AbortSignal) => {
+    const request = async (
+        path: "monitors" | "monitors-getMonitors" | "validate-create",
+        body: unknown,
+        signal: AbortSignal
+    ) => {
         const write = path === "monitors";
-        const response = await fetch(new URL("registry/v0/" + path, api), {
-            method: write ? "POST" : "PUT",
+        const service = path === "validate-create" ? "validation" : "registry";
+        const response = await fetch(new URL(service + "/v0/" + path, api), {
+            method: path === "monitors-getMonitors" ? "PUT" : "POST",
             body: JSON.stringify(body),
             headers: { "Content-Type": "application/json", Accept: "application/json" },
             redirect: "error",
@@ -51,11 +60,11 @@ export function registry(client: Client, fetch: typeof globalThis.fetch, api: UR
         });
         if (!response.ok) {
             await response.body?.cancel().catch(() => undefined);
-            // A timeout or failed proxy response does not establish whether an
-            // unsafe create reached Foundry. Never retry that request by ID.
             const status = response.status;
             const denied = status === 401 || status === 403;
-            const rejected = denied || [400, 404, 409, 422, 429].includes(status);
+            // Even HTTP 400 can follow creation of a Compass entry without a
+            // corresponding monitor. Never assume it's safe to repeat that POST.
+            const uncertain = write && !denied && ![404, 409, 422, 429].includes(status);
             throw new BackendError({
                 operation: "foundry.automate." + path,
                 kind:
@@ -69,21 +78,35 @@ export function registry(client: Client, fetch: typeof globalThis.fetch, api: UR
                               ? "Conflict"
                               : status === 429
                                 ? "RateLimited"
-                                : rejected
+                                : status === 400 || status === 422
                                   ? "InvalidRequest"
                                   : "Unavailable",
-                message: "Monitor request failed (HTTP " + status + ").",
+                message:
+                    "Monitor request failed (HTTP " +
+                    status +
+                    ")." +
+                    (uncertain ? " Inspect the folder before retrying." : ""),
                 retryable: !write && (status === 429 || status >= 500),
-                ...(write && { actionOutcome: rejected ? ("not-committed" as const) : ("unknown" as const) }),
+                ...(write && {
+                    actionOutcome: uncertain ? ("unknown" as const) : ("not-committed" as const),
+                }),
             });
         }
         try {
             const result: unknown = await response.json();
             return result;
         } catch (cause) {
-            throw invalidResponse(write ? "foundry.automate.create" : operation, cause);
+            throw invalidResponse("foundry.automate." + path, cause);
         }
     };
+
+    async function validate(draft: Draft, signal: AbortSignal) {
+        return decodeResponse(
+            "foundry.automate.validate-create",
+            validation,
+            await request("validate-create", { request: draft }, signal)
+        );
+    }
 
     async function create(draft: Draft, signal: AbortSignal) {
         const result = Schema.decodeUnknownSync(created)(await request("monitors", draft, signal));
@@ -174,5 +197,5 @@ export function registry(client: Client, fetch: typeof globalThis.fetch, api: UR
         }
         return { rows, complete: true, fetchedRows };
     }
-    return { create, read };
+    return { validate, create, read };
 }
