@@ -6,6 +6,7 @@ import {
     Encrypted,
     HandleSource,
     OntologyReference,
+    Subscription,
     EgressReference,
     Result,
     TemporalDate,
@@ -181,6 +182,8 @@ function compile(source: OntologyIR): CompiledEffectSchemas {
             }
             case "objectReference":
                 return primaryKey(type.value.objectType, new Set());
+            case "subscription":
+                return Subscription;
             case "egressReference":
                 return EgressReference(type.value.egress);
             case "ontologyReference":

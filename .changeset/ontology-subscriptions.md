@@ -1,0 +1,22 @@
+---
+"@party-stack/ontology-subscriptions": minor
+"@party-stack/ontology-backend": minor
+"@party-stack/ontology-spec": minor
+"@party-stack/ontology": minor
+"@party-stack/ontology-storage": minor
+"@party-stack/ontology-host": minor
+"@party-stack/foundry-ontology": minor
+"@party-stack/ontology-replica": minor
+"@party-stack/connect": minor
+"@party-stack/sql-ontology-storage": patch
+"@party-stack/runtime": patch
+"@party-stack/durable-object-runtime": minor
+---
+
+Use `onEnter(query, { actionType })` or `onSchedule({ every: { minutes: 10 } }, { actionType })` to define a subscription. Issue the handle with `subscribe` inside an action, or install the object through a module’s `objects`. Each handle runs as its creator. Removing its owner retires the work. Deploy managed objects with the verified installer’s `{ user }` and use `resolvePrincipal` only for external claims or account checks.
+
+Share incremental query operators, grant dependencies and clock deadlines across live views and subscriptions. Keep membership and retry receipts in durable storage. Actions implemented as workflows can sleep, wait for query results and resume after eviction. Query the requester’s own runs through `workflowOntology`. Use `subscribeToQuery` for trusted maintenance such as Connect expiry and proactive renewal.
+
+Compose the Foundry directory from `@party-stack/foundry-ontology/admin`. The `/automate` subpath exposes native monitors and can create disabled drafts through the selected connection. Use `objectsIn` to declare desired provider objects separately from the application schema. Native monitor publication remains unsupported.
+
+Use `storage.inTransaction` to join an active owned write on the same store. A joined failure aborts the entire write. Declare write intent with `get(type, key, { forUpdate: true })`. Index backfills release each object type's locks before starting the next.

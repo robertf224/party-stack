@@ -47,6 +47,7 @@ export function objectTypesWithAttachments(ir: OntologyIR): ReadonlySet<string> 
                     pending.push(type.value.okType, type.value.errType);
                     break;
                 case "encrypted":
+                case "subscription":
                 case "egressReference":
                 case "ontologyReference":
                 case "objectReference":

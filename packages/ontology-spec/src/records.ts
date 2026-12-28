@@ -107,6 +107,7 @@ export function compileRecord(expression: RecordExpression) {
             case "localReference":
             case "related":
             case "map":
+            case "subscribe":
             case "createOntology":
             case "uuid":
             case "now":

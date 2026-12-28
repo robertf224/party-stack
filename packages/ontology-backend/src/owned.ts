@@ -51,9 +51,15 @@ import { Temporal } from "temporal-polyfill";
 import { executeAction, resolveReadActionParameters } from "./actions.js";
 import { makeDeliveryManager, scanSelectedRows } from "./delivery.js";
 import { openHistory } from "./history.js";
+import { subscriptionOwner, subscriptionDrafts } from "./subscriptions.js";
+export type { SubscriptionWriter } from "./subscriptions.js";
+export type { Projection } from "./ivm/authorized.js";
+export { subscriptionFields } from "./subscriptions.js";
+import { liveFromStorage } from "./ivm/live.js";
 import { maintenanceInterval, scheduleMaintenance } from "./maintenance.js";
 import {
     CurrentActionAuthorization,
+    CurrentActionCondition,
     receiptScope,
     receiptAccess,
     CurrentQueryAuthorization,
@@ -70,6 +76,7 @@ import {
     watchObjects,
     queryObjectTypes,
     type QueryReader,
+    type QueryWrites,
 } from "./query.js";
 import { planQuery, type QueryAdapter, type DocumentQuery, type MaintainQuery } from "./query.js";
 import { queryPlanner, validateMaintenance } from "./queryPlanner.js";
@@ -160,6 +167,9 @@ export interface FunctionReader extends Pick<OwnedReadTransaction, "get" | "load
     readonly snapshot: import("./invocation.js").InvocationRead;
 }
 export interface OwnedTransaction extends OwnedReadTransaction {
+    /** The action interpreter gets issuance authority only for actions
+     * that explicitly declare a subscribe expression. */
+    readonly subscribe?: ReturnType<typeof subscriptionDrafts>["subscribe"];
     put(objectType: string, value: Record<string, unknown>): Effect.Effect<void, BackendError>;
     /** Update explicit paths without reading or replacing unrelated private fields. */
     patch(
@@ -169,14 +179,10 @@ export interface OwnedTransaction extends OwnedReadTransaction {
     ): Effect.Effect<void, BackendError>;
     delete(objectType: string, key: Key): Effect.Effect<void, BackendError>;
 }
-/** Authorized selection over an owned store. Validate caller queries against
- * the public definition, then evaluate grants against the private one. */
-interface Projection {
-    readonly ir: OntologyIR;
-    readonly context: Record<string, unknown>;
-    readonly visible: OntologyIR;
-    readonly visibleContext?: Record<string, unknown>;
-}
+import type { Projection } from "./ivm/authorized.js";
+export { maintainAuthorizedQuery } from "./ivm/authorized.js";
+export { liveFromStorage, maintainFromStorage } from "./ivm/live.js";
+export type { QueryMaintenance } from "./ivm/committed.js";
 type SelectedDelivery = Required<Pick<OntologyBackendService, "liveQuery">> & {
     readonly acknowledgeDelivery: {
         readonly committed: import("./delivery.js").DeliverySubscription["acknowledge"];
@@ -199,16 +205,24 @@ export interface OwnedStorageTransaction extends OwnedWriteTransaction {
     ensureIndex(objectType: string, index: Index): Effect.Effect<void, BackendError>;
 }
 export interface OwnedStorageService {
+    readonly manageSubscriptions?: NonNullable<ReturnType<typeof subscriptionOwner>>["attach"];
     /** Upper bound on how long a dispatched action can safely be replayed. */
     readonly resultRetentionMs: number;
     readonly ir: OntologyIR;
-    /** Attach a transaction-local invalidation for the document's dependencies.
-     * Only write scheduling state in this same store. A callback may run
-     * more than once if a transaction retries, or be rolled back entirely. */
-    readonly invalidateOnWrite: (
+    /** One dependency filter for scoped and durable observers. A durable
+     * checkpoint joins the writer's transaction on the same tables. Ephemeral
+     * readers see only successful commits. No private values cross this seam. */
+    readonly observeWrites: (
         document: QueryDocument,
-        invalidate: (changedKeys?: readonly Key[]) => Effect.Effect<void, OntologyStorageError | BackendError>
-    ) => Effect.Effect<void, BackendError, Scope.Scope | Runtime>;
+        listener:
+            | { afterCommit: (writes: QueryWrites) => Effect.Effect<void> }
+            | {
+                  tables: TablesService;
+                  inTransaction: (
+                      writes: QueryWrites
+                  ) => Effect.Effect<void, OntologyStorageError | BackendError>;
+              }
+    ) => Effect.Effect<void, BackendError, Scope.Scope>;
     readonly projectReplication?: (
         projection: Projection
     ) => Effect.Effect<SelectedDelivery & Required<Pick<OntologyBackendService, "changes">>, BackendError>;
@@ -638,29 +652,17 @@ const makeOwnedCore = Effect.fnUntraced(function* (
         );
     // Keep this separate from the change log. Journal-free stores and custom
     // capture both have the same atomic write boundary. No row values escape it.
+    const subscriptions = subscriptionOwner(options.ir, tables);
     const observers = new Set<{
         types?: Set<string>;
-        invalidate: Parameters<OwnedStorageService["invalidateOnWrite"]>[1];
+        invalidate: (writes: QueryWrites) => Effect.Effect<void, OntologyStorageError | BackendError>;
     }>();
     const invalidateWrites = Effect.fnUntraced(function* (changes: ReadonlyMap<string, ChangeTarget>) {
         if (!changes.size || !observers.size) return;
-        const touched = new Map<string, Key[]>();
-        for (const { objectType, key } of changes.values()) {
-            const keys = touched.get(objectType);
-            if (keys) keys.push(key);
-            else touched.set(objectType, [key]);
-        }
+        const writes = Array.from(changes.values(), ({ objectType, key }) => ({ objectType, key }));
         for (const { types, invalidate } of observers) {
-            if (!types) yield* boundary(invalidate());
-            else
-                for (const name of types) {
-                    const keys = touched.get(name);
-                    if (!keys) continue;
-                    // Keys identify writes, not result membership. A window, relation
-                    // or aggregate may still require reevaluating the complete answer.
-                    yield* boundary(invalidate(types.size === 1 && !options.ir.policy ? keys : undefined));
-                    break;
-                }
+            const matching = types ? writes.filter(({ objectType }) => types.has(objectType)) : writes;
+            if (matching.length) yield* boundary(invalidate(matching));
         }
     });
     const notifyWrites = Effect.asVoid(PubSub.publish(wakes, undefined));
@@ -671,6 +673,8 @@ const makeOwnedCore = Effect.fnUntraced(function* (
         Effect.gen(function* () {
             const { tx, changes } = mutation(native);
             const value = yield* body(tx);
+            if (subscriptions && changes.size)
+                yield* boundary(subscriptions.reconcile(read(native), changes));
             if (changes.size) {
                 if (replay) yield* boundary(append(native, changes));
                 if (observers.size) yield* invalidateWrites(changes);
@@ -680,6 +684,7 @@ const makeOwnedCore = Effect.fnUntraced(function* (
         });
 
     const trustedStorage: OwnedStorageService = {
+        manageSubscriptions: subscriptions?.attach,
         inTransaction: (body) =>
             Effect.gen(function* () {
                 if ((yield* transactionMode(tables)) !== "readwrite")
@@ -699,11 +704,11 @@ const makeOwnedCore = Effect.fnUntraced(function* (
                 )
             ),
         resultRetentionMs,
-        invalidateOnWrite: (document, invalidate) =>
+        observeWrites: (document, listener) =>
             Effect.gen(function* () {
-                if ((yield* Runtime).tables !== tables)
+                if ("tables" in listener && listener.tables !== tables)
                     return yield* fault(
-                        "invalidateOnWrite",
+                        "observeWrites",
                         "InvalidConfiguration",
                         "The observer must share its writer's runtime."
                     );
@@ -717,6 +722,10 @@ const makeOwnedCore = Effect.fnUntraced(function* (
                         const types = options.ir.policy
                             ? roots?.flatMap((type) => policyDependencies(options.ir, type))
                             : roots;
+                        const invalidate =
+                            "inTransaction" in listener
+                                ? listener.inTransaction
+                                : (writes: QueryWrites) => afterCommit(tables, listener.afterCommit(writes));
                         const observer = { types: types && new Set(types), invalidate };
                         observers.add(observer);
                         return observer;
@@ -889,7 +898,8 @@ const makeOwnedCore = Effect.fnUntraced(function* (
     const invokeIn = Effect.fnUntraced(function* (
         native: StorageTransaction,
         prepared: PreparedAction,
-        commitUploads: Effect.Effect<void, BackendError>
+        commitUploads: Effect.Effect<void, BackendError>,
+        creator: Parameters<typeof subscriptionDrafts>[0]
     ) {
         const { invocation } = prepared;
         const action = options.ir.actionTypes.find((candidate) => candidate.name === invocation.name);
@@ -909,6 +919,16 @@ const makeOwnedCore = Effect.fnUntraced(function* (
                 : undefined);
         if (previous && previous.completedAt > (yield* Clock.currentTimeMillis) - resultRetentionMs) {
             return { receipt: yield* retained(previous, prepared), changed: false };
+        }
+        const condition = yield* CurrentActionCondition;
+        if (condition?.operationId === invocation.id) {
+            if (condition.storage !== trustedStorage)
+                return yield* fault(
+                    "applyAction",
+                    "Forbidden",
+                    "The transaction belongs to a different installation."
+                );
+            yield* condition.check;
         }
         const authorize = yield* CurrentActionAuthorization;
         const authorization = authorize ? yield* authorize.apply(read(native), invocation) : undefined;
@@ -939,9 +959,17 @@ const makeOwnedCore = Effect.fnUntraced(function* (
                 issues,
             });
         const { tx, changes } = mutation(native);
+        const issuance = subscriptions && subscriptionDrafts(creator);
         const returned = yield* withHandlerContext(
             mutator(
-                { ...permittedRead, put: tx.put, patch: tx.patch, delete: tx.delete, append: tx.append },
+                {
+                    ...permittedRead,
+                    subscribe: issuance?.subscribe,
+                    put: tx.put,
+                    patch: tx.patch,
+                    delete: tx.delete,
+                    append: tx.append,
+                },
                 { ...invocation, parameters }
             )
         );
@@ -962,6 +990,7 @@ const makeOwnedCore = Effect.fnUntraced(function* (
               )
             : undefined;
         yield* commitUploads;
+        if (subscriptions) yield* boundary(subscriptions.reconcile(read(native), changes, issuance?.drafts));
         const affected = new Map<string, Set<Key>>();
         for (const change of changes.values()) {
             const keys = affected.get(change.objectType) ?? new Set<Key>();
@@ -1333,6 +1362,23 @@ const makeOwnedCore = Effect.fnUntraced(function* (
         ),
         applyAction: Effect.fn("OwnedBackend.applyAction")(function* (invocation: ActionRequest) {
             const prepared = yield* prepare(invocation);
+            // A managed object is an ordinary authorized action in the same
+            // transaction as the installation record. Never acknowledge a
+            // write early or let a caught action error commit a partial edit.
+            if ((yield* transactionMode(tables)) === "readwrite") {
+                if (invocation.attachmentUploads?.length)
+                    return yield* fault(
+                        "applyAction",
+                        "InvalidRequest",
+                        "Stage uploads outside a transaction."
+                    );
+                const creator = subscriptions && (yield* subscriptions.creator(invocation.name));
+                const result = yield* boundary(invokeIn(storage, prepared, Effect.void, creator)).pipe(
+                    Effect.onError(() => beforeCommit(tables, Effect.fail("Joined action failed.")))
+                );
+                if (result.changed) yield* afterCommit(tables, notifyWrites);
+                return result.receipt;
+            }
             // Keep retrying retained receipts from older shared owners idempotent.
             // Both addresses include the exact authenticated scope; never probe another principal.
             const lookup = Effect.gen(function* () {
@@ -1346,6 +1392,7 @@ const makeOwnedCore = Effect.fnUntraced(function* (
             const prior = yield* boundary(options.installation ? storage.read(() => lookup) : lookup);
             if (prior && prior.completedAt > (yield* Clock.currentTimeMillis) - resultRetentionMs)
                 return yield* retained(prior, prepared);
+            const creator = subscriptions && (yield* subscriptions.creator(invocation.name));
             const commitUploads = invocation.attachmentUploads?.length
                 ? options.prepareUploads
                     ? yield* options.prepareUploads(invocation)
@@ -1356,7 +1403,7 @@ const makeOwnedCore = Effect.fnUntraced(function* (
                       )
                 : Effect.void;
             const result = yield* boundary(
-                storage.transaction((native) => invokeIn(native, prepared, commitUploads))
+                storage.transaction((native) => invokeIn(native, prepared, commitUploads, creator))
             );
             if (result.changed) yield* notifyWrites;
             // Keep cleanup throughput proportional to writes, in addition to idle maintenance.
@@ -1958,8 +2005,16 @@ export const makeOwnedBackend = Effect.fn("OwnedBackend.make")(function* (
         core.maintenance!.pipe(Effect.andThen(collectAttachments(pass)));
     const maintenance = Effect.asVoid(collectGarbage());
     yield* scheduleMaintenance({ tables, namespace, scheduler }, maintenance, interval);
+    const local = liveFromStorage(core.storage, core.query, {
+        ir: core.storage.ir,
+        context: options.context,
+    });
     const service: OwnedBackendService = {
         ...core,
+        liveQuery: liveQueryHandler(
+            (document, settings) => core.liveQuery?.(document, settings) ?? local(document, settings),
+            core.liveQuery && ((document, settings) => core.liveQuery!(document, settings))
+        ),
         ...(installation && { installation }),
         atRevision: (revision, current = { ir: options.ir, backend: service, context: options.context }) =>
             installation && revisions

@@ -3,10 +3,10 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { nodePlatform } from "@party-stack/node-runtime";
-import { automate, ownedQuery } from "@party-stack/ontology-automations";
 import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
 import { schema as s } from "@party-stack/ontology-spec";
 import { eq, queryBuilder } from "@party-stack/ontology-spec/query";
+import { subscribeToQuery } from "@party-stack/ontology-subscriptions";
 import { MemoryRuntime, Platform, Runtime } from "@party-stack/runtime";
 import { makeTestRuntime, memoryRuntimeFixture } from "@party-stack/runtime/testing";
 import { Effect } from "effect";
@@ -72,11 +72,13 @@ const bench = Effect.gen(function* () {
     }
     const seedMs = elapsed(seed);
     const delivered = [];
-    yield* automate({
+    yield* subscribeToQuery(owner, {
         name: "bench",
         includeExisting: true,
-        query: ownedQuery(owner, tasks),
-        key: snapshot ? (row) => row.id : "id",
+        query: tasks,
+        // Selecting from the entire result forces the snapshot path.
+        rows: snapshot ? (read) => read : undefined,
+        key: "id",
         revision: (row) => String(row.at),
         at: (row) => row.at,
         run: (row) => Effect.sync(() => delivered.push(row.id)),

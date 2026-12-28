@@ -6,9 +6,13 @@ export function* handleTypes(
     types: ReadonlyMap<string, TypeDef>,
     seen = new Set<string>()
 ): Generator<
-    Extract<TypeDef, { kind: "attachment" | "ontologyReference" | "egressReference" | "encrypted" }>
+    Extract<
+        TypeDef,
+        { kind: "subscription" | "attachment" | "ontologyReference" | "egressReference" | "encrypted" }
+    >
 > {
     switch (type.kind) {
+        case "subscription":
         case "egressReference":
         case "ontologyReference":
         case "encrypted":

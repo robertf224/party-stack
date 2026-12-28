@@ -1,8 +1,10 @@
 import { it } from "@effect/vitest";
+import { materializeQuery } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
-import { automationBuilder, module, schema as s } from "@party-stack/ontology-spec";
-import { updateObject } from "@party-stack/ontology-spec/program";
-import { and, eq, lte, now, queryBuilder } from "@party-stack/ontology-spec/query";
+import { onEnter } from "@party-stack/ontology-spec";
+import { module, schema as s } from "@party-stack/ontology-spec";
+import { updateObject, subscribe, lookup, deleteObject } from "@party-stack/ontology-spec/program";
+import { and, eq, lte, now, queryBuilder, compileQuery } from "@party-stack/ontology-spec/query";
 import {
     and as all,
     exists,
@@ -16,13 +18,13 @@ import {
 } from "@party-stack/ontology-spec/query/ir";
 import { build, decodeGraph, encodeGraph } from "@party-stack/ontology-storage/module";
 import { MemoryRuntime, Platform } from "@party-stack/runtime";
-import { Effect } from "effect";
+import { Effect, Stream } from "effect";
 import { TestClock } from "effect/testing";
 import { Temporal } from "temporal-polyfill";
 import { makeHost } from "./index.js";
 
 const saved = { id: s.string(), definition: s.unknown() };
-const ruleFields = { ...saved, approved: s.boolean() };
+const ruleFields = { ...saved, subscription: s.optional(s.subscription()) };
 const fields = { id: s.string(), reviewer: s.string(), due: s.timestamp() };
 const accessFields = { id: s.string(), reviewer: s.string() };
 const candidateFields = { ...fields, expired: s.boolean() };
@@ -38,15 +40,23 @@ const hiring = s.ontology({
     actionTypes: (scope) => ({
         propose: s.actionType({
             parameters: saved,
-            program: (args) => [scope.createObject("Rule", { ...args, approved: false })],
+            program: (args) => [scope.createObject("Rule", args)],
         }),
         grant: s.actionType({
             parameters: accessFields,
             program: (args) => [scope.createObject("Access", args)],
         }),
+        revoke: s.actionType({
+            parameters: { access: scope.objectReference("Access") },
+            program: ({ access }) => [deleteObject(access)],
+        }),
         approve: s.actionType({
-            parameters: { rule: scope.objectReference("Rule"), approved: s.boolean() },
-            program: ({ rule, approved }) => [updateObject(rule, { approved })],
+            parameters: { rule: scope.objectReference("Rule") },
+            program: ({ rule }) => [updateObject(rule, { subscription: subscribe(lookup(rule).definition) })],
+        }),
+        withdraw: s.actionType({
+            parameters: { rule: scope.objectReference("Rule") },
+            program: ({ rule }) => [deleteObject(rule)],
         }),
         add: s.actionType({
             parameters: fields,
@@ -94,7 +104,9 @@ const hiring = s.ontology({
         actions: [
             { actionType: "propose", check: actor("editor") },
             { actionType: "grant", check: actor("admin") },
-            { actionType: "approve", check: actor("admin") },
+            { actionType: "revoke", check: actor("admin") },
+            { actionType: "approve", check: actor("robot") },
+            { actionType: "withdraw", check: actor("robot") },
             { actionType: "add", check: actor("editor") },
             { actionType: "schedule", check: actor("robot") },
             { actionType: "expire", check: actor("robot") },
@@ -102,10 +114,6 @@ const hiring = s.ontology({
     },
 });
 const q = queryBuilder<typeof hiring.Type>();
-const approved = q
-    .from({ r: "Rule" })
-    .where(({ r }) => eq(r.approved, true))
-    .select(({ r }) => ({ id: r.id, definition: r.definition }));
 const graph = decodeGraph(
     encodeGraph(
         build(
@@ -119,20 +127,19 @@ const graph = decodeGraph(
                         },
                     },
                 },
-                automations: ({ fromCatalog }) => ({ custom: fromCatalog(approved) }),
             })
         )
     )
 );
-const expiry = automationBuilder(hiring).onEnter(
+const expiry = onEnter(
     q
         .from({ c: "Candidate" })
         .where(({ c }) => and(eq(c.expired, false), lte(c.due, now())))
         .select(({ c }) => ({ candidate: c.id })),
-    { action: "expire" }
+    { actionType: "expire" }
 );
 
-const setup = Effect.gen(function* () {
+const install = Effect.fnUntraced(function* (installer: string) {
     let enabled = true;
     let checks = 0;
     const host = yield* makeHost({
@@ -142,8 +149,8 @@ const setup = Effect.gen(function* () {
                 return enabled ? { user } : undefined;
             }),
     });
-    const plan = yield* host.plan("tenant", graph, { runAs: "robot" });
-    yield* host.deploy(plan);
+    const plan = yield* host.plan("tenant", graph, { user: installer });
+    yield* host.deploy(plan, { user: installer });
     const app = yield* host.bind("tenant", hiring);
     const { backend: editor } = yield* app.get({ user: "editor" });
     const { backend: admin } = yield* app.get({ user: "admin" });
@@ -158,11 +165,12 @@ const setup = Effect.gen(function* () {
         name: "propose",
         parameters: { id: "stale", definition: expiry },
     });
-    const approve = (approved: boolean, backend = admin) =>
+    const { backend: robot } = yield* app.get({ user: "robot" });
+    const approve = (approved: boolean, backend = robot) =>
         backend.applyAction({
             id: crypto.randomUUID(),
-            name: "approve",
-            parameters: { rule: "stale", approved },
+            name: approved ? "approve" : "withdraw",
+            parameters: { rule: "stale" },
         });
     const expired = editor.query(objectSubset("Candidate")).pipe(
         Effect.map((result) =>
@@ -196,12 +204,15 @@ const setup = Effect.gen(function* () {
     };
 });
 
+const setup = install("robot");
 it.effect(
-    "only approved definitions run and each temporal read uses the installation's own row policy",
+    "only approved definitions run and each temporal read uses the creator's own row policy",
     ({ expect }) =>
         Effect.gen(function* () {
-            const { plan, add, propose, approve, editor, expired, settle } = yield* setup;
-            expect(plan.nodes[0]?.automations).toEqual([{ name: "custom", kind: "catalog" }]);
+            // The workflow owner cannot see these rows or run expire.
+            // The approving user can, and owns the resulting subscription.
+            const { plan, add, propose, approve, editor, expired, settle } = yield* install("publisher");
+            expect(plan.nodes[0]?.subscriptions ?? []).toEqual([]);
             yield* propose;
             expect(yield* Effect.isFailure(approve(true, editor))).toBe(true);
             yield* add("before", 50);
@@ -255,17 +266,15 @@ it.effect("a write to a grant can cause entry without touching the candidate", (
         expect(yield* settle(1)).toEqual(["granted"]);
     }).pipe(Effect.provide(Platform.layer(MemoryRuntime.layer)))
 );
-it.effect(
-    "changing a candidate does not invalidate the approval catalog between independent deliveries",
-    ({ expect }) =>
-        Effect.gen(function* () {
-            const { add, propose, approve, settle } = yield* setup;
-            yield* propose;
-            yield* approve(true);
-            for (const id of ["a", "b", "c", "d"]) yield* add(id, 100);
-            yield* TestClock.adjust(100);
-            expect(yield* settle(4)).toEqual(["a", "b", "c", "d"]);
-        }).pipe(Effect.provide(Platform.layer(MemoryRuntime.layer)))
+it.effect("changes made by a delivery do not prevent the rest of the batch from completing", ({ expect }) =>
+    Effect.gen(function* () {
+        const { add, propose, approve, settle } = yield* setup;
+        yield* propose;
+        yield* approve(true);
+        for (const id of ["a", "b", "c", "d"]) yield* add(id, 100);
+        yield* TestClock.adjust(100);
+        expect(yield* settle(4)).toEqual(["a", "b", "c", "d"]);
+    }).pipe(Effect.provide(Platform.layer(MemoryRuntime.layer)))
 );
 
 it.effect(
@@ -273,7 +282,7 @@ it.effect(
     ({ expect }) =>
         Effect.gen(function* () {
             const { app, editor, approve, add, settle, expired } = yield* setup;
-            const definition = { ...expiry, action: "schedule" };
+            const definition = { ...expiry, actionType: "schedule" };
             yield* editor.applyAction({
                 id: "defer",
                 name: "propose",
@@ -298,5 +307,39 @@ it.effect(
             yield* TestClock.adjust(500);
             expect((yield* activity).rows).toMatchObject([{ value: { status: "completed" } }]);
             expect(yield* expired).toEqual(["before"]);
+        }).pipe(Effect.provide(Platform.layer(MemoryRuntime.layer)))
+);
+
+it.effect(
+    "an authorized live query and stored subscription follow the same grants and revocations",
+    ({ expect }) =>
+        Effect.gen(function* () {
+            const { app, admin, add, editor, approve, settle } = yield* install("publisher");
+            const { backend } = yield* app.get({ user: "robot" });
+            const candidates = q.from({ c: "Candidate" }).select(({ c }) => ({ candidate: c.id }));
+            const { document } = compileQuery({ candidates }, { ir: hiring });
+            const live = backend.liveQuery?.(document);
+            if (!live) throw new Error("Expected an owned query stream");
+            const pull = yield* Stream.toPull(materializeQuery(live));
+            yield* add("controlled", 1000, "editor");
+            expect(yield* pull).toEqual([{ candidates: [] }]);
+            yield* editor.applyAction({
+                id: "prepare",
+                name: "propose",
+                parameters: {
+                    id: "stale",
+                    definition: onEnter(candidates, { actionType: "expire" }),
+                },
+            });
+            yield* approve(true);
+            yield* admin.applyAction({
+                id: "grant",
+                name: "grant",
+                parameters: { id: "controlled", reviewer: "robot" },
+            });
+            expect(yield* pull).toEqual([{ candidates: [{ candidate: "controlled" }] }]);
+            expect(yield* settle(1)).toEqual(["controlled"]);
+            yield* admin.applyAction({ id: "revoke", name: "revoke", parameters: { access: "controlled" } });
+            expect(yield* pull).toEqual([{ candidates: [] }]);
         }).pipe(Effect.provide(Platform.layer(MemoryRuntime.layer)))
 );

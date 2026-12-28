@@ -1,8 +1,9 @@
 import { Schema } from "effect";
 import definition from "../ir/schema.js";
-import { compileEffectSchemas } from "./compiler.js";
-import type { AutomationDefinition } from "../automations.js";
+import { analyzeSubscription } from "../subscriptions.js";
+import { compileEffectSchemas, compileEffectStruct } from "./compiler.js";
 import type { OntologyIR, QueryDocument, Expression, TypeDef } from "../ir/generated/types.js";
+import type { SubscriptionDefinition } from "../subscriptions.js";
 
 // These boundary schemas are derived from the same self-describing definitions
 // that generate the portable TypeScript interfaces.
@@ -12,10 +13,34 @@ export const QueryDocumentSchema = Schema.toEncoded(schemas.QueryDocument!) as S
 export const ExpressionSchema = Schema.toEncoded(schemas.Expression!) as Schema.Codec<Expression>;
 export const TypeDefSchema = Schema.toEncoded(schemas.TypeDef!) as Schema.Codec<TypeDef>;
 
-export const AutomationDefinitionSchema = Schema.Struct({
-    kind: Schema.Literal("onEnter"),
-    query: QueryDocumentSchema,
-    key: Schema.NonEmptyString,
-    action: Schema.NonEmptyString,
-    concurrency: Schema.optional(Schema.Int),
-}) satisfies Schema.Codec<AutomationDefinition>;
+export const SubscriptionDefinitionSchema = Schema.Union([
+    Schema.Struct({
+        kind: Schema.Literal("onEnter"),
+        query: QueryDocumentSchema,
+        key: Schema.optional(Schema.NonEmptyString),
+        actionType: Schema.NonEmptyString,
+        concurrency: Schema.optional(Schema.Int),
+    }),
+    Schema.Struct({
+        kind: Schema.Literal("onSchedule"),
+        intervalMs: Schema.Int,
+        actionType: Schema.NonEmptyString,
+        parameters: Schema.Record(Schema.String, Schema.Unknown),
+    }),
+]) satisfies Schema.Codec<SubscriptionDefinition>;
+
+/** Both release packaging and authenticated creation check the same contract.
+ * Never accept an actor, code or credentials as extra configuration. */
+export function validateSubscription(ir: OntologyIR, definition: SubscriptionDefinition) {
+    const plan = analyzeSubscription(ir, definition);
+    if (plan.kind === "onSchedule") {
+        const schema = compileEffectStruct(
+            ir,
+            plan.action.parameters.map((p) =>
+                p.defaultValue ? { ...p, type: { kind: "optional" as const, value: { type: p.type } } } : p
+            )
+        );
+        Schema.decodeUnknownSync(Schema.toEncoded(schema), { onExcessProperty: "error" })(plan.parameters);
+    }
+    return plan;
+}

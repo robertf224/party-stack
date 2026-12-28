@@ -74,6 +74,9 @@ function temporalFilter(
 }
 
 export interface TemporalQueryPlan {
+    /** Only necessary, time-independent filters. Safe to use for deciding
+     * which writes can matter, including before a future time boundary. */
+    readonly dependencies: QueryDocument;
     /** A one-shot snapshot needs no additional time probes. */
     snapshot(ms: number): QueryDocument;
     /** Observe a fixed snapshot and these private result names together. */
@@ -101,13 +104,15 @@ export function planTemporalQuery(document: QueryDocument): TemporalQueryPlan | 
     }
     reserve(document.select);
     const heads: { name: string; strict: boolean; bind: (clock: Expression) => QuerySelection }[] = [];
-    const roots = document.select.map((item) => {
+    const stable = [...document.select];
+    const roots = document.select.map((item, index) => {
         if (item.kind !== "sub" || !item.value.query.where) return () => item;
         const query = item.value.query;
         const { from } = query;
         const boundaries = new Map<string, Boundary>();
         const predicate = temporalFilter(item.value.query.where, from.binding, boundaries);
         if (!predicate) return () => item;
+        stable[index] = sub(item.value.name, { ...query, where: predicate.fixed }, item.value.cardinality);
         for (const { field, strict } of boundaries.values()) {
             let name = "nextBoundary" + heads.length;
             while (names.has(name)) name += "_";
@@ -132,6 +137,7 @@ export function planTemporalQuery(document: QueryDocument): TemporalQueryPlan | 
     });
     if (!heads.length) return;
     return {
+        dependencies: { ...document, select: stable },
         heads: new Set(heads.map((h) => h.name)),
         snapshot(ms) {
             const clock = literal(Temporal.Instant.fromEpochMilliseconds(ms));

@@ -1,7 +1,7 @@
 import { createOntologyReplica } from "@party-stack/ontology";
 import { readBudget } from "@party-stack/ontology-backend";
 import { objectSubset, resolveSubsetSnapshot } from "@party-stack/ontology-backend/subset";
-import { Type } from "@party-stack/ontology-spec";
+import { Type, projectFields } from "@party-stack/ontology-spec";
 import {
     and,
     eq,
@@ -17,10 +17,9 @@ import {
 import { queryBuilder, concat, eq as same } from "@party-stack/ontology/query";
 import { Arbitrary, Effect, Logger, References, Schema, Tracer } from "effect";
 import { afterEach, beforeEach, expect, test, vi } from "vite-plus/test";
+import { projectFoundryUsers, makeFoundryAdminBackend } from "../admin/index.js";
 import { makeFoundryBackend as makeConnectedBackend } from "../backend.js";
-import { createFoundryUsersIntegration } from "../users/index.js";
 import { makeFoundryOntologyBackend } from "./makeFoundryOntologyBackend.js";
-import type { FoundryUsersIntegration } from "./makeFoundryOntologyBackend.js";
 import type { SearchJsonQueryV2 } from "@osdk/foundry.ontologies";
 import type { OntologyClient } from "@party-stack/foundry-client";
 import type { OntologyIR } from "@party-stack/ontology-spec";
@@ -156,7 +155,6 @@ interface Provider {
     /** Rows the next pages hold at most, one entry a page; a page beyond the list is full. */
     pages?: number[];
     unsortable?: string[];
-    users?: FoundryUsersIntegration;
     limits?: { maxOverfetchFactor?: number; maxUnboundedRows?: number };
     /** Runs after each page is read. */
     afterPage?: (rows: Stored[]) => void;
@@ -208,21 +206,20 @@ function foundry(data: readonly Stored[], provider: Provider = {}) {
             return result;
         }
     );
+    const client = {
+        baseUrl: "https://foundry.example/",
+        ontologyRid: "ontology",
+        fetch: vi.fn(),
+    } as unknown as OntologyClient;
     const backend = Effect.runSync(
-        Effect.scoped(
-            makeFoundryOntologyBackend({
-                client: {
-                    baseUrl: "https://foundry.example/",
-                    ontologyRid: "ontology",
-                    fetch: vi.fn(),
-                } as unknown as OntologyClient,
-                ir,
-                watch: false,
-                ...provider.limits,
-                users: provider.users,
-            })
-        )
+        Effect.scoped(makeFoundryOntologyBackend({ client, ir, watch: false, ...provider.limits }))
     );
+    const directory = () =>
+        projectFoundryUsers("User", projectFields("id", "username")).open({
+            baseUrl: client.baseUrl,
+            egress: { fetch: vi.fn(), createWebSocket: vi.fn() },
+            ...provider.limits,
+        });
     return {
         backend,
         requests,
@@ -236,7 +233,12 @@ function foundry(data: readonly Stored[], provider: Provider = {}) {
             const request = objectSubset(objectType, query);
             // Rejected sorts are expected in the generated scenarios.
             const snapshot = await Effect.runPromise(
-                backend.query(request).pipe(Effect.provideService(References.MinimumLogLevel, "Error"))
+                Effect.scoped(
+                    Effect.gen(function* () {
+                        const source = objectType === "User" ? (yield* directory()).backend : backend;
+                        return yield* source.query(request);
+                    })
+                ).pipe(Effect.provideService(References.MinimumLogLevel, "Error"))
             );
             const resolved = await Effect.runPromise(resolveSubsetSnapshot(ir, request, snapshot));
             return resolved.snapshot.rows.map((row) => row.key);
@@ -390,9 +392,7 @@ test("a sort rejected between pages charges rows discarded before the fallback",
 });
 
 test("a limit of 0 reads nothing, whatever the filter and sort", async () => {
-    const f = foundry(tasks(50), {
-        users: createFoundryUsersIntegration({ objectType: "User" }),
-    });
+    const f = foundry(tasks(50));
     for (const query of [
         {},
         { offset: 3 },
@@ -788,7 +788,8 @@ test("a struct field Foundry cannot compare exactly is read as a superset within
     expect(hintedRead.read()).toBe(5);
 });
 
-const users = () => createFoundryUsersIntegration({ objectType: "User" });
+const directoryRefused = { ...refused, operation: "foundry.admin.read" };
+
 const directory = (count: number) =>
     Array.from({ length: count }, (_, index) => ({ id: `u${index}`, username: `u${index}` }));
 test("users are listed, searched and looked up within the budget, and the read fails past it", async () => {
@@ -798,7 +799,7 @@ test("users are listed, searched and looked up within the budget, and the read f
     const page = (data: unknown[]) => ({ data });
     mocks.list.mockImplementation(async () => page(directory(5)));
     mocks.search.mockImplementation(async () => page(directory(5)));
-    const fits = foundry([], { users: users(), limits: { maxOverfetchFactor: 3 } });
+    const fits = foundry([], { limits: { maxOverfetchFactor: 3 } });
     expect(await fits.load({}, "User")).toHaveLength(5);
     expect(await fits.load({ where: ilike(field("username"), "u%"), limit: 2 }, "User")).toHaveLength(2);
     // Sorted here, since every row it could return is read.
@@ -811,32 +812,34 @@ test("users are listed, searched and looked up within the budget, and the read f
     // A list without limits asks for no page size, as before.
     expect(mocks.list.mock.calls[0]![1]).toEqual({ pageToken: undefined, pageSize: 500 });
 
-    const tight = foundry([], { users: users(), limits: { maxUnboundedRows: 3 } });
+    const tight = foundry([], { limits: { maxUnboundedRows: 3 } });
     mocks.list.mockClear();
     const error = await failure(tight.load({}, "User"));
-    expect(error).toMatchObject(refused);
+    expect(error).toMatchObject(directoryRefused);
     expect(String(error)).toContain("This read of User would fetch more than 3 rows");
     // It asks for one user more than may be read.
     expect(mocks.list.mock.calls.map((call) => call[1])).toEqual([{ pageToken: undefined, pageSize: 4 }]);
     await expect(tight.load({ where: ilike(field("username"), "u%") }, "User")).rejects.toMatchObject(
-        refused
+        directoryRefused
     );
     // Three IDs ask for three users themselves; a limit of 2 does not.
     expect(await tight.load({ where: named.where }, "User")).toHaveLength(3);
-    const exactUsers = foundry([], { users: users(), limits: exact });
-    await expect(exactUsers.load({ ...named, limit: 2 }, "User")).rejects.toMatchObject(refused);
+    const exactUsers = foundry([], { limits: exact });
+    await expect(exactUsers.load({ ...named, limit: 2 }, "User")).rejects.toMatchObject(directoryRefused);
     expect(await exactUsers.load(named, "User")).toHaveLength(3);
 });
 
 test("user ID batches request only the remaining budget, including after missing IDs", async () => {
-    const f = foundry([], { users: users(), limits: exact });
+    const f = foundry([], { limits: exact });
     mocks.getBatch.mockImplementation(async (_client: unknown, batch: { userId: string }[]) => ({
         data: Object.fromEntries(
-            batch.filter(({ userId }) => userId !== "missing").map(({ userId }) => [userId, { id: userId }])
+            batch
+                .filter(({ userId }) => userId !== "missing")
+                .map(({ userId }) => [userId, { id: userId, username: userId }])
         ),
     }));
     const ids = inArray(field("id"), ["missing", "a", "b", "c", "d", "e"]);
-    await expect(f.load({ where: ids, limit: 2 }, "User")).rejects.toMatchObject(refused);
+    await expect(f.load({ where: ids, limit: 2 }, "User")).rejects.toMatchObject(directoryRefused);
     // Two returned rows, then a single additional ID to distinguish overflow.
     expect(mocks.getBatch.mock.calls.map((call) => call[1])).toEqual([
         [{ userId: "missing" }, { userId: "a" }, { userId: "b" }],
@@ -848,36 +851,18 @@ test("user ID batches request only the remaining budget, including after missing
     expect(mocks.getBatch.mock.calls.map((call) => call[1])).toEqual([[{ userId: "e" }]]);
 });
 
-test.each([undefined, 0])(
-    "a users integration cannot bypass maxRows with fetchedRows %s",
-    async (fetchedRows) => {
-        const loadSubset = vi.fn(
-            (
-                _client: unknown,
-                _query: Query,
-                _signal: AbortSignal,
-                _options?: { readonly maxRows?: number }
-            ) =>
-                Promise.resolve({
-                    rows: directory(5).map((user) => ({ key: user.id, value: user })),
-                    complete: true,
-                    fetchedRows,
-                })
-        );
-        const f = foundry([], { users: { objectType: "User", loadSubset }, limits: { maxUnboundedRows: 3 } });
-        await expect(f.load({}, "User")).rejects.toMatchObject(refused);
-        expect(loadSubset.mock.calls[0]![3]).toEqual({ maxRows: 3 });
-        const open = foundry([], {
-            users: { objectType: "User", loadSubset },
-            limits: { ...ceilingOnly, maxUnboundedRows: Infinity },
-        });
-        expect(await open.load({}, "User")).toHaveLength(5);
-        expect(loadSubset.mock.calls[1]![3]).toBeUndefined();
-    }
-);
+test("an oversized directory page is refused regardless of claimed page size", async () => {
+    mocks.list.mockResolvedValue({ data: directory(5), pageSize: 0 });
+    const f = foundry([], { limits: { maxUnboundedRows: 3 } });
+    await expect(f.load({}, "User")).rejects.toMatchObject(directoryRefused);
+    expect(mocks.list.mock.calls.at(-1)![1]).toMatchObject({ pageSize: 4 });
+    const open = foundry([], { limits: { ...ceilingOnly, maxUnboundedRows: Infinity } });
+    expect(await open.load({}, "User")).toHaveLength(5);
+    expect(mocks.list.mock.calls.at(-1)![1]).not.toHaveProperty("pageSize");
+});
 
-test("the public Foundry constructors pass their limits on to reads and to the users integration", async () => {
-    const loadSubset = vi.fn(() => Promise.resolve({ rows: [], complete: true }));
+test("the public Foundry constructors enforce independent limits for project and directory reads", async () => {
+    mocks.list.mockResolvedValue({ data: [] });
     const read = (limits: { maxOverfetchFactor?: number; maxUnboundedRows?: number }) =>
         Effect.scoped(
             Effect.gen(function* () {
@@ -889,9 +874,13 @@ test("the public Foundry constructors pass their limits on to reads and to the u
                     context: {},
                     watch: false,
                     ...limits,
-                    users: { objectType: "User", loadSubset },
                 });
-                yield* backend.query(objectSubset("User", { limit: 5 }));
+                const directory = yield* makeFoundryAdminBackend({
+                    baseUrl: "https://foundry.example",
+                    egress: { fetch: vi.fn(), createWebSocket: vi.fn() },
+                    ...limits,
+                });
+                yield* directory.query(objectSubset("FoundryUser", { limit: 5 }));
                 return backend.readLimits;
             })
         );
@@ -899,7 +888,7 @@ test("the public Foundry constructors pass their limits on to reads and to the u
         maxOverfetchFactor: 2,
         maxUnboundedRows: 7,
     });
-    expect(loadSubset.mock.calls.at(-1)).toContainEqual({ maxRows: 7 });
+    expect(mocks.list.mock.calls.at(-1)![1]).toMatchObject({ pageSize: 8 });
     for (const limits of [
         { maxOverfetchFactor: 0 },
         { maxOverfetchFactor: Number.NaN },

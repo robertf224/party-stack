@@ -1,0 +1,5 @@
+/** Host lifecycle. User-defined subscriptions are installed by writing a
+ * subscription property through an ordinary authorized action. */
+export { manageSubscriptions } from "./stored.js";
+export { hasWorkflowActions, preparePrograms } from "./programs.js";
+export type { WorkflowRunner } from "./workflows.js";

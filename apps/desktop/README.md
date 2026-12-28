@@ -44,7 +44,7 @@ The process uses a single demo visitor and a local SQLite directory in
   render. The client replaces each answer with live data from its own replica.
   [offline.js](public/offline.js) caches only the static shell.
 - [desktop.ts](src/desktop.ts) reconciles device choices to [query pins](src/retain.ts).
-  An [automation](../../packages/ontology-automations) activates a requested release
+  A [subscription](../../packages/ontology-subscriptions) activates a requested release
   only after package verification and data acquisition. The old release stays
   active during download, even after restarting offline.
   Pins own demand independently even when apps share a replica. The publisher,

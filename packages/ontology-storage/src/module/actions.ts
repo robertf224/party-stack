@@ -20,7 +20,7 @@ export type ActionUpgrade =
           readonly translate: (input: Values) => Values;
       };
 
-function objectFor(action: ActionTypeDef, step: ActionLogicStep) {
+export function objectFor(action: ActionTypeDef, step: ActionLogicStep) {
     if (step.kind === "createObject") return step.value.objectType;
     const ref = action.parameters.find((p) => p.name === step.value.object.name)?.type;
     return ref?.kind === "objectReference" ? ref.value.objectType : undefined;

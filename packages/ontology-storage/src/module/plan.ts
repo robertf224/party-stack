@@ -1,10 +1,4 @@
-import {
-    analyzeAutomation,
-    analyzeAutomationCatalog,
-    immutableDefinition,
-    objectTypeId,
-    validate,
-} from "@party-stack/ontology-spec";
+import { immutableDefinition, objectTypeId, validate } from "@party-stack/ontology-spec";
 import { compileEffectSchemas } from "@party-stack/ontology-spec/effect";
 import {
     resolveQuerySources,
@@ -17,6 +11,7 @@ import { indexesForModule } from "../query/indexes.js";
 import { planActions } from "./actions.js";
 import { compileFields, named, requireKeys } from "./fields.js";
 import { schemaRevision } from "./identity.js";
+import { moduleObjects } from "./objects.js";
 import type { ActionUpgrade } from "./actions.js";
 import type { FieldPlan, Values } from "./fields.js";
 import type {
@@ -63,11 +58,7 @@ function checkRevision(revision: OntologyRevision) {
 function checkRequirements(module: ReleaseManifest) {
     const { ontology: ir, implementation } = module;
     if (module.indexes) indexesForModule(ir, module.indexes);
-    for (const [name, rule] of Object.entries(module.automations ?? {})) {
-        if (!name.trim()) throw new TypeError("An automation needs a stable name.");
-        if (rule.kind === "catalog") analyzeAutomationCatalog(ir, rule);
-        else analyzeAutomation(ir, rule);
-    }
+    moduleObjects(module);
     if (implementation) {
         if (!implementation.id) throw new Error("An implementation must have an immutable identity.");
         const functions = named(ir.functions, "functions");

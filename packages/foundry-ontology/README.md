@@ -49,8 +49,37 @@ replica demand refresh policy takes precedence.
 
 Metadata is an ordinary backend, usable directly for native pull or
 with the shared meta ontology IR in a replica. `makeFoundryBackend` opens a data
-backend; `makeFoundryAdminBackend` from the `users` export opens the explicit users
-ontology. These helpers do not create SDK views or installations.
+backend. `makeFoundryAdminBackend` from `@party-stack/foundry-ontology/admin`
+opens `foundryAdminOntology`, a read-only directory of `FoundryUser`,
+`FoundryGroup` and `FoundryGroupMembership`. Both types have a `memberships`
+link. Each membership links back to a `user` and a `group`.
+
+```ts
+import { foundryAdminOntology } from "@party-stack/foundry-ontology/admin";
+import { eq, queryBuilder, related } from "@party-stack/ontology-spec/query";
+
+const q = queryBuilder<typeof foundryAdminOntology.Type>();
+const directory = q
+    .from({ user: "FoundryUser" })
+    .where(({ user }) => eq(user.id, userId))
+    .select(({ user }) => ({
+        username: user.username,
+        memberships: q.from({ m: related(user, "memberships") }).select(({ m }) => ({ group: m.groupId })),
+    }));
+```
+
+The adapter reads [effective groups](https://www.palantir.com/docs/foundry/api/admin-v2-resources/group-memberships/list-group-memberships)
+or [effective users](https://www.palantir.com/docs/foundry/api/admin-v2-resources/group-members/list-group-members)
+with `transitive=true`. It skips nested groups in the list of users and
+deduplicates each user/group pair. It requires a user ID, group ID or
+membership ID. All pages count toward the same read budget. An existing
+membership ID triggers a fresh lookup. A cached result may lag a revocation,
+so enforce access at the authority when performing the operation.
+
+Use `projectFoundryUsers(name, lens)` to select and rename
+fields before composing the directory with the data backend. The
+[issue tracker](../../apps/issue-tracker/src/app/foundry.ts) uses its own
+`User` type and projects profile pictures onto its avatar field.
 
 For saved connections, register `makeFoundryServiceConnector` with Connect and
 acquire authenticated egress through `connect.connections.acquire(connectionRef)`.
@@ -106,8 +135,7 @@ not start interactive authentication.
 
 ## Read limits
 
-Every object and user read of `makeFoundryBackend` and `makeFoundryOntologyBackend` has a row
-budget (see `ReadLimits` and [the live view's guide](../ontology/read-limits.md)):
+The data and Admin backends each have an independent row budget (see `ReadLimits` and [the live view's guide](../ontology/read-limits.md)):
 
 - `maxOverfetchFactor` (default 2): a read with a limit may fetch this many times its
   `offset + limit` to apply a filter, sort or cursor Foundry cannot. At least 1.
@@ -123,15 +151,15 @@ Direct replicas inherit these limits. RPC clients plan their own reads. To read 
 set both limits to `Infinity`. One-time queries, pins (downloads) and policy evaluation are reads
 too: a pin of a larger set needs a larger `maxUnboundedRows`.
 
-| Read                                                            | Fetches                                     |
-| --------------------------------------------------------------- | ------------------------------------------- |
-| A limit of 0                                                    | Nothing, without a request                  |
-| A filter that names primary keys, as many as fit the budget     | Those rows, sorted and filtered locally     |
-| An exact filter and cursor, sorted by strings, numbers or dates | Its window, by pages, however large         |
-| A filter Foundry can only approximate, such as `ilike`          | Rows in order until the window fills        |
-| A sort Foundry cannot serve, or rejects                         | Every match by primary key, sorted locally  |
-| No limit                                                        | Every match by primary key                  |
-| Users                                                           | The users an ID lookup, list or search gets |
+| Read                                                            | Fetches                                    |
+| --------------------------------------------------------------- | ------------------------------------------ |
+| A limit of 0                                                    | Nothing, without a request                 |
+| A filter that names primary keys, as many as fit the budget     | Those rows, sorted and filtered locally    |
+| An exact filter and cursor, sorted by strings, numbers or dates | Its window, by pages, however large        |
+| A filter Foundry can only approximate, such as `ilike`          | Rows in order until the window fills       |
+| A sort Foundry cannot serve, or rejects                         | Every match by primary key, sorted locally |
+| No limit                                                        | Every match by primary key                 |
+| Users and groups                                                | Directory ID, list or user search results  |
 
 Anything but the first three counts against the budget, and fails when it runs out. Without a
 limit, the budget is `maxUnboundedRows`; with one, it is `offset + limit` times
@@ -159,37 +187,68 @@ and counts them against the budget. If a temporary lookup failure prevents a rea
 fitting, retrying checks the metadata again immediately. A sign-in failure remains
 `Unauthenticated` when the read depends on that metadata.
 
-The users integration's `loadSubset` receives the budget as `maxRows`. The built-in integration
-counts the entire response even when Admin sends more users than requested. It stops at the
-first page over budget and reports the count with no rows and `complete: false`. The backend
-rejects that read. A custom integration that ignores `maxRows` can fetch more, but the backend
-still rejects an over-budget result.
+Directory reads count each candidate, even when Admin sends more than
+requested. A read over budget fails before returning incomplete coverage.
 
-## Plan a native automation
+## Use native monitors
 
-Use `yield* target.plan(release)` to check a Foundry target before acquiring
-credentials. Each `automations` entry describes an exact objects-added
-candidate or identifies an unsupported requirement. The draft compiler accepts
-one object type, an exactly translated filter and one affected-object action
-parameter. It requires the object, action and parameter RIDs from Foundry. A
-parameter API name by itself is insufficient.
+Import `foundryAutomateOntology` from `@party-stack/foundry-ontology/automate`.
+Keep the application schema focused on the objects and actions the monitor
+uses. In this example `sweep` is a native action with no required parameters.
 
-`draftFoundryMonitor(candidate, { parentRid, userId, saved })` describes a
-disabled, unpublished monitor. Supply the versioned object-set RID, ontology
-RID and the object set read back from the destination in `saved`. Inspecting
-a plan or building a draft makes no remote changes. The publishing path still
-supports stateless functions only. A monitor or any other unsupported resource
-blocks the entire deployment before publication.
+```ts
+import { foundryAutomateOntology } from "@party-stack/foundry-ontology/automate";
+import { module, objectsIn, onSchedule } from "@party-stack/ontology-spec";
+import { buildModule } from "@party-stack/ontology-storage/module";
 
-The draft keeps one action per qualifying object. An explicit `concurrency`
-sets the effect's `executionSettings.batchSize` as a candidate throughput hint.
-The SDK accepts this shape. Its scheduling behavior still needs verification
-in a live monitor.
+const release = buildModule(
+    module({
+        ontology,
+        objects: [
+            objectsIn(foundryAutomateOntology, {
+                Automation: [
+                    {
+                        id: "cleanup",
+                        title: "Cleanup",
+                        subscription: onSchedule({ every: { minutes: 10 } }, { actionType: "sweep" }),
+                    },
+                ],
+            }),
+        ],
+    })
+);
+const { automations, blockers } = yield * target.plan(release);
+```
 
-When a Party Stack runtime owns the deployment and reads Foundry as an
-upstream, it can run the [portable observer](../ontology-automations/README.md)
-with its own durable state. That is an explicit deployment choice. Never
-enable both executors for one rule.
+Planning never requests credentials or modifies Foundry. Each supported
+entry carries a `createAutomation` request. A module key such as `cleanup`
+identifies the desired resource. Foundry assigns the actual RID. An
+application-owned subscription property needs an owned host. Naming a
+domain type `Automation` does not change that requirement.
+
+For `onEnter` the compiler requires an exact filter over one object type and
+a single affected-object action parameter with stable RIDs. A broader set
+would miss entries caused by the remaining filter. For `onSchedule` the
+interval must translate exactly to UTC cron. For example, `*/7` would restart
+at the top of every hour and break a seven-minute interval. An unsupported
+plan includes the reason. The compiler also refuses to embed session data
+in a saved filter.
+
+`makeFoundryAutomateBackend({ baseUrl, egress, monitorApi, parentRid, ontologyRid, release })`
+opens a view of the selected folder. Specify the enrollment's same-origin
+monitor service root, including its API path. The folder and monitor APIs
+must both grant access. Each `Automation` has a provider RID, a title and
+an opaque `subscription` handle for the current version. The backend neither
+stores a local copy nor registers a local deadline.
+
+Applying a supported `createAutomation` action sends a **disabled, unpublished
+draft**. The connected account supplies the subscriber. For an object trigger,
+provide `resolveObjectSet` to read back the saved versioned set and its ontology
+so the adapter can verify an exact match. The action returns the new RID.
+A lost response may leave a draft in the folder. Look it up before retrying.
+Use `draftFoundryMonitor` for a local preview of the request. The deployment
+target still refuses to publish monitors. A mixed release with unsupported
+resources fails preflight before function publication.
 
 ## Preview object security
 

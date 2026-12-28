@@ -13,8 +13,14 @@ import {
 } from "@party-stack/ontology-backend";
 import { resolveReadActionParameters } from "@party-stack/ontology-backend/actions";
 import {
+    liveFromStorage,
+    maintainAuthorizedQuery,
+    type QueryMaintenance,
+} from "@party-stack/ontology-backend/owned";
+import {
     authorizeAction,
     CurrentActionAuthorization,
+    CurrentUser,
     CurrentQueryAuthorization,
     CurrentExecutionContext,
     receiptScope,
@@ -584,8 +590,9 @@ const project = Effect.fnUntraced(function* (
                               })
                           );
                     const receipt = yield* backend.applyAction({ ...request, parameters }).pipe(
+                        Effect.provideService(CurrentUser, input.guard?.user),
                         Effect.provideService(CurrentActionAuthorization, {
-                            user: input.guard?.user,
+                            projection: projectionBinding,
                             scope: input.guard?.receiptScope ?? scope,
                             access: input.guard?.receiptAccess ?? access,
                             parameterSchemas: publicSchemas.actionParameterSchemas,
@@ -879,14 +886,19 @@ const project = Effect.fnUntraced(function* (
                 retryable: false,
             }),
     });
-    const replication =
-        storage?.projectReplication &&
-        (yield* storage.projectReplication({
-            ir: boundIr,
-            context,
-            visible: ir,
-            visibleContext: definition.context,
-        }));
+    const projectionBinding = { ir: boundIr, context, visible: ir, visibleContext: definition.context };
+    const replication = storage?.projectReplication && (yield* storage.projectReplication(projectionBinding));
+    const maintain = storage && !backend.readLimits && maintainAuthorizedQuery(storage, projectionBinding);
+    const incremental: QueryMaintenance | undefined = maintain
+        ? (document, inputs) => {
+              const read = maintain(document, inputs);
+              return (writes) => expose("query", read(writes));
+          }
+        : undefined;
+    const maintained =
+        storage &&
+        incremental &&
+        liveFromStorage(storage, projected.query, { ir, context: definition.context }, incremental);
     const visibleBackend: OntologyBackendService = {
         ...projected,
         attachments,
@@ -908,19 +920,30 @@ const project = Effect.fnUntraced(function* (
         // Never forward the provider's raw result stream. Ordinary views are
         // planned over the same authorized reads and watches as finite queries.
         liveQuery:
-            replication &&
-            liveQueryHandler(undefined, (document, settings) =>
-                expose(
-                    "liveQuery",
-                    replication.liveQuery(document, settings).pipe(
-                        Effect.map((opened) => ({
-                            frames: recheck(opened.frames).pipe(
-                                Stream.mapError((error) => projectFailure("liveQuery", error))
-                            ),
-                            acknowledge: (position) => expose("acknowledge", opened.acknowledge(position)),
-                        }))
-                    )
-                )
+            (replication || maintained) &&
+            liveQueryHandler(
+                maintained &&
+                    ((document, settings) => {
+                        const view = maintained(document, settings);
+                        return (
+                            view &&
+                            recheck(view).pipe(Stream.mapError((error) => projectFailure("liveQuery", error)))
+                        );
+                    }),
+                replication &&
+                    ((document, settings) =>
+                        expose(
+                            "liveQuery",
+                            replication.liveQuery(document, settings).pipe(
+                                Effect.map((opened) => ({
+                                    frames: recheck(opened.frames).pipe(
+                                        Stream.mapError((error) => projectFailure("liveQuery", error))
+                                    ),
+                                    acknowledge: (position) =>
+                                        expose("acknowledge", opened.acknowledge(position)),
+                                }))
+                            )
+                        ))
             ),
         acknowledgeDelivery: replication && {
             committed: (position) =>
@@ -977,6 +1000,8 @@ const project = Effect.fnUntraced(function* (
     );
     return {
         view: { backend: serving, ir, context: definition.context },
+        incremental,
+        projection: projectionBinding,
         verify,
         verifyEgress: Effect.fnUntraced(
             function* (ref: EgressReference, snapshot?: ReferenceSnapshot) {

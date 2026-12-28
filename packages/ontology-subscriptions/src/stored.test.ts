@@ -1,0 +1,314 @@
+import { it } from "@effect/vitest";
+import { BackendError, type ActionRequest } from "@party-stack/ontology-backend";
+import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
+import { CurrentActionAuthorization, CurrentUser } from "@party-stack/ontology-backend/policy";
+import { onEnter, onSchedule } from "@party-stack/ontology-spec";
+import { schema as s } from "@party-stack/ontology-spec";
+import { compileEffectSchemas } from "@party-stack/ontology-spec/effect";
+import { subscribe, updateObject } from "@party-stack/ontology-spec/program";
+import { eq, queryBuilder } from "@party-stack/ontology-spec/query";
+import { sub, selectField, field } from "@party-stack/ontology-spec/query/ir";
+import { Runtime } from "@party-stack/runtime";
+import { Effect, Exit, Scope } from "effect";
+import { TestClock } from "effect/testing";
+import { fixture } from "./fixture.js";
+import { manageSubscriptions } from "./hosting.js";
+import { checkpoints } from "./observation.js";
+
+const assignment = s.ontology({
+    id: "work",
+    objectTypes: {
+        Ticket: s.objectType({ primaryKey: "id", properties: { id: s.string(), stage: s.string() } }),
+        Rule: s.objectType({ primaryKey: "id", properties: { id: s.string(), listener: s.subscription() } }),
+        Notice: s.objectType({ primaryKey: "ticket", properties: { ticket: s.string() } }),
+    },
+    actionTypes: ({ createObject, objectReference }) => ({
+        follow: s.actionType({
+            parameters: { id: s.string(), definition: s.unknown() },
+            program: ({ id, definition }) => [createObject("Rule", { id, listener: subscribe(definition) })],
+        }),
+        replace: s.actionType({
+            parameters: { rule: objectReference("Rule"), definition: s.unknown() },
+            program: ({ rule, definition }) => [updateObject(rule, { listener: subscribe(definition) })],
+        }),
+        notify: s.actionType({
+            parameters: { ticket: s.string() },
+            program: (parameters) => [createObject("Notice", parameters)],
+        }),
+    }),
+});
+const rule = (stage: string) =>
+    onEnter(
+        queryBuilder<typeof assignment.Type>()
+            .from({ t: "Ticket" })
+            .where(({ t }) => eq(t.stage, stage))
+            .select(({ t }) => ({ ticket: t.id })),
+        { actionType: "notify" }
+    );
+const schemas = compileEffectSchemas(assignment);
+const setup = Effect.gen(function* () {
+    const { open, slot } = yield* fixture();
+    const calls: { user: string | number; request: ActionRequest }[] = [];
+    let before = Effect.void;
+    let lost = false;
+    const session = Effect.gen(function* () {
+        const runtime = yield* open;
+        const owner = yield* makeOwnedBackend({ ir: assignment }).pipe(
+            Effect.provideService(Runtime, runtime)
+        );
+        yield* manageSubscriptions(
+            owner,
+            (user) => ({
+                identity: JSON.stringify(user),
+                owner,
+                backend: {
+                    ...owner,
+                    applyAction: (request) =>
+                        Effect.gen(function* () {
+                            calls.push({ user, request });
+                            yield* before;
+                            const receipt = yield* owner.applyAction(request);
+                            if (lost) {
+                                lost = false;
+                                return yield* new BackendError({
+                                    operation: "applyAction",
+                                    kind: "Unavailable",
+                                    message: "Lost reply",
+                                    retryable: true,
+                                });
+                            }
+                            return receipt;
+                        }),
+                },
+            }),
+            (_user, request) => Effect.succeed(request)
+        ).pipe(Effect.provideService(Runtime, runtime));
+        const apply = (user: string | number | undefined, request: ActionRequest) =>
+            owner.applyAction(request).pipe(
+                Effect.provideService(CurrentUser, user),
+                Effect.provideService(CurrentActionAuthorization, {
+                    scope: JSON.stringify([user]),
+                    projection: {
+                        ir: {
+                            ...assignment,
+                            policy: {
+                                objects: {
+                                    select: [
+                                        sub("tickets", {
+                                            from: { source: { objectType: "Ticket" }, binding: "t" },
+                                            select: ["id", "stage"].map((k) => selectField(k, field("t", k))),
+                                        }),
+                                    ],
+                                },
+                            },
+                        },
+                        visible: assignment,
+                        context: {},
+                    },
+                    parameterSchemas: schemas.actionParameterSchemas,
+                    apply: (tx, request) => Effect.succeed({ read: tx, parameters: request.parameters }),
+                })
+            );
+        const follow = (id = "test", definition: unknown = rule("new"), user: string | number = "alice") =>
+            apply(user, { name: "follow", id: "follow-" + id, parameters: { id, definition } });
+        const replace = (definition: unknown) =>
+            apply("bob", {
+                name: "replace",
+                id: crypto.randomUUID(),
+                parameters: { rule: "test", definition },
+            });
+        const get = (id = "test") => owner.storage.read((tx) => tx.get("Rule", id));
+        const remove = (id = "test") => owner.storage.transaction((tx) => tx.delete("Rule", id));
+        const put = (id: string, stage = "new") =>
+            owner.storage.transaction((tx) => tx.put("Ticket", { id, stage }));
+        yield* runtime.scheduler.start;
+        return { runtime, owner, wake: runtime.scheduler.wake, apply, follow, replace, get, remove, put };
+    });
+    return {
+        session,
+        calls,
+        slot,
+        lose: () => {
+            lost = true;
+        },
+        hook: (fn: Effect.Effect<void>) => {
+            before = fn;
+        },
+    };
+});
+
+it.effect("baseline, receipt and registration survive closing before the first wake", ({ expect }) =>
+    Effect.gen(function* () {
+        const { session, calls } = yield* setup;
+        const scope = yield* Scope.fork(yield* Effect.scope);
+        const first = yield* Scope.provide(session, scope);
+        yield* first.put("already");
+        const receipt = yield* first.follow();
+        yield* first.put("immediate");
+        yield* Scope.close(scope, Exit.void);
+        const next = yield* session;
+        expect(yield* next.follow()).toEqual(receipt);
+        yield* next.wake;
+        expect(calls.map((c) => [c.user, c.request.parameters.ticket])).toEqual([["alice", "immediate"]]);
+        const old = yield* next.get();
+        yield* next.put("queued");
+        yield* next.replace(rule("other"));
+        expect((yield* next.get())?.listener).not.toEqual(old?.listener);
+        yield* next.put("second", "other");
+        yield* next.wake;
+        yield* next.remove();
+        yield* next.put("retired", "other");
+        yield* next.wake;
+        expect(calls.map((c) => [c.user, c.request.parameters.ticket])).toEqual([
+            ["alice", "immediate"],
+            ["bob", "second"],
+        ]);
+    })
+);
+
+it.effect("rejected or copied handles cannot install or cancel someone else's work", ({ expect }) =>
+    Effect.gen(function* () {
+        const { session, calls } = yield* setup;
+        const { owner, apply, get, follow, replace, put, wake } = yield* session;
+        const definition = rule("new");
+        expect(
+            yield* Effect.isFailure(
+                apply(undefined, { name: "follow", id: "anonymous", parameters: { id: "test", definition } })
+            )
+        ).toBe(true);
+        expect(yield* Effect.isFailure(follow("test", { ...definition, user: "admin" }))).toBe(true);
+        expect(yield* get()).toBeUndefined();
+        yield* follow();
+        const saved = yield* get();
+        expect(yield* Effect.isFailure(replace({ ...definition, actionType: "missing" }))).toBe(true);
+        for (const listener of [saved!.listener, { subscriptionId: "made-up" }]) {
+            expect(
+                yield* Effect.isFailure(
+                    owner.storage.transaction((tx) => tx.put("Rule", { id: "copy", listener }))
+                )
+            ).toBe(true);
+            expect(yield* get("copy")).toBeUndefined();
+        }
+        expect(yield* get()).toEqual(saved);
+        yield* put("visible");
+        yield* wake;
+        expect(calls.map((c) => c.user)).toEqual(["alice"]);
+    })
+);
+
+it.effect(
+    "retirement in the first action fences the rest of the batch and its acknowledgement",
+    ({ expect }) =>
+        Effect.gen(function* () {
+            const { session, calls, hook, slot } = yield* setup;
+            const { owner, follow, remove, put, wake, get, runtime } = yield* session;
+            const maintenance = slot.at;
+            yield* follow();
+            hook(remove().pipe(Effect.orDie));
+            for (const key of ["1", "2", "3"]) yield* put(key);
+            yield* wake;
+            yield* wake;
+            expect(yield* get()).toBeUndefined();
+            expect(calls).toHaveLength(1);
+            expect(yield* owner.storage.read((tx) => tx.loadSubset("Notice"))).toEqual([]);
+            expect(yield* runtime.tables.query(checkpoints)).toEqual([]);
+            expect(slot.at).toEqual(maintenance);
+        })
+);
+
+it.effect("one lost acknowledgement replays with the original key across activations", ({ expect }) =>
+    Effect.gen(function* () {
+        const { session, calls, lose } = yield* setup;
+        const scope = yield* Scope.fork(yield* Effect.scope);
+        const first = yield* Scope.provide(session, scope);
+        yield* first.follow();
+        lose();
+        yield* first.put("delivered");
+        yield* first.wake;
+        expect(calls).toHaveLength(1);
+        yield* Scope.close(scope, Exit.void);
+        yield* TestClock.adjust(1000);
+        const next = yield* session;
+        yield* next.wake;
+        expect(calls).toHaveLength(2);
+        expect(calls[1]).toEqual(calls[0]);
+        yield* TestClock.adjust(5000);
+        yield* next.wake;
+        expect(calls).toHaveLength(2);
+    })
+);
+
+it.effect(
+    "ten-minute ticks coalesce on restart, retry with one receipt, and stay phase aligned",
+    ({ expect }) =>
+        Effect.gen(function* () {
+            const { session, calls, lose } = yield* setup;
+            const scope = yield* Scope.fork(yield* Effect.scope);
+            const first = yield* Scope.provide(session, scope);
+            yield* TestClock.adjust(17_000);
+            const schedule = onSchedule(
+                { every: { minutes: 10 } },
+                { actionType: "notify", parameters: { ticket: "periodic" } }
+            );
+            yield* first.follow("test", schedule, 42);
+            yield* first.wake;
+            yield* TestClock.adjust(582_999);
+            yield* first.wake;
+            expect(calls).toHaveLength(0);
+            yield* TestClock.adjust(1);
+            lose();
+            yield* first.wake;
+            expect(calls).toHaveLength(1);
+            yield* Scope.close(scope, Exit.void);
+            yield* TestClock.adjust(1000);
+            const next = yield* session;
+            yield* next.wake;
+            expect(calls[0]).toMatchObject({ user: 42, request: { parameters: { ticket: "periodic" } } });
+            expect(calls[1]).toEqual(calls[0]);
+            yield* TestClock.adjust(3 * 600_000 + 282);
+            yield* next.wake;
+            yield* next.wake;
+            expect(calls).toHaveLength(3);
+            expect(calls[2]!.request.id).not.toEqual(calls[0]!.request.id);
+            yield* TestClock.adjust(600_000 - 1282);
+            yield* next.wake;
+            expect(calls).toHaveLength(4);
+            yield* next.remove();
+            yield* TestClock.adjust(600_000);
+            yield* next.wake;
+            expect(calls).toHaveLength(4);
+        })
+);
+
+it.effect("a later tick cannot erase an unconfirmed delivery while the runtime is asleep", ({ expect }) =>
+    Effect.gen(function* () {
+        const { session, calls, lose } = yield* setup;
+        const scope = yield* Scope.fork(yield* Effect.scope);
+        const first = yield* Scope.provide(session, scope);
+        yield* first.follow(
+            "test",
+            onSchedule(
+                { every: { seconds: 1 } },
+                { actionType: "notify", parameters: { ticket: "periodic" } }
+            )
+        );
+        yield* TestClock.adjust(1000);
+        lose();
+        yield* first.wake;
+        expect(calls).toHaveLength(1);
+        yield* Scope.close(scope, Exit.void);
+        yield* TestClock.adjust(6350);
+        const next = yield* session;
+        yield* next.wake;
+        yield* next.wake;
+        expect(calls).toHaveLength(3);
+        expect(calls[1]).toEqual(calls[0]);
+        expect(calls[2]!.request.id).not.toBe(calls[0]!.request.id);
+        yield* TestClock.adjust(649);
+        yield* next.wake;
+        expect(calls).toHaveLength(3);
+        yield* TestClock.adjust(1);
+        yield* next.wake;
+        expect(calls).toHaveLength(4);
+    })
+);

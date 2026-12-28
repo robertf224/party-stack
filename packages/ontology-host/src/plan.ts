@@ -1,5 +1,10 @@
 import { immutableDefinition, declaredEgress, type FunctionEgress } from "@party-stack/ontology-spec";
-import { nodeOntology, type ReleaseGraph, type ReleaseNode } from "@party-stack/ontology-storage/module";
+import {
+    moduleSubscriptions,
+    nodeOntology,
+    type ReleaseGraph,
+    type ReleaseNode,
+} from "@party-stack/ontology-storage/module";
 import { identity, type Deployment } from "./deployments.js";
 import type { StorageLayout, OwnedHistory } from "@party-stack/ontology-spec";
 
@@ -24,7 +29,12 @@ export interface PlannedModule {
     readonly egress?: ReleaseNode["egress"];
     readonly functionEgress?: FunctionEgress;
     readonly revision?: string;
-    readonly automations?: readonly { readonly name: string; readonly kind: "onEnter" | "catalog" }[];
+    readonly subscriptions?: readonly {
+        readonly objectType: string;
+        readonly key: string | number;
+        readonly property: string;
+        readonly kind: "onEnter" | "onSchedule";
+    }[];
     readonly workflows?: readonly string[];
     readonly imports: Readonly<
         Record<string, { readonly node: string; readonly via: "reference" | "import" | "lexical" }>
@@ -73,17 +83,15 @@ export function describePlan(
                 : "update";
         const manifest = impl.kind === "owned" ? source.releases[impl.release]!.manifest : undefined;
         const permissions = manifest ? declaredEgress(manifest.implementation.functions) : {};
-        const rules = manifest?.automations;
+        const rules = manifest ? moduleSubscriptions(manifest) : [];
         const workflows = Object.entries(manifest?.implementation.actions ?? {})
             .filter(([, action]) => action.kind === "workflow")
             .map(([name]) => name)
             .sort();
         nodes.push({
             ...(workflows.length > 0 && { workflows }),
-            ...(rules && {
-                automations: Object.keys(rules)
-                    .sort()
-                    .map((name) => ({ name, kind: rules[name]!.kind })),
+            ...(rules.length && {
+                subscriptions: rules.map(({ definition, ...slot }) => ({ ...slot, kind: definition.kind })),
             }),
             ...(Object.keys(permissions).length > 0 && { functionEgress: permissions }),
             id,

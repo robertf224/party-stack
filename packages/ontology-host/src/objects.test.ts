@@ -1,0 +1,223 @@
+import { it } from "@effect/vitest";
+import { objectSubset } from "@party-stack/ontology-backend/subset";
+import { onSchedule } from "@party-stack/ontology-spec";
+import { module, schema as s } from "@party-stack/ontology-spec";
+import { updateObject, deleteObject, subscribe } from "@party-stack/ontology-spec/program";
+import { build, generateMigration } from "@party-stack/ontology-storage/module";
+import { MemoryRuntime, Platform } from "@party-stack/runtime";
+import { Effect } from "effect";
+import { TestClock } from "effect/testing";
+import { makeHost } from "./index.js";
+
+const fields = { id: s.string(), label: s.string() };
+const ontology = s.ontology({
+    id: "maintenance",
+    objectTypes: {
+        Preference: s.objectType({ primaryKey: "id", properties: fields }),
+        Job: s.objectType({ primaryKey: "id", properties: { ...fields, timer: s.subscription() } }),
+    },
+    actionTypes: (scope) => ({
+        register: s.actionType({
+            parameters: { id: s.string(), label: s.string(), definition: s.unknown() },
+            program: ({ id, label, definition }) => [
+                scope.createObject("Job", { id, label, timer: subscribe(definition) }),
+            ],
+        }),
+        rename: s.actionType({
+            parameters: { job: scope.objectReference("Job"), caption: s.string() },
+            program: ({ job, caption }) => [updateObject(job, { label: caption })],
+        }),
+        replace: s.actionType({
+            parameters: { job: scope.objectReference("Job"), label: s.string(), definition: s.unknown() },
+            program: ({ job, label, definition }) => [
+                updateObject(job, { label, timer: subscribe(definition) }),
+            ],
+        }),
+        remove: s.actionType({
+            parameters: { item: scope.objectReference("Preference") },
+            program: ({ item }) => [deleteObject(item)],
+        }),
+        cancel: s.actionType({
+            parameters: { job: scope.objectReference("Job") },
+            program: ({ job }) => [deleteObject(job)],
+        }),
+        add: s.actionType({
+            parameters: fields,
+            program: (args) => [scope.createObject("Preference", args)],
+        }),
+        set: s.actionType({
+            parameters: { item: scope.objectReference("Preference"), label: s.string() },
+            program: ({ item, label }) => [updateObject(item, { label })],
+        }),
+    }),
+});
+const configuration = (label: string, minutes = 10) =>
+    build(
+        module({
+            ontology,
+            objects: {
+                Preference: [{ id: "config", label }],
+                Job: [
+                    {
+                        id: "test",
+                        label,
+                        timer: onSchedule(
+                            { every: { minutes } },
+                            { actionType: "set", parameters: { item: "output", label: "executed" } }
+                        ),
+                    },
+                ],
+            },
+        })
+    );
+const empty = build(module({ ontology }));
+const platform = Platform.layer(MemoryRuntime.layer);
+const installer = { user: "publisher" };
+const host = makeHost();
+const output = { id: "output", name: "add", parameters: { id: "output", label: "idle" } };
+
+it.effect("deployment owns individual objects and slots, independent of their names", ({ expect }) =>
+    Effect.gen(function* () {
+        const site = yield* host;
+        yield* site.deploy("app", configuration("first"), installer);
+        const entry = yield* site.bind("app", ontology);
+        const open = entry.get({ user: "visitor" });
+        const read = (type: string) =>
+            Effect.flatMap(open, ({ backend }) => backend.query(objectSubset(type))).pipe(
+                Effect.map((x) => x.rows.map((row) => row.value))
+            );
+        const jobs = read("Job");
+        const preferences = read("Preference");
+        const timer = Effect.map(jobs, (rows) => rows[0]!.timer);
+        const initial = yield* timer;
+        expect(initial).toMatchObject({ subscriptionId: expect.any(String) });
+        yield* (yield* open).backend.applyAction(output);
+        yield* site.deploy("app", configuration("second"), installer);
+        expect(yield* jobs).toEqual([{ id: "test", label: "second", timer: initial }]);
+        expect(yield* preferences).toEqual([{ id: "config", label: "second" }, output.parameters]);
+        yield* site.deploy("app", configuration("third", 20), installer);
+        const replaced = yield* timer;
+        expect(replaced).not.toEqual(initial);
+        yield* TestClock.adjust(600_000);
+        expect(yield* preferences).toContainEqual(output.parameters);
+        yield* TestClock.adjust(600_000);
+        for (let n = 0; n < 50 && !(yield* preferences).some((r) => r.label === "executed"); n++)
+            yield* TestClock.adjust(0);
+        expect(yield* preferences).toContainEqual({ id: "output", label: "executed" });
+        yield* site.deploy("app", empty, installer);
+        expect(yield* jobs).toEqual([]);
+        expect(yield* preferences).toEqual([{ id: "output", label: "executed" }]);
+        yield* site.deploy("app", configuration("again", 20), installer);
+        expect(yield* timer).not.toEqual(replaced);
+    }).pipe(Effect.provide(platform))
+);
+
+it.effect("matching keys do not confer authority to overwrite a user's object", ({ expect }) =>
+    Effect.gen(function* () {
+        const site = yield* host;
+        yield* site.deploy("app", empty, installer);
+        const entry = yield* site.bind("app", ontology);
+        const open = entry.get({ user: "visitor" });
+        const mine = { id: "config", label: "original" };
+        yield* (yield* open).backend.applyAction({ id: "user", name: "add", parameters: mine });
+        yield* site.deploy("app", configuration("attempt"), installer);
+        expect(yield* Effect.flip(open)).toMatchObject({ kind: "Conflict" });
+        yield* site.deploy("app", empty, installer);
+        const view = yield* open;
+        expect((yield* view.backend.query(objectSubset("Preference"))).rows.map((row) => row.value)).toEqual([
+            mine,
+        ]);
+        expect((yield* view.backend.query(objectSubset("Job"))).rows).toEqual([]);
+    }).pipe(Effect.provide(platform))
+);
+
+it.effect("a destructive reconcile detects external edits and rolls back the whole change", ({ expect }) =>
+    Effect.gen(function* () {
+        const site = yield* host;
+        yield* site.deploy("app", configuration("initial"), installer);
+        const entry = yield* site.bind("app", ontology);
+        const open = entry.get({ user: "visitor" });
+        const original = yield* open;
+        const jobs = yield* original.backend.query(objectSubset("Job"));
+        yield* original.backend.applyAction({
+            id: "user",
+            name: "set",
+            parameters: { item: "config", label: "edited" },
+        });
+        yield* site.deploy("app", empty, installer);
+        expect(yield* Effect.flip(open)).toMatchObject({ kind: "Conflict" });
+        yield* site.deploy("app", configuration("initial"), installer);
+        const view = yield* open;
+        expect((yield* view.backend.query(objectSubset("Preference"))).rows.map((row) => row.value)).toEqual([
+            { id: "config", label: "edited" },
+        ]);
+        expect((yield* view.backend.query(objectSubset("Job"))).rows).toEqual(jobs.rows);
+    }).pipe(Effect.provide(platform))
+);
+
+it.effect(
+    "dropping a subscription owner through a schema migration retires its wake before the new release runs",
+    ({ expect }) =>
+        Effect.gen(function* () {
+            const site = yield* host;
+            yield* site.deploy("timers", empty, installer);
+            const first = yield* (yield* site.bind("timers", ontology)).get(installer);
+            yield* first.backend.applyAction(output);
+            const start = (label: string, minutes: number) => ({
+                id: label,
+                name: "register",
+                parameters: {
+                    id: "job",
+                    label,
+                    definition: onSchedule(
+                        { every: { minutes } },
+                        { actionType: "set", parameters: { item: "output", label } }
+                    ),
+                },
+            });
+            yield* first.backend.applyAction(start("retired", 1));
+            const after = s.ontology({
+                id: "maintenance",
+                objectTypes: {
+                    Preference: s.objectType({ primaryKey: "id", properties: fields }),
+                    Reminder: s.objectType({
+                        primaryKey: "id",
+                        properties: { ...fields, timer: s.subscription() },
+                    }),
+                },
+                actionTypes: (scope) => ({
+                    register: s.actionType({
+                        parameters: { id: s.string(), label: s.string(), definition: s.unknown() },
+                        program: ({ id, label, definition }) => [
+                            scope.createObject("Reminder", { id, label, timer: subscribe(definition) }),
+                        ],
+                    }),
+                    set: s.actionType({
+                        parameters: { item: scope.objectReference("Preference"), label: s.string() },
+                        program: ({ item, label }) => [updateObject(item, { label })],
+                    }),
+                }),
+            });
+            const migration = generateMigration(ontology, after, {
+                objects: { Job: false },
+                actions: { register: false },
+            });
+            yield* site.deploy(
+                "timers",
+                build(module({ ontology: after, migrations: [migration] })),
+                installer
+            );
+            const second = yield* (yield* site.bind("timers", after)).get(installer);
+            yield* second.backend.applyAction(start("current", 2));
+            const label = Effect.map(
+                second.backend.query(objectSubset("Preference")),
+                (r) => r.rows[0]!.value.label
+            );
+            yield* TestClock.adjust(61_000);
+            for (let i = 0; i < 25 && (yield* label) === "idle"; i++) yield* TestClock.adjust(0);
+            expect(yield* label).toBe("idle");
+            yield* TestClock.adjust(60000);
+            for (let i = 0; i < 50 && (yield* label) !== "current"; i++) yield* TestClock.adjust(0);
+            expect(yield* label).toBe("current");
+        }).pipe(Effect.provide(platform))
+);

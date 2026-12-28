@@ -119,6 +119,9 @@ export const TypeDef = {
         "egress",
         Extract<t.TypeDef, { kind: "egressReference" }>["value"]
     >("egressReference", "egress"),
+    subscription: emptyVariant<"subscription", Extract<t.TypeDef, { kind: "subscription" }>["value"]>(
+        "subscription"
+    ),
     unknown: emptyVariant<"unknown", Extract<t.TypeDef, { kind: "unknown" }>["value"]>("unknown"),
 };
 
@@ -166,6 +169,11 @@ export const Expression = {
         kind: "map" as const,
         value,
     }),
+    subscribe: singleVariant<
+        "subscribe",
+        "expression",
+        Extract<t.Expression, { kind: "subscribe" }>["value"]
+    >("subscribe", "expression"),
     createOntology: singleVariant<
         "createOntology",
         "ontology",

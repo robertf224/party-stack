@@ -6,11 +6,12 @@ export {
     type ReferenceSnapshot,
 } from "./binding.js";
 export {
-    activateAutomations,
+    activateSubscriptions,
     openWorkflows,
-    checkExecutionOwner,
+    checkExecutionIdentity,
     type ResolvePrincipal,
-} from "./automations.js";
+} from "./subscriptions.js";
 export { projectOntologyBackend, type OntologyProjectionOptions } from "./authorization.js";
 export { validateContext } from "./policyDefinition.js";
 export { errorContext, projectValidationReport, type ErrorProjectionOptions } from "./errorProjection.js";
+export { composeBackends } from "./compose.js";

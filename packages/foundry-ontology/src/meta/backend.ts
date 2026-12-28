@@ -10,6 +10,7 @@ import metaOntology from "@party-stack/ontology-spec/meta";
 import { Effect, Redacted, Schema } from "effect";
 import { foundryContext } from "../context.js";
 import * as AsyncIterable from "../utils/AsyncIterable.js";
+import { withRequestSignal } from "../utils/withRequestSignal.js";
 import { convertFoundryMetaActionType } from "./convertMetaActionType.js";
 import { convertFoundryMetaFunction } from "./convertMetaFunction.js";
 import { loadActionTypesByRid, loadActionTypesFullMetadata } from "./loadActions.js";
@@ -78,14 +79,7 @@ export function makeFoundryMetadataBackend(options: {
                     : undefined;
             const loaded = yield* Effect.tryPromise({
                 try: async (signal): Promise<{ values: object[]; fulfilled?: Query; fetched?: number }> => {
-                    const client: OntologyClient = {
-                        ...options.client,
-                        fetch: (input, init) =>
-                            options.client.fetch(input, {
-                                ...init,
-                                signal: init?.signal ? AbortSignal.any([signal, init.signal]) : signal,
-                            }),
-                    };
+                    const client: OntologyClient = withRequestSignal(options.client, signal);
                     if (candidates?.length === 0) return { values: [] };
                     if (subset.objectType === "ActionType") {
                         const windowed = window

@@ -391,8 +391,8 @@ export const makeConnectBackend = Effect.fn("Connect.backend")(
                 return { operationId: request.id, outcome: "committed" as const, result: encoded };
             }),
         };
-        const automations = yield* maintainConnect(persistence, connect, options);
-        return { backend, connect, store, automations };
+        const subscriptions = yield* maintainConnect(persistence, connect, options);
+        return { backend, connect, store, subscriptions };
     },
     Effect.mapError((error) => (error instanceof BackendError ? error : connectBackendError(error)))
 );

@@ -44,7 +44,7 @@ const ir: OntologyIR = {
     ],
 };
 
-test("native snapshots stay native with a users integration, and watcher resources belong to the binding scope", async () => {
+test("native snapshots and watcher resources belong to the binding scope", async () => {
     const subscribe = vi.fn(() =>
         Stream.concat(
             Stream.make({ type: "state", status: "open" }, { type: "change", updates: [] }),
@@ -70,7 +70,6 @@ test("native snapshots stay native with a users integration, and watcher resourc
                     } as unknown as OntologyClient,
                     ir,
                     context: {},
-                    users: { objectType: "User", loadSubset: async () => ({ rows: [], complete: true }) },
 
                     submitAction: () => {
                         throw new Error("Unexpected action");
@@ -95,8 +94,6 @@ test("native snapshots stay native with a users integration, and watcher resourc
             rows: [{ key: "one", value: { id: "one" } }],
         });
 
-        expect(backend.watch?.(objectDocument(objectSubset("User")))).toBeUndefined();
-        expect(backend.refresh?.(objectSubset("User"))?.pollIntervalMs).toBe(60_000);
         expect(backend.refresh?.(objectSubset("Issue"))?.pollIntervalMs).toBeUndefined();
         expect(subscribe).not.toHaveBeenCalled();
         let invalidations = 0;
@@ -462,7 +459,6 @@ test("HTTP reads and watches use the same conservative subset filter, rechecked 
 
 test("invalid subset windows fail in the typed channel before provider IO", async () => {
     mocks.fetch.mockClear();
-    const users = vi.fn(async () => ({ rows: [], complete: true }));
     await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
@@ -473,7 +469,6 @@ test("invalid subset windows fail in the typed channel before provider IO", asyn
                     ir,
                     context: {},
                     watch: false,
-                    users: { objectType: "User", loadSubset: users },
                     submitAction: () => Effect.die(new Error("Unexpected action")),
                     decodeObject: (_type, value) => value,
                 });
@@ -490,7 +485,6 @@ test("invalid subset windows fail in the typed channel before provider IO", asyn
         )
     );
     expect(mocks.fetch).not.toHaveBeenCalled();
-    expect(users).not.toHaveBeenCalled();
 });
 
 test.each([

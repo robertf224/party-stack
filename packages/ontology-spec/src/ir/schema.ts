@@ -169,6 +169,11 @@ export default {
             type: IRType.struct({ fields: [] }),
         },
         {
+            name: "SubscriptionTypeDef",
+            description: "A subscription owned by the object property holding its handle.",
+            type: IRType.struct({ fields: [] }),
+        },
+        {
             name: "UnknownTypeDef",
             description: "An opaque type whose shape is not known at schema time.",
             type: IRType.struct({ fields: [] }),
@@ -397,6 +402,7 @@ export default {
                         type: IRType.reference({ name: "OntologyReferenceTypeDef" }),
                     },
                     { name: "egressReference", type: IRType.reference({ name: "EgressReferenceTypeDef" }) },
+                    { name: "subscription", type: IRType.reference({ name: "SubscriptionTypeDef" }) },
                     { name: "unknown", type: IRType.reference({ name: "UnknownTypeDef" }) },
                 ],
             }),
@@ -1038,6 +1044,19 @@ export default {
             }),
         },
         {
+            name: "SubscribeExpression",
+            description: "Install a query subscription under the authenticated caller in an action.",
+            type: IRType.struct({
+                fields: [
+                    {
+                        name: "expression",
+                        displayName: "Definition",
+                        type: IRType.reference({ name: "Expression" }),
+                    },
+                ],
+            }),
+        },
+        {
             name: "NowExpression",
             description: "Returns the current timestamp.",
             type: IRType.struct({
@@ -1094,6 +1113,10 @@ export default {
                     {
                         name: "map",
                         type: IRType.reference({ name: "MapExpression" }),
+                    },
+                    {
+                        name: "subscribe",
+                        type: IRType.reference({ name: "SubscribeExpression" }),
                     },
                     {
                         name: "createOntology",

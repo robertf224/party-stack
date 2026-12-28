@@ -273,6 +273,11 @@ export function analyzeQueryDocument(
                 lookupScopes.set(body, bindLookupScope(ir, e.value, fields, lookupScopes.get(scope)));
                 return Type.list({ elementType: expression(e.value.body, body, [...path, "value", "body"]) });
             }
+            case "subscribe":
+                if (options.execution !== "action" || !options.assignment)
+                    issue("Only action assignments can create subscriptions.", path);
+                expression(e.value.expression, scope, [...path, "value", "expression"]);
+                return Type.subscription();
             case "createOntology":
                 if (options.execution !== "action" || !options.assignment)
                     issue("Only action assignments can allocate ontology references.", path);

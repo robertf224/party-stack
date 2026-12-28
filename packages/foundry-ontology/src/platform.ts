@@ -5,6 +5,7 @@ import { BackendError, classifyBackendFailure, makeOntologyBackend } from "@part
 import { compileObjectSubset, objectSubset } from "@party-stack/ontology-backend/subset";
 import { schema as s } from "@party-stack/ontology-spec";
 import { Effect, Redacted, Schema } from "effect";
+import { withRequestSignal } from "./utils/withRequestSignal.js";
 import type { ConnectionEgress } from "@party-stack/connect";
 import type { ObjectSubset } from "@party-stack/ontology-spec/query/ir";
 
@@ -68,15 +69,7 @@ export const makeFoundryPlatformBackend = Effect.fnUntraced(function* (options: 
         scan: Effect.fn("FoundryPlatform.loadSubset")(function* (request: ObjectSubset) {
             yield* compileObjectSubset(foundryPlatformOntology, request);
             const response = yield* Effect.tryPromise({
-                try: (signal) =>
-                    OntologiesV2.list({
-                        ...client,
-                        fetch: (input, init) =>
-                            client.fetch(input, {
-                                ...init,
-                                signal: init?.signal ? AbortSignal.any([signal, init.signal]) : signal,
-                            }),
-                    }),
+                try: (signal) => OntologiesV2.list(withRequestSignal(client, signal)),
                 catch: (cause) => classifyBackendFailure("foundry.platform.listOntologies", cause),
             });
             const { data: values } = yield* Schema.decodeUnknownEffect(inventory)(response).pipe(

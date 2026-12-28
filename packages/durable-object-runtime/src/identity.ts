@@ -2,7 +2,12 @@ import { BackendError } from "@party-stack/ontology-backend";
 import { Table, type TablesService } from "@party-stack/ontology-storage/tables";
 import { Effect } from "effect";
 
-const identity = Table.make<{ ontologyId: string; runAs?: string | number }>({
+interface Installation {
+    ontologyId: string;
+    installedBy?: import("@party-stack/ontology-spec/utils").UserId;
+    release?: string;
+}
+const identity = Table.make<Installation>({
     name: "party-stack:durable-object:ontology",
 });
 
@@ -10,11 +15,11 @@ const identity = Table.make<{ ontologyId: string; runAs?: string | number }>({
 export const claimDurableObjectOntology = (
     tables: TablesService,
     ontologyId: string,
-    runAs?: string | number
+    installation?: Pick<Installation, "installedBy" | "release">
 ) =>
     tables.transaction((tx) =>
         Effect.gen(function* () {
-            const previous = yield* tx.get(identity, "identity");
+            const previous = yield* tx.get(identity, "identity", { forUpdate: true });
             if (previous && previous.ontologyId !== ontologyId)
                 return yield* new BackendError({
                     operation: "ontology",
@@ -23,18 +28,27 @@ export const claimDurableObjectOntology = (
                         "A Durable Object hosts one ontology; use a different object for another ontology.",
                     retryable: false,
                 });
-            if (previous?.runAs !== undefined && runAs !== undefined && previous.runAs !== runAs)
+            // Cold starts of the same release do not need an interactive
+            // request. An upgrade must authenticate the original installer.
+            const user = installation?.installedBy;
+            if (
+                previous?.installedBy !== undefined &&
+                user !== previous.installedBy &&
+                (user !== undefined || previous.release !== installation?.release)
+            )
                 return yield* new BackendError({
                     operation: "ontology",
-                    kind: "Conflict",
-                    message: "Transferring an execution owner requires an explicit move.",
+                    kind: "Forbidden",
+                    message: "Only the installer can change this deployment.",
                     retryable: false,
                 });
-            const account = previous?.runAs ?? runAs;
-            if (!previous || account !== previous.runAs)
+            const account = previous?.installedBy ?? user;
+            const release = installation?.release;
+            if (!previous || account !== previous.installedBy || release !== previous.release)
                 yield* tx.put(identity, "identity", {
                     ontologyId,
-                    ...(account !== undefined && { runAs: account }),
+                    ...(account !== undefined && { installedBy: account }),
+                    ...(release !== undefined && { release }),
                 });
             return account;
         })

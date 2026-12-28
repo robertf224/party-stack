@@ -12,6 +12,8 @@ export function typeDisplayName(type: TypeDef): string {
             return `List of ${typeDisplayName(type.value.elementType)}`;
         case "map":
             return `Map of ${typeDisplayName(type.value.valueType)}`;
+        case "subscription":
+            return "Subscription";
         case "egressReference":
             return `Egress reference to ${type.value.egress}`;
         case "ontologyReference":

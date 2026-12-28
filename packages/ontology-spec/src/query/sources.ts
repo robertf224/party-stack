@@ -121,6 +121,7 @@ export function resolveQuerySources(
                 };
             case "exists":
                 return { ...e, value: { ...e.value, query: query(e.value.query, scope) } };
+            case "subscribe":
             case "not":
             case "cast":
             case "length":

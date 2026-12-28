@@ -385,6 +385,9 @@ export type TimestampTypeDef = Record<never, never>;
 /** A geographic point (lat/lon). */
 export type GeopointTypeDef = Record<never, never>;
 
+/** A subscription owned by the object property holding its handle. */
+export type SubscriptionTypeDef = Record<never, never>;
+
 /** An opaque type whose shape is not known at schema time. */
 export type UnknownTypeDef = Record<never, never>;
 
@@ -488,6 +491,7 @@ export type TypeDef = v.Union<{
     objectReference: ObjectReferenceTypeDef;
     ontologyReference: OntologyReferenceTypeDef;
     egressReference: EgressReferenceTypeDef;
+    subscription: SubscriptionTypeDef;
     unknown: UnknownTypeDef;
 }>;
 
@@ -652,6 +656,11 @@ export type MapExpression = {
 /** Generates a UUID value. */
 export type UuidExpression = Record<never, never>;
 
+/** Install a query subscription under the authenticated caller in an action. */
+export type SubscribeExpression = {
+    expression: Expression;
+};
+
 /** Returns the current timestamp. */
 export type NowExpression = Record<never, never>;
 
@@ -671,6 +680,7 @@ export type Expression = v.Union<{
     related: RelatedExpression;
     struct: StructExpression;
     map: MapExpression;
+    subscribe: SubscribeExpression;
     createOntology: OntologyReferenceTypeDef;
     uuid: UuidExpression;
     now: NowExpression;

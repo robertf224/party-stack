@@ -201,7 +201,10 @@ it.effect("a watch-only store invalidates queries without publishing cursors or 
         const store = yield* ownedFixture(noReplay);
         const watch = yield* store.watch!(objectDocument(all))!;
         expect(store.changes).toBeUndefined();
-        expect(store.liveQuery).toBeUndefined();
+        // Maintaining rows does not grant replayable selection delivery.
+        expect((yield* Effect.flip(store.liveQuery!(objectDocument(all), { delivery: {} }))).kind).toBe(
+            "NotImplemented"
+        );
         expect(store.acknowledgeDelivery).toBeUndefined();
         expect(store.storage.projectReplication).toBeUndefined();
         const changes = yield* Stream.toPull(watch);

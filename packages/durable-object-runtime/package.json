@@ -33,12 +33,12 @@
         "dev:fixture": "WRANGLER_WRITE_LOGS=0 wrangler dev --config wrangler.fixture.jsonc --local --persist-to ../../temp/durable-object-runtime-fixture"
     },
     "dependencies": {
-        "@party-stack/ontology-automations": "workspace:*",
         "@party-stack/ontology-backend": "workspace:*",
         "@party-stack/ontology-host": "workspace:*",
         "@party-stack/ontology-server": "workspace:*",
         "@party-stack/ontology-spec": "workspace:*",
         "@party-stack/ontology-storage": "workspace:*",
+        "@party-stack/ontology-subscriptions": "workspace:*",
         "@party-stack/runtime": "workspace:*",
         "@party-stack/sql-ontology-storage": "workspace:*",
         "effect": "^4.1.7"

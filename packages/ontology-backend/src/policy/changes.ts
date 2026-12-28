@@ -35,7 +35,7 @@ const identity = (type: string, key: Key) => JSON.stringify([type, key]);
  * come from the journal, including deleted or moved rows. A parent edit
  * affects its current children, whose foreign key may be private. Read
  * those from the same snapshot and always reapply the original policy. */
-const affected = Effect.fnUntraced(function* (
+export const affected = Effect.fnUntraced(function* (
     reader: QueryReader,
     context: Record<string, unknown>,
     type: string,

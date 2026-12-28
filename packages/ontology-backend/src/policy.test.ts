@@ -1040,14 +1040,14 @@ it.effect.prop(
             );
             const events = Table.make<number>({ name: "events" });
             const watch = (name: string) =>
-                owner.storage
-                    .invalidateOnWrite(objectDocument([objectSubset(name)]), () =>
+                owner.storage.observeWrites(objectDocument([objectSubset(name)]), {
+                    tables: runtime.tables,
+                    inTransaction: () =>
                         Effect.gen(function* () {
                             const previous = yield* runtime.tables.get(events, name);
                             yield* runtime.tables.put(events, name, (previous ?? 0) + 1);
-                        })
-                    )
-                    .pipe(Effect.provideService(Runtime, runtime));
+                        }),
+                });
             yield* watch("Project");
             yield* watch("Issue");
             let projects = 0;

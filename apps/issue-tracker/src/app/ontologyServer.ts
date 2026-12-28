@@ -1,8 +1,6 @@
 import { makeBetterAuthServiceConnector } from "@party-stack/better-auth";
 import { makeConnectManager, connectDeviceRoute, toWebEgress } from "@party-stack/connect";
 import { makeFoundryServiceConnector } from "@party-stack/foundry-ontology";
-import { makeFoundryBackend } from "@party-stack/foundry-ontology";
-import { createFoundryUsersIntegration } from "@party-stack/foundry-ontology/users";
 import { BackendError } from "@party-stack/ontology-backend";
 import { makeReplicaHost } from "@party-stack/ontology-host";
 import { replicaResolver, makeOntologyServer } from "@party-stack/ontology-server";
@@ -12,8 +10,8 @@ import { make as makeWebRuntime } from "@party-stack/web-runtime";
 import { Effect, Layer, Schema } from "effect";
 import { FetchHttpClient } from "effect/http";
 import ontology from "../ontology/ontology";
-import { foundryUserToUser } from "../ontology/user";
 import { authClient } from "./auth";
+import { openFoundryTracker } from "./foundry";
 import { migrateTrackerConnections } from "./migrateConnect";
 import {
     FOUNDRY_URL,
@@ -100,7 +98,6 @@ export const makeTrackerOntologyServer = Effect.fn("Tracker.server")(function* (
     }).pipe(Effect.scoped);
     yield* runtime.scheduler.start;
     const connections = authority.connections;
-    const users = createFoundryUsersIntegration({ objectType: "User", lens: foundryUserToUser });
     const localReplicas = yield* makeReplicaHost({
         resolve: {
             "issues/:connectionType/:connectionId": Effect.fnUntraced(function* (
@@ -116,13 +113,11 @@ export const makeTrackerOntologyServer = Effect.fn("Tracker.server")(function* (
                 const foundry = access.serviceInstance.service === "foundry";
                 const web = yield* toWebEgress(access.egress);
                 const backend = foundry
-                    ? yield* makeFoundryBackend({
+                    ? yield* openFoundryTracker({
                           baseUrl: access.serviceInstance.instanceUrl,
                           ontologyId: FOUNDRY_ONTOLOGY_RID,
                           egress: access.egress,
-                          ir: ontology,
                           context,
-                          users,
                       })
                     : yield* makeOntologyHttpBackend({
                           url: new URL("/api/remote-ontology/rpc", access.serviceInstance.instanceUrl).href,

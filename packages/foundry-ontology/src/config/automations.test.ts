@@ -1,8 +1,10 @@
+import { objectsIn, onEnter, onSchedule } from "@party-stack/ontology-spec";
 import { module, schema as s } from "@party-stack/ontology-spec";
 import { and, eq, lte, now, queryBuilder } from "@party-stack/ontology-spec/query";
 import { buildModule } from "@party-stack/ontology-storage/module";
 import { Effect } from "effect";
 import { expect, test } from "vite-plus/test";
+import { foundryAutomateOntology } from "../automate/index.js";
 import { draftFoundryMonitor, foundryTarget } from "./index.js";
 
 const ontologyRid = "ri.ontology.main.ontology.help";
@@ -12,6 +14,7 @@ const parameterRid = "ri.actions.main.parameter.target";
 const target = foundryTarget({ baseUrl: "https://foundry.example", ontologyRid, connection: {} });
 const ontology = s.ontology({
     id: ontologyRid,
+    context: { type: s.struct({ user: s.string() }) },
     objectTypes: {
         Ticket: s.objectType({
             id: objectTypeRid,
@@ -38,29 +41,53 @@ const tickets = queryBuilder<typeof ontology.Type>().from({ t: "Ticket" });
 const ready = tickets.where(({ t }) => eq(t.stage, "READY")).select(({ t }) => ({ ticket: t.id }));
 const batch = module({
     ontology,
-    automations: ({ onEnter }) => ({
-        dispatch: onEnter(ready, { action: "assign", concurrency: 4 }),
-        all: onEnter(
-            tickets.select(({ t }) => ({ ticket: t.id })),
-            { action: "assign" }
-        ),
-        broad: onEnter(
-            tickets
-                .where(({ t }) => and(eq(t.stage, "READY"), eq(t.stage, t.expected)))
-                .select(({ t }) => ({ ticket: t.id })),
-            { action: "assign" }
-        ),
-        windowed: onEnter(
-            tickets.limit(1).select(({ t }) => ({ ticket: t.id })),
-            { action: "assign" }
-        ),
-        late: onEnter(
-            tickets.where(({ t }) => lte(t.due, now())).select(({ t }) => ({ ticket: t.id })),
-            { action: "assign" }
-        ),
-        unbound: onEnter(ready, { action: "legacy" }),
-        string: onEnter(ready, { action: "byName" }),
-    }),
+    objects: [
+        objectsIn(foundryAutomateOntology, {
+            Automation: [
+                {
+                    id: "dispatch",
+                    title: "dispatch",
+                    subscription: onEnter(ready, { actionType: "assign", concurrency: 4 }),
+                },
+                {
+                    id: "all",
+                    title: "all",
+                    subscription: onEnter(
+                        tickets.select(({ t }) => ({ ticket: t.id })),
+                        { actionType: "assign" }
+                    ),
+                },
+                {
+                    id: "broad",
+                    title: "broad",
+                    subscription: onEnter(
+                        tickets
+                            .where(({ t }) => and(eq(t.stage, "READY"), eq(t.stage, t.expected)))
+                            .select(({ t }) => ({ ticket: t.id })),
+                        { actionType: "assign" }
+                    ),
+                },
+                {
+                    id: "windowed",
+                    title: "windowed",
+                    subscription: onEnter(
+                        tickets.limit(1).select(({ t }) => ({ ticket: t.id })),
+                        { actionType: "assign" }
+                    ),
+                },
+                {
+                    id: "late",
+                    title: "late",
+                    subscription: onEnter(
+                        tickets.where(({ t }) => lte(t.due, now())).select(({ t }) => ({ ticket: t.id })),
+                        { actionType: "assign" }
+                    ),
+                },
+                { id: "unbound", title: "unbound", subscription: onEnter(ready, { actionType: "legacy" }) },
+                { id: "string", title: "string", subscription: onEnter(ready, { actionType: "byName" }) },
+            ],
+        }),
+    ],
 });
 const release = buildModule(batch);
 
@@ -151,8 +178,32 @@ test("a disabled draft binds the saved set, user and affected object by stable r
             /exact saved/
         );
 });
+test("the native account may supply user, but a saved set cannot depend on the opening session", async () => {
+    const query = tickets
+        .where(({ t, $context }) => eq(t.expected, $context.user))
+        .select(({ t }) => ({ ticket: t.id }));
+    const contextRule = buildModule(
+        module({
+            ontology,
+            objects: [
+                objectsIn(foundryAutomateOntology, {
+                    Automation: [
+                        {
+                            id: "mine",
+                            title: "Mine",
+                            subscription: onEnter(query, { actionType: "assign" }),
+                        },
+                    ],
+                }),
+            ],
+        })
+    );
+    const result = await Effect.runPromise(target.plan(contextRule));
+    expect(result.automations).toMatchObject([{ kind: "unsupported", reason: "policy" }]);
+});
+
 test("a local service context or a JS override cannot silently become a native action", async () => {
-    const context = { type: s.struct({ user: s.string() }).ir };
+    const context = { type: s.struct({ user: s.string(), region: s.string() }).ir };
     const withContext = buildModule({ ...batch, ontology: { ...ontology, context } });
     const local = (await Effect.runPromise(target.plan(withContext))).automations;
     expect(local.every((p) => p.kind === "unsupported" && p.reason === "policy")).toBe(true);
@@ -187,20 +238,108 @@ test("a Foundry target blocks the entire mixed release before acquiring credenti
     expect(error).toEqual(new TypeError(deployment.blockers.join(" ")));
 });
 
-test("a dynamic catalog cannot be lowered to one static Foundry monitor", async () => {
+test("object-owned subscriptions cannot be lowered to one static Foundry monitor", async () => {
     const settings = s.ontology({
         id: ontologyRid,
         objectTypes: {
-            Rule: s.objectType({ primaryKey: "id", properties: { id: s.string(), definition: s.unknown() } }),
+            Rule: s.objectType({
+                primaryKey: "id",
+                properties: { id: s.string(), subscription: s.optional(s.subscription()) },
+            }),
         },
     });
-    const rules = queryBuilder<typeof settings.Type>()
-        .from({ r: "Rule" })
-        .select(({ r }) => ({ id: r.id, definition: r.definition }));
-    const dynamic = buildModule(
-        module({ ontology: settings, automations: ({ fromCatalog }) => ({ custom: fromCatalog(rules) }) })
-    );
+    const dynamic = buildModule(module({ ontology: settings }));
     const plan = await Effect.runPromise(target.plan(dynamic));
-    expect(plan.automations).toMatchObject([{ name: "custom", kind: "unsupported", reason: "catalog" }]);
-    expect(plan.blockers.length).toBeGreaterThan(0);
+    expect(plan.blockers.join(" ")).toMatch(/subscription/i);
+});
+
+test("only an explicit system Automation can be a UTC time condition, but only for exact intervals and native actions", async () => {
+    const settings = s.ontology({
+        id: ontologyRid,
+        objectTypes: {
+            Reminder: s.objectType({
+                primaryKey: "name",
+                properties: { name: s.string(), tick: s.subscription() },
+            }),
+            Annotated: s.objectType({
+                primaryKey: "name",
+                properties: { name: s.string(), tick: s.subscription(), description: s.string() },
+            }),
+        },
+        actionTypes: {
+            sweep: s.actionType({
+                id: actionTypeRid,
+                parameters: { stage: { type: s.string(), id: parameterRid } },
+            }),
+        },
+    });
+    const sweep = { actionType: "sweep" as const, parameters: { stage: "READY" } };
+    const release = buildModule(
+        module({
+            ontology: settings,
+            objects: [
+                objectsIn(foundryAutomateOntology, {
+                    Automation: [
+                        {
+                            id: "cleanup",
+                            title: "Clean up",
+                            subscription: onSchedule({ every: { minutes: 10 } }, sweep),
+                        },
+                        {
+                            id: "odd",
+                            title: "odd",
+                            subscription: onSchedule({ every: { minutes: 7 } }, sweep),
+                        },
+                        {
+                            id: "fast",
+                            title: "fast",
+                            subscription: onSchedule({ every: { seconds: 30 } }, sweep),
+                        },
+                        {
+                            id: "daily",
+                            title: "daily",
+                            subscription: onSchedule({ every: { hours: 24 } }, sweep),
+                        },
+                    ],
+                }),
+                {
+                    values: {
+                        Reminder: [{ name: "domain", tick: onSchedule({ every: { minutes: 10 } }, sweep) }],
+                        Annotated: [
+                            {
+                                name: "extra",
+                                tick: onSchedule({ every: { minutes: 5 } }, sweep),
+                                description: "Keep me too",
+                            },
+                        ],
+                    },
+                },
+            ],
+        })
+    );
+    const { automations, blockers } = await Effect.runPromise(target.plan(release));
+    expect(automations.find((x) => x.name === "Clean up")).toMatchObject({
+        kind: "time",
+        cron: "*/10 * * * *",
+        timeZone: "UTC",
+        actionTypeRid,
+        parametersByRid: { [parameterRid]: { type: "string", string: "READY" } },
+        source: { objectType: "Automation", key: "cleanup", property: "subscription" },
+    });
+    expect(automations.find((x) => x.name === "daily")).toMatchObject({ kind: "time", cron: "0 0 * * *" });
+    for (const name of ["odd", "fast"])
+        expect(automations.find((x) => x.name === name)).toMatchObject({
+            kind: "unsupported",
+            reason: "clock",
+        });
+    expect(automations.find((x) => x.name === "domain")).toMatchObject({
+        kind: "unsupported",
+        reason: "shape",
+    });
+    expect(automations.find((x) => x.name === "extra")).toMatchObject({
+        kind: "unsupported",
+        reason: "shape",
+    });
+    expect(blockers.join(" ")).toContain("Managed data");
+    expect(blockers.join(" ")).toContain("Publishing monitors");
 });

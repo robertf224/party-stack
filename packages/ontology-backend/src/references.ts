@@ -38,9 +38,9 @@ export const actionReferenceIssues = Effect.fnUntraced(function* (
             parameter.type,
             values[parameter.name],
             (type, value, path) =>
-                type.kind === "attachment" || type.kind === "egressReference"
-                    ? undefined
-                    : { type, value, path },
+                type.kind === "objectReference" || type.kind === "ontologyReference"
+                    ? { type, value, path }
+                    : undefined,
             [parameter.name]
         );
         for (const { type, value, path } of refs) {

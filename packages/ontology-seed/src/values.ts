@@ -115,6 +115,8 @@ export function valueGenerator({ name, plan, plans, settings, resolve, links }: 
                 return (i) => ({ id: prefix + (size ? Math.floor(random(i) * size) : i), type: mediaType });
             }
             switch (value.kind) {
+                case "subscription":
+                    return invalid(path, "create subscriptions through an action");
                 case "egressReference":
                     return () => ({ egress: value.value.egress });
                 case "ontologyReference": {

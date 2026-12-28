@@ -1,4 +1,4 @@
-import { createFoundryUserObjectType } from "@party-stack/foundry-ontology/users";
+import { createFoundryUserObjectType } from "@party-stack/foundry-ontology/admin";
 import { AttachmentContentConstraint, Type, type OntologyIR, type TypeDef } from "@party-stack/ontology-spec";
 import { foundryUserToUser } from "./user";
 

@@ -1,5 +1,6 @@
+import { onEnter } from "@party-stack/ontology-spec";
 import { module, schema as s } from "@party-stack/ontology-spec";
-import { createOntology, updateObject } from "@party-stack/ontology-spec/program";
+import { createOntology, updateObject, subscribe } from "@party-stack/ontology-spec/program";
 import { eq as equal, queryBuilder } from "@party-stack/ontology-spec/query";
 import { context, field, literal, selectField, sub, eq } from "@party-stack/ontology-spec/query/ir";
 import { buildModule } from "@party-stack/ontology-storage/module";
@@ -32,6 +33,11 @@ const schema = {
     id: "pad",
     context: { type: s.struct({ tenant: s.string(), user: s.string() }) },
     objectTypes: {
+        Automation: s.objectType({
+            primaryKey: "id",
+            properties: { id: s.string(), subscription: s.subscription() },
+        }),
+
         Run: s.objectType({ primaryKey: "id", properties: fields }),
         Credit: s.objectType({ primaryKey: "id", properties: { id: s.string(), author: s.string() } }),
     },
@@ -39,6 +45,7 @@ const schema = {
 export const contract = s.ontology({
     ...schema,
     actionTypes: {
+        register: s.actionType({ parameters: { id: s.string(), definition: s.unknown() } }),
         append: s.actionType({ parameters: input }),
         review: s.actionType({ parameters: { run: s.objectReference("Run") }, returnType: s.workflowRun() }),
         acknowledge: s.actionType({ parameters: { run: s.objectReference("Run") } }),
@@ -47,6 +54,12 @@ export const contract = s.ontology({
 const owned = s.ontology({
     ...schema,
     actionTypes: (scope) => ({
+        register: s.actionType({
+            parameters: { id: s.string(), definition: s.unknown() },
+            program: ({ id, definition }) => [
+                scope.createObject("Automation", { id, subscription: subscribe(definition) }),
+            ],
+        }),
         review: s.actionType({ parameters: { run: s.objectReference("Run") }, returnType: s.workflowRun() }),
         acknowledge: s.actionType({
             parameters: { run: scope.objectReference("Run") },
@@ -64,6 +77,11 @@ const owned = s.ontology({
         functions: [{ function: "preview", check: literal(true) }],
         objects: {
             select: [
+                sub("registered", {
+                    from: { source: { objectType: "Automation" }, binding: "a" },
+                    where: eq(context("user"), literal("service")),
+                    select: ["id", "subscription"].map((p) => selectField(p, field("a", p))),
+                }),
                 sub("credits", {
                     from: { source: { objectType: "Credit" }, binding: "c" },
                     select: ["id", "author"].map((p) => selectField(p, field("c", p))),
@@ -75,6 +93,7 @@ const owned = s.ontology({
             ],
         },
         actions: [
+            { actionType: "register", check: eq(context("user"), literal("service")) },
             { actionType: "review", check: eq(context("user"), literal("service")) },
             { actionType: "acknowledge", check: eq(context("user"), literal("service")) },
             {
@@ -109,10 +128,12 @@ export const release = buildModule(
                 },
             },
         },
-        automations: ({ onEnter }) => ({
-            respond: onEnter(waiting, { action: "acknowledge" }),
-            review: onEnter(held, { action: "review" }),
-        }),
+        objects: {
+            Automation: [
+                { id: "respond", subscription: onEnter(waiting, { actionType: "acknowledge" }) },
+                { id: "review", subscription: onEnter(held, { actionType: "review" }) },
+            ],
+        },
         imports: { ...imports, notes: { ontology: notes, version: "^3.0.0" } },
         functions: { preview: { external: "preview", version: "1" } },
     })

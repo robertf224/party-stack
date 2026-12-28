@@ -1,0 +1,120 @@
+import { BackendError, supportsActionRetry } from "@party-stack/ontology-backend";
+import { type SubscriptionDefinition, type OntologyIR, type QueryDocument } from "@party-stack/ontology-spec";
+import { validateSubscription } from "@party-stack/ontology-spec/effect";
+import { Runtime } from "@party-stack/runtime";
+import { Clock, Effect } from "effect";
+import { backendDocument } from "./backend.js";
+import { dispatchAction, receiptWindow, sourceIssue, type SubscriptionSource } from "./delivery.js";
+import { fingerprint } from "./identity.js";
+import { ownedDocument } from "./owned.js";
+import { installRule, lastTick } from "./runner.js";
+
+type Row = Record<string, unknown>;
+
+export const invalid = (message: string) =>
+    new BackendError({ operation: "subscription", kind: "InvalidConfiguration", message, retryable: false });
+
+function checkSource(ir: OntologyIR, source: SubscriptionSource) {
+    const issue = sourceIssue(ir, source);
+    if (issue) throw invalid(issue);
+}
+
+function observedQuery<T>(
+    ir: OntologyIR,
+    source: SubscriptionSource,
+    document: QueryDocument,
+    root: string,
+    targeted: boolean
+) {
+    const { backend, owner } = source;
+    const project = (result: Row) => {
+        const rows = result[root];
+        if (!Array.isArray(rows)) throw new TypeError("Missing subscription query result.");
+        return rows as T[];
+    };
+    return owner
+        ? ownedDocument(owner, backend, document, project, targeted, source.maintain)
+        : backendDocument(backend, ir, document, project, source.recheckMs);
+}
+
+type Plan = ReturnType<typeof validateSubscription>;
+/** The clock is a one-row relation. No timer per occurrence and no drift
+ * from actual dispatch time. The same membership engine handles retries. */
+export function intervalQuery(intervalMs: number, previous?: ReturnType<typeof lastTick>) {
+    const read = Effect.gen(function* () {
+        const now = yield* Clock.currentTimeMillis;
+        const prior = previous && (yield* previous);
+        const latest = Math.floor(now / intervalMs) * intervalMs;
+        // A new tick can replace missed ticks, never an action whose outcome
+        // is still unknown. Finish that receipt first, then catch up once.
+        if (prior?.retry !== undefined && prior.tick < latest)
+            return { rows: [{ tick: String(prior.tick) }], next: Math.max(prior.retry, now) };
+        const tick = Math.max(prior?.tick ?? latest, latest);
+        const next = tick + intervalMs;
+        return { rows: [{ tick: String(tick) }], next: Number.isSafeInteger(next) ? next : undefined };
+    });
+    return { read, observe: () => Effect.void };
+}
+export function entryKey(plan: Plan) {
+    return (row: Row) => {
+        if (plan.kind === "onSchedule") return String(row.tick);
+        const key = row[plan.key];
+        return plan.keyType === "integer"
+            ? Number.isSafeInteger(key)
+                ? String(key)
+                : ""
+            : typeof key === "string"
+              ? key
+              : "";
+    };
+}
+export function prepareRule(
+    ir: OntologyIR,
+    source: SubscriptionSource,
+    name: string,
+    rule: SubscriptionDefinition,
+    guard?: Effect.Effect<void, BackendError>
+) {
+    const { backend } = source;
+    checkSource(ir, source);
+    const plan = validateSubscription(ir, rule);
+    const { action } = plan;
+    if (!supportsActionRetry(backend, action.name))
+        throw invalid("The action must accept idempotent retries.");
+    const parameters = (row: Row) =>
+        plan.kind === "onSchedule"
+            ? plan.parameters
+            : Object.fromEntries(
+                  action.parameters.flatMap(({ name }) =>
+                      Object.hasOwn(row, name) ? [[name, row[name]]] : []
+                  )
+              );
+    const key = entryKey(plan);
+    return Effect.flatMap(Runtime, ({ tables }) => {
+        const query =
+            plan.kind === "onSchedule"
+                ? intervalQuery(plan.intervalMs, lastTick(tables, name))
+                : observedQuery<Row>(ir, source, plan.query, plan.root.name, true);
+        return installRule<Row, BackendError>(
+            {
+                name,
+                query,
+                key,
+                concurrency: plan.kind === "onEnter" ? plan.concurrency : undefined,
+                run: (row, { id }, replay) =>
+                    dispatchAction(
+                        backend,
+                        { name: action.name, id, parameters: parameters(row) },
+                        replay,
+                        source.owner,
+                        guard
+                    ),
+            },
+            {
+                signature: (row) => fingerprint([backend.sourceId, action.name, parameters(row)]),
+                windowMs: receiptWindow(source),
+            },
+            guard !== undefined
+        );
+    });
+}

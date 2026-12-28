@@ -16,9 +16,13 @@
             "types": "./lib/index.d.ts",
             "default": "./lib/index.js"
         },
-        "./users": {
-            "types": "./lib/users/index.d.ts",
-            "default": "./lib/users/index.js"
+        "./admin": {
+            "types": "./lib/admin/index.d.ts",
+            "default": "./lib/admin/index.js"
+        },
+        "./automate": {
+            "types": "./lib/automate/index.d.ts",
+            "default": "./lib/automate/index.js"
         },
         "./meta": {
             "types": "./lib/meta/index.d.ts",
@@ -37,6 +41,7 @@
         "@osdk/client.unstable": "^2.103.0",
         "@osdk/foundry.admin": "^2.92.0",
         "@osdk/foundry.core": "^2.92.0",
+        "@osdk/foundry.filesystem": "^2.92.0",
         "@osdk/foundry.functions": "^2.92.0",
         "@osdk/foundry.mediasets": "^2.92.0",
         "@osdk/foundry.ontologies": "^2.92.0",
@@ -54,6 +59,7 @@
         "zod": "^4.4.3"
     },
     "devDependencies": {
+        "@effect/vitest": "^4.1.7",
         "@party-stack/build-config": "workspace:*",
         "@party-stack/ontology-server": "workspace:*",
         "@types/node": "^24.10.1",

@@ -122,7 +122,7 @@ export type RowRef<O extends OntologyDefinition, N extends string, S extends Exp
  * A reference: any property read returns a reference one level deeper. Symbols reach the
  * expression underneath, so object properties never clash with it.
  */
-const refOf = (ir: Expression): never =>
+export const refOf = (ir: Expression): never =>
     new Proxy(new TypedExpr(ir, new Map()), {
         get: (target, key) =>
             typeof key === "string"
@@ -307,6 +307,11 @@ export const createOntology = <
 >(
     target: Id | (OntologyIR & { readonly id?: Id; readonly Type?: Model })
 ): Expr<OntologyReference<Id, Model>> => expr(IRExpression.createOntology(referenceTarget(target)));
+/** The expression describes an allocation. Only the committing action issues the handle. */
+export const subscribe = (
+    definition: import("../subscriptions.js").SubscriptionDefinition | Expr<unknown, "row">
+): Expr<import("../utils/values.js").Subscription, "row"> =>
+    expr(IRExpression.subscribe(lower(definition)), definition);
 export const uuid = (): Expr<string> => expr(IRExpression.uuid());
 export const literal = <const T>(value: T): Expr<T> => expr(IRExpression.literal({ value }));
 /**

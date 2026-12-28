@@ -37,10 +37,10 @@ import type {
     SubsetWatchChange,
     SubsetWatchEvent,
 } from "@party-stack/ontology-backend";
-import type { AttachmentUpload, BackendSnapshot } from "@party-stack/ontology-backend";
+import type { AttachmentUpload } from "@party-stack/ontology-backend";
 import type { ObjectTypeDef, OntologyIR, TypeDef } from "@party-stack/ontology-spec";
 import type { AggregateSubset, ObjectSubset } from "@party-stack/ontology-spec/query/ir";
-import type { Filter, Query } from "@party-stack/ontology-storage";
+import type { Filter } from "@party-stack/ontology-storage";
 
 const KeySchema = Schema.Union([Schema.String, Schema.Finite]);
 /** The distinct primary keys an `eq` or `in` filter names. */
@@ -251,15 +251,6 @@ export const makeFoundryBackend = Effect.fn("FoundryBackend.make")(function* (op
     maxOverfetchFactor?: number;
     /** Default 10,000. `Infinity`, with `maxOverfetchFactor` set to `Infinity`, holds reads to no limit. */
     maxUnboundedRows?: number;
-    users?: {
-        objectType: string;
-        /** Stops once it has more than `maxRows` users, when given. */
-        loadSubset: (
-            query: Query,
-            signal: AbortSignal,
-            options?: { readonly maxRows?: number }
-        ) => Promise<BackendSnapshot>;
-    };
     submitAction: (invocation: ActionRequest) => Effect.Effect<
         | {
               result: Awaited<ReturnType<typeof Actions.applyWithOverrides>> & { operationId?: string };
@@ -390,7 +381,7 @@ export const makeFoundryBackend = Effect.fn("FoundryBackend.make")(function* (op
             const name = subset.from.source.objectType;
             yield* Effect.annotateCurrentSpan("objectType", name);
             const definition = options.ir.objectTypes.find((type) => type.name === name);
-            if (!definition || name === options.users?.objectType)
+            if (!definition)
                 return yield* new BackendError({
                     operation: "foundry.aggregateSubset",
                     kind: "NotImplemented",
@@ -467,22 +458,6 @@ export const makeFoundryBackend = Effect.fn("FoundryBackend.make")(function* (op
                     limits: allowance?.limits ?? limits,
                     reason,
                 });
-            if (subset.objectType === options.users?.objectType) {
-                const snapshot = yield* Effect.tryPromise({
-                    try: (signal) =>
-                        options.users!.loadSubset(
-                            query,
-                            signal,
-                            budget === Infinity ? undefined : { maxRows: budget }
-                        ),
-                    catch: unavailable,
-                });
-                if (snapshot.rows.length > budget || (snapshot.fetchedRows ?? 0) > budget)
-                    return yield* exceeded(
-                        "Foundry searches users only by user ID or a name prefix, and cannot sort or limit them. Filter by user ID, or narrow the prefix."
-                    );
-                return snapshot;
-            }
             if (!definition)
                 return yield* new BackendError({
                     operation: "foundry.loadSubset",
@@ -720,7 +695,7 @@ export const makeFoundryBackend = Effect.fn("FoundryBackend.make")(function* (op
                     const targets = new Map<string, Set<string | number> | undefined>();
                     const add = (objectType: string, rawKey?: unknown) => {
                         const definition = options.ir.objectTypes.find((type) => type.name === objectType);
-                        if (!definition || objectType === options.users?.objectType) return;
+                        if (!definition) return;
                         const key =
                             rawKey === undefined
                                 ? undefined
@@ -760,11 +735,6 @@ export const makeFoundryBackend = Effect.fn("FoundryBackend.make")(function* (op
                 catch: (cause) => invalidResponse("foundry.applyAction", cause),
             });
         }),
-        // Admin users have no ontology websocket feed; the Replica owns this polling lifetime.
-        refresh: (subset: ObjectSubset) =>
-            subset.from.source.objectType === options.users?.objectType
-                ? { pollIntervalMs: 60_000 }
-                : undefined,
         supports: (document) => {
             const root = document.select[0];
             if (document.select.length === 1 && root?.kind === "sub" && root.value.query.groupBy)
@@ -776,52 +746,44 @@ export const makeFoundryBackend = Effect.fn("FoundryBackend.make")(function* (op
                 execute: !request ? "unsupported" : request.where ? "inexact" : "exact",
                 candidatePaging: "cursor",
                 watch:
-                    watcher &&
-                    request &&
-                    request.from.source.objectType !== options.users?.objectType &&
-                    !request.page &&
-                    !request.orderBy?.length
-                        ? "exact"
-                        : "unsupported",
+                    watcher && request && !request.page && !request.orderBy?.length ? "exact" : "unsupported",
             };
         },
         watch: watcher
             ? watchObjects((request: ObjectSubset) =>
-                  request.from.source.objectType === options.users?.objectType
-                      ? undefined
-                      : Effect.gen(function* () {
-                            const subset = yield* compileObjectSubset(options.ir, request, options.context);
-                            const definition = options.ir.objectTypes.find(
-                                (type) => type.name === subset.objectType
-                            )!;
-                            // Struct-field filters aren't sent to subscriptions: Foundry's subscription
-                            // service hasn't been checked with them, and a watch whose filter matched
-                            // nothing would go quiet without an error. The broader watch is rechecked
-                            // locally.
-                            const filter = subsetFilter(
-                                subset.query?.where,
-                                arrayProperties(options.ir, definition),
-                                nullFreeProperties(options.ir, definition)
-                            );
-                            return yield* acquireWatch(
-                                watcher.subscribe(
-                                    filter
-                                        ? {
-                                              type: "filter",
-                                              objectSet: { type: "base", objectType: subset.objectType },
-                                              where: filter,
-                                          }
-                                        : { type: "base", objectType: subset.objectType }
-                                ),
-                                (updates) =>
-                                    foundryWatchChanges(
-                                        updates,
-                                        subset.objectType,
-                                        definition.primaryKey,
-                                        options.decodeObject
-                                    )
-                            );
-                        })
+                  Effect.gen(function* () {
+                      const subset = yield* compileObjectSubset(options.ir, request, options.context);
+                      const definition = options.ir.objectTypes.find(
+                          (type) => type.name === subset.objectType
+                      )!;
+                      // Struct-field filters aren't sent to subscriptions: Foundry's subscription
+                      // service hasn't been checked with them, and a watch whose filter matched
+                      // nothing would go quiet without an error. The broader watch is rechecked
+                      // locally.
+                      const filter = subsetFilter(
+                          subset.query?.where,
+                          arrayProperties(options.ir, definition),
+                          nullFreeProperties(options.ir, definition)
+                      );
+                      return yield* acquireWatch(
+                          watcher.subscribe(
+                              filter
+                                  ? {
+                                        type: "filter",
+                                        objectSet: { type: "base", objectType: subset.objectType },
+                                        where: filter,
+                                    }
+                                  : { type: "base", objectType: subset.objectType }
+                          ),
+                          (updates) =>
+                              foundryWatchChanges(
+                                  updates,
+                                  subset.objectType,
+                                  definition.primaryKey,
+                                  options.decodeObject
+                              )
+                      );
+                  })
               )
             : undefined,
     });

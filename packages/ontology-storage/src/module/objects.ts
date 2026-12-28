@@ -1,0 +1,170 @@
+import {
+    SubscriptionDefinitionSchema,
+    compileEffectStruct,
+    validateSubscription,
+} from "@party-stack/ontology-spec/effect";
+import { handleTypes, resolveType, unwrapType } from "@party-stack/ontology-spec/utils";
+import { Schema } from "effect";
+import { objectFor } from "./actions.js";
+import type { Key } from "../model.js";
+import type {
+    SubscriptionDefinition,
+    ReleaseManifest,
+    OntologyIR,
+    ObjectGroup,
+    ModuleObjects,
+} from "@party-stack/ontology-spec";
+
+export interface ModuleObject {
+    /** Absent for objects owned directly by this ontology. */
+    readonly target?: OntologyIR;
+    readonly objectType: string;
+    readonly key: Key;
+    readonly properties: Record<string, unknown>;
+    readonly subscriptions: Readonly<Record<string, SubscriptionDefinition>>;
+}
+const decode = Schema.decodeUnknownSync(SubscriptionDefinitionSchema, { onExcessProperty: "error" });
+
+/** One interpretation at every target, before reading credentials or writing
+ * state. A module supplies values and resource definitions, never live IDs. */
+export function moduleObjects({
+    ontology: ir,
+    objects,
+}: Pick<ReleaseManifest, "ontology" | "objects">): ModuleObject[] {
+    if (!objects) return [];
+    const result: ModuleObject[] = [];
+    const groups: readonly ObjectGroup[] = Array.isArray(objects) ? objects : [{ values: objects }];
+    const targets = new Set<string | undefined>();
+    for (const { ontology: target, values } of groups) {
+        if (target && (!target.id?.trim() || target.id === ir.id))
+            throw new TypeError("Expected a distinct system ontology ID.");
+        if (targets.has(target?.id)) throw new TypeError("Group managed objects for each ontology together.");
+        targets.add(target?.id);
+        result.push(...readObjects(target ?? ir, values, ir).map((o) => (target ? { ...o, target } : o)));
+    }
+    return result;
+}
+function readObjects(ir: OntologyIR, objects: ObjectGroup["values"], domain: OntologyIR) {
+    const result: ModuleObject[] = [];
+    const types = new Map(ir.types.map((t) => [t.name, t.type]));
+    for (const [name, rows] of Object.entries(objects)) {
+        const type = ir.objectTypes.find((t) => t.name === name);
+        if (!type || !Array.isArray(rows))
+            throw new TypeError("Expected declarations for a known object type: " + name);
+        const properties = type.properties.filter((p) => !Array.from(handleTypes(p.type, types)).length);
+        const resources = type.properties.filter((p) => !properties.includes(p));
+        const parse = Schema.decodeUnknownSync(Schema.toEncoded(compileEffectStruct(ir, properties)), {
+            onExcessProperty: "error",
+        });
+        const seen = new Set<Key>();
+        for (const row of rows) {
+            const values = { ...row };
+            const subscriptions: Record<string, SubscriptionDefinition> = Object.create(null);
+            for (const property of resources) {
+                const { isOptional, type: inner } = unwrapType(resolveType(ir, property.type));
+                const value = values[property.name];
+                delete values[property.name];
+                if (isOptional && value === undefined) continue;
+                if (resolveType(ir, inner).kind !== "subscription")
+                    throw new TypeError("Only a direct subscription property can allocate a managed handle.");
+                try {
+                    const definition = decode(value);
+                    const plan = validateSubscription(domain, definition);
+                    subscriptions[property.name] =
+                        definition.kind === "onEnter" && plan.kind === "onEnter"
+                            ? { ...definition, key: plan.key }
+                            : definition;
+                } catch (cause) {
+                    throw new TypeError(`Invalid subscription for ${name}.${property.name}.`, { cause });
+                }
+            }
+            const parsed = parse(values);
+            const key = parsed[type.primaryKey];
+            if (
+                (typeof key !== "string" && typeof key !== "number") ||
+                (typeof key === "string" && !key.trim()) ||
+                seen.has(key)
+            )
+                throw new TypeError("Expected a unique, stable primary key for each managed object.");
+            seen.add(key);
+            result.push({ objectType: name, key, properties: parsed, subscriptions });
+        }
+    }
+    return result;
+}
+
+/** Preserve target contracts in the release hash without exposing them in
+ * the client's ontology or importing them into a function environment. */
+export function canonicalObjects(
+    manifest: Pick<ReleaseManifest, "ontology" | "objects">
+): ModuleObjects | undefined {
+    type Rows = Record<string, Record<string, unknown>[]>;
+    const groups = new Map<OntologyIR | undefined, Rows>();
+    for (const row of moduleObjects(manifest)) {
+        let batch = groups.get(row.target);
+        if (!batch) {
+            batch = Object.create(null) as Rows;
+            groups.set(row.target, batch);
+        }
+        (batch[row.objectType] ??= []).push({ ...row.properties, ...row.subscriptions });
+    }
+    if (groups.size === 0) return;
+    if (groups.size === 1 && groups.has(undefined)) return groups.get(undefined)!;
+    return [...groups].map(([ontology, values]) => (ontology ? { ontology, values } : { values }));
+}
+
+/** A delivery is addressed by the actual slot that owns its handle. */
+export function moduleSubscriptions(manifest: Pick<ReleaseManifest, "ontology" | "objects">) {
+    return moduleObjects(manifest).flatMap(({ objectType, key, subscriptions, target }) =>
+        Object.entries(subscriptions).map(([property, definition]) => ({
+            ...(target && { ontology: target.id }),
+            objectType,
+            key,
+            property,
+            definition,
+        }))
+    );
+}
+
+/** Invert only a single, transparent write. Names of actions and parameters
+ * are arbitrary. An extra write, a custom implementation or an ambiguous
+ * choice requires explicit support before it can be installed automatically. */
+export function planObjectAction(
+    manifest: ReleaseManifest,
+    target: Pick<ModuleObject, "objectType" | "key">,
+    operation: "createObject" | "updateObject" | "deleteObject",
+    properties: Record<string, unknown> = {},
+    subscriptions: ModuleObject["subscriptions"] = {}
+) {
+    const { objectType, key } = target;
+    const matches: { name: string; parameters: Record<string, unknown> }[] = [];
+    for (const action of manifest.ontology.actionTypes) {
+        if (action.logic.length !== 1 || Object.hasOwn(manifest.implementation?.actions ?? {}, action.name))
+            continue;
+        const step = action.logic[0]!;
+        if (step.kind !== operation || objectFor(action, step) !== objectType) continue;
+        const parameters: Record<string, unknown> = Object.create(null);
+        if (step.kind !== "createObject") parameters[step.value.object.name] = key;
+        const remaining = new Set([...Object.keys(properties), ...Object.keys(subscriptions)]);
+        if (
+            step.kind !== "deleteObject" &&
+            !step.value.values.every(({ property, value }) => {
+                if (property.length !== 1 || !remaining.delete(property[0]!)) return false;
+                const field = property[0]!;
+                const allocate = value.kind === "subscribe";
+                if (allocate !== Object.hasOwn(subscriptions, field)) return false;
+                const input = value.kind === "subscribe" ? value.value.expression : value;
+                if (input.kind !== "inputReference" || Object.hasOwn(parameters, input.value.name))
+                    return false;
+                parameters[input.value.name] = allocate ? subscriptions[field] : properties[field];
+                return true;
+            })
+        )
+            continue;
+        if (remaining.size || action.parameters.some((p) => !Object.hasOwn(parameters, p.name))) continue;
+        matches.push({ name: action.name, parameters });
+    }
+    if (matches.length !== 1)
+        throw new TypeError("Expected exactly one portable " + operation + " action for " + objectType + ".");
+    return matches[0]!;
+}

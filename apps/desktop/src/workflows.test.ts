@@ -4,7 +4,9 @@ import { join } from "node:path";
 import { nodePlatform } from "@party-stack/node-runtime";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { makeHost } from "@party-stack/ontology-host";
+import { onEnter } from "@party-stack/ontology-spec";
 import { schema as s } from "@party-stack/ontology-spec";
+import { subscribe } from "@party-stack/ontology-spec/program";
 import { eq, queryBuilder } from "@party-stack/ontology-spec/query";
 import { build, module } from "@party-stack/ontology/module";
 import { Effect, Schedule } from "effect";
@@ -20,11 +22,22 @@ const install = { app: s.string(), release: s.string() };
 const catalog = s.ontology({
     id: "review",
     objectTypes: {
+        Automation: s.objectType({
+            primaryKey: "id",
+            properties: { id: s.string(), subscription: s.subscription() },
+        }),
+
         Approval: s.objectType({ primaryKey: "id", properties: approval }),
         Queued: s.objectType({ primaryKey: "app", properties: install }),
         Install: s.objectType({ primaryKey: "app", properties: install }),
     },
     actionTypes: ({ createObject }) => ({
+        register: s.actionType({
+            parameters: { id: s.string(), definition: s.unknown() },
+            program: ({ id, definition }) => [
+                createObject("Automation", { id, subscription: subscribe(definition) }),
+            ],
+        }),
         enqueue: s.actionType({
             parameters: {},
             program: () => queued.map((item) => createObject("Queued", item)),
@@ -37,14 +50,19 @@ const catalog = s.ontology({
 const release = build(
     module({
         ontology: catalog,
-        automations: ({ onEnter }) => ({
-            review: onEnter(
-                queryBuilder<typeof catalog.Type>()
-                    .from({ q: "Queued" })
-                    .select(({ q }) => ({ app: q.app, release: q.release })),
-                { action: "request", concurrency: 4 }
-            ),
-        }),
+        objects: {
+            Automation: [
+                {
+                    id: "review",
+                    subscription: onEnter(
+                        queryBuilder<typeof catalog.Type>()
+                            .from({ q: "Queued" })
+                            .select(({ q }) => ({ app: q.app, release: q.release })),
+                        { actionType: "request", concurrency: 4 }
+                    ),
+                },
+            ],
+        },
         actions: {
             request: {
                 workflow: ({ query, waitFor, parameters, invoke }) => {
@@ -74,7 +92,7 @@ test.each(["manual", "automatic"])(
                 : [{ id: "queue", name: "enqueue", parameters: {} }];
         const boot = Effect.gen(function* () {
             const host = yield* makeHost({ resolvePrincipal: ({ user }) => Effect.succeed({ user }) });
-            yield* host.deploy("apps", release, { runAs: "installer" });
+            yield* host.deploy("apps", release, { user: "installer" });
             const view = yield* (yield* host.bind("apps", catalog)).get({ user: "editor" });
             const worker = yield* (yield* host.bind("apps", catalog)).get({ user: "installer" });
             const dashboard = yield* (mode === "manual" ? view : worker).workflows!;

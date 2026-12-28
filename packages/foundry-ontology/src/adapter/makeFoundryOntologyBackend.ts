@@ -28,6 +28,7 @@ import { FOUNDRY_CURRENT_USER_CONTEXT_FIELD } from "../context.js";
 import { getFoundryActionOverrideParameterMapping } from "../meta/convertMetaActionType.js";
 import { getFoundryAttachmentKind } from "../meta/foundryAttachmentMetadata.js";
 import { toFoundryActionTypeName } from "../utils/actionTypeName.js";
+import { withRequestSignal } from "../utils/withRequestSignal.js";
 import { makeFoundryBackend } from "./backend.js";
 import { makeFoundryEncryptedValues } from "./encrypted.js";
 import { foundryActionError } from "./foundryActionError.js";
@@ -45,14 +46,12 @@ import type { OntologyClient } from "@party-stack/foundry-client";
 import type {
     AttachmentUpload,
     BackendAttachments,
-    BackendSnapshot,
     ValidationReport,
     ActionReceipt,
 } from "@party-stack/ontology-backend";
 type PartialAttachmentMetadata = Types.Mutable<Effect.Success<ReturnType<BackendAttachments["metadata"]>>>;
 type OntologyAttachmentIdMapping = NonNullable<ActionReceipt["attachmentIdMappings"]>[number];
 import type { attachment } from "@party-stack/ontology-spec/values";
-import type { Query } from "@party-stack/ontology-storage";
 
 const attachmentFailure = (kind: "InvalidRequest" | "InvalidResponse", message: string) =>
     new BackendError({
@@ -97,24 +96,6 @@ export function isFoundryNotFoundError(error: unknown): boolean {
         errorCode?: unknown;
     };
     return foundryError.statusCode === 404 || foundryError.errorCode === "NOT_FOUND";
-}
-
-export interface FoundryUsersIntegration {
-    objectType: string;
-    /** Stop at the first page over `maxRows` and report its full count in `fetchedRows` with
-     * `complete: false`. The backend rejects a read that fetched or returned more than `maxRows`. */
-    loadSubset(
-        client: OntologyClient,
-        query: Query,
-        signal: AbortSignal,
-        options?: { readonly maxRows?: number }
-    ): Promise<BackendSnapshot>;
-    getAttachmentContent?(client: OntologyClient, attachment: attachment): Promise<ByteInput | undefined>;
-    getAttachmentMetadata?(
-        client: OntologyClient,
-        attachment: attachment,
-        selection: readonly (keyof PartialAttachmentMetadata)[]
-    ): Promise<PartialAttachmentMetadata | undefined>;
 }
 
 type ApplyActionResult = Awaited<ReturnType<typeof Actions.applyWithOverrides>> & {
@@ -236,7 +217,6 @@ const prepareFoundryActionInvocation = Effect.fnUntraced(function* (options: {
 export interface FoundryOntologyBackendOptions {
     client: OntologyClient;
     ir: OntologyIR;
-    users?: FoundryUsersIntegration;
     watch?: boolean;
     /**
      * How many rows one object read may fetch, as a multiple of the `offset + limit` it asks for,
@@ -252,19 +232,6 @@ export interface FoundryOntologyBackendOptions {
      */
     maxUnboundedRows?: number;
     context?: Record<string, unknown>;
-}
-
-function withRequestSignal(client: OntologyClient, signal?: AbortSignal): OntologyClient {
-    return signal
-        ? {
-              ...client,
-              fetch: (input, init) =>
-                  client.fetch(input, {
-                      ...init,
-                      signal: init?.signal ? AbortSignal.any([signal, init.signal]) : signal,
-                  }),
-          }
-        : client;
 }
 
 export const makeFoundryOntologyBackend = Effect.fn("Foundry.makeBackend")(function* (
@@ -373,15 +340,6 @@ export const makeFoundryOntologyBackend = Effect.fn("Foundry.makeBackend")(funct
         const fromFull = (input: ByteInput) =>
             range ? sliceByteSource(input, range.offset, range.length) : byteSource(input);
         const onError = (cause: unknown) => classifyFoundryFailure(operation, cause);
-        const users = opts.users;
-        if (users?.getAttachmentContent) {
-            const userContent = yield* call(
-                (client) => users.getAttachmentContent!(client, value),
-                onError,
-                keepUntil
-            );
-            if (userContent) return fromFull(userContent);
-        }
         const media = decodeFoundryMediaId(value.id);
         if (media) {
             const source = value.source;
@@ -473,14 +431,6 @@ export const makeFoundryOntologyBackend = Effect.fn("Foundry.makeBackend")(funct
         operation: string
     ): Effect.fn.Return<PartialAttachmentMetadata, BackendError> {
         const onError = (cause: unknown) => classifyFoundryFailure(operation, cause);
-        const users = opts.users;
-        if (users?.getAttachmentMetadata) {
-            const userMetadata = yield* call(
-                (client) => users.getAttachmentMetadata!(client, value, selection),
-                onError
-            );
-            if (userMetadata) return userMetadata;
-        }
         const media = decodeFoundryMediaId(value.id);
         if (!media) {
             const metadata = yield* call((client) => Attachments.get(client, value.id), onError);
@@ -945,11 +895,6 @@ export const makeFoundryOntologyBackend = Effect.fn("Foundry.makeBackend")(funct
         maxOverfetchFactor: opts.maxOverfetchFactor,
         maxUnboundedRows: opts.maxUnboundedRows,
         encrypted: makeFoundryEncryptedValues(opts.client, opts.ir),
-        users: opts.users && {
-            objectType: opts.users.objectType,
-            loadSubset: (query, signal, settings) =>
-                opts.users!.loadSubset(opts.client, query, signal, settings),
-        },
         submitAction: (invocation) =>
             submitAction(invocation.id, invocation.name, invocation.parameters, invocation.attachmentUploads),
         decodeObject: (objectType, value) => codec.decodeObject(objectType, value),

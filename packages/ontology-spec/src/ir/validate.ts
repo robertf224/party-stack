@@ -95,6 +95,7 @@ function validateTypeDef(
         case "date":
         case "timestamp":
         case "geopoint":
+        case "subscription":
         case "unknown":
             return [];
 

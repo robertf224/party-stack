@@ -1,6 +1,6 @@
-import { automate, ownedQuery } from "@party-stack/ontology-automations";
 import { BackendError, classifyBackendFailure } from "@party-stack/ontology-backend";
 import { and, eq, gt, lte, ne, or, queryBuilder } from "@party-stack/ontology-spec/query";
+import { subscribeToQuery } from "@party-stack/ontology-subscriptions";
 import { Runtime } from "@party-stack/runtime";
 import { Effect } from "effect";
 import { Temporal } from "temporal-polyfill";
@@ -87,18 +87,20 @@ export const maintainConnect = Effect.fn("Connect.schedule")(function* (
         const expirySchedule =
             options.startMaintenance === false
                 ? undefined
-                : yield* automate({
+                : yield* subscribeToQuery(persistence, {
                       name: name("expiry"),
                       includeExisting: true,
-                      query: ownedQuery(persistence, expiry, (heads) =>
-                          Object.entries(heads)
-                              .flatMap(([type, rows]) => {
-                                  const row = rows[0];
-                                  return row?.at ? [{ type, id: row.id, at: row.at }] : [];
-                              })
-                              .sort((a, b) => Temporal.Instant.compare(a.at, b.at))
-                              .slice(0, 1)
-                      ),
+                      query: expiry,
+                      rows: (read) =>
+                          Effect.map(read, (heads) =>
+                              Object.entries(heads)
+                                  .flatMap(([type, rows]) => {
+                                      const row = rows[0];
+                                      return row?.at ? [{ type, id: row.id, at: row.at }] : [];
+                                  })
+                                  .sort((a, b) => Temporal.Instant.compare(a.at, b.at))
+                                  .slice(0, 1)
+                          ),
                       key: (row) => JSON.stringify([row.type, row.id]),
                       revision: (row) => String(row.at),
                       // Waking before an exact expiry would acknowledge an
@@ -117,10 +119,10 @@ export const maintainConnect = Effect.fn("Connect.schedule")(function* (
         const refresh =
             before === undefined
                 ? undefined
-                : yield* automate({
+                : yield* subscribeToQuery(persistence, {
                       name: name("refresh"),
                       includeExisting: true,
-                      query: ownedQuery(persistence, renewable),
+                      query: renewable,
                       key: "id",
                       // The selection above excludes connections without a deadline.
                       revision: (row) => JSON.stringify([row.application, row.expiresAt!.toString()]),

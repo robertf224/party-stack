@@ -125,9 +125,6 @@ importers:
       '@party-stack/ontology':
         specifier: workspace:*
         version: link:../../packages/ontology
-      '@party-stack/ontology-automations':
-        specifier: workspace:*
-        version: link:../../packages/ontology-automations
       '@party-stack/ontology-backend':
         specifier: workspace:*
         version: link:../../packages/ontology-backend
@@ -149,6 +146,9 @@ importers:
       '@party-stack/ontology-storage':
         specifier: workspace:*
         version: link:../../packages/ontology-storage
+      '@party-stack/ontology-subscriptions':
+        specifier: workspace:*
+        version: link:../../packages/ontology-subscriptions
       '@party-stack/runtime':
         specifier: workspace:*
         version: link:../../packages/runtime
@@ -1172,9 +1172,6 @@ importers:
 
   packages/connect:
     dependencies:
-      '@party-stack/ontology-automations':
-        specifier: workspace:*
-        version: link:../ontology-automations
       '@party-stack/ontology-backend':
         specifier: workspace:*
         version: link:../ontology-backend
@@ -1184,6 +1181,9 @@ importers:
       '@party-stack/ontology-storage':
         specifier: workspace:*
         version: link:../ontology-storage
+      '@party-stack/ontology-subscriptions':
+        specifier: workspace:*
+        version: link:../ontology-subscriptions
       '@party-stack/runtime':
         specifier: workspace:*
         version: link:../runtime
@@ -1327,9 +1327,6 @@ importers:
 
   packages/durable-object-runtime:
     dependencies:
-      '@party-stack/ontology-automations':
-        specifier: workspace:*
-        version: link:../ontology-automations
       '@party-stack/ontology-backend':
         specifier: workspace:*
         version: link:../ontology-backend
@@ -1345,6 +1342,9 @@ importers:
       '@party-stack/ontology-storage':
         specifier: workspace:*
         version: link:../ontology-storage
+      '@party-stack/ontology-subscriptions':
+        specifier: workspace:*
+        version: link:../ontology-subscriptions
       '@party-stack/runtime':
         specifier: workspace:*
         version: link:../runtime
@@ -1624,6 +1624,9 @@ importers:
       '@osdk/foundry.core':
         specifier: ^2.92.0
         version: 2.92.0
+      '@osdk/foundry.filesystem':
+        specifier: ^2.92.0
+        version: 2.92.0
       '@osdk/foundry.functions':
         specifier: ^2.92.0
         version: 2.92.0
@@ -1670,6 +1673,9 @@ importers:
         specifier: ^4.4.3
         version: 4.4.3
     devDependencies:
+      '@effect/vitest':
+        specifier: 4.1.7
+        version: 4.1.7(effect@4.1.7)(vitest@5.1.2)
       '@party-stack/build-config':
         specifier: workspace:*
         version: link:../build-config
@@ -2057,46 +2063,6 @@ importers:
         specifier: 'catalog:'
         version: 1.9.0(@types/node@24.10.1)(@vitejs/devtools@0.7.6)(@vitest/browser-playwright@5.1.2(@voidzero-dev/vite-plus-core@8.4.0)(playwright@1.61.1)(vitest@5.1.2))(@vitest/ui@5.1.2(vitest@5.1.2))(esbuild@0.28.2)(jiti@2.6.1)(jsdom@27.2.0)(playwright@1.61.1)(terser@5.51.2)(tsx@4.20.6)(typescript@7.0.2)(yaml@2.9.1)
 
-  packages/ontology-automations:
-    dependencies:
-      '@party-stack/ontology-backend':
-        specifier: workspace:*
-        version: link:../ontology-backend
-      '@party-stack/ontology-spec':
-        specifier: workspace:*
-        version: link:../ontology-spec
-      '@party-stack/ontology-storage':
-        specifier: workspace:*
-        version: link:../ontology-storage
-      '@party-stack/runtime':
-        specifier: workspace:*
-        version: link:../runtime
-      temporal-polyfill:
-        specifier: ^0.3.0
-        version: 0.3.0
-    devDependencies:
-      '@effect/vitest':
-        specifier: 4.1.7
-        version: 4.1.7(effect@4.1.7)(vitest@5.1.2)
-      '@party-stack/build-config':
-        specifier: workspace:*
-        version: link:../build-config
-      effect:
-        specifier: 4.1.7
-        version: 4.1.7
-      typescript:
-        specifier: ~7.0.2
-        version: 7.0.2
-      vite:
-        specifier: npm:@voidzero-dev/vite-plus-core@8.4.0
-        version: '@voidzero-dev/vite-plus-core@8.4.0(@types/node@24.10.1)(@vitejs/devtools@0.7.6)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.2)(tsrs@7.1.0-beta.tsrs7)(tsx@4.20.6)(typescript@7.0.2)(yaml@2.9.1)'
-      vite-plus:
-        specifier: 'catalog:'
-        version: 1.9.0(@types/node@24.10.1)(@vitejs/devtools@0.7.6)(@vitest/browser-playwright@5.1.2(@voidzero-dev/vite-plus-core@8.4.0)(playwright@1.61.1)(vitest@5.1.2))(@vitest/ui@5.1.2(vitest@5.1.2))(esbuild@0.28.2)(jiti@2.7.0)(jsdom@27.2.0)(playwright@1.61.1)(terser@5.51.2)(tsx@4.20.6)(typescript@7.0.2)(yaml@2.9.1)
-      vitest:
-        specifier: 'catalog:'
-        version: 5.1.2(@types/node@24.10.1)(@vitest/browser-playwright@5.1.2(@voidzero-dev/vite-plus-core@8.4.0)(playwright@1.61.1)(vitest@5.1.2))(@vitest/browser-preview@5.1.2)(@vitest/ui@5.1.2(vitest@5.1.2))(@voidzero-dev/vite-plus-core@8.4.0)(jsdom@27.2.0)
-
   packages/ontology-backend:
     dependencies:
       '@party-stack/ontology-spec':
@@ -2233,9 +2199,6 @@ importers:
 
   packages/ontology-host:
     dependencies:
-      '@party-stack/ontology-automations':
-        specifier: workspace:*
-        version: link:../ontology-automations
       '@party-stack/ontology-backend':
         specifier: workspace:*
         version: link:../ontology-backend
@@ -2248,6 +2211,9 @@ importers:
       '@party-stack/ontology-storage':
         specifier: workspace:*
         version: link:../ontology-storage
+      '@party-stack/ontology-subscriptions':
+        specifier: workspace:*
+        version: link:../ontology-subscriptions
       '@party-stack/runtime':
         specifier: workspace:*
         version: link:../runtime
@@ -2556,6 +2522,46 @@ importers:
       '@types/semver':
         specifier: ^7.7.1
         version: 7.7.1
+      effect:
+        specifier: 4.1.7
+        version: 4.1.7
+      typescript:
+        specifier: ~7.0.2
+        version: 7.0.2
+      vite:
+        specifier: npm:@voidzero-dev/vite-plus-core@8.4.0
+        version: '@voidzero-dev/vite-plus-core@8.4.0(@types/node@24.10.1)(@vitejs/devtools@0.7.6)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.2)(tsrs@7.1.0-beta.tsrs7)(tsx@4.20.6)(typescript@7.0.2)(yaml@2.9.1)'
+      vite-plus:
+        specifier: 'catalog:'
+        version: 1.9.0(@types/node@24.10.1)(@vitejs/devtools@0.7.6)(@vitest/browser-playwright@5.1.2(@voidzero-dev/vite-plus-core@8.4.0)(playwright@1.61.1)(vitest@5.1.2))(@vitest/ui@5.1.2(vitest@5.1.2))(esbuild@0.28.2)(jiti@2.7.0)(jsdom@27.2.0)(playwright@1.61.1)(terser@5.51.2)(tsx@4.20.6)(typescript@7.0.2)(yaml@2.9.1)
+      vitest:
+        specifier: 'catalog:'
+        version: 5.1.2(@types/node@24.10.1)(@vitest/browser-playwright@5.1.2(@voidzero-dev/vite-plus-core@8.4.0)(playwright@1.61.1)(vitest@5.1.2))(@vitest/browser-preview@5.1.2)(@vitest/ui@5.1.2(vitest@5.1.2))(@voidzero-dev/vite-plus-core@8.4.0)(jsdom@27.2.0)
+
+  packages/ontology-subscriptions:
+    dependencies:
+      '@party-stack/ontology-backend':
+        specifier: workspace:*
+        version: link:../ontology-backend
+      '@party-stack/ontology-spec':
+        specifier: workspace:*
+        version: link:../ontology-spec
+      '@party-stack/ontology-storage':
+        specifier: workspace:*
+        version: link:../ontology-storage
+      '@party-stack/runtime':
+        specifier: workspace:*
+        version: link:../runtime
+      temporal-polyfill:
+        specifier: ^0.3.0
+        version: 0.3.0
+    devDependencies:
+      '@effect/vitest':
+        specifier: 4.1.7
+        version: 4.1.7(effect@4.1.7)(vitest@5.1.2)
+      '@party-stack/build-config':
+        specifier: workspace:*
+        version: link:../build-config
       effect:
         specifier: 4.1.7
         version: 4.1.7

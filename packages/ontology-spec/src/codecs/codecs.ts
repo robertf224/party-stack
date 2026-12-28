@@ -23,6 +23,8 @@ export const OntologyReference = <const Id extends string>(ontology: Id) =>
         source: Schema.optional(HandleSource),
     });
 
+export const Subscription = Schema.Struct({ subscriptionId: Schema.NonEmptyString });
+
 export const SourcedEgressReference = Schema.Struct({
     egress: Schema.NonEmptyString,
     source: HandleSource,

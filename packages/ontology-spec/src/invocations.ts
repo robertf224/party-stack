@@ -47,7 +47,7 @@ function compatible(ir: OntologyIR, source: TypeDef, target: TypeDef): boolean {
 
 export function actionParameters(ir: OntologyIR, name: string) {
     const action = ir.actionTypes.find((a) => a.name === name);
-    if (!action) throw new TypeError("Unknown automation action " + name + ".");
+    if (!action) throw new TypeError("Unknown subscription action " + name + ".");
     const bound = ir.policy?.actions?.find((a) => a.actionType === name)?.bind;
     return bound?.length
         ? {
@@ -65,7 +65,7 @@ export function checkArguments(
 ) {
     for (const [name, source] of fields) {
         if (!source || (name !== key && !parameters.some((p) => p.name === name)))
-            throw new TypeError("Unexpected automation field " + name + ".");
+            throw new TypeError("Unexpected subscription field " + name + ".");
     }
     for (const parameter of parameters) {
         const source = fields.get(parameter.name);
@@ -74,7 +74,7 @@ export function checkArguments(
                 ? !compatible(ir, source, parameter.type)
                 : !parameter.defaultValue && resolveType(ir, parameter.type).kind !== "optional"
         )
-            throw new TypeError("Missing or incompatible automation parameter " + parameter.name + ".");
+            throw new TypeError("Missing or incompatible subscription parameter " + parameter.name + ".");
     }
 }
 
@@ -83,10 +83,10 @@ export function analyzeFields(ir: OntologyIR, query: QueryDocument) {
     if (query.select.length !== 1 || root?.kind !== "sub" || root.value.cardinality !== "many")
         throw new TypeError("An entry trigger needs one many-row query.");
     if (root.value.query.accuracy === "approximate")
-        throw new TypeError("An automation needs an exact query.");
+        throw new TypeError("A subscription needs an exact query.");
     const snapshot = planTemporalQuery(query)?.snapshot(0) ?? query;
     const { issues, expressionTypes } = analyzeQueryDocument(ir, snapshot);
-    if (issues.length) throw new TypeError("Invalid automation query. " + issues[0]!.message);
+    if (issues.length) throw new TypeError("Invalid subscription query. " + issues[0]!.message);
     const fields = new Map<string, TypeDef | undefined>();
     for (const item of root.value.query.select) {
         if (item.kind !== "field" || item.value.ensureContent)
@@ -108,6 +108,6 @@ export function analyzeRows(
     const id = fields.get(key);
     const keyType = id && underlying(ir, id).kind;
     if (keyType !== "string" && keyType !== "integer")
-        throw new TypeError("Select a required string or integer key for the automation.");
+        throw new TypeError("Select a required string or integer key for the subscription.");
     return { root, keyType };
 }

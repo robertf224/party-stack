@@ -4,7 +4,15 @@ import type { OntologyIR, OntologyReference, EgressReference, TypeDef } from "@p
 
 type Leaf = Extract<
     TypeDef,
-    { kind: "objectReference" | "ontologyReference" | "egressReference" | "attachment" | "encrypted" }
+    {
+        kind:
+            | "subscription"
+            | "objectReference"
+            | "ontologyReference"
+            | "egressReference"
+            | "attachment"
+            | "encrypted";
+    }
 >;
 type Path = readonly (string | number)[];
 
@@ -24,6 +32,7 @@ function walk(
         walk(ir, field, item, visit, path && [...path, key]);
     switch (type.kind) {
         case "objectReference":
+        case "subscription":
         case "egressReference":
         case "ontologyReference":
         case "attachment":

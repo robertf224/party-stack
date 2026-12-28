@@ -228,9 +228,9 @@ and selected expiry again before contacting the provider. A user sign-in or manu
 renewal can supersede a queued attempt. Machine credentials can retry transient
 failures. If a rotating refresh token may already have been exchanged, unattended
 renewal stops. Verify that account or ask the user to reconnect before a manual
-exchange. For diagnostics, `yield* manager.automations.refresh.state(connectionId)`
+exchange. For diagnostics, `yield* manager.subscriptions.refresh.state(connectionId)`
 returns the attempt status and next retry time when automatic renewal is enabled.
-The automation saves no credential values. Background availability depends on
+The subscription saves no credential values. Background availability depends on
 the runtime's alarm guarantee.
 
 `authentication.signOut(account)` invokes the ordinary Connect disconnect actions;

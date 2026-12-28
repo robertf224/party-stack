@@ -114,6 +114,8 @@ export function generateEffectSchemas(ir: OntologyIR, opts: GenerateEffectSchema
                     throw new Error(`Cannot resolve primary key for object reference ${literal(name)}.`);
                 return render(key.type, new Set([...references, name]));
             }
+            case "subscription":
+                return "__Values.Subscription";
             case "egressReference":
                 return `__Values.EgressReference(${literal(type.value.egress)})`;
             case "ontologyReference":

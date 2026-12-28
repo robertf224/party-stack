@@ -1,6 +1,6 @@
 import { definePin, type EffectOntologyReplica, type OntologyReplica } from "@party-stack/ontology";
-import { automate, ownedQuery, type AutomationHandle } from "@party-stack/ontology-automations";
 import { reconcilePin, type PinWrite, type ReplicaPins } from "@party-stack/ontology-replica";
+import { subscribeToQuery, type SubscriptionControl } from "@party-stack/ontology-subscriptions";
 import { Runtime } from "@party-stack/runtime";
 import { Effect, Exit, Fiber, Schedule, Scope, Semaphore, Stream } from "effect";
 import { appId, grants, verify, type AppId, type Intent, type Manifest } from "./artifact";
@@ -58,8 +58,8 @@ export const makeDesktop = Effect.fn("Desktop.open")(function* (
     );
     const owner = yield* Effect.scope;
     const gate = yield* Semaphore.make(1);
-    const choices = ownedQuery(backend, { installations, downloads }, (state) => [state]);
-    const wake: AutomationHandle["invalidate"] = Effect.suspend(() => updates.invalidate);
+    const choices = { installations, downloads };
+    const wake: SubscriptionControl["invalidate"] = Effect.suspend(() => updates.invalidate);
     const sessions = new Map<string, Session>();
     const packages = new Map<string, { manifest: Manifest; digest: string; group: string }>();
     const listeners = new Set<() => void>();
@@ -118,8 +118,9 @@ export const makeDesktop = Effect.fn("Desktop.open")(function* (
 
     // Materialize the shell's view and select only transitions whose packages
     // and data have been verified on this device. No release can nominate itself.
-    const reconcile = Effect.fn("Desktop.reconcile")(function* () {
-        const state = (yield* choices.read).rows[0]!;
+    const reconcile = Effect.fn("Desktop.reconcile")(function* (
+        state: import("@party-stack/ontology-spec/query").QueryResult<typeof choices>
+    ) {
         const ready: Installation[] = [];
         const { status } = yield* retain(store.replica.demand.pins, catalogDemand(state.installations));
         const apps: Snapshot["apps"] = {};
@@ -236,16 +237,11 @@ export const makeDesktop = Effect.fn("Desktop.open")(function* (
     });
     const revision = (row: Installation) => JSON.stringify([row.active, row.desired, row.group]);
     const report = (error: unknown) => Effect.sync(() => publish({ ...snapshot, error: message(error) }));
-    const updates = yield* automate({
+    const updates = yield* subscribeToQuery(backend, {
         name: "desktop.installations",
         includeExisting: true,
-        query: {
-            observe: choices.observe,
-            read: gate.withPermit(reconcile()).pipe(
-                Effect.tapError(report),
-                Effect.map((rows) => ({ rows }))
-            ),
-        },
+        query: choices,
+        rows: (read) => gate.withPermit(Effect.flatMap(read, reconcile)).pipe(Effect.tapError(report)),
         key: (row) => row.id,
         revision,
         run: (row, { id: idempotencyKey }) =>
@@ -253,7 +249,7 @@ export const makeDesktop = Effect.fn("Desktop.open")(function* (
                 .withPermit(
                     Effect.gen(function* () {
                         // User intent may have changed while the runner recorded the occurrence.
-                        const state = (yield* choices.read).rows[0]!;
+                        const state = yield* local.query(choices);
                         const current = state.installations.find((item) => item.id === row.id);
                         if (!current || revision(current) !== revision(row)) return;
                         const id = appId(row.id);

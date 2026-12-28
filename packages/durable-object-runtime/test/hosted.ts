@@ -20,7 +20,7 @@ export class HostedPad extends DurableObject<unknown> {
                         objectId: state.id.toString(),
                         storage: state.storage,
                         release,
-                        runAs: "service",
+                        installedBy: "service",
                         resolvePrincipal: ({ user }) => Effect.succeed({ user, tenant: "runtime" }),
                         functions: {
                             externalFunctions: {

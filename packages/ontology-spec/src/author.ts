@@ -61,6 +61,7 @@ export const boolean = () => value<boolean>(IRType.boolean());
 export const date = () => value<v.date>(IRType.date());
 export const timestamp = () => value<v.timestamp>(IRType.timestamp());
 export const geopoint = () => value<v.geopoint>(IRType.geopoint());
+export const subscription = () => value<v.Subscription>(IRType.subscription());
 export const unknown = () => value<unknown>(IRType.unknown());
 export const attachment = (options: AttachmentTypeDef = {}) =>
     value<v.attachment, v.attachment | Blob>(IRType.attachment(options));
@@ -176,7 +177,7 @@ type OptionalKeys<F extends Fields, Action extends boolean> = {
               : never
           : never;
 }[keyof F];
-type Shape<
+export type Shape<
     F extends Fields,
     Mode extends "Type" | "Input" = "Type",
     Action extends boolean = false,

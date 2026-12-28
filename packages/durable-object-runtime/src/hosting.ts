@@ -1,10 +1,9 @@
-import { preparePrograms } from "@party-stack/ontology-automations";
 import { BackendError } from "@party-stack/ontology-backend";
 import { deploy, type FunctionResolvers } from "@party-stack/ontology-backend/owned";
 import {
-    activateAutomations,
+    activateSubscriptions,
     openWorkflows,
-    checkExecutionOwner,
+    checkExecutionIdentity,
     type ResolvePrincipal,
     CurrentInvocation,
     projectOntologyBackend,
@@ -18,10 +17,11 @@ import {
     type ModuleRelease,
     type ParentObject,
 } from "@party-stack/ontology-spec";
-import { referenceTargets, egressTargets } from "@party-stack/ontology-spec/utils";
+import { referenceTargets, egressTargets, userId } from "@party-stack/ontology-spec/utils";
 import { exclusiveOwnerLiveness } from "@party-stack/ontology-storage/blobs";
 import { contractId, satisfiesModuleVersion } from "@party-stack/ontology-storage/module";
 import { Table } from "@party-stack/ontology-storage/tables";
+import { preparePrograms } from "@party-stack/ontology-subscriptions/hosting";
 import { Runtime } from "@party-stack/runtime";
 import { Context, Effect } from "effect";
 import {
@@ -105,8 +105,8 @@ export interface DurableObjectEndpointOptions extends Omit<
     readonly release: ModuleRelease;
     readonly functions?: FunctionResolvers;
     readonly enableRealtime?: boolean;
-    /** Principal for this object's scheduled work, including cold alarm wakes. */
-    readonly runAs?: string | number;
+    /** Account authenticated at deployment. Cold starts may reuse the stored installer. */
+    readonly installedBy?: import("@party-stack/ontology-spec/utils").UserId;
     readonly resolvePrincipal?: ResolvePrincipal;
 }
 
@@ -129,8 +129,13 @@ export const makeDurableObjectEndpoint = Effect.fn("DurableObject.endpoint")(fun
         owner: objectId,
         namespace: ir.id,
     });
-    yield* checkExecutionOwner(release.manifest, options.runAs, options.resolvePrincipal);
-    const runAs = yield* claimDurableObjectOntology(runtime.tables, ir.id, options.runAs);
+    const user = options.installedBy;
+    const installedBy = yield* claimDurableObjectOntology(runtime.tables, ir.id, {
+        installedBy:
+            user === undefined ? undefined : yield* Effect.try({ try: () => userId(user), catch: mismatch }),
+        release: release.id,
+    });
+    yield* checkExecutionIdentity(release.manifest, installedBy, options.resolvePrincipal);
     const programs = yield* Effect.try({ try: () => preparePrograms(release), catch: mismatch });
     const installed = yield* deploy(release, {
         mutators: programs.mutators,
@@ -138,8 +143,8 @@ export const makeDurableObjectEndpoint = Effect.fn("DurableObject.endpoint")(fun
         ownerLiveness: exclusiveOwnerLiveness(options.storage),
     }).pipe(Effect.provideService(Runtime, runtime));
     const backend = yield* installed.open;
-    const scheduled = yield* activateAutomations(release.manifest, backend, programs, {
-        runAs,
+    const scheduled = yield* activateSubscriptions(release.manifest, backend, programs, {
+        installedBy,
         resolvePrincipal: options.resolvePrincipal,
         deployment: ir.id,
         node: ir.id,

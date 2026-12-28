@@ -523,7 +523,7 @@ test("speculative delivery checks its client session before acquiring upstream d
     );
 });
 
-test.each(["journal", "object"])("live grouped results over RPC with %s wakeups", async (mode) => {
+test.each(["native", "journal", "object"])("live grouped results over RPC with %s wakeups", async (mode) => {
     await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
@@ -543,19 +543,36 @@ test.each(["journal", "object"])("live grouped results over RPC with %s wakeups"
                     Effect.provide(
                         ontologyRpcHandlers({
                             enableRealtime: true,
-                            backend:
-                                mode === "journal"
-                                    ? { ...owned, changes: { ...owned.changes!, watch: register("journal") } }
-                                    : {
-                                          ...owned,
-                                          changes: undefined,
-                                          watch: (doc) =>
+                            backend: {
+                                ...owned,
+                                // Each fixture exposes only its real delivery path.
+                                // A native result should win even when a journal is available.
+                                liveQuery:
+                                    mode === "native"
+                                        ? liveQueryHandler((document, settings) => {
+                                              const result = owned.liveQuery!(document, settings);
+                                              if (result) registrations.push("native");
+                                              return result;
+                                          })
+                                        : undefined,
+                                acknowledgeDelivery: undefined,
+                                changes:
+                                    mode === "object"
+                                        ? undefined
+                                        : {
+                                              ...owned.changes!,
+                                              watch: register("journal"),
+                                          },
+                                watch:
+                                    mode === "object"
+                                        ? (doc) =>
                                               doc.select.some(
                                                   (item) => item.kind === "sub" && item.value.query.groupBy
                                               )
                                                   ? undefined
-                                                  : register("object"),
-                                      },
+                                                  : register("object")
+                                        : undefined,
+                            },
                             ir,
                             authorize: (request) =>
                                 Effect.sync(() => {

@@ -108,6 +108,7 @@ export function createSalesforceCodec(ir: OntologyIR): SalesforceCodec {
                 );
             case "optional":
                 return decodeValue(resolvedType.value.type, value);
+            case "subscription":
             case "egressReference":
             case "ontologyReference":
             case "attachment":
@@ -180,6 +181,7 @@ export function createSalesforceCodec(ir: OntologyIR): SalesforceCodec {
                 );
             case "optional":
                 return encodeValue(resolvedType.value.type, value);
+            case "subscription":
             case "egressReference":
             case "ontologyReference":
             case "attachment":

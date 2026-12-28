@@ -1,10 +1,10 @@
-import { automate, ownedQuery } from "@party-stack/ontology-automations";
 import { makeOwnedBackend, prepareOwnedUpgrade } from "@party-stack/ontology-backend/owned";
 import { schema as s } from "@party-stack/ontology-spec";
 import { lte, now, queryBuilder } from "@party-stack/ontology-spec/query";
 import { castScalar } from "@party-stack/ontology-spec/query/ir";
 import { readModuleState } from "@party-stack/ontology-storage/module";
 import { notesUpgradeFixture } from "@party-stack/ontology-storage/testing";
+import { subscribeToQuery } from "@party-stack/ontology-subscriptions";
 import { Runtime } from "@party-stack/runtime";
 import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
@@ -192,9 +192,9 @@ it.each(["timer", "query"])(
                             const backend = yield* makeOwnedBackend({ ir, history: { maxCommits: 0 } }).pipe(
                                 Effect.provideService(Runtime, runtime)
                             );
-                            const reminders = yield* automate({
+                            const reminders = yield* subscribeToQuery(backend, {
                                 name: "reminders",
-                                query: ownedQuery(backend, selected),
+                                query: selected,
                                 key: "id",
                                 at: kind === "query" ? undefined : (task) => task.due.epochMilliseconds,
                                 run: (task, occurrence) =>

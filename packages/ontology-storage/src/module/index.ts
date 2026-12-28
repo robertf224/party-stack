@@ -1,3 +1,4 @@
+export { planObjectAction, moduleObjects, moduleSubscriptions, type ModuleObject } from "./objects.js";
 export { compileUpgradePlan, type UpgradePlan, type UpgradeStep, type ObjectUpgrade } from "./plan.js";
 export type { ActionUpgrade } from "./actions.js";
 export type { FieldPlan } from "./fields.js";
@@ -57,6 +58,6 @@ export {
     type ReleaseNode,
 } from "./graph.js";
 
-export type { CompositionPlan } from "./composition.js";
+export { planComposition, type CompositionPlan } from "./composition.js";
 
 export { readProgram } from "./release.js";

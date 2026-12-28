@@ -2,6 +2,7 @@ import { CipherTextProperties } from "@osdk/foundry.ontologies";
 import { BackendError, encryptedPropertyCodec } from "@party-stack/ontology-backend";
 import { resolveType } from "@party-stack/ontology-spec/utils";
 import { Effect, Predicate, Schema } from "effect";
+import { withRequestSignal } from "../utils/withRequestSignal.js";
 import type { OntologyClient } from "@party-stack/foundry-client";
 import type { BackendEncryptedValues } from "@party-stack/ontology-backend";
 import type { OntologyIR } from "@party-stack/ontology-spec";
@@ -56,14 +57,7 @@ function requestError(operation: string, cause: unknown): BackendError {
 
 /** Foundry's property endpoint reads the property's current value; it does not decrypt an arbitrary blob. */
 export function makeFoundryEncryptedValues(client: OntologyClient, ir: OntologyIR): BackendEncryptedValues {
-    const requestClient = (signal: AbortSignal): OntologyClient => ({
-        ...client,
-        fetch: (input, init) =>
-            client.fetch(input, {
-                ...init,
-                signal: init?.signal ? AbortSignal.any([signal, init.signal]) : signal,
-            }),
-    });
+    const requestClient = (signal: AbortSignal) => withRequestSignal(client, signal);
     return {
         decrypt: Effect.fn("Foundry.decrypt")(function* (value) {
             const handle = yield* Effect.try({

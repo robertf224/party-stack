@@ -1,4 +1,4 @@
-import { hasWorkflowActions, preparePrograms } from "@party-stack/ontology-automations";
+import { subscriptionFields } from "@party-stack/ontology-backend/owned";
 import {
     deploy as install,
     bindInvocation,
@@ -10,7 +10,7 @@ import { makeReplica } from "@party-stack/ontology-replica";
 import { makeCachedProxy } from "@party-stack/ontology-replica/infrastructure";
 import { immutableDefinition } from "@party-stack/ontology-spec";
 import { SourcedOntologyReference } from "@party-stack/ontology-spec/effect";
-import { replicaOwner, resolveType } from "@party-stack/ontology-spec/utils";
+import { replicaOwner, resolveType, userId, type UserId } from "@party-stack/ontology-spec/utils";
 import {
     compositionPlan,
     contractId,
@@ -22,16 +22,11 @@ import {
     type ReleaseGraph,
     type ReleaseNode,
 } from "@party-stack/ontology-storage/module";
+import { hasWorkflowActions, preparePrograms } from "@party-stack/ontology-subscriptions/hosting";
 import { Runtime, Platform } from "@party-stack/runtime";
 import { Effect, RcMap, Schema, Scope } from "effect";
 import { makeAdmission, type Admission } from "./admission.js";
 import { exposeBinding, makeHostProjector } from "./authorization.js";
-import {
-    activateAutomations,
-    openWorkflows,
-    checkExecutionOwner,
-    type ResolvePrincipal,
-} from "./automations.js";
 import { CurrentInvocation, type FollowReference, type InvocationImport } from "./binding.js";
 import { composeBackend } from "./compose.js";
 import {
@@ -50,6 +45,12 @@ import { makeParentObject, type ReferenceGrant } from "./parentObject.js";
 import { describePlan, type DeploymentPlan } from "./plan.js";
 import { validateContext } from "./policyDefinition.js";
 import { replicaBackend } from "./replica.js";
+import {
+    activateSubscriptions,
+    openWorkflows,
+    checkExecutionIdentity,
+    type ResolvePrincipal,
+} from "./subscriptions.js";
 import type {
     BoundOntology,
     Invocation,
@@ -64,16 +65,16 @@ import type { ModuleContract, EgressReference, OntologyIR } from "@party-stack/o
 type Values = Record<string, unknown>;
 export interface HostOptions extends FunctionResolvers {
     readonly deployments?: Deployments;
-    /** Recheck the account pinned at installation before each scheduled operation. */
+    /** Resolve external claims or check account availability at each wake. With identity-only policies the stored user ID suffices. */
     readonly resolvePrincipal?: ResolvePrincipal;
     /** Target-local drivers keyed by adapter binding name. The same ontology can use several. */
     readonly adapters?: Readonly<Record<string, BackendAdapter>>;
     readonly egress?: Readonly<Record<string, EgressProvider>>;
     readonly idleRetentionMs?: number;
 }
-export interface DeploymentOptions {
-    /** Account for scheduled work. A module cannot choose this for itself. */
-    readonly runAs?: Deployment["runAs"];
+/** Trusted input from authentication, never from a release or RPC argument. */
+interface Installer {
+    readonly user: UserId;
 }
 export interface Host {
     /** Store immutable build output without changing a running deployment. */
@@ -83,15 +84,15 @@ export interface Host {
     readonly plan: (
         name: string,
         release: ReleaseGraph | string,
-        options?: DeploymentOptions
+        installer?: Installer
     ) => Effect.Effect<DeploymentPlan, BackendError>;
     readonly deploy: (
         ...args:
-            | [plan: DeploymentPlan]
+            | [plan: DeploymentPlan, installer?: Installer]
             | [
                   name: string,
                   release: ReleaseGraph | string,
-                  options?: DeploymentOptions & { readonly expected?: number | null },
+                  options?: { readonly expected?: number | null; readonly user?: UserId },
               ]
     ) => Effect.Effect<Deployment & { readonly changed: boolean }, BackendError>;
     readonly bind: <const C extends ModuleContract>(
@@ -262,7 +263,10 @@ export const makeHost = Effect.fn("Host.make")(function* (
     const loadAdapter = makeAdapterLoader(execution.loadJavaScript);
     const registry = yield* attempt(() => egressCatalog(options.egress), "Invalid egress provider.");
     const planned = new WeakMap<DeploymentPlan, ReleaseGraph>();
-    const prepare = Effect.fnUntraced(function* (input: ReleaseGraph | string, runAs?: Deployment["runAs"]) {
+    const prepare = Effect.fnUntraced(function* (
+        input: ReleaseGraph | string,
+        installedBy?: Deployment["installedBy"]
+    ) {
         const graph = yield* typeof input === "string" ? catalog.resolve(input) : catalog.inspect(input);
         const versions = new Map<string, string>();
         for (const node of Object.values(graph.nodes)) {
@@ -278,14 +282,14 @@ export const makeHost = Effect.fn("Host.make")(function* (
             if (node.implementation.kind === "owned") {
                 const { manifest } = graph.releases[node.implementation.release]!;
                 if (
-                    (manifest.automations || hasWorkflowActions(manifest)) &&
+                    (hasWorkflowActions(manifest) || subscriptionFields(manifest.ontology).size) &&
                     node.implementation.storage === "memory"
                 )
                     return yield* failure(
                         "InvalidConfiguration",
                         "A scheduled action needs persistent storage."
                     );
-                yield* checkExecutionOwner(manifest, runAs, resolvePrincipal);
+                yield* checkExecutionIdentity(manifest, installedBy, resolvePrincipal);
             }
             if (node.implementation.kind !== "adapter") continue;
             if ("artifact" in node.implementation) {
@@ -309,11 +313,15 @@ export const makeHost = Effect.fn("Host.make")(function* (
         );
         return { graph, pins, egress };
     });
-    const plan: Host["plan"] = Effect.fn("Host.plan")(function* (name, input, settings) {
-        const runAs = settings?.runAs;
-        const { graph, pins, egress } = yield* prepare(input, runAs);
+    // A plan describes the identity that reviewed it. Possession of the plan
+    // does not grant authority to deploy under that identity.
+    const installer = (user?: UserId) =>
+        user === undefined ? Effect.succeed(undefined) : attempt(() => userId(user), "Invalid installer.");
+    const plan: Host["plan"] = Effect.fn("Host.plan")(function* (name, input, actor) {
+        const installedBy = yield* installer(actor?.user);
+        const { graph, pins, egress } = yield* prepare(input, installedBy);
         for (const release of Object.values(graph.releases)) yield* preflightRelease(release, execution);
-        const { previous, result } = yield* catalog.preview(name, graph, pins, egress, runAs);
+        const { previous, result } = yield* catalog.preview(name, graph, pins, egress, installedBy);
         const old = previous ? yield* catalog.resolve(previous.release) : undefined;
         const output = describePlan(result, graph, previous, old);
         planned.set(output, graph);
@@ -322,13 +330,25 @@ export const makeHost = Effect.fn("Host.make")(function* (
     const deploy: Host["deploy"] = Effect.fn("Host.deploy")(function* (...args: Parameters<Host["deploy"]>) {
         const [first, releaseOrId, settings] = args;
         const reviewed = typeof first === "string" ? undefined : first;
-        const input = reviewed ? planned.get(reviewed) : releaseOrId;
+        const input = reviewed
+            ? planned.get(reviewed)
+            : typeof releaseOrId === "string" || (releaseOrId && "nodes" in releaseOrId)
+              ? releaseOrId
+              : undefined;
         if (input === undefined)
             return yield* failure("InvalidConfiguration", "Expected a deployment plan from this host.");
         const name = typeof first === "string" ? first : first.name;
         const expected = reviewed ? reviewed.expected : settings?.expected;
-        const runAs = reviewed ? reviewed.runAs : settings?.runAs;
-        const { graph, pins, egress } = yield* prepare(input, runAs);
+        const installedBy = yield* installer(
+            !reviewed
+                ? settings?.user
+                : typeof releaseOrId === "object" && "user" in releaseOrId
+                  ? releaseOrId.user
+                  : undefined
+        );
+        if (reviewed && reviewed.installedBy !== installedBy)
+            return yield* failure("Forbidden", "Deploy a reviewed plan as the user who planned it.");
+        const { graph, pins, egress } = yield* prepare(input, installedBy);
         for (const bundle of Object.values(graph.releases)) yield* resolveRelease(bundle, execution);
         for (const { implementation } of Object.values(graph.nodes))
             if (implementation.kind === "adapter" && "artifact" in implementation)
@@ -336,7 +356,7 @@ export const makeHost = Effect.fn("Host.make")(function* (
         const release = yield* catalog.publish(graph);
         return yield* Effect.scoped(
             Effect.flatMap(RcMap.get(locks, name), (lock) =>
-                lock.write(catalog.activate(name, release, expected, pins, egress, runAs))
+                lock.write(catalog.activate(name, release, expected, pins, egress, installedBy))
             )
         );
     });
@@ -548,12 +568,12 @@ export const makeHost = Effect.fn("Host.make")(function* (
                         });
                         const backend = yield* installed.open;
                         const active = catalog.check(deployment);
-                        const scheduled = yield* activateAutomations(
+                        const scheduled = yield* activateSubscriptions(
                             graph.releases[impl.release]!.manifest,
                             backend,
                             programs,
                             {
-                                runAs: deployment.runAs,
+                                installedBy: deployment.installedBy,
                                 resolvePrincipal,
                                 deployment: deployment.name,
                                 node: path.node,

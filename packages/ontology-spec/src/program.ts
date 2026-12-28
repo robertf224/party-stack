@@ -1,8 +1,9 @@
 import { ActionLogicStep } from "./ir/generated/builders.js";
-import { exprIr, projectRecord, type Operand, type Ref } from "./query/typed.js";
-import type { ObjectSchema } from "./author.js";
+import { lookup as readReference } from "./query/ir.js";
+import { refOf, exprIr, projectRecord, type Operand, type Ref } from "./query/typed.js";
+import type { ObjectSchema, Shape } from "./author.js";
 
-export { createOntology } from "./query/typed.js";
+export { createOntology, subscribe } from "./query/typed.js";
 
 declare const target: unique symbol;
 /** A parameter identifying an object. Its primary key is the only serialized value. */
@@ -25,6 +26,10 @@ function reference(input: Input<ObjectSchema>) {
     return object.value;
 }
 
+/** Read a parameter through the same authorized snapshot as its action. */
+export function lookup<D extends ObjectSchema>(input: Input<D>): Ref<Shape<D["fields"]>> {
+    return refOf(readReference(input[exprIr]));
+}
 function assignments(fields: Record<string, unknown>) {
     return projectRecord([], () => fields).value.fields.map(({ name, value }) => ({
         property: [name],

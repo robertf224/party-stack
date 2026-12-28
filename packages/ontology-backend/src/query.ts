@@ -44,6 +44,11 @@ import type {
 } from "@party-stack/ontology-storage/query";
 
 export { referenceKeyHints };
+export { interestKey, queryInterests } from "./ivm/interests.js";
+export { committedQuery, mergeWrites, type QueryWrites } from "./ivm/committed.js";
+export { planIncremental } from "./ivm/plan.js";
+export { QueryInput } from "./ivm/queryInput.js";
+export type { BoundedInput } from "./ivm/inputPlan.js";
 export { waitForQueryBoundary } from "./queryClock.js";
 export { acquireWatch } from "./watch.js";
 export {
@@ -976,7 +981,7 @@ export function makeOntologyBackend(
 /** Resolve now exactly once per read. Watches cover the underlying objects,
  * including future matches that are absent from today's answer. */
 export function planScheduledRead<Row>(
-    backend: OntologyBackendService,
+    execute: DocumentQuery,
     ir: OntologyIR,
     document: QueryDocument,
     project: (value: Record<string, unknown>) => readonly Row[],
@@ -986,15 +991,15 @@ export function planScheduledRead<Row>(
     const read = (
         query: QueryDocument
     ): Effect.Effect<{ rows: readonly Row[]; next?: number }, BackendError | RuntimeError> =>
-        backend
-            .query(query, inputs ? { inputs } : undefined)
-            .pipe(Effect.map((value) => ({ rows: project(value) })));
-    if (!temporal) return { read: read(document), targeted: read, watch: document };
+        execute(query, inputs ? { inputs } : undefined).pipe(
+            Effect.map((value) => ({ rows: project(value) }))
+        );
+    if (!temporal) return { read: read(document), incremental: true, watch: document };
     const dependencies = queryObjectTypes(ir, temporal.at(0));
     return {
         read: Effect.gen(function* () {
             const ms = yield* Clock.currentTimeMillis;
-            const result = yield* backend.query(temporal.at(ms), inputs ? { inputs } : undefined);
+            const result = yield* execute(temporal.at(ms), inputs ? { inputs } : undefined);
             const { visible, next } = yield* Effect.try({
                 try: () => temporal.unpack(result, ms),
                 catch: (cause) => new RuntimeError({ operation: "query.boundary", cause }),

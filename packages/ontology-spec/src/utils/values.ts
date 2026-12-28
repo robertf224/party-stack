@@ -67,6 +67,11 @@ export interface OntologyReference<
     };
 }
 
+/** A read-only identity. Only the action writing its owning property controls its lifetime. */
+export interface Subscription {
+    readonly subscriptionId: string;
+}
+
 /** An egress property identifies the binding, never a URL, credential or
  * user-selected connection ID. The owning record determines the connection. */
 export interface EgressReference<Egress extends string = string> {

@@ -3,7 +3,6 @@ import { createOntologyClient } from "@party-stack/foundry-client";
 import { Effect } from "effect";
 import { makeFoundryOntologyBackend } from "./adapter/makeFoundryOntologyBackend.js";
 import { makeFoundryMetadataBackend as makeMetadataBackend } from "./meta/backend.js";
-import type { FoundryUsersIntegration } from "./adapter/makeFoundryOntologyBackend.js";
 import type { ConnectionEgress } from "@party-stack/connect";
 import type { OntologyIR } from "@party-stack/ontology-spec";
 
@@ -29,7 +28,6 @@ export const makeFoundryBackend = Effect.fnUntraced(function* (options: {
     egress: ConnectionEgress;
     ir: OntologyIR;
     context: Record<string, unknown>;
-    users?: FoundryUsersIntegration;
     watch?: boolean;
     /** See `FoundryOntologyBackendOptions.maxOverfetchFactor`. Default 2. */
     maxOverfetchFactor?: number;

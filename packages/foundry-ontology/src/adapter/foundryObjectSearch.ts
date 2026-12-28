@@ -2,6 +2,7 @@ import { OntologyObjectSets } from "@osdk/foundry.ontologies";
 import { BackendError } from "@party-stack/ontology-backend";
 import { Schema, Redacted } from "effect";
 import * as AsyncIterable from "../utils/AsyncIterable.js";
+import { withRequestSignal } from "../utils/withRequestSignal.js";
 import type { ObjectSet, SearchJsonQueryV2, SearchOrderByV2 } from "@osdk/foundry.ontologies";
 import type { OntologyClient } from "@party-stack/foundry-client";
 
@@ -39,16 +40,7 @@ export async function fetchObjectPage(
 ) {
     const { signal } = options;
     signal?.throwIfAborted();
-    const requestClient = signal
-        ? {
-              ...client,
-              fetch: (input: RequestInfo | URL, init?: RequestInit) =>
-                  client.fetch(input, {
-                      ...init,
-                      signal: init?.signal ? AbortSignal.any([signal, init.signal]) : signal,
-                  }),
-          }
-        : client;
+    const requestClient = withRequestSignal(client, signal);
     const result = await OntologyObjectSets.load(requestClient, client.ontologyRid, {
         objectSet: filteredObjectSet(objectType, options.where),
         snapshot: true,

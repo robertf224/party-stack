@@ -271,6 +271,13 @@ export function QueryExpression({
                     </div>
                 </div>
             );
+        case "subscribe":
+            return (
+                <span className="ps-query-field">
+                    subscribe(
+                    <QueryExpression expression={expression.value.expression} />)
+                </span>
+            );
         case "createOntology":
             return (
                 <span className="ps-query-field">

@@ -1,0 +1,664 @@
+import { it } from "@effect/vitest";
+import { BackendError, type ActionRequest, type OntologyBackendService } from "@party-stack/ontology-backend";
+import { queryHandler } from "@party-stack/ontology-backend";
+import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
+import { CurrentUser } from "@party-stack/ontology-backend/policy";
+import { schema as s, workflow } from "@party-stack/ontology-spec";
+import { and, eq, lte, now } from "@party-stack/ontology-spec/query";
+import { Runtime } from "@party-stack/runtime";
+import { Fiber, Deferred, Effect, Exit, Scope } from "effect";
+import { TestClock } from "effect/testing";
+import { Temporal } from "temporal-polyfill";
+import { fixture } from "./fixture.js";
+import { activateWorkflows, makeWorkflowRunner, workflowScope } from "./workflows.js";
+import { workflowStore } from "./workflowStore.js";
+
+const ontology = s.ontology({
+    id: "recruiting",
+    objectTypes: {
+        Clearance: s.objectType({
+            primaryKey: "id",
+            properties: { id: s.string(), verified: s.boolean(), effective: s.timestamp() },
+        }),
+        Application: s.objectType({
+            primaryKey: "id",
+            properties: { id: s.string(), candidate: s.string(), eligible: s.boolean() },
+        }),
+        Credit: s.objectType({
+            primaryKey: "application",
+            properties: { application: s.string(), clearance: s.string() },
+        }),
+        Decision: s.objectType({
+            primaryKey: "candidate",
+            properties: { candidate: s.string(), message: s.string() },
+        }),
+    },
+    actionTypes: ({ createObject }) => ({
+        request: s.actionType({ parameters: { candidate: s.string() }, returnType: s.string() }),
+        credit: s.actionType({
+            parameters: { application: s.string(), clearance: s.string() },
+            program: (args) => [createObject("Credit", args)],
+        }),
+        close: s.actionType({
+            parameters: { candidate: s.string(), message: s.string() },
+            program: (args) => [createObject("Decision", args)],
+        }),
+    }),
+});
+const review = (message: string, timeoutMs?: number) =>
+    workflow({
+        ontology,
+        parameters: { candidate: s.string() },
+        steps: ({ parameters, invoke, waitFor, forEach, query }) => {
+            const clearance = invoke("request", parameters);
+            const verified = query
+                .from({ c: "Clearance" })
+                .where(({ c }) => and(eq(c.id, clearance), eq(c.verified, true), lte(c.effective, now())))
+                .select(({ c }) => ({ id: c.id }));
+            waitFor(verified, { timeoutMs });
+            const applications = query
+                .from({ a: "Application" })
+                .where(({ a }) => and(eq(a.candidate, parameters.candidate), eq(a.eligible, true)))
+                .select(({ a }) => ({ application: a.id, clearance }));
+            forEach(applications, { action: "credit" });
+            invoke("close", { candidate: parameters.candidate, message });
+            return { clearance };
+        },
+    });
+const input = { id: "event", parameters: { candidate: "ada" } };
+const unavailable = (outcome: "unknown" | "not-committed" = "unknown") =>
+    new BackendError({
+        operation: "applyAction",
+        kind: "Unavailable",
+        retryable: true,
+        actionOutcome: outcome,
+        message: "connection closed",
+    });
+const setup = Effect.gen(function* () {
+    const { open, slot } = yield* fixture();
+    let calls = 0;
+    const host = Effect.fnUntraced(function* (resultRetentionMs?: number) {
+        const runtime = yield* open;
+        const owner = yield* makeOwnedBackend({
+            ir: ontology,
+            resultRetentionMs,
+            mutators: {
+                request: (_tx, { parameters }) =>
+                    Effect.sync(() => {
+                        calls++;
+                        return "report-" + String(parameters.candidate);
+                    }),
+            },
+        }).pipe(Effect.provideService(Runtime, runtime));
+        const start = (backend: OntologyBackendService = owner, identity = "staff") =>
+            makeWorkflowRunner({ ir: ontology, owner, backend, identity }).pipe(
+                Effect.provideService(Runtime, runtime)
+            );
+        const application = (id: string, candidate = "ada", eligible = true) =>
+            owner.storage.transaction((tx) => tx.put("Application", { id, candidate, eligible }));
+        const approve = (at = 0, candidate = "ada") =>
+            owner.storage.transaction((tx) =>
+                tx.put("Clearance", {
+                    id: "report-" + candidate,
+                    effective: Temporal.Instant.fromEpochMilliseconds(at),
+                    verified: true,
+                })
+            );
+        const lookup = (type: string, id: string) => owner.storage.read((tx) => tx.get(type, id));
+        const check = (id: string) => lookup("Credit", id);
+        const decision = (id = "ada") => lookup("Decision", id);
+        return { runtime, owner, start, application, approve, check, decision, wake: runtime.scheduler.wake };
+    });
+    return { host, slot, calls: () => calls };
+});
+const provide = Effect.fnUntraced(function* () {
+    return yield* (yield* setup).host();
+});
+
+it.effect(
+    "a cold rollout resumes the pinned program with its first result at the exact activation time",
+    ({ expect }) =>
+        Effect.gen(function* () {
+            const { host, slot, calls } = yield* setup;
+            const first = yield* Scope.fork(yield* Effect.scope);
+            const old = yield* Scope.provide(host(), first);
+            const runner = yield* Scope.provide(old.start(), first);
+            yield* old.runtime.scheduler.start;
+            yield* old.application("alpha");
+            yield* old.application("beta");
+            yield* old.application("foreign", "other");
+            yield* old.application("unrelated", "ada", false);
+            const active = yield* runner.start(review("original"), input);
+            expect(active.status).toEqual("pending");
+            yield* old.wake;
+            expect(yield* runner.state(input.id)).toMatchObject({ status: "waiting", step: 1 });
+            yield* old.approve(1_200);
+            yield* old.wake;
+            expect(slot.at).toBe(1_200);
+            yield* Scope.close(first, Exit.void);
+            const fresh = yield* host();
+            const next = yield* fresh.start();
+            yield* fresh.runtime.scheduler.start;
+            const again = yield* next.start(review("new"), input);
+            expect(again.program).toEqual(active.program);
+            yield* fresh.wake;
+            expect(slot.at).toBe(1_200);
+            yield* TestClock.adjust(1_200);
+            yield* fresh.wake;
+            expect(calls()).toBe(1);
+            expect(yield* next.state(input.id)).toMatchObject({
+                status: "completed",
+                step: 4,
+                result: { clearance: "report-ada" },
+            });
+            expect(yield* fresh.decision()).toEqual({ candidate: "ada", message: "original" });
+            for (const id of ["alpha", "beta"])
+                expect(yield* fresh.check(id)).toEqual({ application: id, clearance: "report-ada" });
+            for (const id of ["foreign", "unrelated"]) expect(yield* fresh.check(id)).toBeUndefined();
+            const duplicate = yield* next.start(review("new"), input);
+            expect(duplicate.status).toBe("completed");
+            expect(
+                Exit.isFailure(
+                    yield* Effect.exit(
+                        next.start(review("new"), { ...input, parameters: { candidate: "someone-else" } })
+                    )
+                )
+            ).toBe(true);
+            const newRun = yield* next.start(review("new"), {
+                id: "second",
+                parameters: { candidate: "grace" },
+            });
+            expect(newRun.program).not.toBe(active.program);
+            yield* fresh.approve(0, "grace");
+            yield* fresh.wake;
+            expect(yield* fresh.decision("grace")).toMatchObject({ message: "new" });
+        })
+);
+it.effect("a finite wait releases the worker and times out without a write", ({ expect }) =>
+    Effect.gen(function* () {
+        const { host, slot } = yield* setup;
+        const active = yield* host();
+        const runner = yield* active.start();
+        yield* active.runtime.scheduler.start;
+        yield* runner.start(review("ready", 5_000), input);
+        yield* active.wake;
+        expect(slot.at).toEqual(5_000);
+        yield* TestClock.adjust(5_000);
+        yield* active.wake;
+        expect(yield* runner.state(input.id)).toMatchObject({ status: "failed", failure: "Timeout" });
+        yield* active.approve();
+        yield* active.wake;
+        expect(yield* active.decision()).toBeUndefined();
+    })
+);
+it.effect(
+    "the per-key batch and progress survive a lost reply, without incorporating unrelated late arrivals",
+    ({ expect }) =>
+        Effect.gen(function* () {
+            const { owner, start, application, approve, runtime, wake, check, decision } = yield* provide();
+            const sent: ActionRequest[] = [];
+            const runner = yield* start({
+                ...owner,
+                applyAction: (request) =>
+                    Effect.gen(function* () {
+                        const result = yield* owner.applyAction(request);
+                        if (request.name === "credit") {
+                            sent.push(request);
+                            if (sent.length === 2) return yield* unavailable();
+                        }
+                        return result;
+                    }),
+            });
+            yield* runtime.scheduler.start;
+            for (const id of ["a", "b", "c"]) yield* application(id);
+            yield* approve();
+            yield* runner.start(review("done"), input);
+            yield* wake;
+            expect(yield* runner.state(input.id)).toMatchObject({ status: "retrying", step: 2, attempt: 1 });
+            expect(yield* decision()).toBeUndefined();
+            yield* application("delayed");
+            yield* TestClock.adjust(1_000);
+            yield* wake;
+            expect(yield* runner.state(input.id)).toMatchObject({ status: "completed" });
+            expect(sent).toHaveLength(4);
+            expect(sent[2]).toEqual(sent[1]);
+            expect(new Set(sent.map((r) => r.id)).size).toBe(3);
+            expect(yield* check("delayed")).toBeUndefined();
+            for (const id of ["a", "b", "c"]) expect(yield* check(id)).toMatchObject({ application: id });
+        })
+);
+
+it.effect(
+    "a lost reply with no retry guarantee is quarantined and a definite rejection is safe to retry",
+    ({ expect }) =>
+        Effect.gen(function* () {
+            const { host, calls } = yield* setup;
+            const { start, owner, wake, runtime } = yield* host();
+            const sent: ActionRequest[] = [];
+            const runner = yield* start({
+                ...owner,
+                supportsIdempotency: false,
+                applyAction: (request) =>
+                    Effect.gen(function* () {
+                        sent.push(request);
+                        if (sent.length === 1) return yield* unavailable("not-committed");
+                        yield* owner.applyAction(request);
+                        return yield* unavailable();
+                    }),
+            });
+            yield* runtime.scheduler.start;
+            yield* runner.start(review("credit"), input);
+            yield* wake;
+            expect(yield* runner.state(input.id)).toMatchObject({ status: "retrying" });
+            yield* TestClock.adjust(1000);
+            yield* wake;
+            expect(yield* runner.state(input.id)).toMatchObject({ status: "uncertain", step: 0 });
+            yield* TestClock.adjust(90_000);
+            yield* wake;
+            expect(calls()).toBe(1);
+            expect(sent).toHaveLength(2);
+            expect(sent[1]).toEqual(sent[0]);
+        })
+);
+
+it.effect.each([59_998, 59_999, 60_000, 60_001, 60_002, 60_003, 60_004])(
+    "a crash during a call reuses the invocation only while the receipt survives (%i ms retention)",
+    (retention, { expect }) =>
+        Effect.gen(function* () {
+            const { host, calls, slot } = yield* setup;
+            const first = yield* Scope.fork(yield* Effect.scope);
+            const { start, owner, wake, runtime } = yield* Scope.provide(host(retention), first);
+            const committed = yield* Deferred.make<void>();
+            const sent: ActionRequest[] = [];
+            const active = yield* Scope.provide(
+                start({
+                    ...owner,
+                    applyAction: (request) =>
+                        Effect.gen(function* () {
+                            sent.push(request);
+                            yield* owner.applyAction(request);
+                            yield* Deferred.succeed(committed, undefined);
+                            return yield* Effect.never;
+                        }),
+                }),
+                first
+            );
+            yield* runtime.scheduler.start;
+            yield* active.start(review("done"), input);
+            yield* wake.pipe(Effect.forkIn(first));
+            yield* Deferred.await(committed);
+            expect(slot.at).toBe(60_000);
+            yield* Scope.close(first, Exit.void);
+            // Reopening before expiry may recheck the query but cannot steal the lease.
+            yield* TestClock.adjust(59_999);
+            const next = yield* host(retention);
+            const resumed = yield* next.start({
+                ...next.owner,
+                applyAction: (request) => {
+                    sent.push(request);
+                    return next.owner.applyAction(request);
+                },
+            });
+            yield* next.runtime.scheduler.start;
+            yield* next.wake;
+            expect(slot.at).toBe(60_000);
+            expect(sent).toHaveLength(1);
+            expect(yield* resumed.state(input.id)).toMatchObject({ status: "running" });
+            yield* TestClock.adjust(1);
+            yield* next.wake;
+            expect(calls()).toBe(1);
+            if (retention > 60_000) {
+                expect(sent).toHaveLength(2);
+                expect(sent[1]).toEqual(sent[0]);
+                expect(yield* resumed.state(input.id)).toMatchObject({ status: "waiting", step: 1 });
+            } else {
+                expect(sent).toHaveLength(1);
+                expect(yield* resumed.state(input.id)).toMatchObject({ status: "uncertain" });
+            }
+        })
+);
+
+it.effect("an action after a wait uses current authorization", ({ expect }) =>
+    Effect.gen(function* () {
+        const { owner, start, application, approve, runtime, wake, check, decision } = yield* provide();
+        let allowed = true;
+        const runner = yield* start({
+            ...owner,
+            applyAction: (request) =>
+                allowed
+                    ? owner.applyAction(request)
+                    : Effect.fail(
+                          new BackendError({
+                              kind: "Forbidden",
+                              operation: "applyAction",
+                              message: "restricted",
+                              retryable: false,
+                          })
+                      ),
+        });
+        yield* runtime.scheduler.start;
+        yield* application("a");
+        yield* runner.start(review("done"), input);
+        yield* wake;
+        allowed = false;
+        yield* approve();
+        yield* wake;
+        expect(yield* runner.state(input.id)).toMatchObject({
+            status: "failed",
+            step: 2,
+            failure: "Forbidden",
+        });
+        expect(yield* check("a")).toBeUndefined();
+        expect(yield* decision()).toBeUndefined();
+    })
+);
+
+it.effect("a wait read racing a commit cannot clear the new invalidation", ({ expect }) =>
+    Effect.gen(function* () {
+        const { owner, start, approve, runtime, wake, decision } = yield* provide();
+        const stale = yield* Deferred.make<void>();
+        const release = yield* Deferred.make<void>();
+        let firstRead = true;
+        const runner = yield* start({
+            ...owner,
+            query: queryHandler(
+                (query, options) =>
+                    owner.query(query, options).pipe(
+                        Effect.tap(() =>
+                            Effect.gen(function* () {
+                                if (!firstRead) return;
+                                firstRead = false;
+                                yield* Deferred.succeed(stale, undefined);
+                                yield* Deferred.await(release);
+                            })
+                        )
+                    ),
+                owner.query
+            ),
+        });
+        yield* runtime.scheduler.start;
+        yield* runner.start(review("recorded"), input);
+        const dispatch = yield* wake.pipe(Effect.forkScoped);
+        yield* Deferred.await(stale);
+        yield* approve();
+        yield* Deferred.succeed(release, undefined);
+        yield* Fiber.join(dispatch);
+        yield* wake;
+        expect(yield* decision()).toMatchObject({ message: "recorded" });
+    })
+);
+
+it.effect("creating a durable run joins its caller's transaction including rollback", ({ expect }) =>
+    Effect.gen(function* () {
+        const { host, slot, calls } = yield* setup;
+        const { owner, runtime, wake } = yield* host();
+        const store = yield* workflowStore(workflowScope("staff", ontology)).pipe(
+            Effect.provideService(Runtime, runtime)
+        );
+        const dashboard = store.database;
+        const runner = yield* activateWorkflows(
+            { ir: ontology, identity: "staff", owner, backend: owner },
+            store
+        ).pipe(Effect.provideService(Runtime, runtime));
+        const row = dashboard.storage.read((tx) => tx.get("WorkflowRun", input.id));
+        yield* runtime.scheduler.start;
+        const create = runner
+            .start(review("a"), {
+                ...input,
+                submission: { action: "schedule" },
+            })
+            .pipe(Effect.provideService(CurrentUser, "editor"));
+
+        const before = slot.at;
+        expect(
+            yield* Effect.isFailure(
+                runtime.tables.withTransaction(create.pipe(Effect.andThen(Effect.fail("rollback"))))
+            )
+        ).toBe(true);
+        expect(slot.at).toEqual(before);
+        expect(yield* runner.state(input.id)).toBeUndefined();
+        expect(yield* row).toBeUndefined();
+        expect(dashboard.changes).toBeUndefined();
+        yield* runtime.tables.withTransaction(create);
+        expect(yield* row).toMatchObject({ status: "pending", requestedBy: "editor" });
+        yield* wake;
+        expect(calls()).toBe(1);
+        expect(yield* row).toMatchObject({ status: "waiting", step: 1, attempts: 1 });
+        expect((yield* row)?.continuation).toMatchObject({ values: expect.anything() });
+    })
+);
+it.effect("a later rejection cannot clear the ambiguity of an earlier dispatch", ({ expect }) =>
+    Effect.gen(function* () {
+        const { owner, start, runtime, wake } = yield* provide();
+        let attempts = 0;
+        const runner = yield* start({
+            ...owner,
+            applyAction: () =>
+                Effect.fail(
+                    ++attempts === 1
+                        ? unavailable()
+                        : new BackendError({
+                              operation: "applyAction",
+                              kind: "Forbidden",
+                              retryable: false,
+                              message: "permission revoked",
+                              actionOutcome: "not-committed",
+                          })
+                ),
+        });
+        yield* runtime.scheduler.start;
+        yield* runner.start(review("a"), input);
+        yield* wake;
+        yield* TestClock.adjust(1_000);
+        yield* wake;
+        expect(yield* runner.state(input.id)).toMatchObject({ status: "uncertain", failure: "Forbidden" });
+    })
+);
+
+it.effect(
+    "relative and absolute sleeps survive reactivation and unrelated writes without drift",
+    ({ expect }) =>
+        Effect.gen(function* () {
+            const { host, slot } = yield* setup;
+            const program = workflow({
+                ontology,
+                parameters: { delay: s.integer(), at: s.timestamp() },
+                steps: ({ parameters, sleep, sleepUntil, invoke }) => {
+                    sleep(parameters.delay);
+                    sleepUntil(parameters.at);
+                    sleep(0);
+                    sleepUntil(Temporal.Instant.fromEpochMilliseconds(0));
+                    invoke("close", { candidate: "ada", message: "done" });
+                },
+            });
+            const first = yield* Scope.fork(yield* Effect.scope);
+            const old = yield* Scope.provide(host(), first);
+            const runner = yield* Scope.provide(old.start(), first);
+            yield* old.runtime.scheduler.start;
+            yield* runner.start(program, {
+                id: "delayed",
+                parameters: {
+                    delay: 500,
+                    at: Temporal.Instant.fromEpochNanoseconds(900_000_001n),
+                },
+            });
+            yield* TestClock.adjust(50);
+            yield* old.wake;
+            expect(yield* runner.state("delayed")).toMatchObject({ status: "sleeping", deadline: 550 });
+            yield* TestClock.adjust(250);
+            yield* Scope.close(first, Exit.void);
+            const fresh = yield* host();
+            const resumed = yield* fresh.start();
+            yield* fresh.runtime.scheduler.start;
+            yield* fresh.application("unrelated");
+            yield* fresh.wake;
+            expect(slot.at).toBe(550);
+            yield* TestClock.adjust(250);
+            yield* fresh.wake;
+            expect(yield* resumed.state("delayed")).toMatchObject({
+                status: "sleeping",
+                step: 1,
+                deadline: 901,
+            });
+            expect(slot.at).toBe(901);
+            yield* TestClock.adjust(350);
+            yield* fresh.wake;
+            expect(yield* fresh.decision()).toBeUndefined();
+            yield* TestClock.adjust(1);
+            yield* fresh.wake;
+            expect((yield* fresh.decision())?.message).toBe("done");
+            expect(yield* resumed.state("delayed")).toMatchObject({ status: "completed", step: 5 });
+        })
+);
+
+it.effect("bad dynamic delays stop the run, and never fire the next action", ({ expect }) =>
+    Effect.gen(function* () {
+        const ready = yield* provide();
+        const runner = yield* ready.start();
+        yield* ready.runtime.scheduler.start;
+        yield* runner.start(
+            workflow({
+                ontology,
+                parameters: { delay: s.integer() },
+                steps: ({ sleep, parameters, invoke }) => {
+                    sleep(parameters.delay);
+                    invoke("close", { candidate: "ada", message: "bad" });
+                },
+            }),
+            { id: "negative", parameters: { delay: -1 } }
+        );
+        yield* ready.wake;
+        expect(yield* runner.state("negative")).toMatchObject({
+            status: "failed",
+            failure: "InvalidProgram",
+        });
+        expect(yield* ready.decision()).toBeUndefined();
+    })
+);
+
+it.effect("a competing or expired worker cannot claim or finish a newer instruction", ({ expect }) =>
+    Effect.gen(function* () {
+        const { owner, runtime } = yield* provide();
+        const store = yield* workflowStore(workflowScope("staff", ontology)).pipe(
+            Effect.provideService(Runtime, runtime)
+        );
+        const runner = yield* activateWorkflows(
+            { ir: ontology, identity: "staff", owner, backend: owner },
+            store
+        ).pipe(Effect.provideService(Runtime, runtime));
+        yield* runner.start(review("first"), input);
+        const read = store.ready.read.pipe(Effect.orDie);
+        const [row] = (yield* read).rows;
+        expect(row).toEqual({ id: input.id, version: 0 });
+        const claims = yield* Effect.all([store.claim(row!), store.claim(row!)], {
+            concurrency: "unbounded",
+        });
+        const first = claims.find((x) => x);
+        expect(claims.filter(Boolean)).toHaveLength(1);
+        const version = first!.run.version;
+        expect(yield* store.claim({ id: input.id, version })).toBeUndefined();
+        expect((yield* read).rows).toEqual([]);
+        yield* TestClock.adjust(60_000);
+        const next = yield* store.claim({ id: input.id, version });
+        expect(next?.run.version).toBe(version + 1);
+        expect(yield* store.update({ ...first!.run, status: "failed", failure: "Timeout" })).toBe(false);
+        expect(yield* store.state(input.id)).toMatchObject({ status: "running" });
+        expect(
+            yield* store.update({ ...next!.run, status: "completed", result: { clearance: "redacted" } })
+        ).toBe(true);
+        expect(yield* store.update({ ...next!.run, status: "failed" })).toBe(false);
+        const lookup = store.database.storage.read((tx) => tx.get("WorkflowRun", input.id));
+        expect(yield* lookup).toMatchObject({
+            status: "completed",
+            continuation: { values: {}, result: { clearance: "redacted" } },
+        });
+        expect((yield* lookup)?.dueAt).toBeUndefined();
+        expect(yield* store.database.storage.read((tx) => tx.get("WorkflowSource", "domain"))).toMatchObject({
+            active: 0,
+        });
+    })
+);
+
+it.effect("a full clock window cannot starve a wait woken by a domain write", ({ expect }) =>
+    Effect.gen(function* () {
+        const { start, approve, wake, runtime } = yield* provide();
+        const runner = yield* start();
+        yield* runtime.scheduler.start;
+        yield* runner.start(review("waiting"), input);
+        yield* wake;
+        expect(yield* runner.state(input.id)).toMatchObject({ status: "waiting", step: 1 });
+        const delay = workflow({
+            ontology,
+            parameters: {},
+            steps: ({ sleep }) => {
+                sleep(100_000);
+            },
+        });
+        for (let i = 0; i < 36; i++) yield* runner.start(delay, { id: "timer" + i, parameters: {} });
+        yield* approve();
+        yield* wake;
+        expect((yield* runner.state(input.id))?.step).toBeGreaterThan(1);
+        for (let i = 0; i < 4; i++) yield* wake;
+        expect((yield* runner.state(input.id))?.status).toBe("completed");
+        for (let i = 0; i < 36; i++) expect((yield* runner.state("timer" + i))?.status).toBe("sleeping");
+    })
+);
+
+it.effect(
+    "a temporal wait retains its exact row dependency through a restart and wakes only that run",
+    ({ expect }) =>
+        Effect.gen(function* () {
+            const { host, slot } = yield* setup;
+            const scope = yield* Scope.fork(yield* Effect.scope);
+            const first = yield* Scope.provide(host(), scope);
+            const old = yield* Scope.provide(first.start(), scope);
+            yield* first.runtime.scheduler.start;
+            for (const candidate of ["ada", "bea", "cora", "drew"])
+                yield* old.start(review("yes"), { id: candidate, parameters: { candidate } });
+            yield* first.wake;
+            for (const id of ["ada", "bea", "cora", "drew"])
+                expect((yield* old.state(id))?.status).toBe("waiting");
+            yield* Scope.close(scope, Exit.void);
+            const { owner, approve, application, start, wake, runtime, decision } = yield* host();
+            let reads = 0;
+            const active = yield* start({
+                ...owner,
+                query: queryHandler(
+                    (document, settings) =>
+                        owner.query(document, settings).pipe(
+                            Effect.tap(() =>
+                                Effect.sync(() => {
+                                    if (
+                                        document.select.some(
+                                            (i) =>
+                                                i.kind === "sub" &&
+                                                i.value.query.from.source.objectType === "Clearance"
+                                        )
+                                    )
+                                        reads++;
+                                })
+                            )
+                        ),
+                    owner.query
+                ),
+            });
+            yield* runtime.scheduler.start;
+            yield* wake;
+            yield* application("unrelated");
+            yield* approve(100, "other");
+            yield* wake;
+            expect(reads).toBe(0);
+            yield* approve(100, "bea");
+            yield* wake;
+            expect(reads).toBe(1);
+            expect(slot.at).toBe(100);
+            yield* TestClock.adjust(100);
+            yield* wake;
+            expect(reads).toBe(2);
+            expect(yield* decision("bea")).toMatchObject({ message: "yes" });
+            expect((yield* active.state("ada"))?.status).toBe("waiting");
+            yield* approve(200, "bea");
+            yield* wake;
+            expect(reads).toBe(2);
+        })
+);

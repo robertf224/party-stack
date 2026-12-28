@@ -1,4 +1,4 @@
-import { replicaOwner } from "@party-stack/ontology-spec/utils";
+import { replicaOwner, type UserId } from "@party-stack/ontology-spec/utils";
 import { digestBytesSync } from "@party-stack/ontology-storage/blobs";
 import { Table } from "@party-stack/ontology-storage/tables";
 import { Context, Effect } from "effect";
@@ -26,8 +26,7 @@ export const receiptAccess = (context: Record<string, unknown>) =>
     digestBytesSync(new TextEncoder().encode(claims.encode(context)));
 
 export interface ActionAuthorization {
-    /** Verified account, including when user is not part of this ontology's visible context. */
-    readonly user?: string | number;
+    readonly projection?: import("./ivm/authorized.js").Projection;
     /** Stable authenticated partition, not a caller-supplied idempotency namespace. */
     readonly scope: string;
     /** Only return a cached result payload under the original claims. */
@@ -45,6 +44,24 @@ export interface ActionAuthorization {
         BackendError
     >;
 }
+/** Set at an authenticated boundary. Private even when the public ontology
+ * has no user field. Absence means anonymous, never the installation owner. */
+export const CurrentUser = Context.Reference<UserId | undefined>(
+    "@party-stack/ontology-backend/CurrentUser",
+    { defaultValue: () => undefined }
+);
+
+/** Trusted participants may add a transaction-local condition to one
+ * operation. This never travels in an ActionRequest or across RPC. */
+export const CurrentActionCondition = Context.Reference<
+    | {
+          readonly storage: import("./owned.js").OwnedStorageService;
+          readonly operationId: string;
+          readonly check: Effect.Effect<void, BackendError>;
+      }
+    | undefined
+>("@party-stack/ontology-backend/CurrentActionCondition", { defaultValue: () => undefined });
+
 /** Trusted invocation context for native application implementations. */
 export const CurrentExecutionContext = Context.Reference<Record<string, unknown> | undefined>(
     "@party-stack/ontology-backend/CurrentExecutionContext",

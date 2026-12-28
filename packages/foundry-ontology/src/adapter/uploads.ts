@@ -1,6 +1,7 @@
 import { Attachments } from "@osdk/foundry.ontologies";
 import { byteChunks, collectByteBlob, type ByteInput } from "@party-stack/ontology-storage/blobs";
 import { Effect, Schema, Stream } from "effect";
+import { withRequestSignal } from "../utils/withRequestSignal.js";
 import type { OntologyClient } from "@party-stack/foundry-client";
 
 const MediaReference = Schema.Struct({
@@ -104,16 +105,7 @@ export async function uploadFoundryAttachment(
             ? input
             : await Effect.runPromise(collectByteBlob(input), { signal: options.signal });
     const signal = options.signal;
-    const uploadClient = signal
-        ? {
-              ...client,
-              fetch: (input: RequestInfo | URL, init?: RequestInit) =>
-                  client.fetch(input, {
-                      ...init,
-                      signal: init?.signal ? AbortSignal.any([signal, init.signal]) : signal,
-                  }),
-          }
-        : client;
+    const uploadClient = withRequestSignal(client, signal);
     return options.rid
         ? Attachments.uploadWithRid(uploadClient, options.rid, blob, {
               filename: options.filename,

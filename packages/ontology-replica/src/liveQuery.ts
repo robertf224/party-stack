@@ -14,21 +14,18 @@ import {
     satisfiesQuery as satisfies,
     type QueryProgress,
 } from "@party-stack/ontology-backend/query";
+import { planIncremental, QueryInput, type BoundedInput } from "@party-stack/ontology-backend/query";
 import { type CompiledSubset } from "@party-stack/ontology-backend/subset";
 import { planTemporalQuery, type TemporalQueryPlan } from "@party-stack/ontology-spec/query/ir";
 import { evaluateQuery } from "@party-stack/ontology-storage";
 import { Table } from "@party-stack/ontology-storage/tables";
 import { Clock, Effect, Exit, Fiber, Option, Predicate, Queue, Scope, Stream } from "effect";
 import { planContent, contentError, contentLifetime, type ContentCache } from "./attachments/content.js";
-import { correlatedQuery } from "./correlatedQuery.js";
 import { flatQuery } from "./flatQuery.js";
-import { groupedQuery } from "./groupedQuery.js";
-import { QueryInput } from "./queryInput.js";
 import { queryRows } from "./queryRows.js";
 import { querySources, type ReplicaSources, type QuerySources } from "./sources.js";
 import { outboxOntology, pendingActionRecord } from "./systemOntology.js";
 import type { ReplicaService as KernelService } from "./engine.js";
-import type { BoundedInput } from "./inputPlan.js";
 import type { ReplicaService } from "./service.js";
 import type { QueryExecutionOptions, QueryReader } from "@party-stack/ontology-backend/query";
 import type { QueryDocument } from "@party-stack/ontology-spec";
@@ -245,19 +242,24 @@ function observeChanges(
             })
         );
     const temporal = planTemporalQuery(document);
-    if (temporal || sources.named)
-        return Stream.callback<LiveQueryBatch, BackendError>((queue) =>
-            observe(sources, document, options, (result) => Queue.offer(queue, result), temporal)
-        );
     return Stream.unwrap(
-        Effect.map(
-            flatQuery(replica, document, options, backend.readLimits),
-            (direct) =>
-                direct ??
-                Stream.callback<LiveQueryBatch, BackendError>((queue) =>
-                    observe(sources, document, options, (result) => Queue.offer(queue, result))
+        Effect.gen(function* () {
+            const plan =
+                temporal || sources.named
+                    ? undefined
+                    : yield* planIncremental(replica, document, options, backend.readLimits);
+            if (plan?.kind === "flat") return flatQuery(replica, plan, options);
+            return Stream.callback<LiveQueryBatch, BackendError>((queue) =>
+                observe(
+                    sources,
+                    document,
+                    options,
+                    (result) => Queue.offer(queue, result),
+                    temporal,
+                    plan?.evaluate
                 )
-        )
+            );
+        })
     );
 }
 
@@ -266,9 +268,12 @@ const observe = Effect.fnUntraced(function* (
     document: QueryDocument,
     options: LiveQueryOptions,
     publish: (result: LiveQueryBatch) => Effect.Effect<boolean>,
-    temporal?: TemporalQueryPlan
+    temporal?: TemporalQueryPlan,
+    incremental?: Extract<
+        Effect.Success<ReturnType<typeof planIncremental>>,
+        { kind: "relations" }
+    >["evaluate"]
 ) {
-    const { replica, backend } = sources.primary;
     const localOnly = options.readFrom === "local";
     // Reuse the same bound subsets across edits until a clock boundary.
     // Rebinding every millisecond creates fresh demand during a slow load.
@@ -279,11 +284,6 @@ const observe = Effect.fnUntraced(function* (
         asOf = yield* Clock.currentTimeMillis;
         bound = temporal!.at(asOf);
     });
-    const incremental =
-        temporal || sources.named
-            ? undefined
-            : ((localOnly ? yield* groupedQuery(replica, document, options) : undefined) ??
-              (yield* correlatedQuery(replica, document, options, backend.readLimits)));
     const owner = yield* Effect.scope;
     const context = yield* Effect.context<never>();
     const plans = sources.list.map(({ id, replica, backend }) => ({

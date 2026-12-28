@@ -2,6 +2,7 @@ export {
     Encrypted,
     HandleSource,
     OntologyReference,
+    Subscription,
     EgressReference,
     SourcedOntologyReference,
     SourcedEgressReference,
@@ -12,7 +13,8 @@ export {
 export { checkType, compileEffectSchemas, compileEffectStruct } from "./compiler.js";
 export type { CompiledEffectSchemas } from "./compiler.js";
 export {
-    AutomationDefinitionSchema,
+    SubscriptionDefinitionSchema,
+    validateSubscription,
     OntologyIRSchema,
     QueryDocumentSchema,
     ExpressionSchema,

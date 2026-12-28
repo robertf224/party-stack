@@ -99,7 +99,7 @@ test("one alarm expires credentials in bounded batches and moves to the next pen
         Effect.gen(function* () {
             const { open, slot } = yield* fixture();
             const manager = yield* open();
-            expect(manager.automations.refresh).toBeUndefined();
+            expect(manager.subscriptions.refresh).toBeUndefined();
             expect(slot.at).toBe(60_000);
             const key = {
                 title: "Saved",
@@ -163,13 +163,13 @@ test("machine credentials renew on a deadline with the same retry and backoff af
             yield* TestClock.adjust(1);
             yield* manager.wake;
             expect(calls).toBe(2);
-            const failed = yield* manager.automations.refresh!.state(account.id);
+            const failed = yield* manager.subscriptions.refresh!.state(account.id);
             expect(failed).toMatchObject({ status: "retrying", attempt: 1, retryAt: 10000 });
             yield* Scope.close(owner, Exit.void);
             const restarted = yield* open(refresh);
             expect(calls).toBe(2);
             expect(slot.at).toBe(10000);
-            expect(yield* restarted.automations.refresh!.state(account.id)).toEqual(failed);
+            expect(yield* restarted.subscriptions.refresh!.state(account.id)).toEqual(failed);
             yield* TestClock.adjust(1000);
             yield* restarted.wake;
             expect(calls).toBe(3);
@@ -182,7 +182,7 @@ test("machine credentials renew on a deadline with the same retry and backoff af
             yield* TestClock.adjust(30000);
             yield* restarted.wake;
             expect(calls).toBe(3);
-            expect(yield* restarted.automations.refresh!.state(account.id)).toBeUndefined();
+            expect(yield* restarted.subscriptions.refresh!.state(account.id)).toBeUndefined();
         })
     ));
 
@@ -208,7 +208,7 @@ test("a crash during a rotating exchange never resubmits the saved token unatten
             yield* Deferred.await(accepted);
             yield* Scope.close(owner, Exit.void);
             const next = yield* open(refresh);
-            const progress = yield* next.automations.refresh!.state("a");
+            const progress = yield* next.subscriptions.refresh!.state("a");
             expect(progress).toMatchObject({ status: "failed" });
             expect(JSON.stringify(progress)).not.toContain("saved");
             yield* TestClock.adjust(120000);
@@ -289,7 +289,7 @@ test("the credential owner fences an ambiguous reply independently of the automa
             yield* manager.save("alice");
             yield* TestClock.adjust(9000);
             yield* manager.wake;
-            const task = manager.automations.refresh!;
+            const task = manager.subscriptions.refresh!;
             expect(yield* task.state("alice")).toMatchObject({ status: "failed" });
             expect(yield* task.retry("alice")).toBe(true);
             yield* manager.wake;
@@ -314,7 +314,7 @@ test("an access-only grant remains usable and never attempts an unsupported rene
             yield* TestClock.adjust(1_000);
             yield* manager.wake;
             expect((yield* manager.store.get("OAuthConnection", "access"))?.status).toBe("active");
-            expect(yield* manager.automations.refresh!.state("access")).toMatchObject({
+            expect(yield* manager.subscriptions.refresh!.state("access")).toMatchObject({
                 status: "completed",
             });
         })

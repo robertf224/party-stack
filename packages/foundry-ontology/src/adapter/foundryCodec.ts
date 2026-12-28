@@ -126,6 +126,7 @@ export function createFoundryCodec(
                         return [key, field ? decodeValue(field.type, entryValue, context) : entryValue];
                     })
                 );
+            case "subscription":
             case "egressReference":
             case "ontologyReference":
             case "union":
@@ -223,6 +224,7 @@ export function createFoundryCodec(
                 );
             case "optional":
                 return encodeValue(resolvedType.value.type, value);
+            case "subscription":
             case "egressReference":
             case "ontologyReference":
             case "union":

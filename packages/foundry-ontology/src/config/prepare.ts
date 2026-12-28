@@ -1,6 +1,12 @@
-import { verifyGraph, verifyRelease, type ReleaseGraph } from "@party-stack/ontology-storage/module";
+import { handleTypes } from "@party-stack/ontology-spec/utils";
+import {
+    moduleObjects,
+    verifyGraph,
+    verifyRelease,
+    type ReleaseGraph,
+} from "@party-stack/ontology-storage/module";
 import { Effect } from "effect";
-import { planFoundryAutomations } from "./automations.js";
+import { planFoundryAutomations, isFoundryAutomation } from "./automations.js";
 import { planObjectPolicies } from "./objectPolicies.js";
 import { plan as planFunctions, type FoundryDeployment, type Publication } from "./plan.js";
 import type { ModuleRelease } from "@party-stack/ontology-spec";
@@ -25,10 +31,26 @@ export const prepareFoundryDeployment = Effect.fn("Foundry.plan")(function* (
             ? ["Unsupported Foundry automation " + rule.name + " (" + rule.reason + ")."]
             : []
     );
-    if (automations.some((rule) => rule.kind === "objectsAdded"))
+    if (automations.some((rule) => rule.kind !== "unsupported"))
         blockers.push(
             "Foundry monitor plans can be inspected as drafts. Publishing monitors is not implemented."
         );
+    for (const { manifest } of releases) {
+        const { ontology } = manifest;
+        if (moduleObjects(manifest).some((row) => !isFoundryAutomation(row)))
+            blockers.push(
+                "Managed data objects require a target that reconciles their values and ownership."
+            );
+        const types = new Map(ontology.types.map((t) => [t.name, t.type]));
+        if (
+            ontology.objectTypes.some((o) =>
+                o.properties.some((p) =>
+                    Array.from(handleTypes(p.type, types)).some((h) => h.kind === "subscription")
+                )
+            )
+        )
+            blockers.push("Object-owned subscriptions require a transactional subscription host.");
+    }
     const objectPolicies = releases.flatMap((r) => planObjectPolicies(r, ontologyRid));
     for (const policy of objectPolicies)
         if (policy.kind === "unsupported")

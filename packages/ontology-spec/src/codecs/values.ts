@@ -9,6 +9,7 @@ export type {
     Union,
     attachment,
     OntologyReference,
+    Subscription,
     EgressReference,
     Encrypted,
 } from "../utils/values.js";

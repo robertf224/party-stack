@@ -6,7 +6,6 @@ import {
     immutableDefinition,
 } from "@party-stack/ontology-spec";
 import {
-    AutomationDefinitionSchema,
     OntologyIRSchema,
     TypeDefSchema,
     ExpressionSchema,
@@ -22,6 +21,7 @@ import { named, requireKeys, typeIdentity } from "./fields.js";
 import { fingerprint } from "./identity.js";
 import { moduleIdentity } from "./layout.js";
 import { revisionOf } from "./migration.js";
+import { canonicalObjects } from "./objects.js";
 import { compileUpgradePlan } from "./plan.js";
 import type {
     ModuleContract,
@@ -139,15 +139,15 @@ const workflow = Schema.Struct({
     ),
     result: Schema.optional(ExpressionSchema),
 });
+const objectValues = Schema.Record(text, Schema.Array(Schema.Record(text, Schema.Unknown)));
 const common = {
-    automations: Schema.optional(
-        Schema.Record(
-            text,
-            Schema.Union([
-                AutomationDefinitionSchema,
-                Schema.Struct({ kind: Schema.Literal("catalog"), query: QueryDocumentSchema }),
-            ])
-        )
+    objects: Schema.optional(
+        Schema.Union([
+            objectValues,
+            Schema.Array(
+                Schema.Struct({ ontology: Schema.optional(OntologyIRSchema), values: objectValues })
+            ),
+        ])
     ),
     version: Schema.optional(packageVersion),
     indexes: Schema.optional(
@@ -302,6 +302,7 @@ function rejectCycles(programs: ReadonlyMap<string, WorkflowProgram>) {
 export function buildModule<IR extends OntologyIR>(input: OntologyModule<IR>): ModuleRelease<IR> {
     const module = decodeModule(input);
     const { ontology, migrations, indexes } = module;
+    const objects = canonicalObjects(module);
     const sources = module.functions ?? {};
     validateEgress(ontology, module.imports, module.egress ?? {});
     requireKeys(named(ontology.functions, "functions").names, Object.keys(sources), "function");
@@ -362,8 +363,7 @@ export function buildModule<IR extends OntologyIR>(input: OntologyModule<IR>): M
             }),
         ...(migrations?.length && { migrations }),
         ...(indexes?.length && { indexes }),
-        ...(module.automations &&
-            Object.keys(module.automations).length && { automations: module.automations }),
+        ...(objects && { objects }),
         // Preserve release identities for function-only implementations.
         implementation: Object.keys(actions).length
             ? { id: fingerprint({ functions, actions }), functions, actions }

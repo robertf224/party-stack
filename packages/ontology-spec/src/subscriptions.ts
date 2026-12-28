@@ -1,0 +1,158 @@
+import { Temporal } from "temporal-polyfill";
+import { inferredKey, analyzeRows, actionParameters } from "./invocations.js";
+import { compileQuery, type TypedQuery } from "./query/typed.js";
+import type { TypedOntology } from "./author.js";
+import type { OntologyIR, QueryDocument } from "./ir/index.js";
+import type { OntologyDefinition } from "./model.js";
+import type { Subscription } from "./utils/values.js";
+
+/** Each row of the selected relation is one invocation. The selected field
+ * names are the action parameters. Only the identity can be extra. */
+export interface EntrySubscription<A extends string = string, R = unknown> {
+    readonly kind: "onEnter";
+    readonly query: QueryDocument & TypedQuery<R[]>;
+    readonly key?: string;
+    readonly actionType: A;
+    /** Maximum simultaneous invocations of independent entries. Defaults to one. */
+    readonly concurrency?: number;
+}
+/** Fixed UTC intervals, aligned to the Unix epoch. Each interval contributes
+ * one current row. After downtime only the latest elapsed tick enters. */
+export interface ScheduleSubscription<
+    A extends string = string,
+    P extends Record<string, unknown> = Record<string, unknown>,
+> {
+    readonly kind: "onSchedule";
+    readonly intervalMs: number;
+    readonly actionType: A;
+    readonly parameters: P;
+}
+export type SubscriptionDefinition = EntrySubscription | ScheduleSubscription;
+type Period = number | Pick<Temporal.DurationLike, "hours" | "minutes" | "seconds" | "milliseconds">;
+function periodMs(period: Period) {
+    if (typeof period === "number") return period;
+    const duration = Temporal.Duration.from(period);
+    if (
+        duration.years ||
+        duration.months ||
+        duration.weeks ||
+        duration.days ||
+        duration.microseconds ||
+        duration.nanoseconds
+    )
+        throw new TypeError("Expected a fixed duration in hours, minutes, seconds or milliseconds.");
+    return duration.total({ unit: "millisecond" });
+}
+
+/** Desired objects are keyed by their own primary key. A declaration holds
+ * a definition where a live object will have an issued handle. */
+export type ObjectValues = Readonly<Record<string, readonly Record<string, unknown>[]>>;
+/** A deployment can own objects in the module itself or in a separately
+ * supplied system ontology. A contract never confers runtime access. */
+export interface ObjectGroup {
+    readonly ontology?: OntologyIR;
+    readonly values: ObjectValues;
+}
+export type ModuleObjects = ObjectValues | readonly ObjectGroup[];
+type Trigger<O extends OntologyDefinition> = {
+    [A in keyof O["actionTypes"] & string]:
+        | EntrySubscription<A, O["actionTypes"][A]["parameters"]>
+        | ScheduleSubscription<A, O["actionTypes"][A]["parameters"]>;
+}[keyof O["actionTypes"] & string];
+type Initial<S, T> = T extends Subscription ? S : T;
+type Managed<S, Object> = { readonly [K in keyof Object]: Initial<S, Object[K]> };
+type ValuesFor<IR, S> =
+    IR extends TypedOntology<infer O extends OntologyDefinition>
+        ? {
+              readonly [Name in keyof O["objectTypes"]]?: readonly Managed<
+                  S,
+                  O["objectTypes"][Name]["properties"]
+              >[];
+          }
+        : ObjectValues;
+type Triggers<IR> =
+    IR extends TypedOntology<infer O extends OntologyDefinition> ? Trigger<O> : SubscriptionDefinition;
+type Local<IR> = ValuesFor<IR, Triggers<IR>>;
+export type ObjectDeclarations<IR> =
+    | Local<IR>
+    | readonly (
+          | { readonly ontology?: never; readonly values: Local<IR> }
+          | { readonly ontology: OntologyIR; readonly values: ObjectValues }
+      )[];
+
+/** Use the destination's object schema. Subscription action names and queries
+ * still resolve against the module being installed, checked at build time. */
+export function objectsIn<
+    const IR extends OntologyIR,
+    const V extends ValuesFor<NoInfer<IR>, SubscriptionDefinition>,
+>(
+    ontology: IR,
+    values: V & Record<Exclude<keyof V, keyof ValuesFor<NoInfer<IR>, SubscriptionDefinition>>, never>
+) {
+    return { ontology, values };
+}
+
+type Keys<R> = { [K in keyof R & string]: R[K] extends string | number ? K : never }[keyof R & string];
+
+/** The typed query carries its selected parameters. Check them against
+ * the receiving ontology at module construction and again on deployment.
+ * Infer identity from that ontology, never just from a field called id. */
+export function onEnter<R, const A extends string>(
+    query: TypedQuery<R[]>,
+    effect: { readonly key?: Keys<NoInfer<R>>; readonly actionType: A; readonly concurrency?: number },
+    options?: { readonly ir: OntologyIR }
+): EntrySubscription<A, R> {
+    const { document } = compileQuery(query, options);
+    return { kind: "onEnter", query: document, ...effect };
+}
+
+type Schedule = { readonly every: Period };
+export function onSchedule<const A extends string, P extends Record<string, unknown>>(
+    schedule: Schedule,
+    effect: { readonly actionType: A; readonly parameters: P }
+): ScheduleSubscription<A, P>;
+export function onSchedule<const A extends string>(
+    schedule: Schedule,
+    effect: { readonly actionType: A; readonly parameters?: never }
+): ScheduleSubscription<A, {}>;
+export function onSchedule(
+    { every }: Schedule,
+    { actionType, parameters }: { actionType: string; parameters?: Record<string, unknown> }
+): ScheduleSubscription {
+    const intervalMs = periodMs(every);
+    if (!Number.isSafeInteger(intervalMs) || intervalMs < 1)
+        throw new TypeError("Expected a positive interval in milliseconds.");
+    return { kind: "onSchedule", intervalMs, actionType, parameters: parameters ?? {} };
+}
+
+/** Validate authored and decoded definitions alike. No code runs while planning a trigger. */
+export function analyzeSubscription(ir: OntologyIR, rule: SubscriptionDefinition) {
+    if (rule.kind === "onSchedule") {
+        if (!Number.isSafeInteger(rule.intervalMs) || rule.intervalMs < 1)
+            throw new TypeError("Expected a positive interval in milliseconds.");
+        return {
+            kind: rule.kind,
+            action: actionParameters(ir, rule.actionType),
+            intervalMs: rule.intervalMs,
+            parameters: rule.parameters,
+        } as const;
+    }
+    if (rule.kind !== "onEnter" || rule.query.inputs?.length)
+        throw new TypeError("An entry trigger needs one many-row query without inputs.");
+    if (
+        rule.concurrency !== undefined &&
+        (!Number.isSafeInteger(rule.concurrency) || rule.concurrency < 1 || rule.concurrency > 32)
+    )
+        throw new TypeError("Choose subscription concurrency between 1 and 32.");
+    const action = actionParameters(ir, rule.actionType);
+    const key = rule.key ?? inferredKey(ir, rule.query);
+    if (!key) throw new TypeError("Select a unique key for the subscription.");
+    return {
+        kind: rule.kind,
+        ...analyzeRows(ir, rule.query, key, action.parameters),
+        query: rule.query,
+        key,
+        action,
+        concurrency: rule.concurrency,
+    } as const;
+}

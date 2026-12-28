@@ -102,7 +102,7 @@ const keyOf = (value: unknown) =>
 /** Portable action expressions read only the supplied transaction. No collection, remote demand or runtime lifecycle. */
 export const actionExpressions = (options: {
     readonly ir: OntologyIR;
-    readonly tx: OwnedReadTransaction;
+    readonly tx: OwnedReadTransaction & Pick<OwnedTransaction, "subscribe">;
     readonly request: ActionRequest;
     readonly context?: Record<string, unknown>;
     readonly prediction?: boolean;
@@ -250,6 +250,14 @@ export const actionExpressions = (options: {
                     lookupScopes.set(scope, lookupScope);
                     return raw(e.value.body, [...location, "item", index], scope);
                 });
+            }
+            case "subscribe": {
+                const definition = unwrapped(yield* child(e.value.expression, "definition"));
+                if (options.prediction)
+                    return { subscriptionId: "optimistic:" + JSON.stringify([request.id, location]) };
+                if (!tx.subscribe)
+                    return yield* failure("Subscriptions are unavailable in this action.", "NotImplemented");
+                return yield* tx.subscribe(definition);
             }
             case "createOntology": {
                 // A replay seed comes from the client. Reusing one must never

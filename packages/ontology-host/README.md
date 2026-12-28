@@ -117,30 +117,47 @@ Use persistent storage for durable deployments.
 
 ## Scheduled actions
 
-A module can specify `automations: ({ onEnter }) => ({ dispatch: onEnter(ready, { action: "assign" }) })`.
-The host lists rules in its deployment plan and activates them when it opens
-the owned instance. The installer chooses one account for scheduled work.
-The trusted host looks up its current claims for each read and action.
+A subscription belongs to a property on an object. Create that object through
+an authorized action or declare it in the module's `objects`. The host uses
+the same actions for installation and ordinary writes. For example, the
+[maintenance module](../ontology-subscriptions/README.md#define-the-owner)
+declares a `Job` with a ten-minute timer.
 
 ```ts
-const host =
-    yield *
-    makeHost({
-        resolvePrincipal: ({ user, deployment }) => accounts.lookup(deployment, user),
-    });
-const plan = yield * host.plan("support", build(support), { runAs: "support-bot" });
-yield * host.deploy(plan);
+const host = yield * makeHost();
+const installer = { user: authenticatedUser.id };
+const plan = yield * host.plan("support", build(app), installer);
+yield * host.deploy(plan, installer);
 ```
 
-Return an Effect of `{ user, ...claims }` or `undefined` for a disabled account.
-Only the account ID goes into the deployment. It must have permission both to
-see the source rows and to invoke the action. The host rejects an attempt to
-change the ID on an existing installation. The same release can run for a
-different account in another installation. The deployment guard fences old
-executors when a new release becomes active.
+The caller authenticates the installer before planning and deploying.
+Verify the caller again when deploying a plan from a previous request. A
+plan grants no credentials. The deployment keeps the installer ID and
+rejects updates from another account. For trusted one-step installation
+use `yield* host.deploy("support", build(app), installer)`.
 
-See [query-driven actions](../ontology-automations/README.md) for a full
-example, baseline behavior and the storage and wake requirements.
+The installer owns subscriptions created by the module. A subscription
+created through a later action belongs to the user who ran that action.
+An anonymous caller cannot create one. The host retains the verified ID
+even when the ontology omits `context.user`. For membership-based grants,
+declare `user` as an object reference and query current membership in policy.
+
+The request must be allowed to register the subscription. The host checks
+the definition against both the request's view and the creator's durable
+view. The latter supplies the initial membership and every subsequent read.
+A narrower session therefore cannot turn an existing row into a new entry.
+Optional session fields are omitted. Use `makeHost({ resolvePrincipal })`
+to check external account availability, or when the ontology requires more
+context. This callback receives `{ user, deployment, ontology, node, instance }`
+and returns an Effect of `{ user, ...claims }` or `undefined` for a disabled
+account. The ID must match. Only declared fields are visible to the ontology.
+An external permission change takes effect at the next read or action.
+Store permissions as ontology data when their changes should wake a query.
+
+Use a persistent runtime for unattended work. A deployment guard fences
+old executors after a release changes. The host checks the migrated owners
+before restoring pending work. Deleting the owner retires its subscription.
+An incompatible definition stays dormant until replaced or compatible again.
 
 ## Workflows
 
@@ -178,8 +195,8 @@ const { result } = await app.actions.process({ ticket: "123" });
 
 The callback builds a portable program at authoring time. The host lists the
 actions in `plan.nodes[i].workflows`. Normal policy checks control who may
-start one. Treat that permission as a grant to start **all** its steps with
-the configured service identity. Gate sensitive parameters at submission.
+start one. Each step uses the submitter’s current authority. A service account
+can start a run by authenticating and invoking the action itself.
 The receipt and run are written in one transaction. A retry with the same
 action key returns the same `result.runId`. Use the ticket itself to track
 business progress. The private checkpoint can contain action inputs and
@@ -200,13 +217,13 @@ open during a wait.
 The durable checkpoint is a `WorkflowRun` object. Readers get a read-only
 projection of that same object. Its key is the
 `runId` in the receipt. An authenticated requester sees their own submissions.
-The execution account sees every run it owns. Open this separate ontology
+Open this separate ontology
 explicitly to serve an activity page. A projected app receives no implicit
 right to it.
 
 ```ts
-import { workflowOntology } from "@party-stack/ontology-automations";
 import { compileQuery, count, queryBuilder } from "@party-stack/ontology-spec/query";
+import { workflowOntology } from "@party-stack/ontology-subscriptions";
 
 const view = yield * binding.get({ user: "alice" });
 if (view.workflows) {
@@ -228,11 +245,11 @@ The store disables journal retention to avoid copying inputs into past versions.
 Activity readers use a snapshot and watch, so they see current progress and
 can miss intermediate states.
 
-A temporal automation reads the execution ontology and resumes eligible runs.
-With a durable platform wake it can continue after eviction. Running programs
-keep their control flow across a redeploy.
-They use currently installed action handlers and policy. Incompatible
-contracts stop a run and changing the service identity isolates its state.
+A runtime alarm wakes due runs. Writes to a wait's dependencies also
+mark it ready, including writes that race its first query. A durable wake
+can resume work after eviction. Running programs keep their control flow
+across a redeploy and use current action handlers and policy. Incompatible
+contracts stop the affected run.
 An acknowledged receipt can expire. The runner stops an ambiguous
 dispatch as uncertain once its safe retry period ends.
 

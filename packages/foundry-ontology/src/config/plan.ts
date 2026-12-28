@@ -95,7 +95,7 @@ export function plan(input: ModuleRelease | ReleaseGraph, ontologyRid: string, t
     const { ontology, implementation, version, imports, indexes, migrations } = release.manifest;
     if (
         Object.keys(imports ?? {}).length ||
-        Object.keys(release.manifest.automations ?? {}).length ||
+        Object.keys(release.manifest.objects ?? {}).length ||
         indexes?.length ||
         migrations?.length ||
         ontology.policy ||

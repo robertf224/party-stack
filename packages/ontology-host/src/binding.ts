@@ -69,7 +69,13 @@ export type FollowReference = (
 
 /** A handle to exactly one installation and expected contract. Carries no deployment rights. */
 export interface OntologyBinding<C extends ModuleContract = ModuleContract> {
-    readonly get: (context: Principal<C> & { readonly user?: string | number }) => OpenOntology;
+    /** Trusted authentication boundary. The host keeps the verified user
+     * even when the public ontology does not declare a user field. */
+    readonly get: (
+        context: Principal<C> & {
+            readonly user?: import("@party-stack/ontology-spec/utils").UserId;
+        }
+    ) => OpenOntology;
 }
 export interface Invocation {
     readonly deployment: Deployment;

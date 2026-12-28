@@ -61,14 +61,17 @@ export const makeScheduler = Effect.fnUntraced(function* (
         // an older change waiting to be applied after its transaction commits.
         yield* alarm.set(earliest);
     });
+    // Process timers can only observe committed state. Take a fresh, serialized
+    // read snapshot after commit so unrelated writers never upgrade row locks
+    // to table locks just to compute the earliest deadline. Native adapters
+    // still arm in the same transaction as the state they will recover.
+    const processTimer = bind === makeProcessAlarm;
     const arm = Effect.suspend(() =>
         !alarm || closed
             ? Effect.void
-            : tables
-                  .withTransaction(reconcile)
-                  .pipe(
-                      Effect.mapError((cause) => new RuntimeError({ operation: "alarm.transaction", cause }))
-                  )
+            : (processTimer ? tables.withReadTransaction(reconcile) : tables.withTransaction(reconcile)).pipe(
+                  Effect.mapError((cause) => new RuntimeError({ operation: "alarm.transaction", cause }))
+              )
     );
     const update = control.withPermits(1)(arm);
     // The write has committed. Report failures to the host on start/wake, but
@@ -93,7 +96,7 @@ export const makeScheduler = Effect.fnUntraced(function* (
         // Inside a writer the storage transaction already owns serialization.
         // Never await control here: an outside refresh may hold it while
         // waiting to enter the same storage transaction.
-        if (yield* beforeCommit(tables, reconcile)) return;
+        if (!processTimer && (yield* beforeCommit(tables, reconcile))) return;
         yield* afterCommit(tables, notify);
     });
 

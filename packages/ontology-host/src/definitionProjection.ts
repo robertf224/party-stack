@@ -317,6 +317,7 @@ function projectExpression(opts: {
                   }
                 : undefined;
         }
+        case "subscribe":
         case "not":
         case "cast":
         case "length": {

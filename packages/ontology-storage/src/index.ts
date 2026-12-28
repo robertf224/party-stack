@@ -58,6 +58,7 @@ export { cursorOf, matchLike } from "./query/evaluate.js";
 export { escapeLike, likePrefix, likeTokens, type LikeToken } from "@party-stack/ontology-spec/query/ir";
 export { throughCursor } from "./query/cursorFilter.js";
 export {
+    candidateKeys,
     fieldValues,
     filterField,
     filterOperand,

@@ -289,17 +289,21 @@ for eviction, cold alarms, tenant isolation and rejected calls. The workspace
 test also exposes one public binding while its editor and read cache share a
 private, document-keyed object.
 
-## Activate module automations
+## Activate subscriptions
 
-A hosted endpoint restores its module's entry triggers on every cold start,
-including a start caused by an alarm. Supply a stable `runAs` account ID and
-a `resolvePrincipal` callback to `makeDurableObjectEndpoint` for scheduled work.
-The object stores the ID and resolves the account again before each operation.
-Expose the optional `workflows(verifiedUserId)` binding to trusted server code
-for a policy-filtered view of the account's runs. The endpoint starts its scheduler after registering the sources. Return its
-`alarm` effect from the object's alarm handler and await completion.
-The [hosted example](test/hosted.ts) uses a service identity to perform an
-action that interactive callers cannot invoke.
+Pass the authenticated installer ID as `installedBy` to `makeDurableObjectEndpoint`
+when deploying a release with managed objects. A cold start of the same release
+can reuse the saved ID. Each subscription runs as its creator. A workflow uses
+the account that submitted its action. The host checks policy on reads and
+writes. Use `resolvePrincipal` when the contract requires additional context or
+when an external account service must confirm the user is still active.
+
+Expose `workflows(verifiedUserId)` to trusted server code for a read-only
+view of the user's runs. The endpoint installs its sources before starting
+the scheduler, including on an alarm wake. Return the endpoint's `alarm`
+effect from the object's alarm handler and await completion.
+The [hosted example](test/hosted.ts) uses a service identity to install a
+subscription that calls an action interactive callers cannot invoke.
 
 ## Isolate JavaScript
 

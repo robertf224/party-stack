@@ -1,6 +1,6 @@
 import { makeOntologyStorage, makeStorageModel } from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
-import { Table, type TablesService } from "@party-stack/ontology-storage/tables";
+import { Table, transactionMode, type TablesService } from "@party-stack/ontology-storage/tables";
 import { Context, Clock, Deferred, Effect, Fiber, Scope } from "effect";
 import { TestClock } from "effect/testing";
 import { expect, test } from "vite-plus/test";
@@ -570,5 +570,34 @@ test("a native wake checks eligibility and runs the source on one clock", () =>
             );
             expect(observed).toBe(5_000);
             expect(native.state.at).toBeNull();
+        })
+    ));
+
+test("a process timer computes once in a fresh read snapshot after commit and never on abort", () =>
+    run(
+        Effect.gen(function* () {
+            const tables = yield* Memory.make();
+            const { scheduler } = yield* make(tables);
+            const seen: unknown[] = [];
+            yield* scheduler.register("deadline", {
+                next: Effect.gen(function* () {
+                    const at = yield* read(tables);
+                    seen.push([yield* transactionMode(tables), at]);
+                    return at;
+                }),
+                runDue: Effect.void,
+            });
+            yield* scheduler.start;
+            expect(seen).toEqual([["readonly", null]]);
+            const change = tables
+                .put(pending, "item", 20)
+                .pipe(Effect.andThen(scheduler.refresh), Effect.andThen(scheduler.refresh));
+            yield* Effect.flip(tables.withTransaction(change.pipe(Effect.andThen(Effect.fail("abort")))));
+            expect(seen).toHaveLength(1);
+            yield* tables.withTransaction(change);
+            expect(seen).toEqual([
+                ["readonly", null],
+                ["readonly", 20],
+            ]);
         })
     ));
