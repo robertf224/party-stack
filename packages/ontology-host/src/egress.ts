@@ -15,7 +15,13 @@ import type {
     OpenedEgress,
     ReferenceSnapshot,
 } from "@party-stack/ontology-backend/owned";
-import type { EgressRequest, EgressReference, EgressBinding } from "@party-stack/ontology-spec";
+import type {
+    ReleaseManifest,
+    EgressRequest,
+    EgressReference,
+    EgressBinding,
+} from "@party-stack/ontology-spec";
+import type { UserId } from "@party-stack/ontology-spec/utils";
 import type { ReleaseGraph, ReleaseNode } from "@party-stack/ontology-storage/module";
 
 export type { EgressProvider, EgressGrant } from "@party-stack/ontology-backend/owned";
@@ -146,11 +152,60 @@ export type EgressCheck = (
     snapshot?: ReferenceSnapshot
 ) => Effect.Effect<void, BackendError>;
 
+type EgressRequestContext = Pick<
+    InstanceRequest,
+    "deployment" | "partition" | "node" | "reference" | "principal"
+>;
+
+/** A wake has an address and a user, never the opening caller's session,
+ * fixed ontology clients or a grant to walk the caller's parent path. */
+export function backgroundEgress(
+    node: ReleaseNode,
+    address: Omit<EgressRequestContext, "principal">,
+    registry: Registry,
+    drivers: LocalEgress | undefined,
+    admit: Admission
+) {
+    if (!node.egress) return;
+    return (user: UserId, verify: EgressCheck) =>
+        bindEgress(
+            node,
+            { ...address, principal: Object.freeze({ user }) },
+            registry,
+            () => drivers,
+            admit,
+            verify,
+            () => Effect.fail(denied())
+        );
+}
+
+/** Pin the destinations an unfinished call could reach. Unrelated ambient
+ * imports must not invalidate a pending call. Any readable account is
+ * potentially selectable, but actual access remains a live policy check. */
+export function functionDestinations(
+    node: ReleaseNode,
+    manifest: ReleaseManifest,
+    deployment: InstanceRequest["deployment"]
+) {
+    if (!node.egress) return;
+    const edges = Object.entries(node.egress).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+    const result: Record<string, string> = Object.create(null);
+    for (const [name, fn] of Object.entries(manifest.implementation?.functions ?? {})) {
+        const targets = edges.flatMap(([slot, edge]) =>
+            edge.reference || fn.egress?.includes(slot)
+                ? [[slot, edge, deployment.egress?.[edge.destination]]]
+                : []
+        );
+        if (targets.length) result[name] = identity(targets);
+    }
+    return result;
+}
+
 /** An egress belongs to the view that issued it. Scope, generation and row
  * checks run on use, even when the application holds onto the open client. */
 export function bindEgress(
     node: ReleaseNode,
-    request: InstanceRequest,
+    request: EgressRequestContext,
     registry: Registry,
     local: () => LocalEgress | undefined,
     admit: Admission,

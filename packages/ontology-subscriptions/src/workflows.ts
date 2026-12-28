@@ -57,6 +57,8 @@ export type WorkflowOptions = SubscriptionSource & {
     readonly ir: OntologyIR;
 };
 export interface HostedWorkflows {
+    /** Host-selected capabilities relevant to a pending function call. */
+    readonly environments?: Readonly<Record<string, string>>;
     readonly functions: ModuleRelease["manifest"]["implementation"]["functions"];
     readonly ir: OntologyIR;
     readonly identity: string;
@@ -122,8 +124,15 @@ export const activateWorkflows = Effect.fn("Workflow.activate")(function* (
     const contract = fingerprint([sourceId, ontologyDefinitionContractSignature(ir)]);
     // Pin each function independently. A substitution can block a pending
     // call, but must not strand a confirmed result before the next action.
-    const binding = (name: string) =>
-        hosted && Object.hasOwn(options.functions, name) ? fingerprint(options.functions[name]) : undefined;
+    const binding = (name: string) => {
+        if (!hosted || !Object.hasOwn(options.functions, name)) return;
+        const fn = options.functions[name];
+        const env =
+            options.environments && Object.hasOwn(options.environments, name)
+                ? options.environments[name]
+                : undefined;
+        return fingerprint(env ? [fn, env] : fn);
+    };
     const versions = (program: WorkflowProgram<unknown>) => {
         if (!hosted) return;
         const calls = program.steps.flatMap((s) => {

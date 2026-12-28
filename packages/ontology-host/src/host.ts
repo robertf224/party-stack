@@ -41,6 +41,8 @@ import {
 } from "./deployments.js";
 import {
     bindEgress,
+    backgroundEgress,
+    functionDestinations,
     localEgress,
     egressPins,
     egressCatalog,
@@ -569,8 +571,12 @@ export const makeHost = Effect.fn("Host.make")(function* (
                         // process cannot replace a newer physical installation.
                         const current = yield* protect(readModuleState(runtime.tables, runtime.namespace));
                         yield* catalog.check(deployment);
-                        const programs = preparePrograms(graph.releases[impl.release]!);
-                        const installed = yield* install(graph.releases[impl.release]!, {
+                        const bundle = graph.releases[impl.release]!;
+                        const programs = preparePrograms(
+                            bundle,
+                            functionDestinations(node, bundle.manifest, deployment)
+                        );
+                        const installed = yield* install(bundle, {
                             ...execution,
                             mutators: programs.mutators,
                             history: impl.storage === "memory" ? { maxCommits: 0 } : impl.history,
@@ -579,8 +585,10 @@ export const makeHost = Effect.fn("Host.make")(function* (
                         const backend = yield* installed.open;
                         const drivers = yield* localEgress(node, registry, backend);
                         const active = catalog.check(deployment);
+                        const admit: typeof guard.run = (work) =>
+                            lock.read(active.pipe(Effect.andThen(work)), true);
                         const scheduled = yield* activateSubscriptions(
-                            graph.releases[impl.release]!.manifest,
+                            bundle.manifest,
                             backend,
                             programs,
                             {
@@ -591,7 +599,14 @@ export const makeHost = Effect.fn("Host.make")(function* (
                             },
                             {
                                 check: active,
-                                run: (work) => lock.read(active.pipe(Effect.andThen(work)), true),
+                                run: admit,
+                                egress: backgroundEgress(
+                                    node,
+                                    { deployment, partition, node: path.node, reference },
+                                    registry,
+                                    drivers,
+                                    admit
+                                ),
                             }
                         );
                         return { backend, ir, drivers, dashboard: scheduled?.dashboard };

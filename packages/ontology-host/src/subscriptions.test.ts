@@ -3,7 +3,7 @@ import { CurrentExecutionContext, CurrentUser } from "@party-stack/ontology-back
 import { materializeQuery } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { makeReplica } from "@party-stack/ontology-replica";
-import { onEnter } from "@party-stack/ontology-spec";
+import { onEnter, egress, provide } from "@party-stack/ontology-spec";
 import { implementation, owned, memory, schema as s } from "@party-stack/ontology-spec";
 import { updateObject, deleteObject, subscribe } from "@party-stack/ontology-spec/program";
 import { and, eq, lte, now, queryBuilder, compileQuery, count } from "@party-stack/ontology-spec/query";
@@ -26,7 +26,7 @@ import { MemoryRuntime, Platform, RuntimePartition } from "@party-stack/runtime"
 import { Effect, Stream } from "effect";
 import { TestClock } from "effect/testing";
 import { Temporal } from "temporal-polyfill";
-import { makeHost } from "./index.js";
+import { makeHost, type EgressGrant } from "./index.js";
 
 const fields = { id: s.string(), owner: s.string(), at: s.timestamp(), sent: s.boolean() };
 const ontology = s.ontology({
@@ -705,5 +705,150 @@ it.effect(
             expect((yield* viewer.backend.query(objectSubset("Shipment"))).rows).toMatchObject([
                 { value: { id: "alice", label: "printed" } },
             ]);
+        }).pipe(Effect.scoped, Effect.provide(platform))
+);
+
+const shipmentFields = { id: s.string(), account: s.egressReference("contacts") };
+const shipping = s.ontology({
+    id: "shipping",
+    user: s.string(),
+    context: { type: s.struct({ invitation: s.optional(s.string()) }) },
+    objectTypes: {
+        Source: s.objectType({ primaryKey: "id", properties: shipmentFields }),
+    },
+    actionTypes: (scope) => ({
+        add: s.actionType({ parameters: shipmentFields, program: (p) => [scope.createObject("Source", p)] }),
+        revoke: s.actionType({
+            parameters: { source: scope.objectReference("Source") },
+            program: ({ source }) => [deleteObject(source)],
+        }),
+        send: s.actionType({ parameters: {}, returnType: s.workflowRun() }),
+    }),
+    functions: {
+        deliver: s.functionSignature({ parameters: {}, returnType: s.string() }),
+        inspect: s.functionSignature({ parameters: {}, returnType: s.string() }),
+    },
+    policy: {
+        objects: {
+            select: [
+                sub("sources", {
+                    from: { source: { objectType: "Source" }, binding: "s" },
+                    where: is(field("s", "id"), user()),
+                    select: ["id", "account"].map((k) => selectField(k, field("s", k))),
+                }),
+            ],
+        },
+        actions: ["add", "send", "revoke"].map((actionType) => ({ actionType, check: literal(true) })),
+        functions: [{ function: "deliver", check: literal(true) }],
+    },
+});
+const grants = { deliver: ["api"], inspect: ["debug"] } as const;
+const shippingGraph = (target = "tracking", debug = "tracking", pathPrefix = "/") =>
+    build(
+        provide(
+            implementation({
+                ontology: shipping,
+                egress: grants,
+                functions: { deliver: { javascript: "deliver" }, inspect: { javascript: "inspect" } },
+                actions: {
+                    send: {
+                        workflow: ({ sleep, call }) => {
+                            sleep(100);
+                            call("deliver", {});
+                        },
+                    },
+                },
+            }),
+            { api: egress(target, { pathPrefix }), debug: egress(debug), contacts: egress("contacts") }
+        )
+    );
+const shippingHandlers = implementation({
+    ontology: shipping,
+    egress: grants,
+    functions: {
+        inspect: () => Effect.succeed("debug"),
+        deliver: (_, { ontology, env }) =>
+            Effect.gen(function* () {
+                const api = yield* ontology.effect.egress.open(env.api);
+                yield* api.fetch("/check");
+                const [row] = yield* ontology.effect.query(
+                    queryBuilder<typeof shipping.Type>().from({ src: "Source" })
+                );
+                if (!row) return "revoked";
+                const selected = yield* ontology.effect.egress.open(row.account);
+                yield* selected.fetch("/use");
+                return "sent";
+            }),
+    },
+});
+it.effect.each(["granted", "revoked", "redeployed", "restricted", "unrelated"] as const)(
+    "a waking function restores the creator's grants without borrowing a visitor's session (%s)",
+    (mode, { expect }) =>
+        Effect.gen(function* () {
+            const calls: unknown[] = [];
+            const driver = {
+                version: "v1",
+                origin: "https://delivery.example",
+                fetch: (req: Request, grant: EgressGrant) =>
+                    Effect.sync(() => {
+                        calls.push([req.url, grant.principal, grant.source?.primaryKey]);
+                        return new Response("OK");
+                    }),
+            };
+            const host = yield* makeHost({
+                egress: {
+                    tracking: driver,
+                    other: { ...driver, origin: "https://elsewhere.example" },
+                    contacts: { ...driver, source: { objectType: "Source", property: "account" } },
+                },
+                loadJavaScript: () => Effect.succeed(shippingHandlers.functions),
+            });
+            yield* host.deploy("shipping", shippingGraph());
+            const binding = yield* host.bind("shipping", shipping);
+            yield* binding.get({ user: "visitor", invitation: "private" });
+            yield* Effect.scoped(
+                Effect.gen(function* () {
+                    const a = yield* binding.get({ user: "alice", invitation: "one-time" });
+                    yield* a.backend.applyAction({
+                        id: "new",
+                        name: "add",
+                        parameters: { id: "alice", account: { egress: "contacts" } },
+                    });
+                    yield* a.backend.applyAction({ id: "print", name: "send", parameters: {} });
+                    const runs = (yield* a.workflows!).backend.query(listed);
+                    expect(
+                        (yield* settled(runs, (r) => r.rows[0]?.value.status === "sleeping")).rows[0]?.value
+                            .status
+                    ).toBe("sleeping");
+                    if (mode === "revoked")
+                        yield* a.backend.applyAction({
+                            id: "remove",
+                            name: "revoke",
+                            parameters: { source: "alice" },
+                        });
+                })
+            );
+            if (mode === "redeployed") yield* host.deploy("shipping", shippingGraph("other"));
+            if (mode === "restricted")
+                yield* host.deploy("shipping", shippingGraph("tracking", "tracking", "/restricted/"));
+            if (mode === "unrelated") yield* host.deploy("shipping", shippingGraph("tracking", "other"));
+            yield* binding.get({ user: "bob", invitation: "new" });
+            yield* TestClock.adjust(100);
+            const runs = (yield* (yield* binding.get({ user: "alice" })).workflows!).backend.query(listed);
+            const state = yield* settled(runs, (r) =>
+                ["failed", "completed", "uncertain"].includes(String(r.rows[0]?.value.status))
+            );
+            if (mode === "redeployed" || mode === "restricted") {
+                expect(calls).toEqual([]);
+                expect(state.rows[0]?.value).toMatchObject({ status: "failed", failure: "ContractChanged" });
+            } else {
+                expect(state.rows[0]?.value).toMatchObject({ status: "completed" });
+                expect(calls).toEqual([
+                    ["https://delivery.example/check", { user: "alice" }, undefined],
+                    ...(mode !== "revoked"
+                        ? [["https://delivery.example/use", { user: "alice" }, "alice"]]
+                        : []),
+                ]);
+            }
         }).pipe(Effect.scoped, Effect.provide(platform))
 );

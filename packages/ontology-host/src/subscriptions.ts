@@ -28,6 +28,7 @@ import {
 import { CurrentInvocation } from "./binding.js";
 import { attempt, failure, identity, protect, type Deployment } from "./deployments.js";
 import { reconcileObjects } from "./objects.js";
+import type { backgroundEgress } from "./egress.js";
 import type { ReleaseManifest } from "@party-stack/ontology-spec";
 
 export const checkInstallation = Effect.fnUntraced(function* (
@@ -87,7 +88,7 @@ export const activateSubscriptions = Effect.fn("Host.subscriptions")(function* (
     owner: OwnedBackendService,
     programs: ReturnType<typeof preparePrograms>,
     installation: Installation,
-    guard?: OntologyProjectionOptions["guard"]
+    guard?: OntologyProjectionOptions["guard"] & { readonly egress?: ReturnType<typeof backgroundEgress> }
 ) {
     const { installedBy, ...address } = installation;
     yield* checkInstallation(manifest, installedBy);
@@ -109,7 +110,8 @@ export const activateSubscriptions = Effect.fn("Host.subscriptions")(function* (
         const principal = Effect.gen(function* () {
             if (guard) yield* guard.check;
             if (cached) return cached;
-            const { view, incremental, projection } = yield* projector(
+            let invocation: Effect.Success<typeof CurrentInvocation>;
+            const { view, incremental, projection, verifyEgress } = yield* projector(
                 {
                     ir,
                     backend: owner,
@@ -120,11 +122,27 @@ export const activateSubscriptions = Effect.fn("Host.subscriptions")(function* (
                         receiptScope: key,
                         receiptAccess: key,
                         check: guard?.check ?? Effect.void,
-                        run: (work) => (guard ? guard.run(work) : work),
+                        run: (work) => {
+                            const checked = guard ? guard.run(work) : work;
+                            return invocation
+                                ? Effect.provideService(checked, CurrentInvocation, invocation)
+                                : checked;
+                        },
                     },
                 },
                 "owned"
             );
+            const outbound = guard?.egress?.(user, verifyEgress);
+            if (outbound)
+                invocation = Object.freeze({
+                    user,
+                    receiptScope: key,
+                    receiptAccess: key,
+                    context,
+                    imports: Object.freeze({}),
+                    egress: outbound.fixed,
+                    openEgress: outbound.sourced,
+                });
             resolved.add(projection);
             cached = { backend: view.backend, incremental, projection };
             return cached;

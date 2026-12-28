@@ -28,7 +28,7 @@ export const hasWorkflowActions = (manifest: ReleaseManifest) =>
 
 /** Acceptance joins the authorized action's transaction and receipt scope.
  * Every later step reopens a view for that same authenticated user. */
-export function preparePrograms(input: ModuleRelease) {
+export function preparePrograms(input: ModuleRelease, environments?: HostedWorkflows["environments"]) {
     const programs = hasWorkflowActions(input.manifest);
     const { manifest, artifacts } = programs ? verifyRelease(input) : input;
     const { ontology: ir } = manifest;
@@ -79,7 +79,7 @@ export function preparePrograms(input: ModuleRelease) {
             source: Pick<HostedWorkflows, "owner" | "forUser">
         ) {
             const runner = yield* activateWorkflows(
-                { ...source, ir, identity, functions: manifest.implementation.functions },
+                { ...source, ir, identity, functions: manifest.implementation.functions, environments },
                 store
             );
             yield* Effect.acquireRelease(
