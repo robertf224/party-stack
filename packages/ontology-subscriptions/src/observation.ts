@@ -12,7 +12,7 @@ import type { BackendError } from "@party-stack/ontology-backend";
 // null requires a complete read. An absent change set means only timers are due.
 // Keep new invalidations separate until the current query and actions finish.
 type Changes = QueryWrites | null | undefined;
-interface Signal {
+export interface Signal {
     /** Changes may arrive while the initial query is still reading. */
     seeding?: boolean;
     /** Only object-owned subscriptions share the indexed deadline source. */
@@ -20,6 +20,8 @@ interface Signal {
     at: number | null;
     pending?: Changes;
     claimed?: Changes;
+    /** Only this pass can release its recovery wake on clean interruption. */
+    lease?: string;
 }
 export const checkpoints = Table.make<Signal>({ name: "party-stack:automation:checkpoints" });
 export const forgetObservation = (tables: TablesService, name: string) => tables.delete(checkpoints, name);
@@ -55,6 +57,7 @@ export const markObservation = Effect.fnUntraced(function* (
         at,
         pending: mergeWrites(previous?.pending, keys ?? null),
         claimed: previous?.claimed,
+        lease: previous?.lease,
     });
 });
 /** Shared durable observation. The consumer decides whether a snapshot
@@ -103,27 +106,47 @@ export const observation = Effect.fnUntraced(function* (
                 )
             );
         });
-    const claim = (due?: (start: number) => Effect.Effect<readonly string[], OntologyStorageError>) =>
+    const claim = (
+        lease: string,
+        due?: (start: number) => Effect.Effect<readonly string[], OntologyStorageError>
+    ) =>
         tables.withTransaction(
             Effect.gen(function* () {
                 const start = yield* Clock.currentTimeMillis;
                 const signal = yield* tables.get(checkpoints, name, { forUpdate: true });
                 if (signal?.at == null || signal.at > start) return;
                 if (signal.seeding) {
-                    yield* checkpoint({ ...signal, at: start + 60_000 });
+                    yield* checkpoint({ ...signal, at: start + 60_000, lease });
                     return { seeding: true as const };
                 }
-                // Arm a recovery wake before crossing an IO boundary. A later
-                // invalidation replaces this lease, even during a slow query.
+                // Arm a recovery wake before crossing an IO boundary. A new
+                // claim after an invalidation supersedes this reader.
                 // After interruption, re-read both batches from the last committed
                 // state. Only an absent batch means timers alone drove the wake.
                 // An explicit null (lost identities) must force a full read.
                 const changes = mergeWrites(signal.claimed, signal.pending);
                 const claimed = changes === undefined ? [] : changes;
-                yield* checkpoint({ at: start + Math.min(interval ?? 60_000, 60_000), claimed });
+                yield* checkpoint({ at: start + Math.min(interval ?? 60_000, 60_000), claimed, lease });
                 return { writes: claimed, due: due && claimed !== null ? yield* due(start) : [] };
             })
         );
+
+    // A hard crash still has the recovery wake. On clean shutdown there is
+    // no outstanding action during the read, so a new host can resume now.
+    const releaseRead = (lease: string) =>
+        tables
+            .withTransaction(
+                Effect.gen(function* () {
+                    const signal = yield* tables.get(checkpoints, name, { forUpdate: true });
+                    if (signal?.lease !== lease || signal.at == null) return;
+                    yield* checkpoint({ ...signal, at: 0, lease: undefined });
+                })
+            )
+            .pipe(
+                Effect.catch(() =>
+                    Effect.logWarning("Subscription read will resume at its recovery deadline.")
+                )
+            );
 
     const attach = Effect.fnUntraced(function* (
         runDue: DeadlineSource["runDue"],
@@ -161,6 +184,7 @@ export const observation = Effect.fnUntraced(function* (
         mark,
         invalidate,
         claim,
+        releaseRead,
         attach,
         duringDispatch,
         nextWake,

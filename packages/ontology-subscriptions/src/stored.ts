@@ -117,7 +117,7 @@ export const manageSubscriptions = Effect.fn("Subscription.manage")(function* (
                     if (validation._tag === "Failure") {
                         yield* tables.put(registrations, id, { ...item, path, interests: [] });
                         const signal = yield* tables.get(checkpoints, id, { forUpdate: true });
-                        if (signal) yield* write(id)({ ...signal, at: null });
+                        if (signal) yield* write(id)({ ...signal, at: null, lease: undefined });
                         yield* forgetQueryState(tables, subscriptionScope(id));
                         continue;
                     }
@@ -156,8 +156,8 @@ export const manageSubscriptions = Effect.fn("Subscription.manage")(function* (
             catch: rejected,
         });
         const { runDue } = yield* Effect.provide(install, context);
-        // Retain hot delta plans only. A cold plan rebuilds from a complete
-        // authorized read and compares against durable membership.
+        // Only compiled readers are cached. Operator state and membership
+        // remain in Tables when a reader is evicted.
         if (active.size >= 64) active.delete(active.keys().next().value!);
         active.set(id, runDue);
         return runDue;

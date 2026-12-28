@@ -5,7 +5,7 @@ import { Table, type TablesService } from "@party-stack/ontology-storage/tables"
 import { Runtime, RuntimeError } from "@party-stack/runtime";
 import { Clock, Effect, Scope } from "effect";
 import { afterFailure, dispatchMarker, retryTime, type Dispatch } from "./delivery.js";
-import { forgetObservation, observation } from "./observation.js";
+import { forgetObservation, observation, type Signal } from "./observation.js";
 import { subscriptionScope } from "./owned.js";
 import type { Subscriber, SubscriptionControl, QuerySnapshot, Occurrence, RunState } from "./types.js";
 import type { OntologyStorageError } from "@party-stack/ontology-storage";
@@ -107,16 +107,9 @@ export const installRule = Effect.fn("Subscription.install")(function* <Row, E>(
         and(owned(name), gte(deadline, 0), lte(deadline, until));
     const observer = yield* observation(name, source, !definition.includeExisting, managed);
     const { mark, checkpoint, nextWake, invalidate } = observer;
-    const active = managed ? Effect.map(observer.locked, Boolean) : Effect.succeed(true);
-    const put = (value: Membership) => {
+    const save = (value: Membership) => {
         const row = scoped(value);
-        const save = tables.put(members, row.key, row.value);
-        if (!managed) return Effect.as(save, true);
-        // An action may remove its own subscription. A late acknowledgement
-        // must never recreate abandoned membership.
-        return tables.withTransaction(
-            Effect.flatMap(active, (ok) => (ok ? Effect.as(save, true) : Effect.succeed(false)))
-        );
+        return tables.put(members, row.key, row.value);
     };
     const read = (key: string) =>
         tables.get(members, member(name, key)).pipe(
@@ -135,14 +128,23 @@ export const installRule = Effect.fn("Subscription.install")(function* <Row, E>(
     const retry = (key: string) =>
         tables.withTransaction(
             Effect.gen(function* () {
+                if (!(yield* observer.locked)) return false;
                 const state = yield* tables.get(members, member(name, key), { forUpdate: true });
                 if (state?.status !== "failed" && state?.status !== "retrying") return false;
-                yield* put(stored({ ...state, status: "pending", retryAt: undefined }));
+                yield* save(stored({ ...state, status: "pending", retryAt: undefined }));
                 yield* mark([]);
                 return true;
             })
         );
-    const execute = Effect.fnUntraced(function* (row: Row, current: Attempt) {
+    const execute = Effect.fnUntraced(function* (row: Row, current: Attempt, lease: string) {
+        // The action can remove its subscription, or another owner can take
+        // over and observe an exit. Never recreate obsolete membership.
+        const put = (value: Membership) =>
+            tables.withTransaction(
+                Effect.flatMap(observer.locked, (signal) =>
+                    signal?.lease === lease ? Effect.as(save(value), true) : Effect.succeed(false)
+                )
+            );
         const digest = action?.signature(row);
         const dispatch =
             action && digest
@@ -205,19 +207,10 @@ export const installRule = Effect.fn("Subscription.install")(function* <Row, E>(
         }
         yield* put(stored(state));
     });
-    const claim = observer.claim(
-        advance
-            ? (start) =>
-                  Effect.map(
-                      tables.query(members, {
-                          where: dueFor(start),
-                          orderBy,
-                          limit: batchSize,
-                      }),
-                      (rows) => rows.map((item) => item.value.key)
-                  )
-            : undefined
-    );
+    const dueKeys = (start: number) =>
+        Effect.map(tables.query(members, { where: dueFor(start), orderBy, limit: batchSize }), (rows) =>
+            rows.map((item) => item.value.key)
+        );
     const desiredMembership = Effect.fnUntraced(function* ({ rows, next }: QuerySnapshot<Row>) {
         if (next !== undefined && (!Number.isSafeInteger(next) || next < 0))
             return yield* invalid("Expected a nonnegative snapshot deadline.");
@@ -231,7 +224,7 @@ export const installRule = Effect.fn("Subscription.install")(function* <Row, E>(
         }
         return desired;
     });
-    const seed = Effect.gen(function* () {
+    const seed = Effect.fnUntraced(function* (lease?: string) {
         const baseline = yield* Effect.result(advance ? advance(Effect.succeed(null), []) : readQuery);
         if (baseline._tag === "Failure") {
             const cause = baseline.failure;
@@ -242,10 +235,11 @@ export const installRule = Effect.fn("Subscription.install")(function* <Row, E>(
                 return yield* tables.withTransaction(
                     Effect.gen(function* () {
                         const signal = yield* observer.locked;
-                        if (signal ? !signal.seeding : managed) return;
+                        if (signal?.lease !== lease || (signal ? !signal.seeding : managed)) return;
                         yield* checkpoint({
                             ...signal,
                             seeding: true,
+                            lease: undefined,
                             at: (yield* Clock.currentTimeMillis) + 60_000,
                         });
                     })
@@ -262,7 +256,7 @@ export const installRule = Effect.fn("Subscription.install")(function* <Row, E>(
         yield* tables.withTransaction(
             Effect.gen(function* () {
                 const signal = yield* observer.locked;
-                if (signal ? !signal.seeding : managed) return;
+                if (signal?.lease !== lease || (signal ? !signal.seeding : managed)) return;
                 yield* commitSnapshot(snapshot);
                 if (desired.size) yield* saveBaseline(tables, name, desired);
                 const pending = signal?.pending;
@@ -273,10 +267,15 @@ export const installRule = Effect.fn("Subscription.install")(function* <Row, E>(
             })
         );
     });
-    const passOnce = Effect.fnUntraced(function* (available: number) {
-        const pass = yield* claim;
+    const finish = Effect.fnUntraced(function* (signal: Signal, boundary?: number) {
+        if (signal.pending !== undefined) return yield* checkpoint({ at: 0, pending: signal.pending });
+        const [head] = yield* tables.query(members, { where: dueFor(), orderBy, limit: 1 });
+        yield* checkpoint({ at: yield* nextWake(boundary, head?.value.deadline) });
+    });
+    const prepare = Effect.fnUntraced(function* (lease: string) {
+        const pass = yield* observer.claim(lease, advance ? dueKeys : undefined);
         if (!pass) return;
-        if (pass.seeding) return yield* seed;
+        if (pass.seeding) return yield* seed(lease);
         // A newer commit can land between claim and reading. In the same
         // snapshot as the rows, include its dirty keys in this tick as well.
         // The next pass can harmlessly reread them. This prevents a join
@@ -291,7 +290,8 @@ export const installRule = Effect.fn("Subscription.install")(function* <Row, E>(
         const now = yield* Clock.currentTimeMillis;
         const candidates = yield* tables.transaction((tx) =>
             Effect.gen(function* () {
-                if (!(yield* active)) return [];
+                const signal = yield* observer.locked;
+                if (signal?.lease !== lease) return [];
                 yield* commitSnapshot(snapshot);
                 const previous = yield* keys
                     ? tx.getMany(
@@ -332,29 +332,33 @@ export const installRule = Effect.fn("Subscription.install")(function* <Row, E>(
                     if (current.deadline !== undefined && current.deadline <= now) pending.push(current);
                 }
                 if (changes.length) yield* tx.putMany(members, changes);
+                // With no external work the next deadline belongs in the same
+                // transaction as the operator state and membership.
+                if (!pending.length) yield* finish(signal, snapshot.next);
                 return pending;
             })
         );
+        if (candidates.length) return { desired, candidates, next: snapshot.next };
+    });
+    const passOnce = Effect.fnUntraced(function* (available: number) {
+        const lease = crypto.randomUUID();
+        const ready = yield* prepare(lease).pipe(Effect.onInterrupt(() => observer.releaseRead(lease)));
+        if (!ready) return;
+        const { desired, candidates, next } = ready;
         candidates.sort((a, b) => due(a) - due(b));
         const dispatch = candidates.slice(0, available);
         // Providers may collect concurrent calls with a scoped RequestResolver.
         // Every member records its own attempt and acknowledges independently.
-        yield* Effect.forEach(dispatch, (state) => execute(desired.get(state.key)!.row, state), {
+        yield* Effect.forEach(dispatch, (state) => execute(desired.get(state.key)!.row, state, lease), {
             concurrency,
             discard: true,
         });
-        return yield* tables.withTransaction(
-            Effect.gen(function* () {
-                const signal = yield* observer.locked;
-                if (!signal) return;
-                if (signal.pending !== undefined) {
-                    yield* checkpoint({ at: 0, pending: signal.pending });
-                    return dispatch.length;
-                }
-                const [head] = yield* tables.query(members, { where: dueFor(), orderBy, limit: 1 });
-                yield* checkpoint({ at: yield* nextWake(snapshot.next, head?.value.deadline) });
-            })
+        yield* tables.withTransaction(
+            Effect.flatMap(observer.locked, (signal) =>
+                signal?.lease === lease ? finish(signal, next) : Effect.void
+            )
         );
+        return dispatch.length;
     });
     // Actions can immediately enable more work, including a new revision
     // of their own row. Re-read after progress, sharing ONE budget across
@@ -369,7 +373,7 @@ export const installRule = Effect.fn("Subscription.install")(function* <Row, E>(
     });
     if (!managed) {
         yield* prepareMembers(tables);
-        yield* observer.attach(runDue, { seed: definition.includeExisting ? undefined : seed });
+        yield* observer.attach(runDue, { seed: definition.includeExisting ? undefined : seed() });
     }
     return { invalidate, retry, state: read, runDue };
 });

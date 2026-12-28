@@ -108,6 +108,115 @@ it.effect.each(["invalidate", "overflow"])(
         })
 );
 
+it.effect("interrupting an observation before delivery releases the recovery delay", ({ expect }) =>
+    Effect.gen(function* () {
+        const { open, slot } = yield* fixture();
+        const runtime = yield* open;
+        const reading = yield* Deferred.make<void>();
+        const delivered: string[] = [];
+        let reads = 0;
+        yield* runSubscription({
+            name: "pause",
+            includeExisting: true,
+            query: Effect.gen(function* () {
+                if (++reads === 1) {
+                    yield* Deferred.succeed(reading, undefined);
+                    yield* Effect.never;
+                }
+                return [{ id: "ready" }];
+            }),
+            key: "id",
+            run: (row) => Effect.sync(() => delivered.push(row.id)),
+        }).pipe(Effect.provideService(Runtime, runtime));
+        yield* runtime.scheduler.start;
+        const wake = yield* runtime.scheduler.wake.pipe(Effect.forkScoped);
+        yield* Deferred.await(reading);
+        expect(slot.at).toBeGreaterThan(0);
+        yield* Fiber.interrupt(wake);
+        expect(slot.at).toBe(0);
+        yield* runtime.scheduler.wake;
+        expect(delivered).toEqual(["ready"]);
+        expect(slot.at).toBeNull();
+    })
+);
+
+it.effect.each(["finish", "interrupt"])(
+    "a superseded reader cannot %s a newer observation",
+    (mode, { expect }) =>
+        Effect.gen(function* () {
+            const { open, slot } = yield* fixture();
+            const delivered: string[] = [];
+            const start = Effect.fnUntraced(function* (id: string) {
+                const runtime = yield* open;
+                const reading = yield* Deferred.make<void>();
+                const resume = yield* Deferred.make<void>();
+                yield* runSubscription({
+                    name: "shared",
+                    includeExisting: true,
+                    query: Effect.gen(function* () {
+                        yield* Deferred.succeed(reading, undefined);
+                        yield* Deferred.await(resume);
+                        return [{ id }];
+                    }),
+                    key: "id",
+                    run: (row) => Effect.sync(() => delivered.push(row.id)),
+                }).pipe(Effect.provideService(Runtime, runtime));
+                yield* runtime.scheduler.start;
+                const wake = yield* runtime.scheduler.wake.pipe(Effect.forkScoped);
+                yield* Deferred.await(reading);
+                return {
+                    wake,
+                    finish: Deferred.succeed(resume, undefined).pipe(Effect.andThen(Fiber.join(wake))),
+                };
+            });
+            const previous = yield* start("previous");
+            const current = yield* start("current");
+            const recovery = slot.at;
+            expect(recovery).toBeGreaterThan(0);
+            if (mode === "finish") yield* previous.finish;
+            else yield* Fiber.interrupt(previous.wake);
+            expect(delivered).toEqual([]);
+            expect(slot.at).toBe(recovery);
+            yield* current.finish;
+            expect(delivered).toEqual(["current"]);
+            expect(slot.at).toBeNull();
+        })
+);
+
+it.effect("a late acknowledgement cannot recreate membership dropped by a newer owner", ({ expect }) =>
+    Effect.gen(function* () {
+        const { open, slot } = yield* fixture();
+        const first = yield* open;
+        const dispatched = yield* Deferred.make<void>();
+        const resume = yield* Deferred.make<void>();
+        yield* runSubscription({
+            name: "shared",
+            includeExisting: true,
+            query: Effect.succeed([{ id: "old" }]),
+            key: "id",
+            run: () => Deferred.succeed(dispatched, undefined).pipe(Effect.andThen(Deferred.await(resume))),
+        }).pipe(Effect.provideService(Runtime, first));
+        yield* first.scheduler.start;
+        const wake = yield* first.scheduler.wake.pipe(Effect.forkScoped);
+        yield* Deferred.await(dispatched);
+        const second = yield* open;
+        const control = yield* runSubscription({
+            name: "shared",
+            includeExisting: true,
+            query: Effect.succeed([] as { id: string }[]),
+            key: "id",
+            run: () => Effect.die("unexpected dispatch"),
+        }).pipe(Effect.provideService(Runtime, second));
+        yield* second.scheduler.start;
+        yield* second.scheduler.wake;
+        expect(yield* control.state("old")).toBeUndefined();
+        yield* Deferred.succeed(resume, undefined);
+        yield* Fiber.join(wake);
+        expect(yield* control.state("old")).toBeUndefined();
+        expect(slot.at).toBeNull();
+    })
+);
+
 it.effect("a lost acknowledgement replays the same invocation after reopening both owners", ({ expect }) =>
     Effect.gen(function* () {
         const { open, slot } = yield* fixture();
@@ -143,6 +252,7 @@ it.effect("a lost acknowledgement replays the same invocation after reopening bo
         expect(yield* owner.handle.state("item")).toMatchObject({ status: "running", attempt: 1 });
         yield* Scope.close(first, Exit.void);
         expect(Exit.isFailure(yield* Fiber.await(dispatch))).toBe(true);
+        expect(slot.at).toBeGreaterThan(0);
         const second = yield* boot;
         yield* second.scheduler.wake;
         yield* second.handle.invalidate;

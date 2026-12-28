@@ -115,6 +115,12 @@ workflow waits and storage maintenance. Start the scheduler after its sources
 are installed. A process timer requires an active host. Unattended work
 requires persistent storage and a platform that can wake the owner.
 
+A clean shutdown during a query releases the read so the next host can resume
+immediately. A crash or an interruption during delivery leaves a recovery
+deadline of up to one minute. The platform may wake later. Once another worker
+claims the subscription, the old worker can no longer change membership or
+acknowledge a delivery.
+
 Each subscription can start up to 32 actions per batch. Concurrency defaults
 to one and accepts values from 1 to 32. Each occurrence has an independent
 receipt and retry time. After a lost reply, retries use the same ID within
