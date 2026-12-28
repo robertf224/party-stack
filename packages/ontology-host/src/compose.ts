@@ -4,7 +4,14 @@ import {
     supportsActionRetry,
     watchObjects,
 } from "@party-stack/ontology-backend";
-import { objectDocument, planQueryWatch, queryObjectTypes } from "@party-stack/ontology-backend/query";
+import {
+    objectDocument,
+    planQueryWatch,
+    queryObjectTypes,
+    mergeWrites,
+    type QueryWrites,
+} from "@party-stack/ontology-backend/query";
+import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { resolveQuerySources, type ObjectSubset } from "@party-stack/ontology-spec/query/ir";
 import { localName } from "@party-stack/ontology-spec/utils";
 import { Effect, Stream } from "effect";
@@ -12,10 +19,12 @@ import { projectOntologyDefinition } from "./definitionProjection.js";
 import { failure, identity } from "./deployments.js";
 import type { BoundOntology, FollowReference, InstanceRequest } from "./binding.js";
 import type { OntologyBackendService } from "@party-stack/ontology-backend";
+import type { ObserveInputs } from "@party-stack/ontology-backend/owned";
 import type { OntologyIR, OntologyReference, QueryDocument } from "@party-stack/ontology-spec";
 import type { CompositionPlan } from "@party-stack/ontology-storage/module";
 
 interface Source {
+    readonly observe?: ObserveInputs;
     readonly view: Pick<BoundOntology, "ir" | "backend" | "context" | "egress">;
     readonly follow?: FollowReference;
 }
@@ -254,5 +263,58 @@ export function composeBackend(
                   Effect.fail(unavailable()),
           }
         : undefined;
-    return { backend, follow, visible, egress };
+    // Group dependencies by binding before subscribing. One commit from one
+    // child produces one input batch, even when several aliases are touched.
+    // Only the private host link carries these hints. All data reads still
+    // cross the child projection and the outer authorization layer.
+    const observe: ObserveInputs = (document) => {
+        const types = queryObjectTypes(ir, document);
+        if (!types?.length) return;
+        const bindings = new Map<Source, Map<string, string[]>>();
+        for (const alias of types) {
+            const source = object(alias);
+            if (!source?.observe) return;
+            const fields = bindings.get(source) ?? new Map<string, string[]>();
+            const name = original(alias);
+            fields.set(name, [...(fields.get(name) ?? []), alias]);
+            bindings.set(source, fields);
+        }
+        const plans: { acquire: NonNullable<ReturnType<ObserveInputs>>; names: Map<string, string[]> }[] = [];
+        for (const [binding, names] of bindings) {
+            const acquire = binding.observe!(
+                objectDocument([...names.keys()].map((name) => objectSubset(name)))
+            );
+            if (!acquire) return;
+            plans.push({ acquire, names });
+        }
+        return (wake) =>
+            Effect.map(
+                Effect.forEach(plans, ({ acquire, names }) =>
+                    Effect.map(acquire(wake), (take) => ({ take, names }))
+                ),
+                (sources) => () => {
+                    const inputs = sources.map(({ take, names }) => ({ read: take(), names }));
+                    return Effect.gen(function* () {
+                        let all: QueryWrites | null = [];
+                        for (const { read, names } of inputs) {
+                            const writes = yield* read;
+                            if (!writes) return null;
+                            all =
+                                mergeWrites(
+                                    all,
+                                    writes.flatMap(({ objectType, key }) =>
+                                        (names.get(objectType) ?? []).map((alias) => ({
+                                            objectType: alias,
+                                            key,
+                                        }))
+                                    )
+                                ) ?? null;
+                            if (!all) return null;
+                        }
+                        return all;
+                    });
+                }
+            );
+    };
+    return { backend, follow, visible, egress, observe };
 }

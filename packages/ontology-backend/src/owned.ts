@@ -1,6 +1,6 @@
 import { immutableDefinition, type ModuleRelease } from "@party-stack/ontology-spec";
 import { compileEffectSchemas } from "@party-stack/ontology-spec/effect";
-import { setAtPath } from "@party-stack/ontology-spec/utils";
+import { setAtPath, userObjectName } from "@party-stack/ontology-spec/utils";
 import {
     ontologyDefinitionContractSignature,
     ontologyDefinitionContractHash,
@@ -180,8 +180,14 @@ export interface OwnedTransaction extends OwnedReadTransaction {
     delete(objectType: string, key: Key): Effect.Effect<void, BackendError>;
 }
 import type { Projection } from "./ivm/authorized.js";
-export { maintainAuthorizedQuery } from "./ivm/authorized.js";
-export { liveFromStorage, maintainFromStorage } from "./ivm/live.js";
+export { maintainAuthorizedQuery, maintainProjectedQuery } from "./ivm/authorized.js";
+export {
+    liveFromStorage,
+    maintainFromStorage,
+    bufferWrites,
+    liveProjection,
+    type ObserveInputs,
+} from "./ivm/live.js";
 export type { QueryMaintenance } from "./ivm/committed.js";
 type SelectedDelivery = Required<Pick<OntologyBackendService, "liveQuery">> & {
     readonly acknowledgeDelivery: {
@@ -722,6 +728,10 @@ const makeOwnedCore = Effect.fnUntraced(function* (
                         const types = options.ir.policy
                             ? roots?.flatMap((type) => policyDependencies(options.ir, type))
                             : roots;
+                        // A bound user reference adds a guard even to a contract with
+                        // no authored policy. Deleting that account must wake open views.
+                        const account = userObjectName(options.ir);
+                        if (account && types) types.push(account);
                         const invalidate =
                             "inTransaction" in listener
                                 ? listener.inTransaction

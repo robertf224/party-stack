@@ -8,6 +8,9 @@ import type { OntologyIR, Query, QueryDocument } from "@party-stack/ontology-spe
 export interface InputSource {
     readonly ir: OntologyIR;
     readonly context?: Record<string, unknown>;
+    /** An alias names a reader, even when both sides use the same object and primary key. */
+    readonly sources?: Readonly<Record<string, OntologyIR>>;
+    readonly sourceLimits?: (name: string) => ReadLimits | undefined;
 }
 export interface PlanOptions {
     readonly inputs?: Record<string, unknown>;
@@ -17,19 +20,23 @@ export interface PlanOptions {
 /** Bind inputs once per plan. A dependency on another object during
  * lowering sends the whole document to the general executor. */
 export function prepareInputs(source: InputSource, document: QueryDocument, settings: PlanOptions) {
+    const reader = (ir: OntologyIR) => ({
+        ir,
+        loadSubset: () =>
+            Effect.fail(
+                new BackendError({
+                    operation: "query",
+                    kind: "NotImplemented",
+                    retryable: false,
+                    message: "The input depends on another source.",
+                })
+            ),
+    });
     return prepareQuery(document, {
-        reader: {
-            ir: source.ir,
-            loadSubset: () =>
-                Effect.fail(
-                    new BackendError({
-                        operation: "query",
-                        kind: "NotImplemented",
-                        retryable: false,
-                        message: "The input depends on another source.",
-                    })
-                ),
-        },
+        reader: reader(source.ir),
+        sources:
+            source.sources &&
+            Object.fromEntries(Object.entries(source.sources).map(([name, ir]) => [name, reader(ir)])),
         context: source.context,
         inputs: settings.inputs,
         error: (failure) => new BackendError({ ...failure, operation: "query", retryable: false }),
@@ -43,7 +50,7 @@ export const exactInput = Effect.fnUntraced(function* (
     query: Query
 ): Effect.fn.Return<CompiledSubset | undefined, BackendError> {
     const source = query.from.source;
-    if (!source.objectType || query.groupBy || source.related || source.ontology) return;
+    if (!source.objectType || query.groupBy || source.related) return;
     const scan = yield* executor
         .lowerScan(query)
         .pipe(
@@ -58,7 +65,16 @@ export const exactInput = Effect.fnUntraced(function* (
     };
 });
 
+/** Only called after validating the document against these sources. */
+export function inputBinding(source: InputSource, ontology?: string, limits?: ReadLimits) {
+    return {
+        ontology,
+        ir: ontology ? source.sources![ontology]! : source.ir,
+        limits: ontology ? source.sourceLimits?.(ontology) : limits,
+    };
+}
 export interface BoundedInput {
+    readonly ontology?: string;
     readonly scan: CompiledSubset;
     readonly probe?: number;
     readonly check?: (count: number) => BackendError | undefined;
@@ -67,7 +83,7 @@ export function boundedInput(
     scan: CompiledSubset,
     pk: string,
     settings: PlanOptions,
-    limits?: ReadLimits
+    { ontology, limits }: ReturnType<typeof inputBinding>
 ): BoundedInput {
     const { objectType, query } = scan;
     if (
@@ -76,9 +92,10 @@ export function boundedInput(
         requestedRows(query, pk) !== Infinity ||
         limits.maxUnboundedRows >= Number.MAX_SAFE_INTEGER
     )
-        return { scan };
+        return { scan, ontology };
     const budget = limits.maxUnboundedRows;
     return {
+        ontology,
         scan: { objectType, query: { ...query, limit: budget + 1 } },
         probe: budget + 1,
         check: (count: number): BackendError | undefined =>

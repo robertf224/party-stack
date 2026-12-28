@@ -1,8 +1,9 @@
+import { BackendError, type OntologyBackendService } from "@party-stack/ontology-backend";
+import { bufferWrites, type ObserveInputs } from "@party-stack/ontology-backend/owned";
 import { policyDependencies } from "@party-stack/ontology-backend/policy";
-import { objectDocument, planQueryPoll } from "@party-stack/ontology-backend/query";
+import { objectDocument, planQueryPoll, queryObjectTypes } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { Effect, Stream } from "effect";
-import type { OntologyBackendService } from "@party-stack/ontology-backend";
 import type { OntologyIR } from "@party-stack/ontology-spec";
 import type { ObjectSubset } from "@party-stack/ontology-spec/query/ir";
 
@@ -61,5 +62,60 @@ export function policyWatches(backend: OntologyBackendService, ir: OntologyIR) {
             });
             return intervals.length ? { ...own, pollIntervalMs: Math.min(...intervals) } : own;
         },
+    };
+}
+
+/** Some providers publish exact membership changes. Keep only their keys,
+ * even when they supply values. The authoritative read and both projections
+ * still run on every affected identity. Missing keys invalidate the plan. */
+export function adapterInputs(
+    ir: OntologyIR,
+    backend: OntologyBackendService,
+    expose: <A, R>(
+        name: string,
+        effect: Effect.Effect<A, BackendError, R>
+    ) => Effect.Effect<A, BackendError, R>
+): ObserveInputs {
+    return (document) => {
+        const types = queryObjectTypes(ir, document);
+        if (!types?.length) return;
+        const subscriptions = types.map((objectType) => ({
+            objectType,
+            watch: backend.watch?.(objectDocument(objectSubset(objectType))),
+        }));
+        // Never claim complete observation from a partial set of providers.
+        if (subscriptions.some((part) => !part.watch)) return;
+        return (wake) =>
+            expose(
+                "watch",
+                Effect.gen(function* () {
+                    const { append, take } = bufferWrites(wake());
+                    for (const { objectType, watch } of subscriptions) {
+                        const updates = yield* watch!;
+                        const ended = new BackendError({
+                            operation: "liveQuery",
+                            kind: "Unavailable",
+                            retryable: true,
+                            message: "The source watch ended. Reopen the view.",
+                        });
+                        yield* Stream.runForEach(updates, (event) =>
+                            Effect.suspend(() => {
+                                const writes =
+                                    event && event !== "reset"
+                                        ? event.changes.map(({ key }) => ({ objectType, key }))
+                                        : null;
+                                return append(writes);
+                            })
+                        ).pipe(
+                            Effect.matchEffect({
+                                onFailure: () => wake(ended),
+                                onSuccess: () => wake(ended),
+                            }),
+                            Effect.forkScoped
+                        );
+                    }
+                    return take;
+                })
+            );
     };
 }

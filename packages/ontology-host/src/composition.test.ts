@@ -1,5 +1,10 @@
 import { it } from "@effect/vitest";
-import { makeOntologyBackend, type OntologyBackendService } from "@party-stack/ontology-backend";
+import {
+    makeOntologyBackend,
+    watchObjects,
+    type SubsetWatchEvent,
+    type OntologyBackendService,
+} from "@party-stack/ontology-backend";
 import { executeQuery } from "@party-stack/ontology-backend/query";
 import { compileObjectSubset, objectSubset } from "@party-stack/ontology-backend/subset";
 import {
@@ -19,7 +24,7 @@ import { eq, literal, field, selectField, sub } from "@party-stack/ontology-spec
 import { evaluateQuery } from "@party-stack/ontology-storage";
 import { build, decodeGraph, encodeGraph, module } from "@party-stack/ontology-storage/module";
 import { MemoryRuntime, Platform } from "@party-stack/runtime";
-import { Effect } from "effect";
+import { Effect, Stream, Queue, type Cause } from "effect";
 import { expect } from "vite-plus/test";
 import { providerEnvironment } from "./projection.js";
 import { type BoundOntology, bindingReader, makeHost, type BackendAdapter } from "./index.js";
@@ -588,14 +593,54 @@ it.live("aliases route the same key to independent sources and preserve their pe
             Customer: [{ User: "User" }],
             Agent: [{ User: "Annie" }],
         });
+        const live = view.backend.liveQuery?.({
+            select: [
+                sub("customers", {
+                    from: { source: { objectType: "Customer" }, binding: "c" },
+                    select: [
+                        selectField("id", field("c", "id")),
+                        sub("support", {
+                            from: { source: { objectType: "Agent" }, binding: "a" },
+                            where: eq(field("a", "id"), field("c", "id")),
+                            select: [selectField("name", field("a", "name"))],
+                        }),
+                    ],
+                }),
+            ],
+        });
+        if (!live) throw new Error("Expected a maintained join");
+        const pull = yield* Stream.toPull(live);
+        const rows = (id: string, support: string[]) => ({
+            key: id,
+            value: { id, support: support.map((name) => ({ name })) },
+        });
+        expect(yield* pull).toMatchObject([
+            { reset: true, roots: { customers: { rows: [rows("1", ["Annie"])] } } },
+        ]);
+        yield* view.backend.applyAction({
+            id: "add-c",
+            name: "addCustomer",
+            parameters: { id: "2", name: "Second" },
+        });
+        expect(yield* pull).toMatchObject([
+            { reset: false, roots: { customers: { rows: [rows("2", [])] } } },
+        ]);
+        yield* view.backend.applyAction({
+            id: "add-a",
+            name: "addAgent",
+            parameters: { id: "2", name: "Eve" },
+        });
+        expect(yield* pull).toMatchObject([
+            { reset: false, roots: { customers: { rows: [rows("2", ["Eve"])] } } },
+        ]);
         const read = yield* view.backend.query(objectSubset("Customer"));
-        expect(read.rows.map((r) => r.value.name)).toEqual(["User"]);
+        expect(read.rows.map((r) => r.value.name)).toEqual(["User", "Second"]);
         const restricted = yield* view.projected({
             objectTypes: { Customer: ["id"], Agent: ["id", "name"] },
         });
         expect(yield* Effect.isFailure(restricted.backend.query({ select: [names("Customer")] }))).toBe(true);
         expect(yield* restricted.backend.query({ select: [names("Agent")] })).toEqual({
-            Agent: [{ User: "Annie" }],
+            Agent: [{ User: "Annie" }, { User: "Eve" }],
         });
     }).pipe(Effect.scoped, Effect.provide(memory))
 );
@@ -629,4 +674,129 @@ it.effect("views from one module share a private store without installing its ot
             Object.values(build(isolated).nodes).filter((n) => n.implementation.kind === "owned")
         ).toHaveLength(2);
     }).pipe(Effect.scoped, Effect.provide(memory))
+);
+
+it.live(
+    "joins across an adapter and owned rows reauthorize changed keys and discard raw provider values",
+    () =>
+        Effect.gen(function* () {
+            const directory = s.ontology({
+                id: "roster",
+                objectTypes: {
+                    Player: s.objectType({
+                        primaryKey: "login",
+                        properties: { login: s.string(), name: s.string() },
+                    }),
+                },
+            });
+            const league = compose({
+                id: "league",
+                imports: { scores: storage, directory: adapter(directory, "roster") },
+            });
+            const changes = yield* Queue.unbounded<SubsetWatchEvent, Cause.Done>();
+            let name = "Alice";
+            const batches: string[][] = [];
+            const host = yield* makeHost({
+                adapters: {
+                    roster: {
+                        version: "1",
+                        open: () =>
+                            Effect.succeed(
+                                makeOntologyBackend({
+                                    ir: directory,
+                                    sourceId: "roster",
+                                    name: "roster",
+                                    supportsIdempotency: false,
+                                    scan: (subset) =>
+                                        Effect.gen(function* () {
+                                            const { query } = yield* compileObjectSubset(directory, subset);
+                                            const rows = evaluateQuery(
+                                                [
+                                                    { key: "first", value: { login: "first", name } },
+                                                    {
+                                                        key: "second",
+                                                        value: { login: "second", name: "Bob" },
+                                                    },
+                                                ],
+                                                query ?? {}
+                                            );
+                                            batches.push(rows.map((r) => String(r.key)));
+                                            return { complete: true, rows };
+                                        }),
+                                    watch: watchObjects(() => Effect.succeed(Stream.fromQueue(changes))),
+                                    applyAction: () => Effect.die("Unexpected mutation"),
+                                    executeFunction: () => Effect.die("Unexpected function"),
+                                })
+                            ),
+                    },
+                },
+            });
+            yield* host.deploy("app", build(league));
+            const { backend } = yield* (yield* host.bind("app", league.ontology)).get({});
+            for (const id of ["first", "second"])
+                yield* backend.applyAction({ id, name: "score", parameters: { id, points: 42 } });
+            const live = backend.liveQuery?.({
+                select: [
+                    sub("scores", {
+                        from: { source: { objectType: "Score" }, binding: "s" },
+                        select: [
+                            selectField("points", field("s", "points")),
+                            sub(
+                                "player",
+                                {
+                                    from: { source: { objectType: "Player" }, binding: "p" },
+                                    where: eq(field("p", "login"), field("s", "id")),
+                                    select: [selectField("name", field("p", "name"))],
+                                },
+                                "one"
+                            ),
+                        ],
+                    }),
+                ],
+            });
+            if (!live) throw new Error("Expected a mixed maintained query");
+            const read = yield* Stream.toPull(live);
+            expect(yield* read).toMatchObject([
+                {
+                    reset: true,
+                    roots: {
+                        scores: {
+                            rows: [
+                                { key: "first", value: { player: { name: "Alice" } } },
+                                { key: "second", value: { player: { name: "Bob" } } },
+                            ],
+                        },
+                    },
+                },
+            ]);
+            batches.length = 0;
+            name = "Renamed";
+            yield* Queue.offer(changes, {
+                changes: [{ kind: "put", key: "first", value: { login: "first", name: "PRIVATE" } }],
+            });
+            expect(yield* read).toMatchObject([
+                {
+                    reset: false,
+                    roots: { scores: { rows: [{ key: "first", value: { player: { name: "Renamed" } } }] } },
+                },
+            ]);
+            expect(batches).toEqual([["first"]]);
+            name = "Recovered";
+            yield* Queue.offer(changes, "reset");
+            expect(yield* read).toMatchObject([
+                {
+                    reset: true,
+                    roots: {
+                        scores: {
+                            rows: [
+                                { key: "first", value: { player: { name: "Recovered" } } },
+                                { key: "second", value: { player: { name: "Bob" } } },
+                            ],
+                        },
+                    },
+                },
+            ]);
+            yield* Queue.end(changes);
+            expect(yield* Effect.isFailure(read)).toBe(true);
+        }).pipe(Effect.scoped, Effect.provide(memory), Effect.timeout("5 seconds"))
 );

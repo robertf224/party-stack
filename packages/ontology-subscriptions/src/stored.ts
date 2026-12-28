@@ -122,7 +122,10 @@ export const manageSubscriptions = Effect.fn("Subscription.manage")(function* (
                         continue;
                     }
                     const plan = validation.success;
-                    const interests = plan.kind === "onSchedule" ? [] : yield* queryInterests(ir, plan.query);
+                    const interests =
+                        plan.kind === "onSchedule"
+                            ? []
+                            : yield* queryInterests(ir, plan.query, undefined, item.user);
                     yield* tables.put(registrations, id, { ...item, path, interests });
                     yield* markObservation(tables, id, false, true, write(id));
                 }
@@ -190,7 +193,10 @@ export const manageSubscriptions = Effect.fn("Subscription.manage")(function* (
                         },
                         catch: rejected,
                     });
-                    const interests = plan.kind === "onSchedule" ? [] : yield* queryInterests(ir, plan.query);
+                    const interests =
+                        plan.kind === "onSchedule"
+                            ? []
+                            : yield* queryInterests(ir, plan.query, undefined, draft.user);
                     yield* tables.put(registrations, id, {
                         object,
                         path: slot.path,

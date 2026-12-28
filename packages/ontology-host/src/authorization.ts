@@ -13,7 +13,9 @@ import {
 } from "@party-stack/ontology-backend";
 import { resolveReadActionParameters } from "@party-stack/ontology-backend/actions";
 import {
-    liveFromStorage,
+    liveProjection,
+    maintainProjectedQuery,
+    type ObserveInputs,
     maintainAuthorizedQuery,
     type QueryMaintenance,
 } from "@party-stack/ontology-backend/owned";
@@ -73,7 +75,7 @@ import { attempt, identity } from "./deployments.js";
 import { errorContext, projectValidationReport } from "./errorProjection.js";
 import { withExports } from "./exports.js";
 import { projectPolicyDefinition, validateContext } from "./policyDefinition.js";
-import { policyWatches } from "./policyWatches.js";
+import { policyWatches, adapterInputs } from "./policyWatches.js";
 import { receiptPolicyProof } from "./receiptPolicy.js";
 import type {
     ActionRequest,
@@ -190,14 +192,15 @@ export function makeHostProjector() {
     const views = new WeakMap<OntologyIR, { surface?: OntologyIR; view: CompiledView }>();
     return Effect.fnUntraced(function* (
         input: OntologyProjectionOptions,
-        execution: "owned" | "upstream" | "private-replica"
+        execution: "owned" | "upstream" | "private-replica",
+        inputs?: ObserveInputs
     ) {
         let entry = views.get(input.ir);
         if (!entry || entry.surface !== input.surface) {
             entry = { surface: input.surface, view: yield* compileView(input) };
             views.set(input.ir, entry);
         }
-        return yield* project(input, execution, entry.view);
+        return yield* project(input, execution, entry.view, inputs);
     });
 }
 
@@ -264,7 +267,8 @@ const requireAccount = Effect.fnUntraced(function* (
 const project = Effect.fnUntraced(function* (
     input: OntologyProjectionOptions,
     execution: "owned" | "upstream" | "private-replica",
-    compiled: CompiledView
+    compiled: CompiledView,
+    inputs?: ObserveInputs
 ) {
     const options = { ...input, ir: compiled.ir, errors: "projected" as const };
     const { backend } = options;
@@ -936,17 +940,24 @@ const project = Effect.fnUntraced(function* (
     });
     const projectionBinding = { ir: boundIr, context, visible: ir, visibleContext: definition.context };
     const replication = storage?.projectReplication && (yield* storage.projectReplication(projectionBinding));
-    const maintain = storage && !backend.readLimits && maintainAuthorizedQuery(storage, projectionBinding);
+    const observe = storage ?? inputs ?? (backend.watch && adapterInputs(boundIr, backend, expose));
+    const maintain =
+        !backend.readLimits &&
+        (storage
+            ? maintainAuthorizedQuery(storage, projectionBinding)
+            : observe &&
+              maintainProjectedQuery((document, read) => withRead(read, document), projectionBinding));
     const incremental: QueryMaintenance | undefined = maintain
         ? (document, compile) => {
               const read = maintain(document, compile);
               return (writes) => expose("query", read(writes));
           }
         : undefined;
-    const maintained =
-        storage &&
-        incremental &&
-        liveFromStorage(storage, projected.query, { ir, context: definition.context }, incremental);
+    const live =
+        observe && incremental && liveProjection(observe, projected.query, projectionBinding, incremental);
+    // Preserve the provider's ordinary planning for a direct read. Its
+    // private watch feeds the enclosing composition only when needed.
+    const maintained = (storage || inputs) && live?.liveQuery;
     const visibleBackend: OntologyBackendService = {
         ...projected,
         attachments,
@@ -1049,6 +1060,7 @@ const project = Effect.fnUntraced(function* (
     return {
         view: { backend: serving, ir, context: definition.context },
         incremental,
+        observe: live?.observe,
         projection: projectionBinding,
         verify,
         verifyEgress: Effect.fnUntraced(

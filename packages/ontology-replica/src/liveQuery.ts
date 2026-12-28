@@ -244,11 +244,21 @@ function observeChanges(
     const temporal = planTemporalQuery(document);
     return Stream.unwrap(
         Effect.gen(function* () {
-            const plan =
-                temporal || sources.named
-                    ? undefined
-                    : yield* planIncremental(replica, document, options, backend.readLimits);
-            if (plan?.kind === "flat") return flatQuery(replica, plan, options);
+            const plan = temporal
+                ? undefined
+                : yield* planIncremental(
+                      {
+                          ir: replica.ir,
+                          context: replica.context,
+                          sources: sources.definitions,
+                          sourceLimits: (name) => sources.resolve(name).backend.readLimits,
+                      },
+                      document,
+                      options,
+                      backend.readLimits
+                  );
+            if (plan?.kind === "flat")
+                return flatQuery(sources.resolve(plan.request.ontology).replica, plan, options);
             return Stream.callback<LiveQueryBatch, BackendError>((queue) =>
                 observe(
                     sources,
@@ -419,7 +429,10 @@ const observe = Effect.fnUntraced(function* (
             used = new Map();
             holding = !!incremental;
             const requested = new Set<Dependency>();
-            const input = Effect.fnUntraced(function* ({ scan, probe, check }: BoundedInput, source = 0) {
+            const input = Effect.fnUntraced(function* (
+                { scan, probe, check, ontology }: BoundedInput,
+                source = sources.resolve(ontology).id
+            ) {
                 const dependency = depend(source, scan, probe);
                 requested.add(dependency);
                 yield* until(() => dependency.answer !== undefined);

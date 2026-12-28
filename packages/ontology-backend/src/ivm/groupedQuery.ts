@@ -24,7 +24,7 @@ export const groupPlans = Effect.fnUntraced(function* (
         !document.select.every((item) => item.kind === "sub" && item.value.query.groupBy)
     )
         return;
-    if (validateQueryDocument(source.ir, document).length) return;
+    if (validateQueryDocument(source.ir, document, { sources: source.sources }).length) return;
     const executor = yield* prepareInputs(source, document, settings);
     const plans = [];
     for (const item of document.select) {
@@ -35,7 +35,6 @@ export const groupPlans = Effect.fnUntraced(function* (
         if (
             !objectType ||
             !groupBy ||
-            from.source.ontology ||
             from.source.related ||
             page?.after ||
             query.accuracy === "approximate" ||
@@ -80,7 +79,16 @@ export const groupPlans = Effect.fnUntraced(function* (
         }
         const project = projectFields(select, "row");
         if (!project) return;
-        plans.push({ name, cardinality, page, orderBy, project, query: plan.query, objectType });
+        plans.push({
+            ontology: from.source.ontology,
+            name,
+            cardinality,
+            page,
+            orderBy,
+            project,
+            query: plan.query,
+            objectType,
+        });
     }
     return plans;
 });
@@ -100,6 +108,7 @@ export const groupedQuery = Effect.fnUntraced(function* (
             page
         );
         const request = {
+            ontology: plan.ontology,
             scan: { objectType, query: plan.query.where ? { where: plan.query.where } : undefined },
         };
         let initialized = false;

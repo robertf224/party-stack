@@ -5,6 +5,7 @@ import {
     preflightRelease,
     resolveRelease,
     type FunctionResolvers,
+    type ObserveInputs,
 } from "@party-stack/ontology-backend/owned";
 import { makeReplica } from "@party-stack/ontology-replica";
 import { makeCachedProxy } from "@party-stack/ontology-replica/infrastructure";
@@ -352,10 +353,13 @@ export const makeHost = Effect.fn("Host.make")(function* (
         );
     });
 
-    const open = Effect.fn("Host.get")(function* (
-        path: Path
-    ): Effect.fn.Return<
-        { view: BoundOntology; check: Effect.Effect<void, BackendError>; follow: FollowReference },
+    const open = Effect.fn("Host.get")(function* (path: Path): Effect.fn.Return<
+        {
+            view: BoundOntology;
+            check: Effect.Effect<void, BackendError>;
+            follow: FollowReference;
+            observe?: ObserveInputs;
+        },
         BackendError,
         Scope.Scope
     > {
@@ -496,6 +500,7 @@ export const makeHost = Effect.fn("Host.make")(function* (
                 ),
         };
         let backend: OntologyBackendService;
+        let observe: ObserveInputs | undefined;
         let workflows: BoundOntology["workflows"];
         let source = ir;
         let upstreamFollow: FollowReference | undefined;
@@ -514,6 +519,7 @@ export const makeHost = Effect.fn("Host.make")(function* (
             const composed = composeBackend(request, compositionPlan(node), sources);
             surface = composed.visible(surface ?? ir);
             backend = composed.backend;
+            observe = composed.observe;
             upstreamFollow = composed.follow;
             upstreamEgress = composed.egress;
         } else if (impl.kind === "adapter") {
@@ -671,7 +677,8 @@ export const makeHost = Effect.fn("Host.make")(function* (
                 ? "owned"
                 : impl.kind === "upstream" && impl.mode === "replica"
                   ? "private-replica"
-                  : "upstream"
+                  : "upstream",
+            observe
         );
         egressGrant = (ref, snapshot) =>
             projected.verifyEgress(ref, snapshot).pipe(Effect.provideService(CurrentInvocation, handler));
@@ -749,7 +756,7 @@ export const makeHost = Effect.fn("Host.make")(function* (
             projection,
             impl.kind === "owned" ? "owned" : "upstream"
         );
-        return { view, check, follow };
+        return { view, check, follow, observe: projected.observe };
     });
 
     const bind = <const C extends ModuleContract>(name: string, contract: C) =>

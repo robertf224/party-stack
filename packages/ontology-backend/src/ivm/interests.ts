@@ -1,4 +1,5 @@
 import { planTemporalQuery } from "@party-stack/ontology-spec/query/ir";
+import { userObjectName } from "@party-stack/ontology-spec/utils";
 import { candidateKeys, type Key } from "@party-stack/ontology-storage";
 import { Effect } from "effect";
 import { grantImpact } from "../policy/planner.js";
@@ -24,12 +25,15 @@ function dependsOnContext(value: unknown): boolean {
 export const queryInterests = Effect.fnUntraced(function* (
     ir: OntologyIR,
     document: QueryDocument,
-    inputs?: Record<string, unknown>
+    inputs?: Record<string, unknown>,
+    user?: Key
 ) {
     const temporal = planTemporalQuery(document);
     const types = queryObjectTypes(ir, temporal?.at(0) ?? document);
     if (!types) return ["*"];
     const keys = new Set<string>();
+    const account = userObjectName(ir);
+    if (account && user !== undefined) keys.add(interestKey(account, user));
     const stable = temporal?.dependencies ?? document;
     const flat =
         types.length === 1 && !dependsOnContext(stable)

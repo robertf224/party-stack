@@ -4,7 +4,14 @@ import { Effect } from "effect";
 import { BackendError } from "../errors.js";
 import { correlatedQuery } from "./correlatedQuery.js";
 import { groupedQuery } from "./groupedQuery.js";
-import { exactInput, boundedInput, prepareInputs, type InputSource, type PlanOptions } from "./inputPlan.js";
+import {
+    exactInput,
+    inputBinding,
+    boundedInput,
+    prepareInputs,
+    type InputSource,
+    type PlanOptions,
+} from "./inputPlan.js";
 import { projectFields } from "./projection.js";
 import type { ReadLimits } from "../readLimits.js";
 import type { QueryDocument } from "@party-stack/ontology-spec";
@@ -24,7 +31,7 @@ export const flatPlan = Effect.fnUntraced(function* (
     const { from, select } = item.value.query;
     const project = projectFields(select, from.binding);
     if (!project) return;
-    const issues = validateQueryDocument(source.ir, document);
+    const issues = validateQueryDocument(source.ir, document, { sources: source.sources });
     if (issues.length)
         return yield* new BackendError({
             operation: "query",
@@ -35,9 +42,10 @@ export const flatPlan = Effect.fnUntraced(function* (
         });
     const compiled = yield* exactInput(yield* prepareInputs(source, document, settings), item.value.query);
     if (!compiled) return;
-    const pk = source.ir.objectTypes.find((t) => t.name === compiled.objectType)!.primaryKey;
-    const { scan, probe, check } = boundedInput(compiled, pk, settings, limits);
-    const state = orderedChanges<Value, Value>(scan.query ?? {}, (row, previous) =>
+    const binding = inputBinding(source, from.source.ontology, limits);
+    const pk = binding.ir.objectTypes.find((t) => t.name === compiled.objectType)!.primaryKey;
+    const request = boundedInput(compiled, pk, settings, binding);
+    const state = orderedChanges<Value, Value>(request.scan.query ?? {}, (row, previous) =>
         project(row.value, previous)
     );
 
@@ -45,7 +53,7 @@ export const flatPlan = Effect.fnUntraced(function* (
         name: item.value.name,
         state,
         project,
-        request: { scan, probe, check },
+        request,
         limit: compiled.query?.limit,
     };
 });

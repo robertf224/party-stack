@@ -236,7 +236,7 @@ export const activateWorkflows = Effect.fn("Workflow.activate")(function* (
             return yield* finish(run, "failed", "Timeout");
         const inputs = inputsFor(step, run.values);
         if (owner && step.kind === "waitFor") {
-            const dependencies = yield* queryInterests(ir, step.query, inputs);
+            const dependencies = yield* queryInterests(ir, step.query, inputs, run.user);
             if (!(yield* store.listen(run, dependencies))) return false;
         }
         const project = (value: Values) => value[step.name] as PlanRow[];

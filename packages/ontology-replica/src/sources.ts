@@ -53,7 +53,8 @@ export function querySources(
         ? Object.fromEntries(named.map(([name, source]) => [name, source.replica.ir]))
         : undefined;
     const lookup = new Map(named);
-    const forRequest = (request: Request) => (request.source ? lookup.get(request.source)! : primary);
+    const resolve = (name?: string) => (name ? lookup.get(name)! : primary);
+    const forRequest = (request: Request) => resolve(request.source);
     const hold = (request: Request) => forRequest(request).cache?.hold(request) ?? Effect.void;
     const load = (requests: Iterable<Request>, local: boolean) => {
         if (!named.length) return loadContent(requests, cache?.blobs, replica.attachments, local);
@@ -101,6 +102,6 @@ export function querySources(
             inputDefinitions: document.inputs,
         }).pipe(Effect.map(({ value }) => value));
     };
-    return { primary, list, named: !!named.length, definitions, execution, hold, load, read };
+    return { primary, resolve, list, named: !!named.length, definitions, execution, hold, load, read };
 }
 export type QuerySources = ReturnType<typeof querySources>;

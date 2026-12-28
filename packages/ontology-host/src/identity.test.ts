@@ -1,4 +1,5 @@
 import { it } from "@effect/vitest";
+import { objectDocument, materializeQuery } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { compose, owned, implementation, schema as s, onEnter } from "@party-stack/ontology-spec";
 import { deleteObject, updateObject, subscribe } from "@party-stack/ontology-spec/program";
@@ -6,7 +7,7 @@ import { queryBuilder, eq as same } from "@party-stack/ontology-spec/query";
 import { eq, field, literal, selectField, sub, user } from "@party-stack/ontology-spec/query/ir";
 import { build } from "@party-stack/ontology-storage/module";
 import { MemoryRuntime, Platform } from "@party-stack/runtime";
-import { Effect } from "effect";
+import { Effect, Stream } from "effect";
 import { TestClock } from "effect/testing";
 import { expect } from "vite-plus/test";
 import { makeHost } from "./index.js";
@@ -206,4 +207,31 @@ it.effect("an unprovisioned installer cannot create managed objects on first ope
         const ready = yield* binding.get({ user: "alice" });
         expect((yield* ready.backend.query(objectSubset("Rule"))).rows).toMatchObject([{ key: "installed" }]);
     }).pipe(Effect.provide(Platform.layer(MemoryRuntime.layer)))
+);
+
+it.live.each([false, true])(
+    "removing a private user wakes an open view without an edit to its result type (composed %s)",
+    (composed) =>
+        Effect.gen(function* () {
+            const host = yield* makeHost();
+            const root = composed ? compose({ id: "workspace", imports: { membership } }) : membership;
+            yield* host.deploy("app", build(root));
+            const binding = yield* host.bind("app", root.ontology);
+            const signup = (yield* binding.get({})).backend;
+            for (const id of ["alice", "admin"])
+                yield* signup.applyAction({ id, name: "signup", parameters: { id } });
+            const admin = (yield* binding.get({ user: "admin" })).backend;
+            const alice = (yield* binding.get({ user: "alice" })).backend;
+            yield* admin.applyAction({ id: "create", name: "add", parameters: { id: "task" } });
+            const stream = alice.liveQuery?.(objectDocument(objectSubset("Task")));
+            if (!stream) throw new Error("Expected an authorized maintained view");
+            const pull = yield* Stream.toPull(materializeQuery(stream));
+            expect(yield* pull).toEqual([{ rows: [{ value: { id: "task", done: false } }] }]);
+            yield* admin.applyAction({ id: "remove", name: "remove", parameters: { account: "alice" } });
+            expect(yield* pull).toEqual([{ rows: [] }]);
+        }).pipe(
+            Effect.scoped,
+            Effect.provide(Platform.layer(MemoryRuntime.layer)),
+            Effect.timeout("4 seconds")
+        )
 );
