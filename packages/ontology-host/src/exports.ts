@@ -1,30 +1,5 @@
-import {
-    field,
-    literal,
-    resolveQuerySources,
-    selectedProperty,
-    selectField,
-    sub,
-} from "@party-stack/ontology-spec/query/ir";
-import type { OntologyIR, PolicyDef, QuerySelection } from "@party-stack/ontology-spec";
-
-/** A host must authorize access to the instance before using this policy. In the
- * absence of a finer policy, grant exactly the published members to that caller. */
-function grants(api: OntologyIR): PolicyDef {
-    return {
-        objects: {
-            select: api.objectTypes.map((type, index) => {
-                const binding = "row" + index;
-                return sub(binding, {
-                    from: { source: { objectType: type.name }, binding },
-                    select: type.properties.map((p) => selectField(p.name, field(binding, p.name))),
-                });
-            }),
-        },
-        actions: api.actionTypes.map((a) => ({ actionType: a.name, check: literal(true) })),
-        functions: api.functions.map((f) => ({ function: f.name, check: literal(true) })),
-    };
-}
+import { grants, resolveQuerySources, selectedProperty } from "@party-stack/ontology-spec/query/ir";
+import type { OntologyIR, QuerySelection } from "@party-stack/ontology-spec";
 
 /** Restrict the grants themselves. A schema-only projection would still return
  * private columns in identity reads, change pages and live delivery. Preserve

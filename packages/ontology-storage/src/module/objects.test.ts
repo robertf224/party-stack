@@ -1,4 +1,4 @@
-import { schema as s, module, projected } from "@party-stack/ontology-spec";
+import { schema as s, implementation, projected } from "@party-stack/ontology-spec";
 import { deleteObject } from "@party-stack/ontology-spec/program";
 import { expect, test } from "vite-plus/test";
 import { planObjectAction } from "./objects.js";
@@ -29,9 +29,11 @@ const target = { objectType: "Setting", key: "language" };
 const properties = { id: target.key, label: "english" };
 
 test("an explicit lifecycle disambiguates writes and forbids undeclared operations", () => {
-    const ambiguous = buildModule(module({ ontology: define() })).manifest;
+    const ambiguous = buildModule(implementation({ ontology: define() })).manifest;
     expect(() => planObjectAction(ambiguous, target, "createObject", properties)).toThrow("compatible");
-    const { manifest } = buildModule(module({ ontology: define({ create: "add", update: "rename" }) }));
+    const { manifest } = buildModule(
+        implementation({ ontology: define({ create: "add", update: "rename" }) })
+    );
     expect(planObjectAction(manifest, target, "createObject", properties)).toEqual({
         name: "add",
         parameters: properties,

@@ -1,4 +1,9 @@
-import { inputPath, Expression, module as makeModule, schema as s } from "@party-stack/ontology-spec";
+import {
+    inputPath,
+    Expression,
+    implementation as makeImplementation,
+    schema as s,
+} from "@party-stack/ontology-spec";
 import { literal, length } from "@party-stack/ontology-spec/query";
 import { expect, test } from "vite-plus/test";
 import { contentAndPins } from "../testing/notes.js";
@@ -15,7 +20,7 @@ const ir = s.ontology({
     },
 });
 const source = "export const upper=({text})=>text.toUpperCase(), lower=({text})=>text.toLowerCase();";
-const module = makeModule({
+const module = makeImplementation({
     ontology: ir,
     functions: {
         upper: { javascript: source },
@@ -147,7 +152,7 @@ test("changing mutable literal values cannot invalidate an authored module or it
     const date = new Date(100);
     const names = new Set(["A"]);
     const labels = new Map([["first", names]]);
-    const draft = makeModule({
+    const draft = makeImplementation({
         ontology: s.ontology({
             actionTypes: {
                 set: s.actionType({
@@ -193,7 +198,7 @@ test("index expressions use typed object fields and survive release serializatio
             }),
         },
     });
-    const module = makeModule({
+    const module = makeImplementation({
         ontology,
         indexes: ({ ordered, membership }) => ({
             byRank: ordered("Task", (task) => [task.rank, length(task.tags)]),
@@ -220,7 +225,7 @@ test("index expressions use typed object fields and survive release serializatio
     expect(() => invalid(Expression.length(inputPath("rank")))).toThrow();
     expect(() => invalid(inputPath("missing"))).toThrow();
     function invalidIndexes() {
-        makeModule({
+        makeImplementation({
             ontology,
             indexes: ({ ordered, membership }) => ({
                 // @ts-expect-error no such property

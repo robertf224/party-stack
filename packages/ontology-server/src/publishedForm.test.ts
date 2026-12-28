@@ -2,7 +2,7 @@ import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { makeHost } from "@party-stack/ontology-host";
 import {
     adapter,
-    module,
+    implementation,
     exportedOntology,
     provide,
     cachedProxy,
@@ -40,7 +40,7 @@ const catalog = s.ontology({
 const published = { objectTypes: { Listing: ["id", "title"] } } as const;
 const view = exportedOntology(catalog, published);
 const remote = adapter(
-    module({
+    implementation({
         ontology: catalog,
         exports: published,
     }),
@@ -84,7 +84,7 @@ const forms = s.ontology({
         actions: ["publish", "withdraw"].map((actionType) => ({ actionType, check: authorOnly })),
     },
 });
-const app = provide(module({ ontology: forms }), { catalog: form });
+const app = provide(implementation({ ontology: forms }), { catalog: form });
 const query = {
     select: [
         sub("data", {

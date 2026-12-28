@@ -1,7 +1,13 @@
 import { schema as s } from "@party-stack/ontology-spec";
 import { updateObject } from "@party-stack/ontology-spec/program";
 import { cast, queryBuilder } from "@party-stack/ontology-spec/query";
-import { module, buildModule, generateMigration, compileUpgradePlan, previewMigration } from "../module.js";
+import {
+    implementation,
+    buildModule,
+    generateMigration,
+    compileUpgradePlan,
+    previewMigration,
+} from "../module.js";
 export const original = s.ontology({
     objectTypes: {
         Task: s.objectType({ properties: { id: s.string(), priority: s.string() }, primaryKey: "id" }),
@@ -17,7 +23,7 @@ export const original = s.ontology({
         }),
     }),
 });
-export const first = buildModule(module({ ontology: original }));
+export const first = buildModule(implementation({ ontology: original }));
 export const revised = s.ontology({
     objectTypes: {
         Task: s.objectType({
@@ -54,7 +60,7 @@ const migration = generateMigration(first.manifest, revised, {
     },
 });
 
-export const tasks = module({
+export const tasks = implementation({
     ontology: revised,
     migrations: [migration],
     functions: { label: { javascript: 'export function label({priority}) { return "P" + priority; }' } },

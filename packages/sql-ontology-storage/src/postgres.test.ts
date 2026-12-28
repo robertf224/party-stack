@@ -5,7 +5,7 @@ import { deployFixture, ownedFixture, upgradeFixture } from "@party-stack/ontolo
 import {
     inputPath,
     schema as s,
-    module as makeModule,
+    implementation as makeImplementation,
     Type,
     StringConstraint,
     type TypeDef,
@@ -1501,7 +1501,7 @@ test.each([8, 128])(
                 const marker = "a'b\\c";
                 const status = Type.reference({ name: "Status" });
                 const prop = (name: string, type: TypeDef) => ({ name, displayName: name, type });
-                const module = makeModule({
+                const module = makeImplementation({
                     revision: "1",
                     ontology: {
                         types: [
@@ -1685,7 +1685,7 @@ test("native PostgreSQL reduces and semijoins requested roots without reading ca
                 ],
                 actionTypes: [],
             };
-            const module = makeModule({
+            const module = makeImplementation({
                 revision: "1",
                 ontology: definition,
                 indexes: [

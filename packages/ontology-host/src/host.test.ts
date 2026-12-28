@@ -4,7 +4,7 @@ import { objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import {
     adapter,
-    module as makeModule,
+    implementation as makeImplementation,
     owned,
     memory as volatileStorage,
     isolated,
@@ -63,7 +63,7 @@ const notes = s.ontology({
     },
 });
 const exports = { objectTypes: { Note: ["id", "title"] }, actionTypes: ["post"] } as const;
-const module = makeModule({ ontology: notes, exports });
+const module = makeImplementation({ ontology: notes, exports });
 const api = exportedOntology(notes, exports);
 const graph = build(module);
 const request = { id: "same", name: "post", parameters: { id: "1", title: "first" } };
@@ -297,7 +297,7 @@ it.effect("the same authority rechecks function access per principal and snapsho
             },
         });
         const graph = build(
-            makeModule({
+            makeImplementation({
                 ontology,
                 functions: { report: { external: "report", version: "1" } },
             })
@@ -340,14 +340,14 @@ it.effect("rejects new graphs before replacing a working head when a dependency 
         const active = yield* binding.get(principal);
         const anonymous = s.ontology({});
         const anonymousGraph = build(
-            provide(makeModule({ ...module, imports: { other: anonymous } }), {
-                other: makeModule({ ontology: anonymous }),
+            provide(makeImplementation({ ...module, imports: { other: anonymous } }), {
+                other: makeImplementation({ ontology: anonymous }),
             })
         );
         expect(yield* Effect.isFailure(host.publish(anonymousGraph))).toBe(true);
         const other = s.ontology({ id: "other" });
         const unresolved = build(
-            provide(makeModule({ ...module, imports: { other } }), {
+            provide(makeImplementation({ ...module, imports: { other } }), {
                 other: adapter(other, "other"),
             })
         );
@@ -406,7 +406,9 @@ it.effect("malformed untyped callers never reach a provider, even with an empty 
 it.effect("pins the driver on the deployment independently of the portable release", () =>
     Effect.gen(function* () {
         const external = s.ontology({ id: "directory" });
-        const graph = build(adapter(makeModule({ ontology: external, version: "1.0.0" }), "directory"));
+        const graph = build(
+            adapter(makeImplementation({ ontology: external, version: "1.0.0" }), "directory")
+        );
         const catalog = makeDeployments(
             (yield* (yield* Platform).acquire({ namespace: "site", owner: "deployments" })).tables
         );
@@ -436,10 +438,8 @@ it.effect("pins the driver on the deployment independently of the portable relea
         const one = yield* start("driver-1");
         const initial = yield* one.deploy("site", graph);
         expect(initial).toMatchObject({ changed: true, generation: 1, adapters: { directory: "driver-1" } });
-        expect(yield* Effect.isFailure(one.bind("site", { ontology: external, version: "^2.0.0" }))).toBe(
-            true
-        );
-        const binding = yield* one.bind("site", { ontology: external, version: "^1.0.0" });
+        expect(yield* Effect.isFailure(one.bind("site", { ontology: external, range: "^2.0.0" }))).toBe(true);
+        const binding = yield* one.bind("site", { ontology: external, range: "^1.0.0" });
         const active = yield* binding.get({});
         const two = yield* start("driver-2");
         const fresh = yield* two.bind("site", external);
@@ -507,7 +507,7 @@ it.live(
             });
             const graph = build(
                 provide(
-                    makeModule({
+                    makeImplementation({
                         ontology: app,
                         functions: { lookup: { javascript: "private executable" } },
                         imports: { defaultSource: data },

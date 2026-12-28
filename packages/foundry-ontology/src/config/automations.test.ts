@@ -1,5 +1,5 @@
-import { objectsIn, onEnter, onSchedule } from "@party-stack/ontology-spec";
-import { module, schema as s } from "@party-stack/ontology-spec";
+import { onEnter, onSchedule } from "@party-stack/ontology-spec";
+import { implementation, schema as s } from "@party-stack/ontology-spec";
 import { and, eq, lte, now, queryBuilder } from "@party-stack/ontology-spec/query";
 import { buildModule } from "@party-stack/ontology-storage/module";
 import { Effect } from "effect";
@@ -39,54 +39,61 @@ const ontology = s.ontology({
 });
 const tickets = queryBuilder<typeof ontology.Type>().from({ t: "Ticket" });
 const ready = tickets.where(({ t }) => eq(t.stage, "READY")).select(({ t }) => ({ ticket: t.id }));
-const batch = module({
+const batch = implementation({
     ontology,
     objects: [
-        objectsIn(foundryAutomateOntology, {
-            Automation: [
-                {
-                    id: "dispatch",
-                    title: "dispatch",
-                    subscription: onEnter(ready, { actionType: "assign", concurrency: 4 }),
-                },
-                {
-                    id: "all",
-                    title: "all",
-                    subscription: onEnter(
-                        tickets.select(({ t }) => ({ ticket: t.id })),
-                        { actionType: "assign" }
-                    ),
-                },
-                {
-                    id: "broad",
-                    title: "broad",
-                    subscription: onEnter(
-                        tickets
-                            .where(({ t }) => and(eq(t.stage, "READY"), eq(t.stage, t.expected)))
-                            .select(({ t }) => ({ ticket: t.id })),
-                        { actionType: "assign" }
-                    ),
-                },
-                {
-                    id: "windowed",
-                    title: "windowed",
-                    subscription: onEnter(
-                        tickets.limit(1).select(({ t }) => ({ ticket: t.id })),
-                        { actionType: "assign" }
-                    ),
-                },
-                {
-                    id: "late",
-                    title: "late",
-                    subscription: onEnter(
-                        tickets.where(({ t }) => lte(t.due, now())).select(({ t }) => ({ ticket: t.id })),
-                        { actionType: "assign" }
-                    ),
-                },
-                { id: "unbound", title: "unbound", subscription: onEnter(ready, { actionType: "legacy" }) },
-                { id: "string", title: "string", subscription: onEnter(ready, { actionType: "byName" }) },
-            ],
-        }),
+        {
+            ontology: foundryAutomateOntology,
+            values: {
+                Automation: [
+                    {
+                        id: "dispatch",
+                        title: "dispatch",
+                        subscription: onEnter(ready, { actionType: "assign", concurrency: 4 }),
+                    },
+                    {
+                        id: "all",
+                        title: "all",
+                        subscription: onEnter(
+                            tickets.select(({ t }) => ({ ticket: t.id })),
+                            { actionType: "assign" }
+                        ),
+                    },
+                    {
+                        id: "broad",
+                        title: "broad",
+                        subscription: onEnter(
+                            tickets
+                                .where(({ t }) => and(eq(t.stage, "READY"), eq(t.stage, t.expected)))
+                                .select(({ t }) => ({ ticket: t.id })),
+                            { actionType: "assign" }
+                        ),
+                    },
+                    {
+                        id: "windowed",
+                        title: "windowed",
+                        subscription: onEnter(
+                            tickets.limit(1).select(({ t }) => ({ ticket: t.id })),
+                            { actionType: "assign" }
+                        ),
+                    },
+                    {
+                        id: "late",
+                        title: "late",
+                        subscription: onEnter(
+                            tickets.where(({ t }) => lte(t.due, now())).select(({ t }) => ({ ticket: t.id })),
+                            { actionType: "assign" }
+                        ),
+                    },
+                    {
+                        id: "unbound",
+                        title: "unbound",
+                        subscription: onEnter(ready, { actionType: "legacy" }),
+                    },
+                    { id: "string", title: "string", subscription: onEnter(ready, { actionType: "byName" }) },
+                ],
+            },
+        },
     ],
 });
 const release = buildModule(batch);
@@ -185,18 +192,21 @@ test("the native account may supply user, but a saved set cannot depend on the o
         .where(({ t, $context }) => eq(t.expected, $context.user))
         .select(({ t }) => ({ ticket: t.id }));
     const contextRule = buildModule(
-        module({
+        implementation({
             ontology,
             objects: [
-                objectsIn(foundryAutomateOntology, {
-                    Automation: [
-                        {
-                            id: "mine",
-                            title: "Mine",
-                            subscription: onEnter(query, { actionType: "assign" }),
-                        },
-                    ],
-                }),
+                {
+                    ontology: foundryAutomateOntology,
+                    values: {
+                        Automation: [
+                            {
+                                id: "mine",
+                                title: "Mine",
+                                subscription: onEnter(query, { actionType: "assign" }),
+                            },
+                        ],
+                    },
+                },
             ],
         })
     );
@@ -250,7 +260,7 @@ test("object-owned subscriptions cannot be lowered to one static Foundry monitor
             }),
         },
     });
-    const dynamic = buildModule(module({ ontology: settings }));
+    const dynamic = buildModule(implementation({ ontology: settings }));
     const plan = await Effect.runPromise(target.plan(dynamic));
     expect(plan.blockers.join(" ")).toMatch(/subscription/i);
 });
@@ -277,33 +287,36 @@ test("only an explicit system Automation can be a UTC time condition, but only f
     });
     const sweep = { actionType: "sweep" as const, parameters: { stage: "READY" } };
     const release = buildModule(
-        module({
+        implementation({
             ontology: settings,
             objects: [
-                objectsIn(foundryAutomateOntology, {
-                    Automation: [
-                        {
-                            id: "cleanup",
-                            title: "Clean up",
-                            subscription: onSchedule({ every: { minutes: 10 } }, sweep),
-                        },
-                        {
-                            id: "odd",
-                            title: "odd",
-                            subscription: onSchedule({ every: { minutes: 7 } }, sweep),
-                        },
-                        {
-                            id: "fast",
-                            title: "fast",
-                            subscription: onSchedule({ every: { seconds: 30 } }, sweep),
-                        },
-                        {
-                            id: "daily",
-                            title: "daily",
-                            subscription: onSchedule({ every: { hours: 24 } }, sweep),
-                        },
-                    ],
-                }),
+                {
+                    ontology: foundryAutomateOntology,
+                    values: {
+                        Automation: [
+                            {
+                                id: "cleanup",
+                                title: "Clean up",
+                                subscription: onSchedule({ every: { minutes: 10 } }, sweep),
+                            },
+                            {
+                                id: "odd",
+                                title: "odd",
+                                subscription: onSchedule({ every: { minutes: 7 } }, sweep),
+                            },
+                            {
+                                id: "fast",
+                                title: "fast",
+                                subscription: onSchedule({ every: { seconds: 30 } }, sweep),
+                            },
+                            {
+                                id: "daily",
+                                title: "daily",
+                                subscription: onSchedule({ every: { hours: 24 } }, sweep),
+                            },
+                        ],
+                    },
+                },
                 {
                     values: {
                         Reminder: [{ name: "domain", tick: onSchedule({ every: { minutes: 10 } }, sweep) }],

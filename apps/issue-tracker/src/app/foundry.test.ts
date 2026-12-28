@@ -1,4 +1,5 @@
 import { objectSubset } from "@party-stack/ontology-backend/subset";
+import { MemoryRuntime, Platform } from "@party-stack/runtime";
 import { Effect } from "effect";
 import { test, expect } from "vite-plus/test";
 import { openFoundryTracker } from "./foundry";
@@ -49,5 +50,5 @@ test("the composited tracker reads renamed profile fields only from Admin and re
                 expect(backend.refresh?.(objectSubset("Issue"))).toBeUndefined();
                 expect(backend.actionCapabilities?.map((a) => a.name)).toContain("createIssue");
             })
-        )
+        ).pipe(Effect.provide(Platform.layer(MemoryRuntime.layer)))
     ));

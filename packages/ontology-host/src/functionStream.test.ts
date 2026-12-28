@@ -1,5 +1,5 @@
 import { it } from "@effect/vitest";
-import { egress, module, provide, schema as s } from "@party-stack/ontology-spec";
+import { egress, implementation, provide, schema as s } from "@party-stack/ontology-spec";
 import { deleteObject } from "@party-stack/ontology-spec/program";
 import { queryBuilder } from "@party-stack/ontology-spec/query";
 import { user, eq, exists, field, literal, sub, selectField } from "@party-stack/ontology-spec/query/ir";
@@ -38,7 +38,7 @@ const query = queryBuilder<typeof app.Type>().from({ member: "Membership" });
 const grants = { answer: ["model"] } as const;
 const graph = build(
     provide(
-        module({
+        implementation({
             ontology: app,
             egress: grants,
             functions: {
@@ -57,7 +57,7 @@ it.live(
             const calls: string[] = [];
             const closed: string[] = [];
             let entered = 0;
-            const handlers = module({
+            const handlers = implementation({
                 ontology: app,
                 egress: grants,
                 functions: {

@@ -4,7 +4,8 @@ import type { BackendAdapter } from "@party-stack/ontology-host";
 /** Inline implementations are extracted by bundleDeployment at build time. */
 export const adapter = makeAdapterBuilder<BackendAdapter["open"]>();
 export {
-    module,
+    implementation,
+    type Module,
     egress,
     type FunctionEgress,
     type ActionEdit,
@@ -49,7 +50,7 @@ export {
     type AdapterModule,
     type UpstreamModule,
     type PackagedModule,
-    type OntologyModule,
+    type OntologyImplementation,
     type ModuleRelease,
     type ReleaseManifest,
     type FunctionSource,
@@ -61,6 +62,7 @@ export {
     type ModuleIndex,
 } from "@party-stack/ontology-spec";
 export {
+    module,
     generateMigration,
     revisionOf,
     compileUpgradePlan,

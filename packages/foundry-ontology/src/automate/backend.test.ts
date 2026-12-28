@@ -1,6 +1,6 @@
 import { it } from "@effect/vitest";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
-import { module, schema as s, objectsIn, onSchedule, onEnter } from "@party-stack/ontology-spec";
+import { implementation, schema as s, onSchedule, onEnter } from "@party-stack/ontology-spec";
 import { queryBuilder } from "@party-stack/ontology-spec/query";
 import { eq, field, inArray } from "@party-stack/ontology-storage";
 import { buildModule } from "@party-stack/ontology-storage/module";
@@ -60,12 +60,15 @@ const definition = onSchedule(
 const title = "Cleanup";
 const request = { id: "call", name: "createAutomation", parameters: { title, definition } };
 const release = buildModule(
-    module({
+    implementation({
         ontology: app,
         objects: [
-            objectsIn(foundryAutomateOntology, {
-                Automation: [{ id: "desired", title, subscription: definition }],
-            }),
+            {
+                ontology: foundryAutomateOntology,
+                values: {
+                    Automation: [{ id: "desired", title, subscription: definition }],
+                },
+            },
         ],
     })
 );
@@ -87,7 +90,10 @@ function setup(...replies: unknown[]) {
             }),
         createWebSocket: () => Effect.die("Unexpected websocket"),
     };
-    return { calls, options: { baseUrl, egress, monitorApi, parentRid, ontologyRid, release } };
+    return {
+        calls,
+        options: { baseUrl, egress, monitorApi, folder: parentRid, ontology: ontologyRid, release },
+    };
 }
 const read = objectSubset("Automation");
 it.effect(
@@ -365,5 +371,65 @@ it.effect(
             const backend = yield* makeFoundryAutomateBackend({ ...options, maxUnboundedRows: 1 });
             expect(yield* Effect.flip(backend.query(read))).toMatchObject({ kind: "NotImplemented" });
             expect(calls).toHaveLength(1);
+        })
+);
+
+it.effect(
+    "a folder and ontology suffice to create a draft using the connected action contract",
+    ({ expect }) =>
+        Effect.gen(function* () {
+            const calls: Request[] = [];
+            let permitted = true;
+            const egress: ConnectionEgress = {
+                fetch: (input) =>
+                    Effect.sync(() => {
+                        const request = new Request(input);
+                        calls.push(request);
+                        const { pathname } = new URL(request.url);
+                        if (pathname.endsWith("/actionTypes/search"))
+                            return Response.json({
+                                data: permitted
+                                    ? [
+                                          {
+                                              apiName: "sweep",
+                                              displayName: "Sweep",
+                                              status: "ACTIVE",
+                                              parameters: {},
+                                              rid: sweepId,
+                                              operations: [],
+                                          },
+                                      ]
+                                    : [],
+                            });
+                        if (pathname.endsWith("/admin/users/getCurrent")) return Response.json(actor);
+                        if (pathname.endsWith("/validation/v0/validate-create")) return Response.json(valid);
+                        if (pathname.endsWith("/registry/v0/monitors")) return Response.json(saved);
+                        return Response.json({ data: [], actionTypes: [], objectTypes: [] });
+                    }),
+                createWebSocket: () => Effect.die("Unexpected websocket"),
+            };
+            const backend = yield* makeFoundryAutomateBackend({
+                baseUrl,
+                egress,
+                folder: parentRid,
+                ontology: ontologyRid,
+            });
+            expect(calls).toHaveLength(0);
+            const params = {
+                title,
+                definition: onSchedule({ every: { minutes: 10 } }, { actionType: "sweep" }),
+            };
+            const submit = (id: string) =>
+                backend.applyAction({ name: "createAutomation", id, parameters: params });
+            const receipt = yield* Effect.result(submit("first"));
+            expect(receipt, JSON.stringify(calls.map((r) => r.url))).toMatchObject({
+                _tag: "Success",
+                success: { result: rid },
+            });
+            const draft = yield* Effect.promise(() => calls.at(-1)!.text());
+            expect(draft).toContain(sweepId);
+            permitted = false;
+            expect(yield* Effect.flip(submit("second"))).toMatchObject({ actionOutcome: "not-committed" });
+            expect(calls.filter((r) => r.url.endsWith("/registry/v0/monitors"))).toHaveLength(1);
         })
 );

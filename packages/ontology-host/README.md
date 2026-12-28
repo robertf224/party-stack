@@ -14,7 +14,7 @@ Here all members of a tenant can read and edit its documents. The
 
 ```ts
 import { makeHost } from "@party-stack/ontology-host";
-import { module, provide, schema as s, type OntologyReference } from "@party-stack/ontology-spec";
+import { implementation, provide, schema as s, type OntologyReference } from "@party-stack/ontology-spec";
 import { createOntology } from "@party-stack/ontology-spec/program";
 import { field, selectField, sub } from "@party-stack/ontology-spec/query/ir";
 import { build } from "@party-stack/ontology-storage/module";
@@ -51,8 +51,8 @@ const library = s.ontology({
     }),
 });
 
-const app = provide(module({ ontology: library }), {
-    editor: module({ ontology: editor, version: "1.0.0" }),
+const app = provide(implementation({ ontology: library }), {
+    editor: implementation({ ontology: editor, version: "1.0.0" }),
 });
 const graph = build(app);
 
@@ -166,10 +166,10 @@ the module. Here `process`, `assign` and `archive` each accept `{ ticket }`.
 `process` gets its parameter types from the action declaration.
 
 ```ts
-import { module } from "@party-stack/ontology-spec";
+import { implementation } from "@party-stack/ontology-spec";
 import { and, eq } from "@party-stack/ontology-spec/query";
 
-const support = module({
+const support = implementation({
     ontology,
     actions: {
         process: {
@@ -262,13 +262,13 @@ For example, a publishing module can read the same catalog for every book.
 import { queryBuilder } from "@party-stack/ontology-spec/query";
 
 const entries = queryBuilder<typeof library.Type>().from({ e: "Entry" });
-const publishing = module({
+const publishing = implementation({
     ontology: s.ontology({
         id: "publishing",
         context: { type: s.struct({ user: s.string() }) },
         functions: { entryIds: s.functionSignature({ parameters: {}, returnType: s.list(s.string()) }) },
     }),
-    imports: { catalog: { ontology: library, version: "^1.0.0" } },
+    imports: { catalog: { ontology: library, range: "^1.0.0" } },
     functions: {
         entryIds: async (_, { ontology, env }) => {
             const library = await ontology.open(env.catalog);
@@ -341,7 +341,7 @@ Inspect `plan.nodes[i].functionEgress` before deploying.
 ```ts
 import { egress } from "@party-stack/ontology/module";
 
-const reader = module({
+const reader = implementation({
     ontology: s.ontology({
         id: "reader",
         functions: { status: s.functionSignature({ parameters: {}, returnType: s.string() }) },
@@ -407,7 +407,7 @@ The consuming module imports the inventory. Only fixed destinations need
 entries in the function's `egress` list.
 
 ```ts
-const definition = module({
+const definition = implementation({
     ontology,
     imports: { inventory },
     functions: { lookup },
@@ -569,7 +569,7 @@ between layouts requires an explicit transfer.
   leaves and deduplicates identical bundles in a verified graph. The CLI can
   bundle inline functions in static `provide` trees, including child modules
   imported from relative files. Package dynamic choices as leaves first. Use
-  `module({ release, exports: { functions: ["label"] } })` to expose
+  `implementation({ release, exports: { functions: ["label"] } })` to expose
   a smaller public contract from a packaged release. Exports never change the
   dependencies the implementation needs. An unexported reference field cannot
   become a fixed import by narrowing the public schema.

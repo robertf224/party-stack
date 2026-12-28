@@ -1,6 +1,6 @@
 import { it } from "@effect/vitest";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
-import { module, schema as s, onEnter } from "@party-stack/ontology-spec";
+import { compose, owned, implementation, schema as s, onEnter } from "@party-stack/ontology-spec";
 import { deleteObject, updateObject, subscribe } from "@party-stack/ontology-spec/program";
 import { queryBuilder, eq as same } from "@party-stack/ontology-spec/query";
 import { eq, field, literal, selectField, sub, user } from "@party-stack/ontology-spec/query/ir";
@@ -12,20 +12,14 @@ import { expect } from "vite-plus/test";
 import { makeHost } from "./index.js";
 
 const id = s.string();
-const app = s.ontology({
-    id: "membership",
+const directory = s.ontology({
+    id: "directory",
     // Public signup, authenticated use. Account rows remain private.
     user: s.optional(s.objectReference("Account")),
     objectTypes: {
         Account: s.objectType({ primaryKey: "id", properties: { id } }),
-        Rule: s.objectType({ primaryKey: "id", properties: { id, trigger: s.subscription() } }),
-        Task: s.objectType({ primaryKey: "id", properties: { id, done: s.boolean() } }),
     },
     actionTypes: (scope) => ({
-        register: s.actionType({
-            parameters: { id, rule: s.unknown() },
-            program: ({ id, rule }) => [scope.createObject("Rule", { id, trigger: subscribe(rule) })],
-        }),
         signup: s.actionType({
             parameters: { id },
             program: (p) => [scope.createObject("Account", p)],
@@ -33,6 +27,35 @@ const app = s.ontology({
         remove: s.actionType({
             parameters: { account: scope.objectReference("Account") },
             program: ({ account }) => [deleteObject(account)],
+        }),
+    }),
+    policy: {
+        objects: {
+            select: [
+                sub("accounts", {
+                    from: { source: { objectType: "Account" }, binding: "a" },
+                    where: eq(user(), literal("admin")),
+                    select: [selectField("id", field("a", "id"))],
+                }),
+            ],
+        },
+        actions: [
+            { actionType: "signup", check: literal(true) },
+            { actionType: "remove", check: eq(user(), literal("admin")) },
+        ],
+    },
+});
+const tasks = s.ontology({
+    id: "work",
+    user: s.optional(s.string()),
+    objectTypes: {
+        Rule: s.objectType({ primaryKey: "id", properties: { id, trigger: s.subscription() } }),
+        Task: s.objectType({ primaryKey: "id", properties: { id, done: s.boolean() } }),
+    },
+    actionTypes: (scope) => ({
+        register: s.actionType({
+            parameters: { id, rule: s.unknown() },
+            program: ({ id, rule }) => [scope.createObject("Rule", { id, trigger: subscribe(rule) })],
         }),
         add: s.actionType({
             parameters: { id },
@@ -54,11 +77,6 @@ const app = s.ontology({
                     from: { source: { objectType: "Rule" }, binding: "r" },
                     select: ["id", "trigger"].map((k) => selectField(k, field("r", k))),
                 }),
-                sub("accounts", {
-                    from: { source: { objectType: "Account" }, binding: "a" },
-                    where: eq(user(), literal("admin")),
-                    select: [selectField("id", field("a", "id"))],
-                }),
                 sub("tasks", {
                     from: { source: { objectType: "Task" }, binding: "t" },
                     select: ["id", "done"].map((key) => selectField(key, field("t", key))),
@@ -67,27 +85,33 @@ const app = s.ontology({
         },
         actions: [
             { actionType: "register", check: eq(user(), literal("alice")) },
-            { actionType: "signup", check: literal(true) },
-            { actionType: "remove", check: eq(user(), literal("admin")) },
             { actionType: "add", check: eq(user(), literal("admin")) },
             { actionType: "finish", check: eq(user(), literal("alice")) },
             { actionType: "schedule", check: eq(user(), literal("alice")) },
         ],
     },
 });
-const graph = build(
-    module({
-        ontology: app,
-        actions: {
-            schedule: {
-                workflow: ({ sleep, invoke, parameters }) => {
-                    sleep(100);
-                    invoke("finish", parameters);
+const membership = owned(
+    compose({
+        id: "membership",
+        imports: {
+            directory: implementation({ ontology: directory }),
+            tasks: implementation({
+                ontology: tasks,
+                actions: {
+                    schedule: {
+                        workflow: ({ sleep, invoke, parameters }) => {
+                            sleep(100);
+                            invoke("finish", parameters);
+                        },
+                    },
                 },
-            },
+            }),
         },
     })
 );
+const app = membership.ontology;
+const graph = build(membership);
 
 it.effect.each([true, false])(
     "object identity is checked on wake, even for a private directory (revoke %s)",
@@ -168,12 +192,14 @@ it.effect("an unprovisioned installer cannot create managed objects on first ope
                 .select(({ t }) => ({ task: t.id })),
             { actionType: "finish" }
         );
-        const install = build(module({ ontology: app, objects: { Rule: [{ id: "installed", trigger }] } }));
+        const install = build(
+            implementation({ ontology: app, objects: { Rule: [{ id: "installed", trigger }] } })
+        );
         const installer = { user: "alice" };
         yield* host.deploy("tenant", install, installer);
         const binding = yield* host.bind("tenant", app);
         expect(yield* Effect.isFailure(binding.get({}))).toBe(true);
-        yield* host.deploy("tenant", build(module({ ontology: app })), installer);
+        yield* host.deploy("tenant", build(implementation({ ontology: app })), installer);
         const signup = yield* binding.get({});
         yield* signup.backend.applyAction({ id: "signup", name: "signup", parameters: { id: "alice" } });
         yield* host.deploy("tenant", install, installer);

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { gunzipSync } from "node:zlib";
-import { egress, module, provide, schema as s, Type } from "@party-stack/ontology-spec";
+import { egress, implementation, provide, schema as s, Type } from "@party-stack/ontology-spec";
 import { build, buildModule } from "@party-stack/ontology-storage/module";
 import { Effect, Stream } from "effect";
 import { Tar } from "effect/encoding";
@@ -29,7 +29,7 @@ const ir = s.ontology({
     },
 });
 function example(version?: string, answer = "Clear") {
-    const app = module({
+    const app = implementation({
         ontology: ir,
         version,
         egress: { forecast: ["api"] },

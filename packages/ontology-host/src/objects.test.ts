@@ -1,7 +1,7 @@
 import { it } from "@effect/vitest";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { onSchedule } from "@party-stack/ontology-spec";
-import { module, schema as s } from "@party-stack/ontology-spec";
+import { implementation, schema as s } from "@party-stack/ontology-spec";
 import { updateObject, deleteObject, subscribe } from "@party-stack/ontology-spec/program";
 import { build, generateMigration } from "@party-stack/ontology-storage/module";
 import { MemoryRuntime, Platform } from "@party-stack/runtime";
@@ -57,7 +57,7 @@ const ontology = s.ontology({
 });
 const configuration = (label: string, minutes = 10) =>
     build(
-        module({
+        implementation({
             ontology,
             objects: {
                 Preference: [{ id: "config", label }],
@@ -74,7 +74,7 @@ const configuration = (label: string, minutes = 10) =>
             },
         })
     );
-const empty = build(module({ ontology }));
+const empty = build(implementation({ ontology }));
 const platform = Platform.layer(MemoryRuntime.layer);
 const installer = { user: "publisher" };
 const host = makeHost();
@@ -208,7 +208,7 @@ it.effect(
             });
             yield* site.deploy(
                 "timers",
-                build(module({ ontology: after, migrations: [migration] })),
+                build(implementation({ ontology: after, migrations: [migration] })),
                 installer
             );
             const second = yield* (yield* site.bind("timers", after)).get(installer);

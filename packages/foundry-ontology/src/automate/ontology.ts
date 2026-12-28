@@ -10,6 +10,7 @@ export const foundryAutomateOntology = s.ontology({
             id: "party-stack.foundry.Automation",
             primaryKey: "id",
             title: "title",
+            lifecycle: { create: "createAutomation" },
             properties: { id: s.string(), title: s.string(), subscription: s.subscription() },
         }),
     },

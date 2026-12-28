@@ -198,22 +198,25 @@ uses. In this example `sweep` is a native action with no required parameters.
 
 ```ts
 import { foundryAutomateOntology } from "@party-stack/foundry-ontology/automate";
-import { module, objectsIn, onSchedule } from "@party-stack/ontology-spec";
+import { implementation, onSchedule } from "@party-stack/ontology-spec";
 import { buildModule } from "@party-stack/ontology-storage/module";
 
 const release = buildModule(
-    module({
+    implementation({
         ontology,
         objects: [
-            objectsIn(foundryAutomateOntology, {
-                Automation: [
-                    {
-                        id: "cleanup",
-                        title: "Cleanup",
-                        subscription: onSchedule({ every: { minutes: 10 } }, { actionType: "sweep" }),
-                    },
-                ],
-            }),
+            {
+                ontology: foundryAutomateOntology,
+                values: {
+                    Automation: [
+                        {
+                            id: "cleanup",
+                            title: "Cleanup",
+                            subscription: onSchedule({ every: { minutes: 10 } }, { actionType: "sweep" }),
+                        },
+                    ],
+                },
+            },
         ],
     })
 );
@@ -234,8 +237,12 @@ at the top of every hour and break a seven-minute interval. An unsupported
 plan includes the reason. The compiler also refuses to embed session data
 in a saved filter.
 
-`makeFoundryAutomateBackend({ baseUrl, egress, parentRid, ontologyRid, release })`
-opens a view of the selected folder. The monitor service defaults to
+`makeFoundryAutomateBackend({ baseUrl, egress, folder, ontology })`
+opens a view of the selected folder. Use Foundry RIDs for both locations.
+A read only needs access to the folder. Creating a draft looks up the named
+action and the query's object type through the same connection. A deployment
+can pass its pinned `release` to plan against that exact contract instead.
+The monitor service defaults to
 `/object-sentinel/api`. Use `monitorApi` to override it on the same origin.
 The folder and monitor APIs must both grant access. Each `Automation` has a
 provider RID, a title and an opaque `subscription` handle for the current

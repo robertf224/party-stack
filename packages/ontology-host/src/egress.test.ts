@@ -1,7 +1,7 @@
 import { it } from "@effect/vitest";
 import { makeOntologyBackend } from "@party-stack/ontology-backend";
 import {
-    module as makeModule,
+    implementation as makeImplementation,
     owned,
     pooled,
     adapter,
@@ -62,7 +62,7 @@ const app = s.ontology({
 const read = queryBuilder<typeof app.Type>().from({ c: "Connection" });
 const source = { objectType: "Connection", property: "egress" };
 const grants = { direct: ["api"] } as const;
-const module = makeModule({
+const module = makeImplementation({
     ontology: app,
     egress: grants,
     functions: {
@@ -86,13 +86,13 @@ it("stores requirements in releases, restricts each binding and locks the public
     expect(requirements(module)).toEqual([["api"], ["saved"]]);
     const standalone = buildModule(module);
     expect(requirements(standalone)).toEqual([["api"], ["saved"]]);
-    expect(build(provide(makeModule({ release: standalone }), provideEgress)).id).toBe(graph.id);
+    expect(build(provide(makeImplementation({ release: standalone }), provideEgress)).id).toBe(graph.id);
     expect(requirements(provide(module, provideEgress))).toEqual([]);
     expect(() => build(provide(module, { api: provideEgress.api }))).toThrow(/saved/);
     // @ts-expect-error A fixed egress slot requires an egress binding.
     expect(() => provide(module, { api: module })).toThrow(/binding kind/);
     expect(() =>
-        provide(makeModule({ ontology: app, egress: { direct: ["saved"] } }), {
+        provide(makeImplementation({ ontology: app, egress: { direct: ["saved"] } }), {
             saved: provideEgress.saved,
         })
     ).toThrow(/already declares/);
@@ -118,7 +118,7 @@ const fixture = () => {
     const calls: { request: Request; grant: EgressGrant }[] = [];
     let leaked: EgressClient | undefined;
     let copied = false;
-    const handlers = makeModule({
+    const handlers = makeImplementation({
         ontology: app,
         egress: grants,
         functions: {
@@ -248,7 +248,7 @@ it.live("a policy grants and revokes code access while the connection stays visi
                 ],
             },
         });
-        const manager = makeModule({
+        const manager = makeImplementation({
             ontology: authority,
             functions: { viaRecord: module.functions.viaRecord },
         });
@@ -489,10 +489,13 @@ const library = s.ontology({
     }),
 });
 
-const libraryModule = provide(makeModule({ ontology: library, imports: { preview } }), ({ self }) => ({
-    preview: parentObject(self),
-    saved: provideEgress.saved,
-}));
+const libraryModule = provide(
+    makeImplementation({ ontology: library, imports: { preview } }),
+    ({ self }) => ({
+        preview: parentObject(self),
+        saved: provideEgress.saved,
+    })
+);
 
 it.live("a function follows the public reference path through a composition and a cache", () =>
     Effect.gen(function* () {
@@ -507,7 +510,7 @@ it.live("a function follows the public reference path through a composition and 
             ontology: lookup,
             imports: { library },
         };
-        const handlers = makeModule({
+        const handlers = makeImplementation({
             ...settings,
             functions: {
                 lookup: async (_, { ontology, env }) => {
@@ -528,7 +531,7 @@ it.live("a function follows the public reference path through a composition and 
             provide(api, () => ({
                 inventory,
                 lookup: provide(
-                    makeModule({
+                    makeImplementation({
                         ...settings,
                         functions: { lookup: { javascript: "lookup" } },
                     }),
@@ -607,7 +610,7 @@ it.live("a provider evaluates an outer host policy in its current read transacti
                 },
             },
         });
-        const nested = makeModule({
+        const nested = makeImplementation({
             ...module,
             functions: { ...module.functions, viaRecord: { external: "probe", version: "1" } },
         });

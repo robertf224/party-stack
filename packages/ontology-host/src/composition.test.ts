@@ -6,7 +6,7 @@ import {
     adapter,
     alias,
     compose,
-    module as makeModule,
+    implementation as makeImplementation,
     provide,
     cachedProxy,
     schema as s,
@@ -17,7 +17,7 @@ import {
 import { createOntology } from "@party-stack/ontology-spec/program";
 import { eq, literal, field, selectField, sub } from "@party-stack/ontology-spec/query/ir";
 import { evaluateQuery } from "@party-stack/ontology-storage";
-import { build, decodeGraph, encodeGraph } from "@party-stack/ontology-storage/module";
+import { build, decodeGraph, encodeGraph, module } from "@party-stack/ontology-storage/module";
 import { MemoryRuntime, Platform } from "@party-stack/runtime";
 import { Effect } from "effect";
 import { expect } from "vite-plus/test";
@@ -38,7 +38,7 @@ const scores = s.ontology({
         }),
     }),
 });
-const storage = makeModule({ ontology: scores });
+const storage = makeImplementation({ ontology: scores });
 
 const events = provide(cachedProxy(scores), { upstream: storage });
 const round = s.ontology({
@@ -47,7 +47,7 @@ const round = s.ontology({
     functions: { standings: s.functionSignature({ parameters: {}, returnType: s.unknown() }) },
 });
 const game = adapter(
-    makeModule({
+    makeImplementation({
         ontology: round,
         version: "1.2.0",
         imports: { events: scores, board: scores },
@@ -72,9 +72,9 @@ const lobby = s.ontology({
     }),
     functions: { totals: s.functionSignature({ parameters: {}, returnType: s.unknown() }) },
 });
-const home = makeModule({
+const home = makeImplementation({
     ontology: lobby,
-    imports: { board: scores, match: { ontology: round, version: "^1.0.0" } },
+    imports: { board: scores, match: { ontology: round, range: "^1.0.0" } },
     functions: { totals: { external: "totals", version: "1" } },
 });
 const application = provide(home, () => {
@@ -305,7 +305,7 @@ it.live(
                 },
                 functions: { compare: s.functionSignature({ parameters: {}, returnType: s.unknown() }) },
             });
-            const module = makeModule({
+            const module = makeImplementation({
                 ontology: directory,
                 imports: { east: scores, west: scores },
                 functions: { compare: { external: "compare", version: "1" } },
@@ -447,13 +447,13 @@ it.live("children import their own enclosing instance, its projections and a wor
             }),
         });
         const selection = { objectTypes: { Doc: ["id", "title"] } } as const;
-        const client = makeModule({
+        const client = makeImplementation({
             ontology: app,
             imports: { full: workspace, titles: projected(workspace, selection), board: scores },
             functions: { read: { external: "read", version: "1" } },
         });
         const service = provide(
-            makeModule({ ontology: workspace, imports: { board: scores } }),
+            makeImplementation({ ontology: workspace, imports: { board: scores } }),
             ({ self }) => {
                 const board = owned(storage);
                 return {
@@ -462,7 +462,7 @@ it.live("children import their own enclosing instance, its projections and a wor
                 };
             }
         );
-        const assembly = build(provide(makeModule({ ontology: catalog }), { workspace: service }));
+        const assembly = build(provide(makeImplementation({ ontology: catalog }), { workspace: service }));
         const read = () =>
             Effect.scoped(
                 Effect.gen(function* () {
@@ -563,8 +563,8 @@ it.live("aliases route the same key to independent sources and preserve their pe
                 support: alias(people, { objectTypes: { User: "Agent" }, actionTypes: { add: "addAgent" } }),
             },
         });
-        const source = makeModule({ ontology: people });
-        const app = provide(contract, { sales: source, support: makeModule({ ontology: people }) });
+        const source = makeImplementation({ ontology: people });
+        const app = provide(contract, { sales: source, support: makeImplementation({ ontology: people }) });
         const graph = build(app);
         const host = yield* makeHost({});
         yield* host.deploy("app", decodeGraph(encodeGraph(graph), graph.id));
@@ -597,5 +597,36 @@ it.live("aliases route the same key to independent sources and preserve their pe
         expect(yield* restricted.backend.query({ select: [names("Agent")] })).toEqual({
             Agent: [{ User: "Annie" }],
         });
+    }).pipe(Effect.scoped, Effect.provide(memory))
+);
+
+it.effect("views from one module share a private store without installing its other exports", () =>
+    Effect.gen(function* () {
+        const scoring = module({
+            build() {
+                const source = makeImplementation({ ontology: scores });
+                return {
+                    write: projected(source, { actionTypes: ["score"] }),
+                    read: projected(source, { objectTypes: ["Score"] }),
+                    private: makeImplementation({ ontology: s.ontology({ id: "unmounted" }) }),
+                };
+            },
+        });
+        const { read, write } = provide(scoring, {});
+        const app = compose({ id: "app", imports: { read, write } });
+        const graph = decodeGraph(encodeGraph(build(app)));
+        const nodes = Object.values(graph.nodes);
+        expect(nodes.filter((n) => n.implementation.kind === "owned")).toHaveLength(1);
+        expect(Object.keys(graph.nodes[graph.root]!.imports).sort()).toEqual(["read", "write"]);
+        expect(encodeGraph(graph)).not.toContain("unmounted");
+        const host = yield* makeHost();
+        yield* host.deploy("app", graph);
+        const client = yield* (yield* host.bind("app", app.ontology)).get({});
+        yield* client.backend.applyAction({ name: "score", id: "first", parameters: { id: "a", points: 3 } });
+        expect(yield* points(client.backend)).toEqual([3]);
+        const isolated = compose({ id: "separate", imports: { read, write: provide(scoring, {}).write } });
+        expect(
+            Object.values(build(isolated).nodes).filter((n) => n.implementation.kind === "owned")
+        ).toHaveLength(2);
     }).pipe(Effect.scoped, Effect.provide(memory))
 );

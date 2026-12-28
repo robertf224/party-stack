@@ -8,7 +8,7 @@ import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import {
     inputPath,
     Expression,
-    module,
+    implementation,
     Type,
     type TypeDef,
     type QueryDocument,
@@ -59,7 +59,7 @@ const tags = field("tags");
 const seen = field("seen");
 const suffix = field("suffix");
 const orderBy = [{ field: group }, { field: cost }];
-const queue = module({
+const queue = implementation({
     revision: "1",
     ontology: {
         objectTypes: [
@@ -342,7 +342,7 @@ const evolve = (dialect: Dialect) =>
             value: { id: String(i), body: `note-${i}` },
         }));
         yield* tables.putMany(previous, data);
-        const first = module({
+        const first = implementation({
             ...v1,
             indexes: [
                 { kind: "ordered", objectType: "Note", expressions: [inputPath("body")], name: "byBody" },
@@ -398,7 +398,7 @@ const reconcile = (dialect: Dialect) =>
         const active = yield* installModule({ ...base, module: first });
         const table = compiledModel(active.model).stores.get(active.model.objects.Job!)!.table;
         yield* tables.putMany(table, rows);
-        const indexed = module({ ...queue, migrations: [{ from: first, id: "add-indexes" }] });
+        const indexed = implementation({ ...queue, migrations: [{ from: first, id: "add-indexes" }] });
         const installed = yield* installModule({ ...base, module: indexed });
         const current = compileColumns(prefix, columnLayouts(installed)[0]!, dialect);
         expect(table.name).toBe(current.spec.table);
@@ -406,7 +406,7 @@ const reconcile = (dialect: Dialect) =>
         expect(yield* tables.query(table, page)).toEqual(applyQuery(rows, page));
         const sql = yield* SqlClient.SqlClient;
         expect(yield* sql`SELECT row_key FROM ${sql(current.member(tags)!)}`).toHaveLength(32);
-        const remove = module({
+        const remove = implementation({
             revision: "removed",
             ontology: queue.ontology,
             migrations: [
@@ -424,7 +424,7 @@ const reconcile = (dialect: Dialect) =>
         expect(yield* tables.query(table, page)).toEqual(applyQuery(rows, page));
         yield* installModule(request);
         expect(yield* tables.query(table, page)).toEqual(applyQuery(rows, page));
-        const newer = module({
+        const newer = implementation({
             ...queue,
             revision: "again",
             migrations: [{ from: { revision: "removed", ontology: queue.ontology }, id: "readd-indexes" }],

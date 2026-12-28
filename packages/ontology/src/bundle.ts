@@ -18,7 +18,7 @@ function literal(source: SourceFile, node: Node | undefined) {
         if (Node.isIdentifier(node)) node = source.getVariableDeclaration(node.getText())?.getInitializer();
         else if (
             Node.isCallExpression(node) &&
-            ["module", "owned", "provide"].includes(node.getExpression().getText())
+            ["implementation", "owned", "provide"].includes(node.getExpression().getText())
         )
             node = node.getArguments()[0];
         else if (
@@ -112,7 +112,7 @@ function entries(path: string, route: readonly string[]) {
                     continue;
                 }
             }
-            if (["module", "owned", "provide"].includes(callee)) node = args[0];
+            if (["implementation", "owned", "provide"].includes(callee)) node = args[0];
             else break;
         } else if (
             Node.isParenthesizedExpression(node) ||
@@ -272,6 +272,14 @@ const packageNode = Effect.fnUntraced(function* (
     input: ModuleNode,
     route: readonly string[]
 ): Effect.fn.Return<Compiled, Error> {
+    if (input.locals) {
+        const locals: Record<string, NonNullable<ModuleNode["locals"]>[string]> = Object.create(null);
+        for (const [slot, provider] of Object.entries(input.locals)) {
+            locals[slot] =
+                "manifest" in provider ? provider : yield* packageNode(entry, provider, [...route, slot]);
+        }
+        input = { ...input, locals };
+    }
     if (input.bindings) {
         const bindings: Record<string, ModuleBinding> = Object.create(null);
         for (const [slot, provider] of Object.entries(input.bindings)) {

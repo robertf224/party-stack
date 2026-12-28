@@ -213,13 +213,13 @@ desired indexes and function sources. `buildModule` derives a release. All stora
 accept the portable `release.manifest` and never require JavaScript source bytes.
 
 ```ts
-import { module, inputPath, recordExpression } from "@party-stack/ontology-spec";
+import { implementation, inputPath, recordExpression } from "@party-stack/ontology-spec";
 import { buildModule, compileUpgradePlan, previewMigration } from "@party-stack/ontology-storage/module";
 import { notesUpgradeFixture } from "@party-stack/ontology-storage/testing";
 
 const { v1, v2 } = notesUpgradeFixture;
 const notes = buildModule(
-    module({
+    implementation({
         ...v2,
         migrations: [
             {

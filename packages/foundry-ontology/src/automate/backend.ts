@@ -1,6 +1,6 @@
 import { Users } from "@osdk/foundry.admin";
 import { toWebEgress, type ConnectionEgress } from "@party-stack/connect";
-import { createClient, type Client } from "@party-stack/foundry-client";
+import { createClient, createOntologyClient, type Client } from "@party-stack/foundry-client";
 import {
     BackendError,
     makeOntologyBackend,
@@ -8,12 +8,14 @@ import {
     objectRead,
     type ActionBinding,
 } from "@party-stack/ontology-backend";
+import { pull } from "@party-stack/ontology-backend/meta";
 import { compileObjectSubset, objectSubset } from "@party-stack/ontology-backend/subset";
 import { SubscriptionDefinitionSchema, validateSubscription } from "@party-stack/ontology-spec/effect";
 import { candidateKeys } from "@party-stack/ontology-storage";
-import { verifyRelease } from "@party-stack/ontology-storage/module";
+import { buildModule, verifyRelease } from "@party-stack/ontology-storage/module";
 import { Effect, Schema } from "effect";
 import { classifyFoundryFailure } from "../adapter/foundryErrors.js";
+import { makeFoundryMetadataBackend } from "../meta/backend.js";
 import { withRequestSignal } from "../utils/withRequestSignal.js";
 import {
     compileMonitor,
@@ -24,7 +26,7 @@ import {
 } from "./monitor.js";
 import { foundryAutomateOntology as ir } from "./ontology.js";
 import { registry } from "./registry.js";
-import type { ModuleRelease } from "@party-stack/ontology-spec";
+import type { ModuleRelease, SubscriptionDefinition } from "@party-stack/ontology-spec";
 
 export interface FoundryAutomateOptions {
     readonly baseUrl: string;
@@ -32,10 +34,12 @@ export interface FoundryAutomateOptions {
     /** Override the same-origin service root if this enrollment uses a custom path. */
     readonly monitorApi?: string;
     /** Read and create monitors in this folder only. */
-    readonly parentRid: string;
-    /** Domain contract providing the query roots and destination actions. */
-    readonly release: ModuleRelease;
-    readonly ontologyRid: string;
+    readonly folder: string;
+    /** Domain ontology RID. Read only the definitions used by a new monitor. */
+    readonly ontology: string;
+    /** Optional pinned build for the deployment target. Direct clients discover
+     * the action and its object type using the same connection as the write. */
+    readonly release?: ModuleRelease;
     /** The host must supply an independently read-back versioned object set.
      * A release cannot supply an arbitrary saved object-set RID. */
     readonly resolveObjectSet?: (
@@ -77,8 +81,8 @@ const currentUser = (client: Client) =>
 export const makeFoundryAutomateBackend = Effect.fn("Foundry.automate.open")(function* (
     options: FoundryAutomateOptions
 ) {
-    const { parentRid, ontologyRid, resolveObjectSet } = options;
-    const { api, release } = yield* Effect.try({
+    const { folder: parentRid, ontology: ontologyRid, resolveObjectSet } = options;
+    const { api, pinned } = yield* Effect.try({
         try: () => {
             const base = new URL(options.baseUrl);
             const api = new URL(options.monitorApi ?? "/object-sentinel/api", base);
@@ -96,11 +100,14 @@ export const makeFoundryAutomateBackend = Effect.fn("Foundry.automate.open")(fun
             )
                 throw new TypeError();
             if (!api.pathname.endsWith("/")) api.pathname += "/";
-            return { api, release: verifyRelease(options.release) };
+            const pinned = options.release === undefined ? undefined : verifyRelease(options.release);
+            if (pinned && rid(pinned.manifest.ontology.id) && pinned.manifest.ontology.id !== ontologyRid)
+                throw new TypeError();
+            return { api, pinned };
         },
         catch: () =>
             invalid(
-                "Expected a verified module, Foundry folder, ontology and same-origin HTTPS monitor API.",
+                "Expected a Foundry folder, ontology, same-origin HTTPS monitor API and compatible optional release.",
                 "InvalidConfiguration"
             ),
     });
@@ -110,16 +117,62 @@ export const makeFoundryAutomateBackend = Effect.fn("Foundry.automate.open")(fun
     const client = createClient({ baseUrl: options.baseUrl, fetch: web.fetch });
     const monitors = registry(client, web.fetch, api, parentRid);
 
+    // Reading monitors only requires folder access. Resolve against the live
+    // schema on creation so a changed action cannot inherit stale arguments.
+    const domain = Effect.fn("Foundry.automate.domain")(function* (definition: SubscriptionDefinition) {
+        if (pinned) return pinned;
+        const root =
+            definition.kind === "onEnter"
+                ? objectRead(definition.query)?.subset.from.source.objectType
+                : undefined;
+        if (definition.kind === "onEnter" && !root)
+            return yield* invalid("A Foundry object trigger requires one object type.", "NotImplemented");
+        const meta = makeFoundryMetadataBackend({
+            client: createOntologyClient({
+                baseUrl: options.baseUrl,
+                ontologyRid,
+                fetch: web.fetch,
+                createWebSocket: web.createWebSocket,
+            }),
+            refetchInterval: false,
+        });
+        const selected = yield* pull(meta, {
+            objectTypeNames: root ? [root] : [],
+            actionTypeNames: [definition.actionType],
+            functionNames: [],
+            includeOmitted: true,
+        }).pipe(
+            Effect.mapError(
+                (e) =>
+                    new BackendError({
+                        ...e,
+                        operation: "foundry.automate.domain",
+                        message: "Could not read the requested action's schema.",
+                        actionOutcome: "not-committed",
+                    })
+            )
+        );
+        if (selected.omitted.length)
+            return yield* invalid(
+                "The monitor's domain contract cannot be fully represented.",
+                "NotImplemented"
+            );
+        return yield* Effect.try({
+            try: () => buildModule({ ontology: { ...selected.ontology, id: ontologyRid } }),
+            catch: () => invalid("Invalid monitor domain contract.", "InvalidResponse"),
+        });
+    });
     const create: ActionBinding = {
         supportsIdempotency: false,
         apply: Effect.fn("Foundry.createAutomation")(function* ({ id, parameters, attachmentUploads }) {
             if (attachmentUploads?.length) return yield* invalid("Automation does not accept attachments.");
             const input = yield* Effect.try({
-                try: () => {
-                    const input = decode(parameters);
-                    validateSubscription(release.manifest.ontology, input.definition);
-                    return input;
-                },
+                try: () => decode(parameters),
+                catch: () => invalid("Expected a title and a valid subscription for this ontology."),
+            });
+            const release = yield* domain(input.definition);
+            yield* Effect.try({
+                try: () => validateSubscription(release.manifest.ontology, input.definition),
                 catch: () => invalid("Expected a title and a valid subscription for this ontology."),
             });
             const plan = yield* compileMonitor(release, ontologyRid, input);

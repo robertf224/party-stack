@@ -1,4 +1,5 @@
 import { Expression as IRExpression, QuerySelection as IRQuerySelection } from "../ir/generated/builders.js";
+import type { OntologyIR as PolicySchema, PolicyDef as Policy } from "../ir/generated/types.js";
 import type {
     CaseExpression,
     Expression,
@@ -188,3 +189,21 @@ export { resolveQuerySource, resolveQuerySources, type QuerySourceMapping } from
 export { castScalar, supportsCast, type CastTarget } from "./conversions.js";
 
 export { planTemporalQuery, type TemporalQueryPlan } from "./temporal.js";
+
+/** A host must authorize access to the instance before using this policy. In the
+ * absence of a finer policy, grant exactly the published members to that caller. */
+export function grants(api: PolicySchema): Policy {
+    return {
+        objects: {
+            select: api.objectTypes.map((type, index) => {
+                const binding = "row" + index;
+                return sub(binding, {
+                    from: { source: { objectType: type.name }, binding },
+                    select: type.properties.map((p) => selectField(p.name, field(binding, p.name))),
+                });
+            }),
+        },
+        actions: api.actionTypes.map((a) => ({ actionType: a.name, check: literal(true) })),
+        functions: api.functions.map((f) => ({ function: f.name, check: literal(true) })),
+    };
+}

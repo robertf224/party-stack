@@ -11,7 +11,6 @@ export {
     type EntrySubscription,
     type ScheduleSubscription,
     type SubscriptionDefinition,
-    objectsIn,
     type ObjectGroup,
     type ObjectValues,
     type ModuleObjects,

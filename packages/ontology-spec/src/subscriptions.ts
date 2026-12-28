@@ -80,17 +80,21 @@ export type ObjectDeclarations<IR> =
           | { readonly ontology: OntologyIR; readonly values: ObjectValues }
       )[];
 
-/** Use the destination's object schema. Subscription action names and queries
- * still resolve against the module being installed, checked at build time. */
-export function objectsIn<
-    const IR extends OntologyIR,
-    const V extends ValuesFor<NoInfer<IR>, SubscriptionDefinition>,
->(
-    ontology: IR,
-    values: V & Record<Exclude<keyof V, keyof ValuesFor<NoInfer<IR>, SubscriptionDefinition>>, never>
-) {
-    return { ontology, values };
-}
+/** The destination supplies the object shape. Subscription triggers still
+ * address the domain being installed. Both are checked again for decoded IR. */
+export type CheckObjectGroups<G> = G extends readonly unknown[]
+    ? {
+          [K in keyof G as K extends `${number}` ? K : never]: G[K] extends {
+              readonly ontology: infer T extends OntologyIR;
+              readonly values: infer V;
+          }
+              ? {
+                    readonly values: ValuesFor<T, SubscriptionDefinition> &
+                        Record<Exclude<keyof V, keyof ValuesFor<T, SubscriptionDefinition>>, never>;
+                }
+              : unknown;
+      }
+    : unknown;
 
 type Keys<R> = { [K in keyof R & string]: R[K] extends string | number ? K : never }[keyof R & string];
 

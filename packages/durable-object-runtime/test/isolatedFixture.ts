@@ -1,7 +1,7 @@
 import { makeOntologyBackend } from "@party-stack/ontology-backend";
 import { schema as s } from "@party-stack/ontology-spec";
 import { queryBuilder } from "@party-stack/ontology-spec/query";
-import { adapter, egress, module, provide } from "@party-stack/ontology/module";
+import { adapter, egress, implementation, provide } from "@party-stack/ontology/module";
 import { Effect, Stream } from "effect";
 
 const directory = s.ontology({
@@ -54,7 +54,7 @@ const app = s.ontology({
     },
 });
 const notes = queryBuilder<typeof app.Type>().from({ note: "Note" });
-const api = module({
+const api = implementation({
     ontology: app,
     imports: { directory },
     egress: { answer: ["model"] },

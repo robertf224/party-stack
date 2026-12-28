@@ -1,6 +1,7 @@
+import { combineImplementations } from "./combine.js";
 import { declaredEgress, fixedEgress, type EgressBinding } from "./egress.js";
 import { linkTypeId, validate, type OntologyIR, type TypeDef } from "./ir/index.js";
-import { immutableDefinition, type OntologyModule, type ModuleRelease } from "./module.js";
+import { immutableDefinition, type OntologyImplementation, type ModuleRelease } from "./module.js";
 import { aliasSurface, type ContractAliases } from "./utils/aliases.js";
 import { publicUserType, projectLifecycle } from "./utils/context.js";
 import { referenceTargets, egressTargets } from "./utils/handleTypes.js";
@@ -27,7 +28,7 @@ export interface ModuleExports<IR extends OntologyIR = OntologyIR> {
 
 export type ModuleContract<IR extends OntologyIR = OntologyIR> =
     | IR
-    | { readonly ontology: IR; readonly version: string };
+    | { readonly ontology: IR; readonly range: string };
 export type ContractIR<C extends ModuleContract> = C extends { readonly ontology: infer I extends OntologyIR }
     ? I
     : C;
@@ -141,7 +142,16 @@ export interface OwnedHistory {
     readonly maxCommits?: number;
     readonly maxAgeMs?: number;
 }
-/** A local implementation of a module. Placement belongs to the binding. */
+type OwnedOptions<S extends StorageLayout> = { readonly storage?: S; readonly history?: OwnedHistory };
+/** Co-locate compatible implementations in one transaction domain. A plain
+ * composition keeps its providers independent, including their permissions. */
+export function owned<const IR extends OntologyIR, const S extends StorageLayout = "isolated">(
+    module: ComposedModule & {
+        readonly ontology: IR;
+        readonly bindings: Readonly<Record<string, ModuleBinding>>;
+    },
+    options?: OwnedOptions<S>
+): OntologyImplementation<IR> & { readonly storage: S; readonly history?: OwnedHistory };
 export function owned<
     const M extends ModuleNode & {
         readonly adapter?: never;
@@ -150,14 +160,18 @@ export function owned<
         readonly storage?: never;
     },
     const S extends StorageLayout = "isolated",
->(module: M, options?: { readonly storage?: S; readonly history?: OwnedHistory }) {
+>(
+    module: M,
+    options?: OwnedOptions<S>
+): Omit<M, "storage"> & { readonly storage: S; readonly history?: OwnedHistory };
+export function owned(module: ModuleNode, options?: OwnedOptions<StorageLayout>): unknown {
     if (options?.storage === "memory" && options.history)
         throw new TypeError("Memory instances do not retain change history.");
     return immutableDefinition({
-        ...module,
+        ...("compose" in module ? combineImplementations(module) : module),
         storage: options?.storage ?? "isolated",
         ...(options?.history && { history: options.history }),
-    }) as Omit<M, "storage"> & { readonly storage: S; readonly history?: OwnedHistory };
+    });
 }
 
 export interface PackagedModule<IR extends OntologyIR = OntologyIR> extends Pick<
@@ -226,10 +240,47 @@ export function alias<
 ) {
     return immutableDefinition({ contract, aliases: names });
 }
-type Import = ModuleContract | { readonly contract: ModuleContract; readonly aliases: ContractAliases };
+/** One assembly can return several independent entry points. Only the resource
+ * chosen at deployment and its reachable dependencies enter a release. */
+declare const expectedOntology: unique symbol;
+/** Type witness for a contract checked by the module assembler. */
+export type ModuleInputs<I extends ModuleImports> = {
+    readonly [K in keyof I]: ModuleProvider & { readonly [expectedOntology]: ContractIR<I[K]> };
+};
+export interface Module<I extends ModuleImports, Out> {
+    readonly imports: I;
+    readonly assemble: (inputs: Readonly<Record<keyof I, ModuleProvider>>) => Out;
+}
+
+export function providerOntology(provider: ModuleProvider): OntologyIR {
+    if ("manifest" in provider) return exportedOntology(provider.manifest.ontology);
+    const ir = "release" in provider ? provider.release.manifest.ontology : provider.ontology;
+    return exportedOntology(ir, "exports" in provider ? provider.exports : undefined);
+}
+
+type PublicIR<V, I extends OntologyIR> = V extends { readonly exports: infer A extends ModuleExports<I> }
+    ? Projected<I, A>
+    : I;
+type ProviderIR<V> = V extends { readonly [expectedOntology]: infer I extends OntologyIR }
+    ? I
+    : V extends { readonly manifest: { readonly ontology: infer I extends OntologyIR } }
+      ? I
+      : V extends { readonly release: ModuleRelease<infer I> }
+        ? PublicIR<V, I>
+        : V extends { readonly ontology: infer I extends OntologyIR }
+          ? PublicIR<V, I>
+          : OntologyIR;
+type Import =
+    | ModuleProvider
+    | ModuleContract
+    | { readonly contract: ModuleContract; readonly aliases: ContractAliases };
 type Imports = Readonly<Record<string, Import>>;
 type Original<I extends Imports> = {
-    [K in keyof I]: I[K] extends { contract: infer C extends ModuleContract } ? C : I[K];
+    [K in keyof I]: I[K] extends { contract: infer C extends ModuleContract }
+        ? C
+        : I[K] extends ModuleContract
+          ? I[K]
+          : ProviderIR<I[K]>;
 };
 type Surface<C extends Import> = C extends {
     contract: infer R extends ModuleContract;
@@ -238,7 +289,7 @@ type Surface<C extends Import> = C extends {
     ? AliasView<ContractIR<R>, A>
     : C extends ModuleContract
       ? ContractIR<C>
-      : never;
+      : ProviderIR<C>;
 type Merge<T> = (T extends unknown ? (part: T) => void : never) extends (part: infer M) => void
     ? { [K in keyof M]: M[K] }
     : never;
@@ -262,7 +313,19 @@ type Composition<IR, I extends Imports> = {
     readonly ontology: IR;
     readonly imports: Original<I>;
     readonly compose: true;
-};
+} & (Extract<I[keyof I], ModuleProvider> extends never
+    ? {}
+    : {
+          readonly bindings: {
+              [
+                  K in keyof I as I[K] extends ModuleContract
+                      ? never
+                      : I[K] extends ModuleProvider
+                        ? K
+                        : never
+              ]: I[K];
+          };
+      });
 
 /** With just an ID, expose the disjoint union of the imports' public contracts.
  * Use an explicit ontology for cross-source links, a public subset or a policy. */
@@ -282,8 +345,14 @@ export function compose(options: {
     readonly imports: Imports;
 }) {
     const values = Object.entries(options.imports);
+    const bindings: Record<string, ModuleProvider> = Object.create(null);
     const imports: ModuleImports = Object.fromEntries(
-        values.map(([slot, v]) => [slot, "contract" in v ? v.contract : v])
+        values.map(([slot, v]) => {
+            if ("contract" in v) return [slot, v.contract];
+            if ("objectTypes" in v || "range" in v) return [slot, v];
+            bindings[slot] = v;
+            return [slot, providerOntology(v)];
+        })
     );
     const aliases = Object.fromEntries(
         values.flatMap(([slot, v]) => ("contract" in v ? [[slot, v.aliases] as const] : []))
@@ -291,12 +360,14 @@ export function compose(options: {
     if (options.ontology && options.id !== undefined)
         throw new TypeError("Choose a composed ontology or an ID.");
     const ontology = options.ontology ?? combinedOntology(options.id, imports, aliases);
-    return immutableDefinition({
+    const composed = immutableDefinition({
         ontology,
         imports,
         compose: true as const,
         ...(Object.keys(aliases).length && { aliases }),
     });
+    if (!Object.keys(bindings).length) return composed;
+    return provide(composed, () => bindings);
 }
 
 function combinedOntology(
@@ -326,8 +397,21 @@ function combinedOntology(
     }
     const byName = (item: { name: string }) => item.name;
     const users = sources.flatMap(({ user }) => (user ? [user] : []));
-    const user = users[0];
-    if (users.some((type) => JSON.stringify(type) !== JSON.stringify(user)))
+    const user =
+        users.find(
+            (type) =>
+                type.kind === "objectReference" ||
+                (type.kind === "optional" && type.value.type.kind === "objectReference")
+        ) ?? users[0];
+    const key = sources.find((source) => source.user === user);
+    const keyType = key && publicUserType(key, []);
+    if (
+        users.some(
+            (type) =>
+                JSON.stringify(type) !== JSON.stringify(user) &&
+                JSON.stringify(type) !== JSON.stringify(keyType)
+        )
+    )
         throw new TypeError("Choose an explicit user type for a composition with different identities.");
     return exportedOntology({
         id,
@@ -362,6 +446,7 @@ export interface ModuleSelf<IR extends OntologyIR = OntologyIR> {
     readonly parentObject?: true;
     readonly ontology: IR;
     readonly slot?: string;
+    readonly local?: string;
 }
 
 /** Limit an import to the object through which this instance was opened.
@@ -370,17 +455,20 @@ export function parentObject<IR extends OntologyIR>(parent: ModuleSelf<IR>) {
     return Object.freeze({ ...parent, parentObject: true as const });
 }
 export type ModuleNode = (
-    | (Omit<OntologyModule, "functions" | "actions"> & {
+    | (Omit<OntologyImplementation, "functions" | "actions"> & {
           readonly storage?: StorageLayout;
           readonly history?: OwnedHistory;
           /** Inline code survives assembly. The source bundler must replace it before publishing. */
           readonly actions?: Readonly<
-              Record<string, NonNullable<OntologyModule["actions"]>[string] | ((...args: never[]) => unknown)>
+              Record<
+                  string,
+                  NonNullable<OntologyImplementation["actions"]>[string] | ((...args: never[]) => unknown)
+              >
           >;
           readonly functions?: Readonly<
               Record<
                   string,
-                  NonNullable<OntologyModule["functions"]>[string] | ((...args: never[]) => unknown)
+                  NonNullable<OntologyImplementation["functions"]>[string] | ((...args: never[]) => unknown)
               >
           >;
       })
@@ -392,6 +480,8 @@ export type ModuleNode = (
     ModuleComposition & {
         readonly bindings?: Readonly<Record<string, ModuleBinding>>;
         readonly scopes?: readonly symbol[];
+        /** Captured dependencies of views. These are never in a handler's imports. */
+        readonly locals?: Readonly<Record<string, ModuleNode | ModuleRelease>>;
     };
 export type ModuleBinding = ModuleProvider | EgressBinding;
 export type ModuleProvider = ModuleNode | ModuleRelease | ModuleSelf;
@@ -515,9 +605,32 @@ function capture(module: ModuleNode, self: ModuleSelf, supplied: Readonly<Record
         const value = supplied[name]!;
         if (fixed(value) && !targets.has(name) && !names.has(value)) names.set(value, name);
     }
+    // Two projected exports can share an underlying instance even when the
+    // underlying authority is private. A plain binding map and two different
+    // implementations of the same release still construct independent instances.
+    const views = new Map<ModuleNode | ModuleRelease, string[]>();
+    for (const [view, slot] of names) {
+        if (!("upstream" in view) || view.upstream !== "proxy" || !view.exports) continue;
+        const source = view.bindings?.upstream;
+        if (!source || !fixed(source) || names.has(source)) continue;
+        views.set(source, [...(views.get(source) ?? []), slot]);
+    }
+    const locals: Record<string, ModuleNode | ModuleRelease> = Object.create(null);
+    const localNames = new Map<ModuleNode | ModuleRelease, string>();
+    for (const [source, viewsOfSource] of views) {
+        if (viewsOfSource.length < 2) continue;
+        const name = providerOntology(source).id ?? viewsOfSource[0]!;
+        if (Object.hasOwn(locals, name) || Object.hasOwn(module.locals ?? {}, name))
+            throw new TypeError("Ambiguous private dependency " + name + ". Bind each instance explicitly.");
+        locals[name] = source;
+        localNames.set(source, name);
+    }
     const visit = (value: ModuleBinding, owner: ModuleNode, name: string): ModuleBinding => {
         if (!fixed(value)) return value;
         const slot = names.get(value);
+        const local = localNames.get(value);
+        if (local && !moduleSlots(owner).targets.has(name))
+            return { lexical: self.lexical, local, ontology: providerOntology(value) };
         if (
             slot !== undefined &&
             !(module === owner && slot === name) &&
@@ -539,11 +652,26 @@ function capture(module: ModuleNode, self: ModuleSelf, supplied: Readonly<Record
             ? value
             : { ...value, bindings: Object.fromEntries(bindings) };
     };
-    return Object.fromEntries(
+    const bindings = Object.fromEntries(
         Object.entries(supplied).map(([key, value]) => [key, visit(value, module, key)])
     );
+    for (const [slot, source] of Object.entries(locals)) {
+        localNames.delete(source);
+        const result = visit(source, module, slot);
+        if (!fixed(result)) throw new TypeError("Expected a fixed dependency.");
+        locals[slot] = result;
+        localNames.set(source, slot);
+    }
+    return { bindings, locals };
 }
 
+/** Assemble a package with all of its inputs. Its exports are ordinary
+ * resources. There is no implicitly installed or privileged root. */
+export function provide<
+    const I extends ModuleImports,
+    Out,
+    const B extends Readonly<Record<keyof I, ModuleProvider>>,
+>(module: Module<I, Out>, bindings: B & Record<Exclude<keyof B, keyof I>, never>): Out;
 /** Fill any subset of the named imports. A callback also introduces a lexical
  * scope. A plain map continues to instantiate each occurrence independently. */
 export function provide<const M extends ModuleNode, const B extends Readonly<Record<string, ModuleBinding>>>(
@@ -555,18 +683,31 @@ export function provide<const M extends ModuleNode, const B extends Readonly<Rec
     assemble: (scope: { readonly self: ModuleSelf<SelectionFor<M>> }) => CheckedBindings<M, B>
 ): Provided<M, B>;
 export function provide(
-    module: ModuleNode,
+    module: ModuleNode | Module<ModuleImports, unknown>,
     input:
         | Readonly<Record<string, ModuleBinding>>
         | ((scope: { readonly self: ModuleSelf }) => Readonly<Record<string, ModuleBinding>>)
 ): unknown {
+    if ("assemble" in module) {
+        if (typeof input === "function") throw new TypeError("Expected module inputs.");
+        const inputs: Record<string, ModuleProvider> = Object.create(null);
+        for (const [name, value] of Object.entries(input)) {
+            if (!Object.hasOwn(module.imports, name) || "destination" in value)
+                throw new TypeError("Unknown module input " + name);
+            inputs[name] = value;
+        }
+        return module.assemble(inputs);
+    }
     const scope = Symbol();
     const ir = "release" in module ? module.release.manifest.ontology : module.ontology;
     const self = Object.freeze({
         lexical: scope,
         ontology: module.exports ? exportedOntology(ir, module.exports) : ir,
     });
-    const bindings = typeof input === "function" ? capture(module, self, input({ self })) : input;
+    const { bindings, locals } =
+        typeof input === "function"
+            ? capture(module, self, input({ self }))
+            : { bindings: input, locals: undefined };
     const { slots, egress } = moduleSlots(module);
     for (const slot of Object.keys(bindings)) {
         if (!slots.has(slot)) throw new TypeError("Unknown import " + slot);
@@ -577,6 +718,7 @@ export function provide(
     return immutableDefinition({
         ...module,
         bindings: { ...module.bindings, ...bindings },
+        ...(locals && Object.keys(locals).length && { locals: { ...module.locals, ...locals } }),
         ...(typeof input === "function" && { scopes: [...(module.scopes ?? []), scope] }),
     });
 }

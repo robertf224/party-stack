@@ -755,7 +755,7 @@ export const makeHost = Effect.fn("Host.make")(function* (
     const bind = <const C extends ModuleContract>(name: string, contract: C) =>
         Effect.gen(function* () {
             const expected = yield* attempt(() => contractId(contract), "Invalid binding contract.");
-            const range = "ontology" in contract ? contract.version : undefined;
+            const range = "ontology" in contract ? contract.range : undefined;
             const lookup = Effect.gen(function* () {
                 const deployment = Object.freeze(yield* catalog.current(name));
                 const graph = yield* catalog.resolve(deployment.release);

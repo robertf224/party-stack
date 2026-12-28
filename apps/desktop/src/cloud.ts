@@ -2,7 +2,7 @@ import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { makeHost, type BoundOntology } from "@party-stack/ontology-host";
 import { makeOntologyServer } from "@party-stack/ontology-server";
 import { makeOntologyHttpHandler } from "@party-stack/ontology-server/rpc/http";
-import { module, build, provide } from "@party-stack/ontology/module";
+import { implementation, build, provide } from "@party-stack/ontology/module";
 import { Effect } from "effect";
 import { Hono } from "hono";
 import { articleView, digest, webApp, type Package } from "./artifact";
@@ -185,16 +185,16 @@ const seed = Effect.fn("Desktop.seed")(function* (
 
 export const makeCloud = Effect.fn("Desktop.cloud")(function* (guideApp?: string) {
     const host = yield* makeHost();
-    yield* host.deploy("store", build(module({ ontology: catalog })));
+    yield* host.deploy("store", build(implementation({ ontology: catalog })));
     yield* host.deploy(
         "workspace",
         build(
-            provide(module({ ontology: workspace }), {
-                discussion: module({ ontology: discussion }),
+            provide(implementation({ ontology: workspace }), {
+                discussion: implementation({ ontology: discussion }),
             })
         )
     );
-    yield* host.deploy("journal", build(module({ ontology: journal })));
+    yield* host.deploy("journal", build(implementation({ ontology: journal })));
     const logs = yield* host.bind("journal", journal);
     const store = yield* host.bind("store", catalog);
     const work = yield* host.bind("workspace", workspace);

@@ -1,4 +1,5 @@
 export * from "@party-stack/ontology-spec";
+export { module } from "@party-stack/ontology-storage/module";
 export * from "./live/index.js";
 export * from "./OntologyPullConfig.js";
 export type { OntologyObject } from "@party-stack/ontology-spec";

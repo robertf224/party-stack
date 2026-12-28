@@ -9,4 +9,3 @@ export { activateSubscriptions, openWorkflows, checkInstallation } from "./subsc
 export { projectOntologyBackend, type OntologyProjectionOptions } from "./authorization.js";
 export { validateContext } from "./policyDefinition.js";
 export { errorContext, projectValidationReport, type ErrorProjectionOptions } from "./errorProjection.js";
-export { composeBackends } from "./compose.js";

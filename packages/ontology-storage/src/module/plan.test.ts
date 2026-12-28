@@ -1,5 +1,5 @@
 import {
-    module as makeModule,
+    implementation as makeImplementation,
     inputPath,
     Type,
     Expression,
@@ -49,7 +49,7 @@ test("stable identities map the read, write and existing rows without turning ed
 
 test("installing across a skipped release composes adjacent proofs in both directions", () => {
     const target = notes("3", "text");
-    const module = makeModule({ ...target, migrations: [edge, { id: "rename", from: v2 }] });
+    const module = makeImplementation({ ...target, migrations: [edge, { id: "rename", from: v2 }] });
     const plan = compileUpgradePlan(module, v1);
     expect(plan.steps.map((s) => s.id)).toEqual(["content-and-pins", "rename"]);
     expect(plan.migrateObject("Note", old)?.value).toEqual({ id: "n", text: "before", pinned: false });

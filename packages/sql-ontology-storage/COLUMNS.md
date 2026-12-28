@@ -6,7 +6,7 @@ both installation and subsequent calls.
 
 ```ts
 Effect.gen(function* () {
-    const tasks = module({
+    const tasks = implementation({
         revision: "2026-12",
         ontology: tasksIR,
         indexes: [

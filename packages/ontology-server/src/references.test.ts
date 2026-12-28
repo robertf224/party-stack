@@ -4,7 +4,13 @@ import { makeOntologyBackend } from "@party-stack/ontology-backend";
 import { objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { makeHost, makeReplicaHost } from "@party-stack/ontology-host";
-import { adapter, module, provide, schema as s, type OntologyReference } from "@party-stack/ontology-spec";
+import {
+    adapter,
+    implementation,
+    provide,
+    schema as s,
+    type OntologyReference,
+} from "@party-stack/ontology-spec";
 import { createOntology, deleteObject } from "@party-stack/ontology-spec/program";
 import { field, selectField, sub } from "@party-stack/ontology-spec/query/ir";
 import { collectByteBlob } from "@party-stack/ontology-storage/blobs";
@@ -67,8 +73,8 @@ const library = s.ontology({
     }),
 });
 const storage = adapter(media, "media");
-const albums = provide(module({ ontology: album }), { media: storage });
-const app = provide(module({ ontology: library }), { album: albums });
+const albums = provide(implementation({ ontology: album }), { media: storage });
+const app = provide(implementation({ ontology: library }), { album: albums });
 const data = (objectType: string) => ({
     select: [
         sub("rows", {

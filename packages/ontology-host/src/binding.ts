@@ -126,7 +126,7 @@ export function providerEnvironment<
                 slot,
                 {
                     contract: contractId(contract),
-                    ...("ontology" in contract && { version: contract.version }),
+                    ...("ontology" in contract && { version: contract.range }),
                 },
             ])
         );

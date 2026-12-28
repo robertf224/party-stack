@@ -21,7 +21,17 @@ import { Clock, Effect, Schema } from "effect";
 import { TestClock } from "effect/testing";
 import { Temporal } from "temporal-polyfill";
 import { expect } from "vite-plus/test";
-import { adapter, build, cachedProxy, compose, module, projected, provide, proxy, egress } from "./module.js";
+import {
+    adapter,
+    build,
+    cachedProxy,
+    compose,
+    implementation,
+    projected,
+    provide,
+    proxy,
+    egress,
+} from "./module.js";
 
 const source = { objectType: "ExternalSessionConnection", property: "egress" } as const;
 const instance = { id: "workspace", service: "directory", instanceUrl: "https://directory.example" };
@@ -63,7 +73,7 @@ const rows = queryBuilder<typeof inventory.Type>()
     .from({ c: "ExternalSessionConnection" })
     .select(({ c }) => ({ id: c.id, egress: c.egress }));
 const imports = { connect: inventory };
-const handlers = module({
+const handlers = implementation({
     ontology: app,
     imports,
     functions: {
@@ -109,7 +119,7 @@ const driver = adapter({ ontology: app, imports }, ({ ontology, env, open }) =>
         })
     )
 );
-const application = module({
+const application = implementation({
     ontology: app,
     imports,
     functions: { lookup: { javascript: "lookup" } },
@@ -250,7 +260,7 @@ for (const kind of ["function", "adapter"] as const)
                     // Bind a metadata-only view alongside a complete one. Access to
                     // the complete sibling must not widen the projected view.
                     const fields = { objectTypes: { ExternalSessionConnection: ["id"] } } as const;
-                    const other = module({
+                    const other = implementation({
                         ontology: app,
                         imports: { connect: projected(inventory, fields), mirror: inventory },
                         functions: application.functions,

@@ -1,5 +1,5 @@
 import { onEnter } from "@party-stack/ontology-spec";
-import { module, schema as s } from "@party-stack/ontology-spec";
+import { implementation, schema as s } from "@party-stack/ontology-spec";
 import { createOntology, updateObject, subscribe } from "@party-stack/ontology-spec/program";
 import { eq as equal, queryBuilder } from "@party-stack/ontology-spec/query";
 import { user, field, literal, selectField, sub, eq } from "@party-stack/ontology-spec/query/ir";
@@ -22,7 +22,7 @@ export const document = s.ontology({
     id: "document",
     objectTypes: { Line: s.objectType({ primaryKey: "id", properties: input }) },
 });
-export const imports = { upstream: { ontology: document, version: "^1.0.0" } } as const;
+export const imports = { upstream: { ontology: document, range: "^1.0.0" } } as const;
 const schema = {
     functions: {
         preview: s.functionSignature({
@@ -114,7 +114,7 @@ const held = queryBuilder<typeof owned.Type>()
     .where(({ r }) => equal(r.text, "hold"))
     .select(({ r }) => ({ run: r.id }));
 export const release = buildModule(
-    module({
+    implementation({
         ontology: owned,
         actions: {
             review: {
@@ -135,7 +135,7 @@ export const release = buildModule(
                 { id: "review", subscription: onEnter(held, { actionType: "review" }) },
             ],
         },
-        imports: { ...imports, notes: { ontology: notes, version: "^3.0.0" } },
+        imports: { ...imports, notes: { ontology: notes, range: "^3.0.0" } },
         functions: { preview: { external: "preview", version: "1" } },
     })
 );

@@ -9,7 +9,7 @@ import { inputPath, schema as s } from "@party-stack/ontology-spec";
 import { field, count, sub, selectField, eq, literal, sum } from "@party-stack/ontology-spec/query/ir";
 import { compiledModel, digestBytesSync } from "@party-stack/ontology-storage/driver";
 import { installModule, buildModule, readModuleState } from "@party-stack/ontology-storage/module";
-import { module, compose, isolated, provide, build, owned } from "@party-stack/ontology/module";
+import { implementation, compose, isolated, provide, build, owned } from "@party-stack/ontology/module";
 import { MemoryBlobBytesStore, Platform, Runtime, RuntimePartition } from "@party-stack/runtime";
 import { Effect, Layer } from "effect";
 import { expect, test, vi } from "vite-plus/test";
@@ -33,7 +33,7 @@ const telemetry = s.ontology({
         record: s.actionType({ parameters: span, program: (args) => [createObject("Span", args)] }),
     }),
 });
-const telemetryModule = module({
+const telemetryModule = implementation({
     ontology: telemetry,
     indexes: [
         { name: "byProject", kind: "ordered", objectType: "Span", expressions: [inputPath("project")] },
@@ -41,7 +41,7 @@ const telemetryModule = module({
 });
 const dashboard = compose({ id: "dashboard", imports: { projects, telemetry } });
 const app = provide(dashboard, {
-    projects: owned(module({ ontology: projects })),
+    projects: owned(implementation({ ontology: projects })),
     telemetry: owned(telemetryModule, { storage: isolated("analytics"), history: { maxCommits: 0 } }),
 });
 

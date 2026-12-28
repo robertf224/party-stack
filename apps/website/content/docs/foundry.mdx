@@ -97,7 +97,7 @@ export default {
 ```
 
 ```ts title="src/ontology/module.ts"
-import { module } from "@party-stack/ontology/module";
+import { implementation } from "@party-stack/ontology/module";
 import * as s from "@party-stack/ontology/schema";
 
 const ontology = s.ontology({
@@ -108,7 +108,7 @@ const ontology = s.ontology({
     },
 });
 
-export default module({
+export default implementation({
     ontology,
     functions: {
         greet: async function* ({ name }) {

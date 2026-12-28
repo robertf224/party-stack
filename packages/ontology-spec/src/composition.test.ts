@@ -1,7 +1,7 @@
 import { expect, expectTypeOf, it } from "vitest";
 import { board } from "./generate/parityFixture.js";
 import {
-    module,
+    implementation,
     exportedOntology,
     provide,
     projected,
@@ -19,21 +19,21 @@ const home = s.ontology({
     user: s.string(),
     context: { type: s.struct({ tenant: s.string() }) },
 });
-const contract = { ontology: board, version: "^1.0.0" };
-const game = module({ ontology: home, imports: { score: board, play: contract } });
+const contract = { ontology: board, range: "^1.0.0" };
+const game = implementation({ ontology: home, imports: { score: board, play: contract } });
 
 it("retains outstanding imports through nested and partial provision", () => {
     const cache = cachedProxy(contract);
     const partial = provide(game, { play: cache });
     expect(requirements(partial)).toEqual([["play", "upstream"], ["score"]]);
-    const scoreboard = module({ ontology: board });
+    const scoreboard = implementation({ ontology: board });
     // Both property-selected slots are implicit, even behind a private export.
     expect(requirements(provide(partial, { score: scoreboard }))).toEqual([
         ["play", "upstream"],
         ["score", "directory"],
         ["score", "editor"],
     ]);
-    const editor = module({ ontology: s.ontology({ id: "editor" }) });
+    const editor = implementation({ ontology: s.ontology({ id: "editor" }) });
     const directory = egress("public");
     // @ts-expect-error A stored egress grants HTTP, never an ontology.
     expect(() => provide(scoreboard, { directory: editor })).toThrow(/binding kind/);
@@ -48,21 +48,21 @@ it("retains outstanding imports through nested and partial provision", () => {
     // @ts-expect-error A resolved requirement cannot be provided twice.
     expect(() => provide(partial, { play: score })).toThrow(/Already provided/);
     // @ts-expect-error Instance identity comes from the contract, never a second module key.
-    module({ ontology: home, key: ["group"] });
+    implementation({ ontology: home, key: ["group"] });
     // @ts-expect-error Unknown member.
-    module({ ontology: board, exports: { objectTypes: { Task: ["secret"] } } });
+    implementation({ ontology: board, exports: { objectTypes: { Task: ["secret"] } } });
     // @ts-expect-error Physical providers belong to the host.
-    module({ ontology: home, provider: { name: "gateway" } });
+    implementation({ ontology: home, provider: { name: "gateway" } });
     // @ts-expect-error Only an owned implementation can manage local indexes.
-    module({ ontology: home, external: true, indexes: [] });
+    implementation({ ontology: home, external: true, indexes: [] });
     // @ts-expect-error Unknown call.
-    module({ ontology: board, exports: { actionTypes: ["publish"] } });
+    implementation({ ontology: board, exports: { actionTypes: ["publish"] } });
 });
 
 it("exports a closed signature, including referenced value types without implicit object exports", () => {
     const selection = { objectTypes: { Task: ["id", "address"] } } as const;
     // Narrowing the public API cannot change how the implementation is linked.
-    expect(requirements(module({ ontology: board, exports: selection }))).toEqual([
+    expect(requirements(implementation({ ontology: board, exports: selection }))).toEqual([
         ["directory"],
         ["editor"],
     ]);
@@ -108,7 +108,7 @@ it("types a closed app projection with the original values and key", () => {
 it("only a function's own fixed egress names enter its typed environment", () => {
     const signature = s.functionSignature({ parameters: {}, returnType: s.string() });
     const ontology = s.ontology({ id: "example", functions: { clock: signature, offline: signature } });
-    const example = module({
+    const example = implementation({
         ontology,
         imports: { home },
         egress: { clock: ["time"] },
@@ -127,7 +127,7 @@ it("only a function's own fixed egress names enter its typed environment", () =>
     });
     expect(requirements(example)).toEqual([["home"], ["time"]]);
     // @ts-expect-error An unknown function cannot request outbound access.
-    module({ ontology, egress: { typo: ["time"] } });
+    implementation({ ontology, egress: { typo: ["time"] } });
 });
 
 it("infers the public surface of a disjoint composition without copying action implementations", () => {
@@ -143,7 +143,7 @@ it("infers the public surface of a disjoint composition without copying action i
         id: "events",
         objectTypes: { Event: s.objectType({ primaryKey: "id", properties: { id: s.integer() } }) },
     });
-    const source = { ontology: projects, version: "1.0.0" };
+    const source = { ontology: projects, range: "1.0.0" };
     const app = compose({ id: "app", imports: { projects: source, events } });
     type O = typeof app.ontology.Type;
     expectTypeOf<keyof O["objectTypes"]>().toEqualTypeOf<"Event" | "Project">();
@@ -167,7 +167,7 @@ it("disambiguates imported names without changing the versioned provider contrac
         }),
         functions: { hello: s.functionSignature({ parameters: {}, returnType: id }) },
     });
-    const versioned = { ontology: source, version: "1.0.0" };
+    const versioned = { ontology: source, range: "1.0.0" };
     const crm = alias(versioned, {
         objectTypes: { User: "Customer" },
         actionTypes: { greet: "greetBuyer" },

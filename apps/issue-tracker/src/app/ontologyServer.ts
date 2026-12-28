@@ -118,7 +118,7 @@ export const makeTrackerOntologyServer = Effect.fn("Tracker.server")(function* (
                           ontologyId: FOUNDRY_ONTOLOGY_RID,
                           egress: access.egress,
                           context,
-                      })
+                      }).pipe(Effect.provideService(Platform, platform))
                     : yield* makeOntologyHttpBackend({
                           url: new URL("/api/remote-ontology/rpc", access.serviceInstance.instanceUrl).href,
                       }).pipe(

@@ -1,6 +1,6 @@
 import { cloneDefinition } from "./ir/clone.js";
 import { inputReferences, exprIr, type Expr, type Ref } from "./query/typed.js";
-import { type ModuleObjects, type ObjectDeclarations } from "./subscriptions.js";
+import { type ModuleObjects, type ObjectDeclarations, type CheckObjectGroups } from "./subscriptions.js";
 import { buildProgram, type ProgramScope, type WorkflowProgram } from "./workflow.js";
 import type { TypedOntology } from "./author.js";
 import type { FunctionContext, OntologyClient, EffectOntologyClient } from "./client.js";
@@ -98,7 +98,7 @@ export type ActionBinding = { readonly artifact: string } & (
     | { readonly kind: "workflow"; readonly export?: never }
 );
 
-export interface OntologyModule<IR extends OntologyIR = OntologyIR> {
+export interface OntologyImplementation<IR extends OntologyIR = OntologyIR> {
     readonly imports?: ModuleImports;
     readonly version?: string;
     readonly ontology: IR;
@@ -250,7 +250,7 @@ type SourceModule<
     I extends ModuleImports = ModuleImports,
     E extends FunctionEgress = FunctionEgress,
 > = ModuleComposition<IR> &
-    Omit<OntologyModule<IR>, "functions" | "actions" | "indexes" | "objects"> & {
+    Omit<OntologyImplementation<IR>, "functions" | "actions" | "indexes" | "objects"> & {
         readonly release?: never;
         readonly indexes?: readonly ModuleIndex[] | IndexFactory<IR>;
         readonly objects?: ObjectDeclarations<IR>;
@@ -272,11 +272,11 @@ type DefinedModule<M> = {
           : M[K];
 };
 /** Snapshot authored data before signatures, compatibility proofs or storage can depend on it. */
-export function module<const IR extends OntologyIR, const M extends PackagedModule<NoInfer<IR>>>(
+export function implementation<const IR extends OntologyIR, const M extends PackagedModule<NoInfer<IR>>>(
     module: { readonly release: ModuleRelease<IR> } & M &
         Record<Exclude<keyof M, keyof PackagedModule>, never>
 ): M;
-export function module<
+export function implementation<
     const IR extends OntologyIR,
     const I extends ModuleImports = {},
     const E extends FunctionEgress = {},
@@ -289,6 +289,7 @@ export function module<
     module: {
         readonly ontology: IR;
         readonly imports?: I;
+        readonly objects?: CheckObjectGroups<NoInfer<M["objects"]>>;
         readonly actions?: IR extends TypedOntology
             ? Record<Exclude<keyof NonNullable<M["actions"]>, keyof IR["Type"]["actionTypes"]>, never>
             : unknown;
@@ -299,7 +300,7 @@ export function module<
     } & M &
         Record<Exclude<keyof M, keyof SourceModule<IR>>, never>
 ): DefinedModule<M> & { readonly ontology: IR };
-export function module<IR extends OntologyIR>(module: ModuleInput<IR>) {
+export function implementation<IR extends OntologyIR>(module: ModuleInput<IR>) {
     if ("release" in module) return immutableDefinition(module);
     const { indexes, objects, actions, ...rest } = module;
     const implementations =

@@ -1,5 +1,5 @@
 import { onEnter, onSchedule } from "@party-stack/ontology-spec";
-import { module, schema as s } from "@party-stack/ontology-spec";
+import { implementation, schema as s } from "@party-stack/ontology-spec";
 import { and, eq, lte, now, queryBuilder } from "@party-stack/ontology-spec/query";
 import { expect, test } from "vite-plus/test";
 import { moduleObjects } from "./objects.js";
@@ -30,7 +30,7 @@ const tickets = queryBuilder<typeof ontology.Type>().from({ t: "Ticket" });
 const pending = tickets
     .where(({ t }) => and(eq(t.ready, true), lte(t.after, now())))
     .select(({ t }) => ({ ticket: t.id }));
-const queue = module({
+const queue = implementation({
     ontology,
     objects: {
         Automation: [
@@ -41,7 +41,7 @@ const queue = module({
 
 test("a portable rule changes a release independently of its schema and survives graph packaging", () => {
     const release = buildModule(queue);
-    const implicit = module({
+    const implicit = implementation({
         ontology,
         objects: {
             Automation: [{ id: "dispatch", subscription: onEnter(pending, { actionType: "assign" }) }],
@@ -89,7 +89,7 @@ test("release validation rejects a source, key or destination that no longer fit
 });
 
 export function typeTests() {
-    module({
+    implementation({
         ontology,
         objects: {
             Automation: [
@@ -104,14 +104,14 @@ export function typeTests() {
         },
     });
     const timer = { every: 100 };
-    module({
+    implementation({
         ontology,
         // @ts-expect-error Invalid schedule action.
         objects: {
             Automation: [{ id: "unknown", subscription: onSchedule(timer, { actionType: "unknown" }) }],
         },
     });
-    module({
+    implementation({
         ontology,
         // @ts-expect-error Missing enabled.
         objects: {
@@ -119,7 +119,7 @@ export function typeTests() {
         },
     });
     const invalid = onSchedule(timer, { actionType: "toggle", parameters: { enabled: 1 } });
-    module({
+    implementation({
         ontology,
         // @ts-expect-error Incorrect action parameter type.
         objects: { Automation: [{ id: "invalid", subscription: invalid }] },
@@ -127,13 +127,13 @@ export function typeTests() {
     // @ts-expect-error The key must be present on the selected row.
     onEnter(pending, { key: "absent", actionType: "archive" });
     const unknown = onEnter(pending, { key: "ticket", actionType: "close" });
-    module({
+    implementation({
         ontology,
         // @ts-expect-error The action does not exist.
         objects: { Automation: [{ id: "unknown", subscription: unknown }] },
     });
     const toggle = onEnter(pending, { key: "ticket", actionType: "toggle" });
-    module({
+    implementation({
         ontology,
         // @ts-expect-error The action needs an enabled parameter.
         objects: { Automation: [{ id: "toggle", subscription: toggle }] },
@@ -141,7 +141,7 @@ export function typeTests() {
 }
 
 test("a durable program backs a regular action and ships as one verified artifact", () => {
-    const definition = module({
+    const definition = implementation({
         ontology,
         actions: {
             process: {
@@ -182,7 +182,7 @@ test("a durable program backs a regular action and ships as one verified artifac
 });
 
 test("durable submissions cannot recurse through invoke or through a selected batch", () => {
-    const verify = module({
+    const verify = implementation({
         ontology,
         actions: {
             verify: {
@@ -192,7 +192,7 @@ test("durable submissions cannot recurse through invoke or through a selected ba
             },
         },
     });
-    const process = module({
+    const process = implementation({
         ontology,
         actions: {
             process: {

@@ -1,9 +1,10 @@
-import { Type, type OntologyIR } from "@party-stack/ontology-spec";
+import { compose, implementation, owned, Type, type OntologyIR } from "@party-stack/ontology-spec";
 import { OntologyStorageError, SchemaMismatch } from "@party-stack/ontology-storage";
 import { byteSource } from "@party-stack/ontology-storage/blobs";
 import { collectByteBlob } from "@party-stack/ontology-storage/blobs";
 import { makeBlobStorage } from "@party-stack/ontology-storage/blobs";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
+import { build } from "@party-stack/ontology-storage/module";
 import { Effect, Result, Deferred, Fiber, Scope, Exit, Stream } from "effect";
 import { Temporal } from "temporal-polyfill";
 import { expect, test } from "vitest";
@@ -628,6 +629,53 @@ test("cold query indexes never hold backfill locks on two object types together"
                 expect(writers).toBe(2);
                 yield* read;
                 expect(writers).toBe(2);
+            })
+        )
+    );
+});
+
+test("one owned composition commits edits to both components and the receipt as one batch", async () => {
+    const counter = implementation({ ontology: { ...ir, id: "counts", objectTypes: [ir.objectTypes[0]!] } });
+    const ledger = implementation({
+        ontology: { ...ir, id: "ledger", objectTypes: [ir.objectTypes[1]!], actionTypes: [] },
+    });
+    const graph = build(owned(compose({ id: "meter", imports: { counter, ledger } })));
+    expect(Object.keys(graph.nodes)).toHaveLength(1);
+    const release = Object.values(graph.releases)[0]!;
+    await Effect.runPromise(
+        Effect.scoped(
+            Effect.gen(function* () {
+                const tables = yield* Memory.make();
+                let attempts = 0;
+                const write = (tx: OwnedTransaction) =>
+                    Effect.gen(function* () {
+                        attempts++;
+                        yield* tx.put("Counter", { id: "one", count: 4 });
+                        yield* tx.put("Other", { id: "entry", count: 4 });
+                    });
+                const owner = yield* ownedFixture({
+                    namespace: "meter",
+                    module: release.manifest,
+                    tables,
+                    mutators: {
+                        increment: write,
+                        fail: (tx) => write(tx).pipe(Effect.andThen(Effect.fail(rejected()))),
+                    },
+                });
+                const parameters = { id: "one", amount: 4 };
+                expect(
+                    yield* Effect.isFailure(owner.applyAction({ id: "first", name: "fail", parameters }))
+                ).toBe(true);
+                expect(yield* owner.storage.read((tx) => tx.get("Other", "entry"))).toBeUndefined();
+                expect(yield* owner.storage.read((tx) => tx.get("Counter", "one"))).toBeUndefined();
+                expect((yield* owner.changes!.pull({})).commits).toHaveLength(0);
+                const call = { id: "next", name: "increment", parameters };
+                const receipt = yield* owner.applyAction(call);
+                expect(yield* owner.applyAction(call)).toEqual(receipt);
+                expect(attempts).toBe(2);
+                const { commits } = yield* owner.changes!.pull({});
+                expect(commits).toHaveLength(1);
+                expect(commits[0]!.changes.map((c) => c.objectType).sort()).toEqual(["Counter", "Other"]);
             })
         )
     );

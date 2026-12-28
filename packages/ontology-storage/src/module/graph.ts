@@ -113,6 +113,7 @@ const instance = Schema.Struct({
             })
         )
     ),
+    locals: Schema.optional(Schema.Record(text, text)),
     imports: Schema.Record(
         text,
         Schema.Struct({
@@ -177,6 +178,7 @@ export function nodeContract(graph: ReleaseGraph, id = graph.root): Contract {
 // Separate the reference namespace from every possible string import name.
 // A stored handle cannot be redirected by renaming a dependency slot.
 type NodePath = (string | null)[];
+const localPath = (parent: NodePath, name: string): NodePath => [...parent, null, null, name];
 const referencePath = (parent: NodePath, id: string): NodePath => [...parent, null, id];
 
 const idOf = (graph: Omit<ReleaseGraph, "id">) =>
@@ -209,6 +211,7 @@ export function verifyGraph(input: unknown, expectedId?: string): ReleaseGraph {
     // gone. Verify each upstream without any outer grants, even when its
     // canonical binding is visited before the cache that borrows it.
     const detachedRoots = new Set<string>();
+    const usedLocals = new Set<string>();
     for (const node of Object.values(graph.nodes)) {
         const impl = node.implementation;
         if (impl.kind === "upstream" && (impl.mode === "replica" || impl.mode === "cachedProxy")) {
@@ -276,6 +279,12 @@ export function verifyGraph(input: unknown, expectedId?: string): ReleaseGraph {
             impl.kind === "upstream" || impl.kind === "composed" ? new Set<string>() : referenceTargets(ir);
         const manifest = impl.kind === "owned" ? releases[impl.release]!.manifest : undefined;
         if (manifest && node.version !== manifest.version) throw new TypeError("Mismatched module version.");
+        for (const [name, target] of Object.entries(node.locals ?? {})) {
+            if (target !== JSON.stringify(localPath(path, name)))
+                throw new TypeError("Invalid private dependency path.");
+            const detached = detachedRoots.has(target);
+            verify(target, detached ? undefined : origin, detached ? [] : [...scopes, id]);
+        }
         const requirements = new Map(Object.entries(manifest?.imports ?? {}));
         const egressProperties =
             impl.kind === "owned" || impl.kind === "adapter" ? egressTargets(ir) : new Set<string>();
@@ -312,6 +321,8 @@ export function verifyGraph(input: unknown, expectedId?: string): ReleaseGraph {
                 // dependency of that node. Never follow a reference by ID alone.
                 const local = edge.scope === id;
                 const parent = graph.nodes[edge.scope];
+                const dependency = parent && Object.values(parent.locals ?? {}).includes(edge.target);
+                if (dependency) usedLocals.add(edge.target);
                 const sibling =
                     parent &&
                     Object.values(parent.imports).some(
@@ -320,7 +331,7 @@ export function verifyGraph(input: unknown, expectedId?: string): ReleaseGraph {
                 if (
                     ref ||
                     (!local && !scopes.includes(edge.scope)) ||
-                    (edge.scope === edge.target ? local : !sibling)
+                    (edge.scope === edge.target ? local : !sibling && !dependency)
                 )
                     throw new TypeError("Invalid lexical scope for " + slot + " at " + id);
                 // Its owner verifies the canonical edge. Self can point back
@@ -358,6 +369,9 @@ export function verifyGraph(input: unknown, expectedId?: string): ReleaseGraph {
         return contract.id;
     }
     verify(root);
+    for (const node of Object.values(graph.nodes))
+        for (const target of Object.values(node.locals ?? {}))
+            if (!usedLocals.has(target)) throw new TypeError("Unused private dependency.");
     // A back edge can cross a lazy reference or an import opened from
     // an owned function. Eager compositions and proxies must terminate.
     const ready = new Set<string>();
@@ -417,6 +431,7 @@ export function build(
             imports,
             bindings,
             scopes,
+            locals,
             version,
             exports: selection,
             storage,
@@ -427,6 +442,13 @@ export function build(
             if (typeof scope !== "symbol" || lexical.has(scope)) throw new TypeError("Invalid module scope.");
             lexical.set(scope, current);
         }
+        const localNodes =
+            locals &&
+            Object.fromEntries(
+                Object.keys(locals)
+                    .sort()
+                    .map((name) => [name, visit(locals[name]!, localPath(current, name))])
+            );
         const { targets, slots, egress, properties } = moduleSlots(definition);
         for (const slot of Object.keys(bindings ?? {}))
             if (!slots.has(slot)) throw new TypeError("Unexpected binding " + slot);
@@ -553,10 +575,16 @@ export function build(
                     throw new TypeError("Binding escaped its lexical scope.");
                 const target =
                     "lexical" in provider
-                        ? JSON.stringify(provider.slot === undefined ? scope : [...scope!, provider.slot])
+                        ? JSON.stringify(
+                              provider.local !== undefined
+                                  ? localPath(scope!, provider.local)
+                                  : provider.slot === undefined
+                                    ? scope
+                                    : [...scope!, provider.slot]
+                          )
                         : visit(provider, ref ? referencePath(current, slot) : [...current, slot]);
                 const range =
-                    required?.version ?? (declared && "ontology" in declared ? declared.version : undefined);
+                    required?.version ?? (declared && "ontology" in declared ? declared.range : undefined);
                 const contract =
                     required?.contract ??
                     contractId(declared ?? ("lexical" in child ? child.ontology : surfaces.get(target)!));
@@ -576,6 +604,7 @@ export function build(
             implementation,
             ...(semver !== undefined && { version: semver }),
             imports: Object.fromEntries(edges),
+            ...(localNodes && { locals: localNodes }),
             ...(egressBindings.length && { egress: Object.fromEntries(egressBindings) }),
             ...(selection && {
                 exports: Schema.decodeUnknownSync(surface, { onExcessProperty: "error" })(selection),

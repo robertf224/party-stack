@@ -5,16 +5,15 @@ import {
     watchObjects,
 } from "@party-stack/ontology-backend";
 import { objectDocument, planQueryWatch, queryObjectTypes } from "@party-stack/ontology-backend/query";
-import { exportedOntology } from "@party-stack/ontology-spec";
 import { resolveQuerySources, type ObjectSubset } from "@party-stack/ontology-spec/query/ir";
 import { localName } from "@party-stack/ontology-spec/utils";
-import { planComposition, type CompositionPlan } from "@party-stack/ontology-storage/module";
 import { Effect, Stream } from "effect";
 import { projectOntologyDefinition } from "./definitionProjection.js";
 import { failure, identity } from "./deployments.js";
 import type { BoundOntology, FollowReference, InstanceRequest } from "./binding.js";
 import type { OntologyBackendService } from "@party-stack/ontology-backend";
 import type { OntologyIR, OntologyReference, QueryDocument } from "@party-stack/ontology-spec";
+import type { CompositionPlan } from "@party-stack/ontology-storage/module";
 
 interface Source {
     readonly view: Pick<BoundOntology, "ir" | "backend" | "context" | "egress">;
@@ -256,29 +255,4 @@ export function composeBackend(
           }
         : undefined;
     return { backend, follow, visible, egress };
-}
-
-/** Assemble already authorized readers at a trusted adapter boundary. Shares
- * planning and dispatch with hosted compose(). There is no owning instance
- * here to grant access to referenced children. */
-export function composeBackends(options: {
-    readonly ontology: OntologyIR;
-    readonly context?: Record<string, unknown>;
-    readonly imports: Readonly<
-        Record<string, { readonly ir: OntologyIR; readonly backend: OntologyBackendService }>
-    >;
-}) {
-    const { ontology, context = {}, imports } = options;
-    const plan = planComposition(
-        ontology,
-        Object.entries(imports).map(([slot, part]) => [slot, exportedOntology(part.ir)] as const)
-    );
-    const sources = new Map(
-        Object.entries(imports).map(([slot, part]) => [slot, { view: { ...part, context } }] as const)
-    );
-    return composeBackend(
-        { ontology, context, principal: context, partition: { namespace: ontology.id ?? "composition" } },
-        plan,
-        sources
-    ).backend;
 }

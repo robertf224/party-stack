@@ -8,7 +8,7 @@ import { onEnter } from "@party-stack/ontology-spec";
 import { schema as s } from "@party-stack/ontology-spec";
 import { subscribe } from "@party-stack/ontology-spec/program";
 import { eq, queryBuilder } from "@party-stack/ontology-spec/query";
-import { build, module } from "@party-stack/ontology/module";
+import { build, implementation } from "@party-stack/ontology/module";
 import { Effect, Schedule } from "effect";
 import { expect, test } from "vite-plus/test";
 import { testPostgres } from "./postgres.test-support";
@@ -48,7 +48,7 @@ const catalog = s.ontology({
     }),
 });
 const release = build(
-    module({
+    implementation({
         ontology: catalog,
         objects: {
             Automation: [

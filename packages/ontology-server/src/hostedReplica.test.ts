@@ -4,7 +4,7 @@ import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { makeHost } from "@party-stack/ontology-host";
 import {
     cachedProxy,
-    module,
+    implementation,
     exportedOntology,
     provide,
     proxy,
@@ -59,7 +59,7 @@ const notes = s.ontology({
 });
 const surface = { objectTypes: { Note: ["id"] }, actionTypes: ["post"] } as const;
 const published = exportedOntology(notes, surface);
-const upstream = module({ ontology: notes, exports: surface });
+const upstream = implementation({ ontology: notes, exports: surface });
 const rows = objectSubset("Note");
 const invocation = { id: "write", name: "post", parameters: { id: "private" } };
 

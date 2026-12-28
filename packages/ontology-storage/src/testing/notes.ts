@@ -1,4 +1,4 @@
-import { module, inputPath, Type, Expression, recordExpression } from "@party-stack/ontology-spec";
+import { implementation, inputPath, Type, Expression, recordExpression } from "@party-stack/ontology-spec";
 import type { OntologyIR, OntologyRevision, TypeDef } from "@party-stack/ontology-spec";
 
 const string = Type.string({});
@@ -81,7 +81,7 @@ export function notes(revision: string, body: string, type: TypeDef = string): O
 }
 export const v1 = notes("1", "body");
 export const v2 = notes("2", "content");
-export const contentAndPins = module({
+export const contentAndPins = implementation({
     ...v2,
     migrations: [
         {

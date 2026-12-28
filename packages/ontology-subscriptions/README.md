@@ -13,7 +13,7 @@ can register a job in the ontology policy and constrain the allowed
 definitions if the user can choose one.
 
 ```ts
-import { module, onSchedule, schema as s } from "@party-stack/ontology-spec";
+import { implementation, onSchedule, schema as s } from "@party-stack/ontology-spec";
 import { deleteObject, subscribe } from "@party-stack/ontology-spec/program";
 
 const tasks = s.ontology({
@@ -41,7 +41,7 @@ const tasks = s.ontology({
 });
 
 const timer = onSchedule({ every: { minutes: 10 } }, { actionType: "sweep" });
-const app = module({
+const app = implementation({
     ontology: tasks,
     objects: { Job: [{ id: "cleanup", timer }] },
 });

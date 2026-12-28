@@ -32,7 +32,7 @@ import type {
     FunctionDef,
     ModuleRelease,
     OntologyIR,
-    OntologyModule,
+    OntologyImplementation,
     ReleaseManifest,
 } from "@party-stack/ontology-spec";
 
@@ -187,7 +187,7 @@ const moduleSchema = Schema.Struct({
             text,
             Schema.Union([
                 OntologyIRSchema,
-                Schema.Struct({ ontology: OntologyIRSchema, version: versionRange }),
+                Schema.Struct({ ontology: OntologyIRSchema, range: versionRange }),
             ])
         )
     ),
@@ -300,7 +300,7 @@ function rejectCycles(programs: ReadonlyMap<string, WorkflowProgram>) {
 
 /** Compile a portable manifest and a deduplicated source bundle. No files, host
  * resolvers, or application code are evaluated during compilation. */
-export function buildModule<IR extends OntologyIR>(input: OntologyModule<IR>): ModuleRelease<IR> {
+export function buildModule<IR extends OntologyIR>(input: OntologyImplementation<IR>): ModuleRelease<IR> {
     const module = decodeModule(input);
     const { ontology, migrations, indexes } = module;
     const objects = canonicalObjects(module);
@@ -357,7 +357,7 @@ export function buildModule<IR extends OntologyIR>(input: OntologyModule<IR>): M
                         {
                             contract: contractId(contract),
                             ...objectSelection(contract),
-                            ...("ontology" in contract && { version: contract.version }),
+                            ...("ontology" in contract && { version: contract.range }),
                         },
                     ])
                 ),

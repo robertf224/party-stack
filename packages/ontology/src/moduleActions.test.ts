@@ -9,13 +9,20 @@ import { expect, expectTypeOf, test } from "vite-plus/test";
 import { original, oldTasks } from "./examples/module.js";
 import { makeOntologyReplica } from "./live/OntologyReplica.js";
 import { loadTrustedJavaScript } from "./module-node.js";
-import { module, buildModule, encodeRelease, decodeRelease, deploy, resolveRelease } from "./module.js";
+import {
+    implementation,
+    buildModule,
+    encodeRelease,
+    decodeRelease,
+    deploy,
+    resolveRelease,
+} from "./module.js";
 
-const implementation = {
+const editHandler = {
     javascript:
         'export function edit({task,priority}){return {edits:[{kind:"update",objectType:"Task", key:task,changes:{priority:"verified:"+priority}}]}}',
 };
-const release = buildModule(module({ ontology: original, actions: { edit: implementation } }));
+const release = buildModule(implementation({ ontology: original, actions: { edit: editHandler } }));
 const server = () => makeTestRuntime(memoryRuntimeFixture("host", "module-actions"));
 
 it.live(
@@ -151,7 +158,7 @@ test("action identities cover artifacts, exports and handler names", async () =>
     const other = make("export const create=()=>null");
     expect(normal.id).not.toBe(other.id);
     expect(normal.manifest.revision).toBe(other.manifest.revision);
-    expect(() => buildModule({ ontology: ir, actions: { absent: implementation } })).toThrow(
+    expect(() => buildModule({ ontology: ir, actions: { absent: editHandler } })).toThrow(
         "Unknown or invalid action"
     );
     expect(() =>
@@ -166,7 +173,7 @@ test("action identities cover artifacts, exports and handler names", async () =>
 });
 
 test("typed actions receive a read-only local view and return typed object edits", () => {
-    const app = module({
+    const app = implementation({
         ontology: ir,
         actions: {
             create: async ({ id, text }, { ontology }) => {
@@ -216,5 +223,5 @@ it.effect("a private implementation cannot invent a child in its return value", 
 test("a typed module rejects misspelled action names even alongside a valid action", () => {
     const create = { javascript: "export const create=()=>null" };
     // @ts-expect-error edits must implement a declared action
-    module({ ontology: ir, actions: { create, creat: create } });
+    implementation({ ontology: ir, actions: { create, creat: create } });
 });
