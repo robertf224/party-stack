@@ -2,7 +2,7 @@ import { Effect } from "effect";
 import { collectObjectAttachments } from "../blobs/index.js";
 import { attachmentError, configurationError } from "../errors.js";
 import { Table, field } from "../model.js";
-import { compiledModel } from "../ontology/model.js";
+import { compiledModel, definitionTable } from "../ontology/model.js";
 import { keyCode } from "../query/evaluate.js";
 import { indexKeys } from "../query/indexes.js";
 import { prepareColumns } from "./columns.js";
@@ -254,6 +254,11 @@ export const installModuleIn = Effect.fn("Module.installIn")(function* (
     yield* publish(tx, prepared, options);
     return installationOf(prepared);
 });
+
+/** Detect a prior installation without initializing storage or registering
+ * maintenance. Includes pre-release stores that can be adopted on open. */
+export const hasOntologyStorage = (tables: TablesService, namespace: string) =>
+    Effect.map(tables.get(definitionTable(namespace), "definition"), Boolean);
 
 export const readModuleState = (tables: TablesService, namespace: string) =>
     tables.get(catalog(namespace), "active");

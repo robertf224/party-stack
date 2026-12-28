@@ -36,7 +36,12 @@ export function ownedQuery<Q extends AnyTypedQuery | Record<string, AnyTypedQuer
             const value = unwrap(result);
             return select ? select(value as QueryResult<Q>) : (value as Row[]);
         },
-        !select
+        !select,
+        // This helper is exclusively for trusted maintenance on the raw
+        // owner. A creator-bound handle receives its own projected reader.
+        !select && !backend.readLimits && !backend.storage.ir.context
+            ? maintainFromStorage(backend.storage, { ir: backend.storage.ir })
+            : undefined
     );
 }
 

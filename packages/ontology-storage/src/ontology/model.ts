@@ -166,6 +166,11 @@ function fieldBinding(names: readonly string[], fields: Readonly<Record<string, 
     };
 }
 const Stamp = Schema.Struct({ signature: Schema.String });
+export const definitionTable = (namespace: string) =>
+    Table.make({
+        name: JSON.stringify(["ontology", namespace, "model"]),
+        codec: { encode: Schema.encodeSync(Stamp), decode: Schema.decodeUnknownSync(Stamp) },
+    });
 
 /** Derive runtime codecs or bind generated codecs to the existing ontology definitions. */
 export const makeStorageModel = Effect.fnUntraced(function* <
@@ -316,10 +321,7 @@ export const makeStorageModel = Effect.fnUntraced(function* <
             const signature = options.layout
                 ? JSON.stringify([options.layout.generation, shape, ...mappings])
                 : shape;
-            const stamp = Table.make({
-                name: JSON.stringify(["ontology", options.namespace, "model"]),
-                codec: { encode: Schema.encodeSync(Stamp), decode: Schema.decodeUnknownSync(Stamp) },
-            });
+            const stamp = definitionTable(options.namespace);
             compiled.set(model, { ir, stores, signature, stamp });
             return model as StorageModel<ObjectsFor<IR, C>>;
         },

@@ -7,6 +7,7 @@ export {
     installModule,
     installModuleIn,
     readModuleState,
+    hasOntologyStorage,
     retireLayouts,
     type ModuleInstallationOptions,
 } from "./install.js";

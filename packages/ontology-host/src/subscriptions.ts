@@ -14,6 +14,7 @@ import {
 import { replicaOwner, resolveType, userId, type UserId } from "@party-stack/ontology-spec/utils";
 import { moduleObjects } from "@party-stack/ontology-storage/module";
 import {
+    workflowActivity,
     manageSubscriptions,
     hasWorkflowActions,
     type preparePrograms,
@@ -211,6 +212,7 @@ export const openWorkflows = Effect.fn("Host.workflows")(function* (
         {
             backend,
             ir: backend.storage.ir,
+            surface: workflowActivity,
             context: { user: account },
             guard,
         },

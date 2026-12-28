@@ -1,5 +1,5 @@
 import {
-    makeOwnedBackend,
+    deploy,
     type OwnedReadTransaction,
     type OwnedBackendService,
     type OwnedStorageTransaction,
@@ -10,17 +10,25 @@ import {
     type DurableResult,
     type QueryWrites,
 } from "@party-stack/ontology-backend/query";
-import { and, eq, lte, now, queryBuilder } from "@party-stack/ontology-spec/query";
+import { lte, now, queryBuilder } from "@party-stack/ontology-spec/query";
 import { replicaOwner, type UserId } from "@party-stack/ontology-spec/utils";
+import { hasOntologyStorage } from "@party-stack/ontology-storage/module";
 import { transactionMode } from "@party-stack/ontology-storage/tables";
 import { Runtime, RuntimeError } from "@party-stack/runtime";
 import { Clock, Effect } from "effect";
 import { Temporal } from "temporal-polyfill";
 import { fingerprint } from "./identity.js";
-import { interestsIndex, observeInterests } from "./interests.js";
+import { observeInterests } from "./interests.js";
 import { ownedQuery } from "./owned.js";
-import { executionOntology, type Execution, type Submission, type Source } from "./workflowOntology.js";
+import {
+    executionOntology,
+    executionRelease,
+    previousExecution,
+    type Execution,
+    type Source,
+} from "./workflowModule.js";
 import type { Dispatch } from "./delivery.js";
+import type { Submission } from "./workflowOntology.js";
 import type { BackendErrorKind } from "@party-stack/ontology-backend";
 import type { WorkflowProgram } from "@party-stack/ontology-spec";
 
@@ -120,6 +128,7 @@ function resumeData(run: Run): Continuation {
 function encode(run: Run, ms: number): Execution {
     const { submission, deadline, status } = run;
     const updatedAt = instant(ms);
+    const ready = status === "waiting" && run.dirty ? Math.min(ms, deadline ?? ms) : deadline;
     const done = finished(run);
     const continuation = resumeData(run);
     return {
@@ -134,7 +143,7 @@ function encode(run: Run, ms: number): Execution {
         updatedAt,
         ...(done && { finishedAt: updatedAt }),
         ...(run.failure && { failure: run.failure }),
-        ...(!done && deadline !== undefined && { dueAt: instant(deadline) }),
+        ...(!done && ready !== undefined && { readyAt: instant(ready) }),
         ...(!done &&
             status !== "running" &&
             status !== "pending" &&
@@ -165,7 +174,7 @@ function decode(row: Execution): Run {
         attempts: row.attempts,
         ...cursor,
         ...(row.failure && { failure: row.failure as WorkflowState["failure"] }),
-        ...(row.dueAt && { deadline: row.dueAt.epochMilliseconds }),
+        ...(row.readyAt && { deadline: row.readyAt.epochMilliseconds }),
         interests: row.interests,
         dirty: row.dirty,
     };
@@ -180,43 +189,37 @@ const lockSource = (tx: OwnedStorageTransaction) =>
         (s) => (s as Source | undefined) ?? { id: "domain", active: 0 }
     );
 
-// Ordered windows bound both the result and the subscription's membership
-// regardless of the number of sleeping runs. A timed wait can be in both.
-const { from } = queryBuilder<typeof executionOntology.Type>();
-const runs = from({ r: "WorkflowRun" });
-const clock = runs
-    .where(({ r }) => lte(r.dueAt, now()))
-    .orderBy(({ r }) => r.dueAt)
-    .limit(32)
-    .select(({ r }) => ({ id: r.id, version: r.version }));
-const dirty = runs
-    .where(({ r }) => and(eq(r.status, "waiting"), eq(r.dirty, true)))
-    .orderBy(({ r }) => r.updatedAt)
+// Bound membership independently of the number of sleeping runs. If
+// deadlines tie, service matching writes before newly queued timers.
+const clock = queryBuilder<typeof executionOntology.Type>()
+    .from({ r: "WorkflowRun" })
+    .where(({ r }) => lte(r.readyAt, now()))
+    .orderBy(({ r }) => r.readyAt)
+    .orderBy(({ r }) => r.dirty, "desc")
     .limit(32)
     .select(({ r }) => ({ id: r.id, version: r.version }));
 
+const address = (scope: string) =>
+    Effect.map(Runtime, ({ namespace, owner, tables }) => {
+        const partition = fingerprint([owner, namespace, scope]);
+        return { partition, namespace: "workflow-" + partition, tables };
+    });
+export const installedWorkflows = (scope: string) =>
+    Effect.flatMap(address(scope), ({ tables, namespace }) => hasOntologyStorage(tables, namespace));
+
 export type WorkflowStore = Effect.Success<ReturnType<typeof workflowStore>>;
 export const workflowStore = Effect.fn("Workflow.store")(function* (scope: string) {
-    const { tables, namespace, owner } = yield* Runtime;
-    const partition = fingerprint([owner, namespace, scope]);
-    const database = yield* makeOwnedBackend({
-        namespace: "workflow-" + partition,
-        ir: executionOntology,
+    const { tables, namespace, partition } = yield* address(scope);
+    // Keep the execution component private. Its module has its own schema
+    // and upgrade fence but enlists in the domain's existing transaction.
+    const installation = yield* deploy(executionRelease, {
+        namespace,
+        adopt: [previousExecution.revision],
         history: { maxCommits: 0 },
     });
+    const database = yield* installation.open;
     const { storage } = database;
-    const ready = ownedQuery(database, { clock, dirty }, ({ clock, dirty }) => {
-        // Give both time and data a chance to advance in each bounded pass.
-        // A timeout and a corresponding write can wake the same wait.
-        const byId = new Map<string, (typeof clock)[number]>();
-        for (let i = 0; i < Math.max(clock.length, dirty.length); i++) {
-            const timer = clock[i],
-                change = dirty[i];
-            if (timer) byId.set(timer.id, timer);
-            if (change) byId.set(change.id, change);
-        }
-        return [...byId.values()];
-    });
+    const ready = ownedQuery(database, clock);
     const initial = yield* storage.read(readSource);
     const find = (id: string) => storage.read((tx) => readRun(tx, id));
     const state = (id: string) => Effect.map(find(id), (run) => run && expose(run));
@@ -279,11 +282,7 @@ export const workflowStore = Effect.fn("Workflow.store")(function* (scope: strin
                 const prior = yield* locked(tx, row.id);
                 if (!prior || prior.version !== row.version) return;
                 const ms = yield* Clock.currentTimeMillis;
-                if (!(
-                    (prior.deadline !== undefined && prior.deadline <= ms) ||
-                    (prior.status === "waiting" && prior.dirty)
-                ))
-                    return;
+                if (prior.deadline === undefined || prior.deadline > ms) return;
                 const run: Run = {
                     ...prior,
                     status: "running",
@@ -316,7 +315,6 @@ export const workflowStore = Effect.fn("Workflow.store")(function* (scope: strin
             })
         );
     const observe = Effect.fnUntraced(function* (source: OwnedBackendService) {
-        yield* storage.transaction((tx) => tx.ensureIndex("WorkflowRun", interestsIndex));
         yield* observeInterests(
             source,
             tables,
@@ -327,7 +325,14 @@ export const workflowStore = Effect.fn("Workflow.store")(function* (scope: strin
                         const prior = yield* locked(tx, id);
                         if (!prior?.interests?.length || (prior.dirty && prior.writes == null)) return;
                         const pending = mergeWrites(prior.writes, writes);
+                        // Never release a dispatch lease early. A concurrent write
+                        // during evaluation is carried into its next waiting state.
+                        const now = yield* Clock.currentTimeMillis;
+                        const activate =
+                            prior.status === "waiting" &&
+                            (prior.deadline === undefined || prior.deadline > now);
                         yield* tx.patch("WorkflowRun", id, [
+                            ...(activate ? [{ path: ["readyAt"], value: instant(now) }] : []),
                             { path: ["dirty"], value: true },
                             { path: ["continuation"], value: resumeData({ ...prior, writes: pending }) },
                         ]);

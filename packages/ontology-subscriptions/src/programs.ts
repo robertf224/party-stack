@@ -10,7 +10,7 @@ import { readProgram, verifyRelease } from "@party-stack/ontology-storage/module
 import { Effect } from "effect";
 import { fingerprint } from "./identity.js";
 import { activateWorkflows, workflowScope, type WorkflowRunner } from "./workflows.js";
-import { workflowStore } from "./workflowStore.js";
+import { workflowStore, installedWorkflows } from "./workflowStore.js";
 import type { HostedWorkflows } from "./workflows.js";
 import type { OwnedModuleOptions } from "@party-stack/ontology-backend/owned";
 import type { ModuleRelease, ReleaseManifest } from "@party-stack/ontology-spec";
@@ -69,7 +69,9 @@ export function preparePrograms(input: ModuleRelease) {
         });
     }
     const open = Effect.fn("Program.open")(function* (identity: string) {
-        const store = yield* workflowStore(workflowScope(identity, ir));
+        const scope = workflowScope(identity, ir);
+        if (!programs && !(yield* installedWorkflows(scope))) return;
+        const store = yield* workflowStore(scope);
         if (!programs && !store.initial) return;
         const dashboard = store.database;
         if (!programs && !store.initial?.active) return { dashboard };

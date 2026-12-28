@@ -3,15 +3,20 @@ import { BackendError, type ActionRequest, type OntologyBackendService } from "@
 import { queryHandler } from "@party-stack/ontology-backend";
 import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
 import { CurrentUser } from "@party-stack/ontology-backend/policy";
-import { schema as s, workflow } from "@party-stack/ontology-spec";
+import { schema as s, workflow, implementation } from "@party-stack/ontology-spec";
 import { and, eq, lte, now } from "@party-stack/ontology-spec/query";
+import { buildModule, readModuleState } from "@party-stack/ontology-storage/module";
 import { Runtime } from "@party-stack/runtime";
 import { Fiber, Deferred, Effect, Exit, Scope } from "effect";
 import { TestClock } from "effect/testing";
 import { Temporal } from "temporal-polyfill";
 import { fixture } from "./fixture.js";
+import { fingerprint } from "./identity.js";
+import { preparePrograms } from "./programs.js";
+import { legacyExecution, executionRelease, activitySurface } from "./workflowModule.js";
+import { workflowOntology } from "./workflowOntology.js";
 import { activateWorkflows, makeWorkflowRunner, workflowScope } from "./workflows.js";
-import { workflowStore } from "./workflowStore.js";
+import { installedWorkflows, workflowStore } from "./workflowStore.js";
 
 const ontology = s.ontology({
     id: "recruiting",
@@ -572,7 +577,7 @@ it.effect("a competing or expired worker cannot claim or finish a newer instruct
             status: "completed",
             continuation: { values: {}, result: { clearance: "redacted" } },
         });
-        expect((yield* lookup)?.dueAt).toBeUndefined();
+        expect((yield* lookup)?.readyAt).toBeUndefined();
         expect(yield* store.database.storage.read((tx) => tx.get("WorkflowSource", "domain"))).toMatchObject({
             active: 0,
         });
@@ -716,5 +721,90 @@ it.effect(
             const interrupted = (yield* store.claim({ id: input.id, version: second.run.version }))!;
             expect(interrupted.claimed).toBeNull();
             expect(yield* store.update({ ...second.run, status: "completed" })).toBe(false);
+        })
+);
+
+it.effect(
+    "the workflow module adopts existing data, including a dirty wait that has no timestamp",
+    ({ expect }) =>
+        Effect.gen(function* () {
+            const { open } = yield* fixture();
+            const runtime = yield* open;
+            const identity = "recruitment";
+            const scope = workflowScope(identity, ontology);
+            const namespace = "workflow-" + fingerprint([runtime.owner, runtime.namespace, scope]);
+            const present = installedWorkflows(scope).pipe(Effect.provideService(Runtime, runtime));
+            const removed = preparePrograms(buildModule(implementation({ ontology })));
+            const resume = removed.open(identity).pipe(Effect.provideService(Runtime, runtime));
+            expect(yield* present).toBe(false);
+            expect(yield* resume).toBeUndefined();
+            expect(yield* present).toBe(false);
+            const initial = Temporal.Instant.fromEpochMilliseconds(0);
+            const later = Temporal.Instant.fromEpochMilliseconds(30_000);
+            yield* Effect.scoped(
+                Effect.gen(function* () {
+                    const old = yield* makeOwnedBackend({
+                        ir: legacyExecution,
+                        namespace,
+                        history: { maxCommits: 0 },
+                    }).pipe(Effect.provideService(Runtime, runtime));
+                    yield* old.storage.transaction((tx) =>
+                        Effect.gen(function* () {
+                            for (const id of ["sleep", "lease", "changed"]) {
+                                yield* tx.put("WorkflowRun", {
+                                    id,
+                                    action: "approve",
+                                    version: 2,
+                                    step: 0,
+                                    steps: 1,
+                                    attempts: 1,
+                                    createdAt: initial,
+                                    updatedAt: initial,
+                                    requestedBy: "alice",
+                                    interests: [],
+                                    dirty: id !== "sleep",
+                                    input: "digest",
+                                    program: "pinned",
+                                    continuation: { values: { secret: "hidden" } },
+                                    status:
+                                        id === "changed"
+                                            ? "waiting"
+                                            : id === "sleep"
+                                              ? "sleeping"
+                                              : "running",
+                                    ...(id === "changed" ? {} : { dueAt: later }),
+                                });
+                            }
+                            yield* tx.put("WorkflowSource", { id: "domain", active: 3 });
+                        })
+                    );
+                })
+            );
+            expect(yield* present).toBe(true);
+            expect(yield* readModuleState(runtime.tables, namespace)).toBeUndefined();
+            yield* Effect.scoped(
+                Effect.gen(function* () {
+                    const store = yield* workflowStore(scope).pipe(Effect.provideService(Runtime, runtime));
+                    expect((yield* store.ready.read.pipe(Effect.orDie)).rows).toEqual([
+                        { id: "changed", version: 2 },
+                    ]);
+                    for (const id of ["sleep", "lease"])
+                        expect((yield* store.state(id))?.deadline).toBe(30_000);
+                    expect((yield* readModuleState(runtime.tables, namespace))?.revision).toBe(
+                        executionRelease.manifest.revision
+                    );
+                    expect(activitySurface).toEqual(workflowOntology);
+                    expect(workflowOntology.objectTypes.map((t) => t.name)).toEqual(["WorkflowRun"]);
+                    expect(workflowOntology.objectTypes[0]!.properties.map((p) => p.name)).not.toContain(
+                        "continuation"
+                    );
+                })
+            );
+            // The owner stopped accepting new starts. The installed component
+            // remains available for its existing programs and dashboard.
+            const recovered = yield* resume;
+            expect(recovered?.activate).toBeDefined();
+            const row = yield* recovered!.dashboard.storage.read((tx) => tx.get("WorkflowRun", "changed"));
+            expect(row).toMatchObject({ program: "pinned", continuation: { values: { secret: "hidden" } } });
         })
 );
