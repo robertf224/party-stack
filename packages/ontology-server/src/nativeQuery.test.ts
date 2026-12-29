@@ -250,3 +250,107 @@ test.each(["Query", "Watch"])(
         );
     }
 );
+
+test("HTTP sends only aggregate answers to shared readers even with a one-row client budget", async () => {
+    await Effect.runPromise(
+        Effect.scoped(
+            Effect.gen(function* () {
+                const backend = yield* ownedFixture({
+                    namespace: "remote",
+                    ir,
+                    tables: yield* Memory.make(),
+                    mutators: {},
+                });
+                const summary: QueryDocument = {
+                    select: [
+                        q.sub("totals", {
+                            from,
+                            groupBy: { binding: "group", keys: [] },
+                            select: [q.selectField("sum", q.sum(q.field("task", "effort")))],
+                        }),
+                    ],
+                };
+                const key = (i: number) => "input-only-" + i;
+                yield* backend.storage.transaction((tx) =>
+                    tx.append(
+                        "Task",
+                        Array.from({ length: 10 }, (_, i) => ({ id: key(i), effort: 1 }))
+                    )
+                );
+                const requested: string[] = [];
+                const handle = yield* makeOntologyHttpHandler({
+                    ir,
+                    backend,
+                    enableRealtime: true,
+                    authorize: (req) =>
+                        Effect.sync(() => {
+                            requested.push(req.operation);
+                        }),
+                });
+                const decoder = new TextDecoder();
+                let wire = "";
+                const fetch: typeof globalThis.fetch = async (input, init) => {
+                    const response = await handle(new Request(input, init));
+                    return new Response(
+                        response.body?.pipeThrough(
+                            new TransformStream<Uint8Array, Uint8Array>({
+                                transform(bytes, stream) {
+                                    wire += decoder.decode(bytes, { stream: true });
+                                    stream.enqueue(bytes);
+                                },
+                            })
+                        ),
+                        response
+                    );
+                };
+                yield* makeOntologyHttpClient({ url: "https://ontology.test/rpc" }).pipe(
+                    Effect.flatMap((client) => client.ontology()),
+                    Effect.flatMap(
+                        Effect.fnUntraced(function* (client) {
+                            const child = yield* makeReplica({
+                                backend: client.backend,
+                                namespace: "summary",
+                                readLimits: { maxOverfetchFactor: 1, maxUnboundedRows: 1 },
+                                ir,
+                                tables: yield* Memory.make(),
+                                live: false,
+                            });
+                            const listen = Effect.gen(function* () {
+                                const material = queryMaterializer();
+                                const next = yield* Stream.toPull(
+                                    child.liveQuery(summary, { checkpoint: true })
+                                );
+                                return (sum: number) =>
+                                    Effect.gen(function* () {
+                                        const [batch] = yield* next;
+                                        expect(material.update(batch).data).toEqual({ totals: [{ sum }] });
+                                    });
+                            });
+                            const left = yield* listen;
+                            yield* left(10);
+                            const right = yield* listen;
+                            yield* right(10);
+                            yield* backend.storage.transaction((tx) =>
+                                tx.put("Task", { id: key(0), effort: 4 })
+                            );
+                            yield* left(13);
+                            yield* right(13);
+                            yield* backend.storage.transaction((tx) => tx.delete("Task", key(1)));
+                            yield* left(12);
+                            yield* right(12);
+                            expect(
+                                requested.filter((s) => s === "Query" || s === "Watch" || s === "LiveQuery")
+                            ).toEqual(["Query", "Watch"]);
+                            expect(wire).toContain("totals");
+                            expect(wire).not.toContain("input-only-");
+                            expect((yield* child.status.get).demands).toEqual([]);
+                            expect(yield* child.get("Task", key(0))).toBeUndefined();
+                        })
+                    ),
+                    Effect.provide(FetchHttpClient.layer),
+                    Effect.provideService(FetchHttpClient.Fetch, fetch)
+                );
+            })
+        ).pipe(Effect.timeout("5 seconds"))
+    );
+});
