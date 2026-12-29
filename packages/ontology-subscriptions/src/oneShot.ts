@@ -1,5 +1,6 @@
 import { BackendError, classifyBackendFailure } from "@party-stack/ontology-backend";
 import { forgetQueryState, mergeWrites, type QueryWrites } from "@party-stack/ontology-backend/query";
+import { eq, field, type Row } from "@party-stack/ontology-storage";
 import { Table } from "@party-stack/ontology-storage/tables";
 import { Runtime } from "@party-stack/runtime";
 import { Effect, Clock } from "effect";
@@ -8,6 +9,17 @@ import { interestsIndex, observeInterests } from "./interests.js";
 import type { OwnedBackendService } from "@party-stack/ontology-backend/owned";
 import type { Subscription } from "@party-stack/ontology-spec";
 
+// Each group owns one inverted-index entry, clock and IVM checkpoint. Bound
+// its fanout so even a very popular condition has bounded commit work.
+// The ticket is fresh per wait, independent of the mutable claim version.
+const groupLimit = 128;
+type Observation =
+    | { kind: "watch"; key: string; ticket: string; members: number; available?: string }
+    | { kind: "follow"; follows: string; key: string }
+    | { kind: "matched"; key: string; at: number };
+const available = field("observation", "available");
+const follows = field("observation", "follows");
+
 /** A resumable computation owns just one next delivery. Its owner row is
  * the receipt, so there is no separate result membership or delivery log. */
 export interface OneShot {
@@ -15,12 +27,14 @@ export interface OneShot {
     readonly deadline?: number;
     interests?: string[];
     writes?: QueryWrites | null;
+    observation?: Observation;
 }
 interface Slot extends Subscription {
     version: number;
     managedAt?: number;
     interests: string[];
     pending?: QueryWrites | null;
+    observation?: Observation;
     /** Invalidation queues input but cannot preempt an in-flight claim. */
     claimed: boolean;
 }
@@ -45,10 +59,73 @@ export const oneShots = Effect.fnUntraced(function* (
     const slots = Table.make<Slot>({ name: "party-stack:subscription:once:" + partition });
     const queue = yield* deadlineQueue(slots, "subscriptions:" + partition);
     yield* tables.ensureIndex(slots, interestsIndex);
+    yield* tables.ensureIndex(slots, { name: "available", field: available });
+    yield* tables.ensureIndex(slots, { name: "follows", field: follows });
     const manage = owner.storage.manageSubscriptions;
     if (!manage) return yield* invalid();
     const waitState = (id: string) => ({ tables, scope: JSON.stringify(["wait", partition, id]) });
     const path = JSON.stringify([property]);
+    // Admit only to a clean, installed wait. The join writes its ticket
+    // holder too, fencing a concurrent close even under snapshot isolation.
+    const join = Effect.fnUntraced(function* (id: string, slot: Slot, key: string) {
+        const [candidate] = yield* tables.query(slots, { where: eq(available, key), limit: 1 });
+        if (!candidate || candidate.key === id) return false;
+        const observer = yield* tables.get(slots, candidate.key, { forUpdate: true });
+        const watch = observer?.observation;
+        if (
+            !observer ||
+            watch?.kind !== "watch" ||
+            watch.available !== key ||
+            observer.claimed ||
+            observer.pending !== undefined ||
+            (observer.managedAt !== undefined && observer.managedAt <= (yield* Clock.currentTimeMillis))
+        )
+            return false;
+        const members = watch.members + 1;
+        yield* tables.put(slots, candidate.key, {
+            ...observer,
+            observation: {
+                ...watch,
+                members,
+                available: members < groupLimit ? key : undefined,
+            },
+        });
+        yield* tables.put(slots, id, {
+            ...slot,
+            interests: [],
+            observation: { kind: "follow", follows: watch.ticket, key },
+        });
+        return true;
+    });
+
+    // The match and the continuation consuming it commit together. On a
+    // failed/expired observer the others must elect a new one and re-read.
+    // Never forward a data row, a set of permissions or a continuation.
+    const release = Effect.fnUntraced(function* (watch: Observation | undefined, matched: boolean) {
+        if (watch?.kind !== "watch" || watch.members <= 1) return;
+        const members = yield* tables.query(slots, { where: eq(follows, watch.ticket) });
+        const changes: Row<Slot>[] = [];
+        const at = yield* Clock.currentTimeMillis;
+        for (const { key } of members) {
+            const prior = yield* tables.get(slots, key, { forUpdate: true });
+            if (!prior || prior.observation?.kind !== "follow" || prior.observation.follows !== watch.ticket)
+                continue;
+            changes.push({
+                key,
+                value: {
+                    ...prior,
+                    observation: matched ? { kind: "matched", key: watch.key, at } : undefined,
+                    pending: null,
+                    managedAt: prior.claimed ? prior.managedAt : -1,
+                },
+            });
+        }
+        if (changes.length) {
+            yield* tables.putMany(slots, changes);
+            yield* scheduler.refresh;
+        }
+    });
+
     yield* manage({
         project: () => Effect.fail(invalid()),
         commit: ({ objectType: type, key: id }, handles) =>
@@ -61,6 +138,7 @@ export const oneShots = Effect.fnUntraced(function* (
                     return;
                 }
                 if (!slot) return;
+                yield* release(slot.observation, false);
                 yield* tables.delete(slots, id);
                 if (slot.interests.length) yield* forgetQueryState(tables, waitState(id).scope);
                 yield* scheduler.refresh;
@@ -74,6 +152,7 @@ export const oneShots = Effect.fnUntraced(function* (
             managedAt: !claimed && next.writes !== undefined ? -1 : next.deadline,
             interests: next.interests ?? [],
             pending: next.writes,
+            observation: next.observation,
             claimed,
         });
         yield* scheduler.refresh;
@@ -95,19 +174,35 @@ export const oneShots = Effect.fnUntraced(function* (
             deadline: slot.managedAt === undefined ? undefined : Math.max(0, slot.managedAt),
             interests: slot.interests,
             writes: slot.pending,
+            observation: slot.observation,
         };
     });
-    const listen = (id: string, version: number, interests: string[]) =>
+    const listen = (id: string, version: number, interests: string[], key?: string) =>
         tables.withTransaction(
             Effect.gen(function* () {
                 const slot = yield* tables.get(slots, id, { forUpdate: true });
-                if (!slot?.claimed || slot.version !== version) return false;
+                if (!slot?.claimed || slot.version !== version) return;
+                const prior = slot.observation;
+                if (key && prior?.key === key) {
+                    if (prior.kind === "matched") return prior;
+                    if (prior.kind === "follow") return prior;
+                }
+                const keep = prior?.kind === "watch" && prior.key === key;
+                if (!keep && prior) yield* release(prior, false);
+                if (key && !prior && !slot.interests.length && (yield* join(id, slot, key)))
+                    return { kind: "joined" } as const;
+                const observation: Observation | undefined = keep
+                    ? prior
+                    : key
+                      ? { kind: "watch", key, ticket: crypto.randomUUID(), members: 1, available: key }
+                      : undefined;
                 if (
+                    observation !== prior ||
                     interests.length !== slot.interests.length ||
                     interests.some((k, i) => k !== slot.interests[i])
                 )
-                    yield* tables.put(slots, id, { ...slot, interests });
-                return true;
+                    yield* tables.put(slots, id, { ...slot, interests, observation });
+                return { kind: "read" } as const;
             })
         );
     const observe = (source: OwnedBackendService) =>
@@ -131,6 +226,7 @@ export const oneShots = Effect.fnUntraced(function* (
         arm,
         read,
         listen,
+        release,
         observe,
         waitState,
         pending: (id: string, version: number, claimed: QueryWrites | null) =>

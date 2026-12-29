@@ -257,13 +257,36 @@ export const activateWorkflows = Effect.fn("Workflow.activate")(function* (
         claimed: QueryWrites | null
     ) {
         const until = step.kind === "waitFor" ? timeout(step, run) : undefined;
-        if (until !== undefined && until <= (yield* Clock.currentTimeMillis))
-            return yield* finish(run, "failed", "Timeout");
         const inputs = inputsFor(step, run.values);
         if (owner && step.kind === "waitFor") {
+            // A matching condition may outlive its observing run. Its result
+            // is one bit, usable only with the same contract, user and inputs.
+            const key = fingerprint([1, contract, run.user, step.query, inputs]);
+            if (
+                run.observation?.kind === "matched" &&
+                run.observation.key === key &&
+                (until === undefined || run.observation.at < until)
+            )
+                return yield* advance(plan, run);
+            if (until !== undefined && until <= (yield* Clock.currentTimeMillis))
+                return yield* finish(run, "failed", "Timeout");
             const dependencies = yield* queryInterests(ir, step.query, inputs, run.user);
-            if (!(yield* store.listen(run, dependencies))) return false;
-        }
+            const observation = yield* store.listen(run, dependencies, key);
+            if (!observation) return false;
+            if (observation.kind === "matched")
+                return yield* until !== undefined && until <= observation.at
+                    ? finish(run, "failed", "Timeout")
+                    : advance(plan, run);
+            if (observation.kind !== "read")
+                return yield* store.update({
+                    ...run,
+                    status: "waiting",
+                    deadline: until,
+                    attempt: 0,
+                    failure: undefined,
+                });
+        } else if (until !== undefined && until <= (yield* Clock.currentTimeMillis))
+            return yield* finish(run, "failed", "Timeout");
         const project = (value: Values) => value[step.name] as PlanRow[];
         const source = planRead(backend.query, ir, step.query, project, inputs);
         const read = Effect.gen(function* (): Effect.fn.Return<

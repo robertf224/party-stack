@@ -73,6 +73,7 @@ const expose = (run: Run): WorkflowState => {
         version: _i,
         started: _s,
         interests: _o,
+        observation: _observation,
         writes: _writes,
         batch: _b,
         dispatch: _d,
@@ -315,6 +316,8 @@ export const workflowStore = Effect.fn("Workflow.store")(function* (scope: strin
                 if (evidence && run.status === "waiting") yield* evidence;
                 else if (prior.interests?.length && !current)
                     yield* forgetQueryState(tables, waitState(run.id).scope);
+                if (run.status !== "waiting" && (run.step > prior.step || !current))
+                    yield* wakes.release(prior.observation, run.step > prior.step);
                 if (batch?.length)
                     yield* tx.append(
                         "WorkflowItem",
@@ -329,8 +332,13 @@ export const workflowStore = Effect.fn("Workflow.store")(function* (scope: strin
                 yield* persist(
                     tx,
                     run.status === "waiting"
-                        ? { ...run, interests: prior.interests, writes: prior.writes }
-                        : { ...run, interests: [], writes: undefined }
+                        ? {
+                              ...run,
+                              interests: prior.interests,
+                              writes: prior.writes,
+                              observation: prior.observation,
+                          }
+                        : { ...run, interests: [], writes: undefined, observation: undefined }
                 );
                 return true;
             })
@@ -347,7 +355,8 @@ export const workflowStore = Effect.fn("Workflow.store")(function* (scope: strin
         claim,
         update,
         state,
-        listen: (run: Run, interests: string[]) => wakes.listen(run.id, run.version, interests),
+        listen: (run: Run, interests: string[], key?: string) =>
+            wakes.listen(run.id, run.version, interests, key),
         waitState,
         observe,
         writes: (run: Run, claimed: QueryWrites | null) => wakes.pending(run.id, run.version, claimed),

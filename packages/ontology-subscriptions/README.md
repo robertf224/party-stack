@@ -150,12 +150,22 @@ component. A matching write records the changed keys on the subscription
 without loading the workflow's arguments. A write during a claim stays pending
 until the reader checkpoints or its lease expires.
 
+An owned `waitFor` can join an existing wait on the same query, inputs,
+contract and user in its installation. Up to 128 runs share a physical
+observation, including its clock and incremental state. A match commits a
+timestamp for each participant so a slow or restarted scheduler can finish
+delivery without missing the event. Each run retains its own arguments and
+timeout. If the observing run fails or times out, the others re-establish
+the observation. Subsequent action permissions are checked at execution.
+[Measure the work on SQLite](../ontology/bench/workflowWaits.ts) for shared
+conditions and for distinct keys.
+
 ## In-process maintenance
 
 Use `subscribeToQuery` for trusted code with a scoped owner and an idempotent
-handler. [Credential renewal](../connect/src/core/maintenance.ts) and
-[app activation](../../apps/desktop/src/desktop.ts) show deadlines and a
-custom selection over multiple query roots.
+handler. [App activation](../../apps/desktop/src/desktop.ts) uses a custom
+selection over multiple query roots. [Credential renewal](../connect/src/core/maintenance.ts)
+uses a managed subscription and a workflow action.
 
 ### Schedule a task at its due time
 

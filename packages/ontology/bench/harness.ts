@@ -14,6 +14,7 @@ import {
     makeMemoryEncryptionKeyring,
     Runtime,
     RuntimePartition,
+    type MakeAlarm,
     Platform,
 } from "@party-stack/runtime";
 import * as SQLite from "@party-stack/sql-ontology-storage/sqlite";
@@ -149,7 +150,11 @@ export type StatementStats = Map<string, { count: number; prepareMs: number; run
  * statements, prepared per call, inside a native exclusive transaction. Memory partitions are
  * discarded with their owner, so a memory reopen is not meaningful.
  */
-export const makePlatform = (storage: "sqlite" | "memory", statementStats?: StatementStats) => {
+export const makePlatform = (
+    storage: "sqlite" | "memory",
+    statementStats?: StatementStats,
+    alarm?: MakeAlarm
+) => {
     const directory = mkdtempSync(join(tmpdir(), "party-stack-bench-"));
     const databases = new Set<DatabaseSync>();
     const sqliteRuntime = Layer.effect(
@@ -234,6 +239,7 @@ export const makePlatform = (storage: "sqlite" | "memory", statementStats?: Stat
                 Effect.orDie
             );
             return yield* Runtime.make({
+                alarm,
                 tables,
                 blobBytes: new MemoryBlobBytesStore(),
                 encryptionKeyring: yield* makeMemoryEncryptionKeyring(),
