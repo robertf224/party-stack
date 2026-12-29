@@ -11,14 +11,9 @@ import {
     CurrentUser,
     CurrentQueryAuthorization,
 } from "@party-stack/ontology-backend/policy";
-import { replicaOwner, resolveType, userId, type UserId } from "@party-stack/ontology-spec/utils";
-import { moduleObjects } from "@party-stack/ontology-storage/module";
-import {
-    workflowActivity,
-    manageSubscriptions,
-    hasWorkflowActions,
-    type preparePrograms,
-} from "@party-stack/ontology-subscriptions/hosting";
+import { resolveType, userId, type UserId } from "@party-stack/ontology-spec/utils";
+import { contractId, moduleObjects } from "@party-stack/ontology-storage/module";
+import { workflowComponent, manageSubscriptions } from "@party-stack/ontology-subscriptions/hosting";
 import { Effect } from "effect";
 import {
     projectOntologyBackend,
@@ -29,7 +24,21 @@ import { CurrentInvocation } from "./binding.js";
 import { attempt, failure, identity, protect, type Deployment } from "./deployments.js";
 import { reconcileObjects } from "./objects.js";
 import type { backgroundEgress } from "./egress.js";
-import type { ReleaseManifest } from "@party-stack/ontology-spec";
+import type { ReleaseManifest, ModuleRelease, OntologyIR } from "@party-stack/ontology-spec";
+
+// A trusted component binds the action receipt inside the owner transaction.
+// Activation only receives user-scoped readers for later domain operations.
+const components = [workflowComponent];
+export const requiresPersistence = (manifest: ReleaseManifest) =>
+    subscriptionFields(manifest.ontology).size > 0 || components.some((c) => c.required(manifest));
+
+export function prepareActions(input: ModuleRelease, environments?: Readonly<Record<string, string>>) {
+    const prepared = components.map((c) => ({ name: c.name, ...c.prepare(input, environments) }));
+    const handlers = prepared.flatMap((p) => Object.entries(p.mutators));
+    if (new Set(handlers.map(([name]) => name)).size !== handlers.length)
+        throw new TypeError("A single action cannot have two implementations.");
+    return { mutators: Object.fromEntries(handlers), prepared };
+}
 
 export const checkInstallation = Effect.fnUntraced(function* (
     manifest: ReleaseManifest,
@@ -49,7 +58,7 @@ export const checkInstallation = Effect.fnUntraced(function* (
     // Omit optional session fields on a wake. Never persist or invent a
     // tenant, role or other external claim.
     const { ontology: ir } = manifest;
-    if ((managed || subscriptionFields(ir).size || hasWorkflowActions(manifest)) && ir.context?.type) {
+    if ((managed || requiresPersistence(manifest)) && ir.context?.type) {
         const type = resolveType(ir, ir.context.type);
         if (
             type.kind !== "struct" ||
@@ -86,7 +95,7 @@ function outsideSession<A, E, R>(effect: Effect.Effect<A, E, R>) {
 export const activateSubscriptions = Effect.fn("Host.subscriptions")(function* (
     manifest: ReleaseManifest,
     owner: OwnedBackendService,
-    programs: ReturnType<typeof preparePrograms>,
+    programs: ReturnType<typeof prepareActions>,
     installation: Installation,
     guard?: OntologyProjectionOptions["guard"] & { readonly egress?: ReturnType<typeof backgroundEgress> }
 ) {
@@ -207,33 +216,47 @@ export const activateSubscriptions = Effect.fn("Host.subscriptions")(function* (
             installedBy === undefined ? undefined : sourceFor(installedBy).principal
         )
     );
-    // A run belongs to its submitting user. The partition and the wake
-    // mechanism are shared, even if the release stops accepting new runs.
-    const execution = yield* protect(programs.open(identity(["workflows", address])));
-    const dashboard = execution?.dashboard;
-    const runs = execution?.activate
-        ? yield* protect(execution.activate({ owner, forUser: sourceFor }))
-        : undefined;
-    return { runs, dashboard };
+    const resources = new Map<string, InstalledExport>();
+    for (const { name, activate } of programs.prepared) {
+        const outputs = yield* protect(activate(identity([name, address]), { owner, forUser: sourceFor }));
+        for (const output of outputs) {
+            const id = output.surface.id;
+            if (!id || resources.has(id))
+                return yield* failure("InvalidConfiguration", "Missing or duplicate module export.");
+            resources.set(id, output);
+        }
+    }
+    return resources;
 }, outsideSession);
 
-/** Grant a regular read-only ontology on a separate binding. Opening it and
- * subsequent reads keep the original instance's revocation fence. */
-export const openWorkflows = Effect.fn("Host.workflows")(function* (
-    backend: OwnedBackendService,
+interface InstalledExport {
+    readonly backend: OwnedBackendService;
+    readonly surface: OntologyIR;
+    readonly context: (user: UserId) => Record<string, unknown>;
+}
+export type ModuleOutputs = ReadonlyMap<string, InstalledExport>;
+
+/** An output is an ordinary policy-projected ontology. Neither the
+ * implementation nor private state is addressable through the contract. */
+export const openModuleOutput = Effect.fn("Host.openExport")(function* (
+    resources: ModuleOutputs,
+    contract: OntologyIR,
     user: UserId,
     guard?: OntologyProjectionOptions["guard"]
 ) {
     if (guard) yield* guard.check;
-    const account = yield* attempt(() => replicaOwner({ user }), "Invalid workflow viewer.");
+    const output = contract.id && resources.get(contract.id);
+    if (
+        !output ||
+        !(yield* attempt(
+            () => contractId(contract) === contractId(output.surface),
+            "Invalid exported contract."
+        ))
+    )
+        return yield* failure("NotFound", "Unknown module export.");
+    const context = yield* attempt(() => output.context(user), "Invalid export viewer.");
     return yield* projectOntologyBackend(
-        {
-            backend,
-            ir: backend.storage.ir,
-            surface: workflowActivity,
-            context: { user: account },
-            guard,
-        },
+        { backend: output.backend, ir: output.backend.storage.ir, surface: output.surface, context, guard },
         "owned"
     );
 });

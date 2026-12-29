@@ -6,9 +6,11 @@ import {
     CurrentUser,
     receiptScope,
 } from "@party-stack/ontology-backend/policy";
+import { replicaOwner, type UserId } from "@party-stack/ontology-spec/utils";
 import { readProgram, verifyRelease } from "@party-stack/ontology-storage/module";
 import { Effect } from "effect";
 import { fingerprint } from "./identity.js";
+import { activitySurface } from "./workflowModule.js";
 import { activateWorkflows, workflowScope, type WorkflowRunner } from "./workflows.js";
 import { workflowStore, installedWorkflows } from "./workflowStore.js";
 import type { HostedWorkflows } from "./workflows.js";
@@ -97,3 +99,32 @@ export function preparePrograms(input: ModuleRelease, environments?: HostedWorkf
     });
     return { mutators, open };
 }
+
+/** The private installation outlives a particular action binding. Even a
+ * release without new entry points must finish its existing submissions.
+ * Neither the host nor an importing application needs the private schema. */
+export const workflowComponent = {
+    name: "workflows",
+    required: hasWorkflowActions,
+    prepare(input: ModuleRelease, environments?: HostedWorkflows["environments"]) {
+        const program = preparePrograms(input, environments);
+        return {
+            mutators: program.mutators,
+            activate: Effect.fnUntraced(function* (
+                identity: string,
+                source: Pick<HostedWorkflows, "owner" | "forUser">
+            ) {
+                const installed = yield* program.open(identity);
+                if (!installed) return [];
+                if (installed.activate) yield* installed.activate(source);
+                return [
+                    {
+                        backend: installed.dashboard,
+                        surface: activitySurface,
+                        context: (user: UserId) => ({ user: replicaOwner({ user }) }),
+                    },
+                ];
+            }),
+        };
+    },
+};

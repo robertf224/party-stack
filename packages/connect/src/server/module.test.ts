@@ -14,6 +14,7 @@ import {
 import { deleteObject } from "@party-stack/ontology-spec/program";
 import { eq, field, selectField, sub, literal, user } from "@party-stack/ontology-spec/query/ir";
 import { build, encodeGraph, decodeGraph } from "@party-stack/ontology-storage/module";
+import { workflowOntology } from "@party-stack/ontology-subscriptions";
 import { MemoryRuntime, Platform } from "@party-stack/runtime";
 import { Clock, Deferred, Effect, Option, Stream } from "effect";
 import { TestClock } from "effect/testing";
@@ -105,7 +106,7 @@ const start = Effect.fnUntraced(function* (
 // Advancing virtual time makes a renewal eligible. The encrypted store
 // can still be awaiting native I/O. Observe the outcome the user sees.
 const renewal = Effect.fnUntraced(function* (admin: BoundOntology) {
-    const activity = yield* admin.workflows!;
+    const activity = yield* admin.openExport(workflowOntology);
     const document = objectDocument(objectSubset("WorkflowRun"), [
         "status",
         "action",
@@ -156,7 +157,7 @@ test("a serialized installation provisions public client registrations and renew
                     { user: "admin", grant: "client" },
                     { user: "admin", grant: "client" },
                 ]);
-                const activity = yield* (yield* binding.get(caller)).workflows!;
+                const activity = yield* (yield* binding.get(caller)).openExport(workflowOntology);
                 const log = yield* activity.backend.query(objectSubset("WorkflowRun"));
                 expect(log.rows).toHaveLength(1);
                 expect(JSON.stringify(log)).not.toContain("sensitive");
@@ -352,7 +353,7 @@ testHosted(
         yield* alice.applyAction(complete(yield* alice.applyAction(begin("login"))));
         yield* TestClock.adjust(9000);
         const admin = yield* binding.get(caller);
-        const activity = yield* admin.workflows!;
+        const activity = yield* admin.openExport(workflowOntology);
         const log = activity.backend.query(objectSubset("WorkflowRun"));
         expect(yield* renewal(admin)).toMatchObject([
             { status: "uncertain", attempts: 1, requestedBy: "admin", action: "renewConnection" },

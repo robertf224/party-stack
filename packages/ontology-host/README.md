@@ -223,23 +223,29 @@ open during a wait.
 The durable checkpoint is a `WorkflowRun` object. Readers get a read-only
 projection of that same object. Its key is the
 `runId` in the receipt. An authenticated requester sees their own submissions.
-Open this separate ontology
-explicitly to serve an activity page. A projected app receives no implicit
-right to it.
+A module can export the activity provider alongside its application. Compose
+the two to publish run summaries in the same API. Both views use the same
+installation, even after serializing the deployment graph.
 
 ```ts
+import { compose } from "@party-stack/ontology-spec";
 import { compileQuery, count, queryBuilder } from "@party-stack/ontology-spec/query";
-import { workflowOntology } from "@party-stack/ontology-subscriptions";
+import { workflowActivity, workflowOntology } from "@party-stack/ontology-subscriptions";
 
+const app = compose({ id: "desk", imports: { tickets, activity: workflowActivity(tickets) } });
+```
+
+A server that needs a separate activity endpoint can instead open the installed
+export on the original binding. A projected app cannot open it implicitly.
+
+```ts
 const view = yield * binding.get({ user: "alice" });
-if (view.workflows) {
-    const activity = yield * view.workflows;
-    const runs = queryBuilder<typeof workflowOntology.Type>().from({ run: "WorkflowRun" });
-    const byStatus = runs
-        .groupBy(({ run }) => ({ status: run.status }))
-        .select(({ status }) => ({ status, total: count() }));
-    const totals = yield * activity.backend.query(compileQuery({ byStatus }).document);
-}
+const activity = yield * view.openExport(workflowOntology);
+const runs = queryBuilder<typeof workflowOntology.Type>().from({ run: "WorkflowRun" });
+const byStatus = runs
+    .groupBy(({ run }) => ({ status: run.status }))
+    .select(({ status }) => ({ status, total: count() }));
+const totals = yield * activity.backend.query(compileQuery({ byStatus }).document);
 ```
 
 Ordinary replicas can follow that binding with a live query. `step` is the

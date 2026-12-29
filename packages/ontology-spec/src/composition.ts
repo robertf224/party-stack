@@ -182,7 +182,7 @@ export interface PackagedModule<IR extends OntologyIR = OntologyIR> extends Pick
 }
 export interface UpstreamModule extends ModuleComposition {
     readonly ontology: OntologyIR;
-    readonly upstream: "proxy" | "cachedProxy" | "replica" | "parentObject";
+    readonly upstream: "proxy" | "cachedProxy" | "replica" | "parentObject" | "export";
     readonly imports: { readonly upstream: ModuleContract };
 }
 export interface ComposedModule extends ModuleComposition {
@@ -616,7 +616,11 @@ function capture(module: ModuleNode, self: ModuleSelf, supplied: Readonly<Record
     // implementations of the same release still construct independent instances.
     const views = new Map<ModuleNode | ModuleRelease, string[]>();
     for (const [view, slot] of names) {
-        if (!("upstream" in view) || view.upstream !== "proxy" || !view.exports) continue;
+        if (
+            !("upstream" in view) ||
+            !(view.upstream === "export" || (view.upstream === "proxy" && view.exports))
+        )
+            continue;
         const source = view.bindings?.upstream;
         if (!source || !fixed(source) || names.has(source)) continue;
         views.set(source, [...(views.get(source) ?? []), slot]);
@@ -724,7 +728,7 @@ export function provide(
 
 function upstream<
     const C extends ModuleContract,
-    const Mode extends Exclude<UpstreamModule["upstream"], "parentObject">,
+    const Mode extends Exclude<UpstreamModule["upstream"], "parentObject" | "export">,
 >(contract: C, mode: Mode) {
     const ontology = "ontology" in contract ? contract.ontology : contract;
     return immutableDefinition({ ontology, upstream: mode, imports: { upstream: contract } }) as {
@@ -733,6 +737,21 @@ function upstream<
         readonly imports: { readonly upstream: C };
     };
 }
+/** Select a separately authorized ontology exported by the same installation.
+ * The contract is a request, never evidence that this user has the grant. */
+export function moduleOutput<const P extends ModuleProvider, const O extends OntologyIR>(
+    source: P,
+    contract: O
+) {
+    if (!contract.id) throw new TypeError("An exported ontology needs a stable ID.");
+    return immutableDefinition({
+        ontology: contract,
+        upstream: "export" as const,
+        imports: { upstream: providerOntology(source) },
+        bindings: { upstream: source },
+    });
+}
+
 /** Forward the caller's requests directly to a bound upstream. */
 export const proxy = <const C extends ModuleContract>(contract: C) => upstream(contract, "proxy");
 /** Cache reads and acknowledge writes only after upstream confirmation. */

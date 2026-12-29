@@ -1092,6 +1092,15 @@ export function exposeBinding(
     execution: "owned" | "upstream"
 ): BoundOntology {
     return boundOntology({
+        openExport: () =>
+            Effect.fail(
+                new BackendError({
+                    operation: "host.export",
+                    kind: "NotFound",
+                    retryable: false,
+                    message: "Unknown module export.",
+                })
+            ),
         ...view,
         projected: (fields) =>
             Effect.gen(function* () {

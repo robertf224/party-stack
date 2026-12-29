@@ -6,6 +6,7 @@ import { deleteObject, updateObject, subscribe } from "@party-stack/ontology-spe
 import { queryBuilder, eq as same } from "@party-stack/ontology-spec/query";
 import { eq, field, literal, selectField, sub, user } from "@party-stack/ontology-spec/query/ir";
 import { build } from "@party-stack/ontology-storage/module";
+import { workflowOntology } from "@party-stack/ontology-subscriptions";
 import { MemoryRuntime, Platform } from "@party-stack/runtime";
 import { Effect, Stream } from "effect";
 import { TestClock } from "effect/testing";
@@ -129,7 +130,9 @@ it.effect.each([true, false])(
             yield* admin.backend.applyAction({ id: "new", name: "add", parameters: { id: "t" } });
             expect((yield* alice.backend.query(objectSubset("Account"))).rows).toEqual([]);
             yield* alice.backend.applyAction({ id: "start", name: "schedule", parameters: { task: "t" } });
-            const history = (yield* alice.workflows!).backend.query(objectSubset("WorkflowRun"));
+            const history = (yield* alice.openExport(workflowOntology)).backend.query(
+                objectSubset("WorkflowRun")
+            );
             function awaitPhase(...phases: string[]) {
                 return Effect.gen(function* () {
                     for (let i = 0; i < 100; i++) {

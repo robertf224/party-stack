@@ -2,7 +2,8 @@ import { BackendError } from "@party-stack/ontology-backend";
 import { deploy, type FunctionResolvers } from "@party-stack/ontology-backend/owned";
 import {
     activateSubscriptions,
-    openWorkflows,
+    prepareActions,
+    openModuleOutput,
     checkInstallation,
     CurrentInvocation,
     projectOntologyBackend,
@@ -13,6 +14,7 @@ import {
     immutableDefinition,
     declaredEgress,
     fixedEgress,
+    type OntologyIR,
     type ModuleRelease,
     type ParentObject,
 } from "@party-stack/ontology-spec";
@@ -20,7 +22,6 @@ import { referenceTargets, egressTargets, userId } from "@party-stack/ontology-s
 import { exclusiveOwnerLiveness } from "@party-stack/ontology-storage/blobs";
 import { contractId, satisfiesModuleVersion } from "@party-stack/ontology-storage/module";
 import { Table } from "@party-stack/ontology-storage/tables";
-import { preparePrograms } from "@party-stack/ontology-subscriptions/hosting";
 import { Runtime } from "@party-stack/runtime";
 import { Context, Effect } from "effect";
 import {
@@ -134,14 +135,14 @@ export const makeDurableObjectEndpoint = Effect.fn("DurableObject.endpoint")(fun
         release: release.id,
     });
     yield* checkInstallation(release.manifest, installedBy);
-    const programs = yield* Effect.try({ try: () => preparePrograms(release), catch: mismatch });
+    const programs = yield* Effect.try({ try: () => prepareActions(release), catch: mismatch });
     const installed = yield* deploy(release, {
         mutators: programs.mutators,
         ...options.functions,
         ownerLiveness: exclusiveOwnerLiveness(options.storage),
     }).pipe(Effect.provideService(Runtime, runtime));
     const backend = yield* installed.open;
-    const scheduled = yield* activateSubscriptions(release.manifest, backend, programs, {
+    const outputs = yield* activateSubscriptions(release.manifest, backend, programs, {
         installedBy,
         deployment: ir.id,
         node: ir.id,
@@ -217,13 +218,13 @@ export const makeDurableObjectEndpoint = Effect.fn("DurableObject.endpoint")(fun
                 return view;
             }),
     });
-    const dashboard = scheduled?.dashboard;
     const handle = yield* makeOntologyHttpHandler(server);
     yield* runtime.scheduler.start;
     return {
         // This is a trusted local binding. Expose it with an ordinary ontology
         // server only after authenticating the account in the outer Worker.
-        workflows: dashboard ? (account: string | number) => openWorkflows(dashboard, account) : undefined,
+        openExport: (contract: OntologyIR, account: string | number) =>
+            openModuleOutput(outputs, contract, account),
         ontology: (request: Request, invocation: ObjectInvocation) =>
             handle(request, Context.make(caller, invocation)),
         alarm: runtime.scheduler.wake,

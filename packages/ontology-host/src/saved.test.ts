@@ -17,6 +17,7 @@ import {
     sub,
 } from "@party-stack/ontology-spec/query/ir";
 import { build, decodeGraph, encodeGraph } from "@party-stack/ontology-storage/module";
+import { workflowOntology } from "@party-stack/ontology-subscriptions";
 import { MemoryRuntime, Platform } from "@party-stack/runtime";
 import { Effect, Stream } from "effect";
 import { TestClock } from "effect/testing";
@@ -299,7 +300,7 @@ it.effect(
             yield* approve(true);
             yield* add("before", 100);
             yield* add("after", 200);
-            const dashboard = yield* (yield* app.get({ user: "robot" })).workflows!;
+            const dashboard = yield* (yield* app.get({ user: "robot" })).openExport(workflowOntology);
             const activity = dashboard.backend.query(objectSubset("WorkflowRun"));
             yield* TestClock.adjust(100);
             for (let n = 0; n < 50 && (yield* activity).rows[0]?.value.status !== "sleeping"; n++)

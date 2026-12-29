@@ -93,7 +93,7 @@ const instance = Schema.Struct({
         }),
         Schema.Struct({
             kind: Schema.Literal("upstream"),
-            mode: Schema.Literals(["proxy", "cachedProxy", "replica", "parentObject"]),
+            mode: Schema.Literals(["proxy", "cachedProxy", "replica", "parentObject", "export"]),
             ontology: OntologyIRSchema,
         }),
     ]),
@@ -238,7 +238,11 @@ export function verifyGraph(input: unknown, expectedId?: string): ReleaseGraph {
         if (
             impl.kind === "upstream" &&
             impl.mode !== "parentObject" &&
-            (Object.keys(node.imports).length !== 1 || node.imports.upstream?.contract !== contractId(ir))
+            (Object.keys(node.imports).length !== 1 ||
+                !node.imports.upstream ||
+                (impl.mode === "export"
+                    ? !ir.id || node.imports.upstream.reference || ir.policy
+                    : node.imports.upstream.contract !== contractId(ir)))
         )
             throw new TypeError("Expected one matching upstream.");
         if (impl.kind === "upstream" && impl.mode === "replica" && (node.exports || ir.policy))

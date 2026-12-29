@@ -16,6 +16,7 @@ export interface PlannedModule {
     readonly implementation:
         | "owned"
         | "adapter"
+        | "export"
         | "proxy"
         | "cachedProxy"
         | "replica"

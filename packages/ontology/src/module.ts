@@ -24,6 +24,7 @@ export {
     alias,
     parentObject,
     projected,
+    moduleOutput,
     type Projected,
     type ModuleSelf,
     type ComposedModule,

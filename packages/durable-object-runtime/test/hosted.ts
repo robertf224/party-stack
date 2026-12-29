@@ -1,5 +1,6 @@
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { providerEnvironment } from "@party-stack/ontology-host/projection";
+import { workflowOntology } from "@party-stack/ontology-subscriptions";
 import { DurableObject } from "cloudflare:workers";
 import { Effect, Scope } from "effect";
 import { makeDurableObjectEndpoint, type ObjectInvocation } from "../src/hosting.js";
@@ -53,12 +54,11 @@ export class HostedPad extends DurableObject<unknown> {
     }
     // Inspect only the public workflow surface in this fixture.
     async workflowStatuses(user: string) {
-        const { workflows } = await this.#ready;
-        if (!workflows) throw new Error("Expected a workflow binding");
+        const { openExport } = await this.#ready;
         return Effect.runPromise(
             Effect.scoped(
                 Effect.gen(function* () {
-                    const view = yield* workflows(user);
+                    const view = yield* openExport(workflowOntology, user);
                     const snapshot = yield* view.backend.query(objectSubset("WorkflowRun"));
                     return snapshot.rows.map(({ value }) => String(value.status));
                 })

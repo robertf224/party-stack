@@ -8,6 +8,7 @@ import { onEnter } from "@party-stack/ontology-spec";
 import { schema as s } from "@party-stack/ontology-spec";
 import { subscribe } from "@party-stack/ontology-spec/program";
 import { eq, queryBuilder } from "@party-stack/ontology-spec/query";
+import { workflowOntology } from "@party-stack/ontology-subscriptions";
 import { build, implementation } from "@party-stack/ontology/module";
 import { Effect, Schedule } from "effect";
 import { expect, test } from "vite-plus/test";
@@ -95,7 +96,7 @@ test.each(["manual", "automatic"])(
             yield* host.deploy("apps", release, { user: "installer" });
             const view = yield* (yield* host.bind("apps", catalog)).get({ user: "editor" });
             const worker = yield* (yield* host.bind("apps", catalog)).get({ user: "installer" });
-            const dashboard = yield* (mode === "manual" ? view : worker).workflows!;
+            const dashboard = yield* (mode === "manual" ? view : worker).openExport(workflowOntology);
             const settle = (status: string) =>
                 dashboard.backend.query(objectSubset("WorkflowRun")).pipe(
                     Effect.repeat({

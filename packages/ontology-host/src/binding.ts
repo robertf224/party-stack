@@ -39,9 +39,9 @@ const bound: unique symbol = Symbol.for("@party-stack/ontology-host/BoundOntolog
 /** Only the host can grant a view suitable for serving to another client. */
 export interface BoundOntology extends OntologyView {
     readonly [bound]: true;
-    /** A separate, policy-projected system ontology for this installation.
-     * App projections and ordinary domain RPCs never receive this implicitly. */
-    readonly workflows?: OpenOntology;
+    /** A separately authorized ontology from this installation. It is
+     * absent from ordinary domain RPCs and application projections. */
+    readonly openExport: (contract: OntologyIR) => OpenOntology;
     /** Serve a closed app-specific selection of this already authorized instance. */
     readonly projected: (selection: ModuleExports) => OpenOntology;
     readonly replicaIdentity?: OntologyDescription["replicaIdentity"];
@@ -50,7 +50,8 @@ export interface BoundOntology extends OntologyView {
 /** A public endpoint must never accidentally publish a raw provider with a
  * caller-supplied IR. Copying an old projection and swapping its backend loses
  * the marker. Trusted code can always explicitly configure an internal endpoint. */
-export type BoundView = Omit<BoundOntology, typeof bound | "projected">;
+export type BoundView = Omit<BoundOntology, typeof bound | "projected" | "openExport"> &
+    Partial<Pick<BoundOntology, "openExport">>;
 export const boundOntology = (view: Omit<BoundOntology, typeof bound>): BoundOntology =>
     Object.freeze(Object.defineProperty(view, bound, { value: true })) as BoundOntology;
 export const isBoundOntology = (view: unknown): view is BoundOntology =>

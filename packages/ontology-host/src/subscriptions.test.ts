@@ -351,7 +351,7 @@ it.effect(
             yield* insert("two", "editor");
             yield* TestClock.adjust(100);
             const service = binding.get({ user: "robot" });
-            const before = yield* (yield* service).workflows!;
+            const before = yield* (yield* service).openExport(workflowOntology);
             expect(
                 (yield* settled(
                     before.backend.query(listed),
@@ -362,7 +362,7 @@ it.effect(
             yield* insert("three", "robot");
             yield* TestClock.adjust(501);
             const { backend } = yield* open;
-            const after = yield* (yield* service).workflows!;
+            const after = yield* (yield* service).openExport(workflowOntology);
             expect(
                 yield* settled(after.backend.query(listed), (r) => r.rows[0]?.value.status === "completed")
             ).toMatchObject({ rows: [{ value: { status: "completed", requestedBy: "robot" } }] });
@@ -406,7 +406,7 @@ it.effect("a manual submission is authorized and deduplicated before work starts
         yield* TestClock.adjust(499);
         expect(yield* sent).toBe(false);
         yield* TestClock.adjust(1);
-        const activity = yield* (yield* binding.get({ user: "editor" })).workflows!;
+        const activity = yield* (yield* binding.get({ user: "editor" })).openExport(workflowOntology);
         const runs = activity.backend.query(listed);
         const blocked = yield* settled(runs, (r) => r.rows[0]?.value.status === "failed");
         // The editor can submit the program but cannot call finish. An
@@ -471,9 +471,22 @@ it.effect("installation identity cannot replace the caller who submitted the act
             .pipe(Effect.provideService(CurrentExecutionContext, { user: "editor" }));
         const guest = yield* binding.get({ user: "guest" });
         const robot = yield* binding.get({ user: "robot" });
-        const dashboard = yield* editor.workflows!;
-        const unrelated = yield* guest.workflows!;
-        const service = yield* robot.workflows!;
+        const dashboard = yield* editor.openExport(workflowOntology);
+        const limited = yield* editor.projected({ objectTypes: ["Task"] });
+        expect(yield* Effect.flip(limited.openExport(workflowOntology))).toMatchObject({ kind: "NotFound" });
+        expect(yield* Effect.flip(dashboard.openExport(workflowOntology))).toMatchObject({
+            kind: "NotFound",
+        });
+        expect(
+            yield* Effect.flip(
+                editor.openExport({
+                    ...workflowOntology,
+                    objectTypes: [...workflowOntology.objectTypes, ...ontology.objectTypes],
+                })
+            )
+        ).toMatchObject({ kind: "NotFound" });
+        const unrelated = yield* guest.openExport(workflowOntology);
+        const service = yield* robot.openExport(workflowOntology);
         expect(dashboard.ir.objectTypes.map((type) => type.name)).toEqual(["WorkflowRun"]);
         expect(dashboard.ir.actionTypes).toEqual([]);
         expect(dashboard.ir.objectTypes[0]!.properties.map((field) => field.name).sort()).toEqual(
@@ -545,7 +558,7 @@ it.effect("installation identity cannot replace the caller who submitted the act
         expect(yield* Effect.isFailure(dashboard.backend.query(objectSubset("Task")))).toBe(true);
         yield* host.deploy("accounts", build(implementation({ ontology })), installer);
         expect(yield* Effect.isFailure(dashboard.backend.query(counts))).toBe(true);
-        const reopened = yield* (yield* binding.get({ user: "editor" })).workflows!;
+        const reopened = yield* (yield* binding.get({ user: "editor" })).openExport(workflowOntology);
         expect(yield* reopened.backend.query(counts)).toEqual({ byStatus: [{ status: "failed", total: 2 }] });
     }).pipe(Effect.provide(platform))
 );
@@ -559,7 +572,7 @@ it.effect(
             const binding = yield* host.bind("support", ontology);
             const editor = yield* binding.get({ user: "editor" });
             const view = yield* binding.get({ user: "robot" });
-            const activity = yield* view.workflows!;
+            const activity = yield* view.openExport(workflowOntology);
             const device = yield* makeReplica({
                 definition: { kind: "static", ir: activity.ir },
                 context: activity.context,
@@ -691,7 +704,7 @@ it.effect(
             const binding = yield* host.bind("shipping", jobs);
             for (const user of ["alice", "bob"]) {
                 const viewer = yield* binding.get({ user });
-                const dashboard = yield* viewer.workflows!;
+                const dashboard = yield* viewer.openExport(workflowOntology);
                 yield* viewer.backend.applyAction({ name: "print", id: "same", parameters: { id: user } });
                 const state = yield* settled(dashboard.backend.query(listed), (r) =>
                     r.rows.some((row) => ["failed", "completed"].includes(String(row.value.status)))
@@ -815,7 +828,7 @@ it.effect.each(["granted", "revoked", "redeployed", "restricted", "unrelated"] a
                         parameters: { id: "alice", account: { egress: "contacts" } },
                     });
                     yield* a.backend.applyAction({ id: "print", name: "send", parameters: {} });
-                    const runs = (yield* a.workflows!).backend.query(listed);
+                    const runs = (yield* a.openExport(workflowOntology)).backend.query(listed);
                     expect(
                         (yield* settled(runs, (r) => r.rows[0]?.value.status === "sleeping")).rows[0]?.value
                             .status
@@ -834,7 +847,9 @@ it.effect.each(["granted", "revoked", "redeployed", "restricted", "unrelated"] a
             if (mode === "unrelated") yield* host.deploy("shipping", shippingGraph("tracking", "other"));
             yield* binding.get({ user: "bob", invitation: "new" });
             yield* TestClock.adjust(100);
-            const runs = (yield* (yield* binding.get({ user: "alice" })).workflows!).backend.query(listed);
+            const runs = (yield* (yield* binding.get({ user: "alice" })).openExport(
+                workflowOntology
+            )).backend.query(listed);
             const state = yield* settled(runs, (r) =>
                 ["failed", "completed", "uncertain"].includes(String(r.rows[0]?.value.status))
             );

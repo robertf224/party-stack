@@ -11,9 +11,9 @@ import { deleteObject, subscribe, updateObject } from "@party-stack/ontology-spe
 import { and, eq, lte, ne, now, queryBuilder } from "@party-stack/ontology-spec/query";
 import * as q from "@party-stack/ontology-spec/query/ir";
 import { module } from "@party-stack/ontology-storage/module";
+import { workflowActivity } from "@party-stack/ontology-subscriptions";
 import { connectAction, hostedActions, inventory } from "../core/module.js";
 import { connectSchema, type OAuthApplicationRecord, type ServiceInstanceRecord } from "../spec/index.js";
-
 const types = connectSchema.objectTypes;
 const ownedFields = { owner: s.string() };
 const application = {
@@ -326,6 +326,7 @@ export function connectModule<const E extends Destinations = {}>(options: Connec
             const state = { ...connections, indexes: [...inventory.indexes!, ...connections.indexes!] };
             return {
                 connections: state,
+                activity: workflowActivity(state),
                 accounts: projected(state, {
                     objectTypes: {
                         ...accounts,

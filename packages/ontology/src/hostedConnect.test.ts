@@ -17,7 +17,7 @@ import { TestClock } from "effect/testing";
 import { Temporal } from "temporal-polyfill";
 
 const installer = { user: "installer" };
-const { connections } = provide(
+const { connections, activity: runHistory } = provide(
     connectModule({
         manage: eq(user(), literal(installer.user)),
         use: literal(true),
@@ -98,7 +98,7 @@ it.effect(
                             parameters: { applicationId: "sync" },
                         });
                     if (at >= 9000) {
-                        const activity = yield* admin.workflows!;
+                        const activity = yield* admin.openExport(runHistory.ontology);
                         const runs = objectDocument(objectSubset("WorkflowRun"), [
                             "action",
                             "status",

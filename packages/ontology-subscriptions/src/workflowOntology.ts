@@ -1,4 +1,4 @@
-import { schema as s, type ObjectOf } from "@party-stack/ontology-spec";
+import { moduleOutput, schema as s, type ModuleProvider, type ObjectOf } from "@party-stack/ontology-spec";
 
 export const properties = {
     id: s.string(),
@@ -38,3 +38,8 @@ export type WorkflowRun = ObjectOf<typeof workflowOntology.Type, "WorkflowRun">;
 export interface Submission {
     readonly action: string;
 }
+
+/** A normal provider for composition. Only run summaries are in this
+ * contract. The host checks the installed projection for the current user. */
+export const workflowActivity = <const P extends ModuleProvider>(application: P) =>
+    moduleOutput(application, workflowOntology);

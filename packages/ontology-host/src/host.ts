@@ -1,4 +1,3 @@
-import { subscriptionFields } from "@party-stack/ontology-backend/owned";
 import {
     deploy as install,
     bindInvocation,
@@ -23,7 +22,6 @@ import {
     type ReleaseGraph,
     type ReleaseNode,
 } from "@party-stack/ontology-storage/module";
-import { hasWorkflowActions, preparePrograms } from "@party-stack/ontology-subscriptions/hosting";
 import { Runtime, Platform } from "@party-stack/runtime";
 import { Effect, RcMap, Schema, Scope } from "effect";
 import { makeAdmission, type Admission } from "./admission.js";
@@ -57,7 +55,13 @@ import { makeParentObject, type ReferenceGrant } from "./parentObject.js";
 import { describePlan, type DeploymentPlan } from "./plan.js";
 import { validateContext } from "./policyDefinition.js";
 import { replicaBackend } from "./replica.js";
-import { activateSubscriptions, openWorkflows, checkInstallation } from "./subscriptions.js";
+import {
+    activateSubscriptions,
+    openModuleOutput,
+    checkInstallation,
+    prepareActions,
+    requiresPersistence,
+} from "./subscriptions.js";
 import type {
     BoundOntology,
     Invocation,
@@ -286,10 +290,7 @@ export const makeHost = Effect.fn("Host.make")(function* (
                 );
             if (node.implementation.kind === "owned") {
                 const { manifest } = graph.releases[node.implementation.release]!;
-                if (
-                    (hasWorkflowActions(manifest) || subscriptionFields(manifest.ontology).size) &&
-                    node.implementation.storage === "memory"
-                )
+                if (requiresPersistence(manifest) && node.implementation.storage === "memory")
                     return yield* failure(
                         "InvalidConfiguration",
                         "A scheduled action needs persistent storage."
@@ -516,7 +517,7 @@ export const makeHost = Effect.fn("Host.make")(function* (
         };
         let backend: OntologyBackendService;
         let observe: ObserveInputs | undefined;
-        let workflows: BoundOntology["workflows"];
+        let openExport: BoundOntology["openExport"] | undefined;
         let source = ir;
         let upstreamFollow: FollowReference | undefined;
         let surface = node.exports ? nodeContract(graph, path.node).ontology : undefined;
@@ -572,7 +573,7 @@ export const makeHost = Effect.fn("Host.make")(function* (
                         const current = yield* protect(readModuleState(runtime.tables, runtime.namespace));
                         yield* catalog.check(deployment);
                         const bundle = graph.releases[impl.release]!;
-                        const programs = preparePrograms(
+                        const programs = prepareActions(
                             bundle,
                             functionDestinations(node, bundle.manifest, deployment)
                         );
@@ -587,7 +588,7 @@ export const makeHost = Effect.fn("Host.make")(function* (
                         const active = catalog.check(deployment);
                         const admit: typeof guard.run = (work) =>
                             lock.read(active.pipe(Effect.andThen(work)), true);
-                        const scheduled = yield* activateSubscriptions(
+                        const outputs = yield* activateSubscriptions(
                             bundle.manifest,
                             backend,
                             programs,
@@ -609,13 +610,14 @@ export const makeHost = Effect.fn("Host.make")(function* (
                                 ),
                             }
                         );
-                        return { backend, ir, drivers, dashboard: scheduled?.dashboard };
+                        return { backend, ir, drivers, outputs };
                     }).pipe(Effect.provideService(Runtime, runtime)),
                 impl.storage
             );
             drivers = instance.drivers;
-            if (instance.dashboard && user !== undefined)
-                workflows = openWorkflows(instance.dashboard, user, guard);
+            const outputs = instance.outputs;
+            if (!node.exports && outputs?.size && user !== undefined)
+                openExport = (contract) => openModuleOutput(outputs, contract, user, guard);
             // Memory receipts cannot deduplicate retries after the instance exits.
             backend =
                 impl.storage === "memory"
@@ -628,6 +630,13 @@ export const makeHost = Effect.fn("Host.make")(function* (
                           })),
                       }
                     : instance.backend;
+        } else if (impl.mode === "export") {
+            const upstream = yield* child(node.imports.upstream!);
+            const exported = yield* upstream.view.openExport(ir);
+            backend = exported.backend;
+            source = exported.ir;
+            upstreamFollow = (ref) => exported.open(ref);
+            upstreamEgress = exported.egress;
         } else if (impl.mode === "proxy") {
             const upstream = yield* child(node.imports.upstream!);
             backend = upstream.view.backend;
@@ -773,7 +782,7 @@ export const makeHost = Effect.fn("Host.make")(function* (
         const view = exposeBinding(
             {
                 ...projected.view,
-                ...(workflows && { workflows }),
+                ...(openExport && { openExport }),
                 ...((upstreamEgress || Object.values(node.egress ?? {}).some((edge) => edge.reference)) && {
                     // Only the transaction bridge may supply its own snapshot.
                     egress: Object.freeze({
