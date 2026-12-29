@@ -5,6 +5,7 @@ import { egressProvider, makeHost, type HostOptions, type BoundOntology } from "
 import { loadTrustedJavaScript } from "@party-stack/ontology-host/node";
 import {
     type EgressReference,
+    type OntologyIR,
     compose,
     owned,
     implementation,
@@ -18,7 +19,7 @@ import { workflowOntology } from "@party-stack/workflows";
 import { Deferred, Effect, Option, Stream } from "effect";
 import { TestClock } from "effect/testing";
 import { Temporal } from "temporal-polyfill";
-import { expect, test } from "vite-plus/test";
+import { expect, expectTypeOf, test } from "vite-plus/test";
 import { connectModule } from "./index.js";
 
 const service = { id: "crm", title: "CRM", service: "test", instanceUrl: "https://crm.example.test" };
@@ -53,6 +54,45 @@ const options = {
     manage: eq(user(), literal("admin")),
     use: literal(true),
 };
+test("only configured account types expose approval actions with their own slot names", () => {
+    const { connections } = connectModule({
+        ...options,
+        egress: {
+            submit: { objectType: "OAuthConnection", serviceInstance: service.id, pathPrefix: "/leads" },
+            search: { objectType: "OAuthConnection", serviceInstance: service.id, pathPrefix: "/query" },
+            lookup: { objectType: "ApiKeyConnection", serviceInstance: service.id, pathPrefix: "/lookup" },
+        },
+    });
+    type Model = typeof connections.ontology.Type;
+    type Actions = Model["actionTypes"];
+    expectTypeOf<Actions["setOAuthAccess"]["parameters"]>().toEqualTypeOf<{
+        connection: string;
+        allow: ("search" | "submit")[];
+    }>();
+    expectTypeOf<Actions["setApiKeyAccess"]["parameters"]["allow"]>().toEqualTypeOf<"lookup"[]>();
+    expectTypeOf<Model["objectTypes"]["OAuthConnection"]["properties"]["access"]>().toEqualTypeOf<
+        { submit?: EgressReference<"submit">; search?: EgressReference<"search"> } | undefined
+    >();
+    expectTypeOf<Actions>().not.toHaveProperty("setExternalSessionAccess");
+
+    const fromConfig = (egress?: {
+        submit: { objectType: "OAuthConnection"; serviceInstance: string; pathPrefix: string };
+    }) => connectModule({ ...options, egress }).connections.ontology;
+    type Dynamic = ReturnType<typeof fromConfig>["Type"]["actionTypes"];
+    expectTypeOf<undefined>().toExtend<Dynamic["setOAuthAccess"]>();
+
+    const noSlots = connectModule(options).connections.ontology;
+    expectTypeOf<typeof noSlots.Type.actionTypes>().not.toHaveProperty("setOAuthAccess");
+    expectTypeOf<typeof noSlots.Type.actionTypes>().not.toHaveProperty("authorizeEgress");
+    const names = (ir: OntologyIR) =>
+        ir.actionTypes
+            .map((action) => action.name)
+            .filter((x) => x.startsWith("set") && x.endsWith("Access"))
+            .sort();
+    expect(names(connections.ontology)).toEqual(["setApiKeyAccess", "setOAuthAccess"]);
+    expect(names(noSlots)).toEqual([]);
+});
+
 const caller = { user: "admin" };
 const install = { credential: Symbol() };
 const testHost = (providers: HostOptions["providers"]) =>

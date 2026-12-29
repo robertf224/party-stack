@@ -391,9 +391,34 @@ function definition<const E extends Destinations>({
     });
 }
 
+// Schema fragments are optional for dynamic configurations. A literal declaration
+// tells the SDK exactly which account kinds have approval actions. Derive that
+// from the same slot union as the input instead of maintaining a second list.
+type DestinationsOf<Options> = Options extends { readonly egress: infer Slots extends Destinations }
+    ? Slots
+    : "egress" extends keyof Options
+      ? Destinations
+      : {};
+type Contract<E extends Destinations> = ReturnType<typeof definition<E>>;
+type Slots<K, Action, E> = K extends "authorizeEgress"
+    ? keyof E
+    : Action extends { parameters: { allow: (infer Name)[] } }
+      ? Name
+      : K;
+type ConfiguredActions<E, A, All = Required<A>> = string extends keyof E
+    ? A
+    : {
+          [K in keyof All as [Slots<K, All[K], E>] extends [never] ? never : K]: All[K];
+      };
+type Configured<E extends Destinations> = Omit<Contract<E>, "Type"> & {
+    readonly Type: Omit<Contract<E>["Type"], "actionTypes"> & {
+        actionTypes: ConfiguredActions<E, Contract<E>["Type"]["actionTypes"]>;
+    };
+};
+
 /** The package exports both the unplaced implementation for composition and
  * a narrow view of it. One deployment can use either or both exports. */
-export function connectModule<const E extends Destinations = {}>(options: ConnectModuleOptions<E>) {
+export function connectModule<const Options extends ConnectModuleOptions>(options: Options) {
     const { serviceUser } = options;
     if (!serviceUser?.trim()) throw new TypeError("Connect requires a service user.");
     const ontology = definition(options);
@@ -525,6 +550,7 @@ export function connectModule<const E extends Destinations = {}>(options: Connec
             });
             const state = {
                 ...connections,
+                ontology: ontology as Configured<DestinationsOf<Options>>,
                 indexes: [...inventory.indexes!, ...renewals.indexes!, ...connections.indexes!],
                 bindings: { ...imports, ...bindings },
             };

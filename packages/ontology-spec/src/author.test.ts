@@ -15,6 +15,35 @@ import { schema as s, Type as IRType, StringConstraint, validate } from "./index
 import type { attachment, timestamp } from "./utils/values.js";
 
 describe("schema authoring", () => {
+    it("preserves types on the present branch of an optional schema fragment", () => {
+        const define = (enabled: boolean) =>
+            s.ontology({
+                objectTypes: {
+                    Task: s.objectType({
+                        primaryKey: "id",
+                        properties: {
+                            id: s.string(),
+                            ...(enabled && { note: s.optional(s.string()), rank: s.integer() }),
+                        },
+                    }),
+                },
+                actionTypes: {
+                    ...(enabled && {
+                        rank: s.actionType({ parameters: { rank: s.integer() }, returnType: s.boolean() }),
+                    }),
+                },
+            });
+        const app = define(false);
+        expect(app.actionTypes).toEqual([]);
+        expectTypeOf<typeof app.Type.objectTypes.Task.properties>().toEqualTypeOf<{
+            id: string;
+            note?: string;
+            rank?: number;
+        }>();
+        expectTypeOf<typeof app.Type.actionTypes>().toEqualTypeOf<{
+            rank?: { parameters: { rank: number }; returnType: boolean };
+        }>();
+    });
     const address = s.struct({ city: s.string(), line2: s.optional(s.string()) });
     const photo = s.image(["image/png", "image/jpeg"]);
     const ontology = s.ontology({

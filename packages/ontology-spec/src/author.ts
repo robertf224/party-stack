@@ -175,14 +175,18 @@ function normalize<F extends Entries>(entries: F): Normalized<F> {
     ) as Normalized<F>;
 }
 type Simplify<T> = { [K in keyof T]: T[K] };
+// A field supplied by a conditional spread can be absent from the schema.
+// When present, its value type comes from the declaration on that branch.
 type OptionalKeys<F extends Fields, Action extends boolean> = {
-    [K in keyof F]: F[K] extends { optional: true }
+    [K in keyof F]-?: undefined extends F[K]
         ? K
-        : Action extends true
-          ? F[K] extends { options: { defaultValue: Expression } }
-              ? K
-              : never
-          : never;
+        : F[K] extends { optional: true }
+          ? K
+          : Action extends true
+            ? F[K] extends { options: { defaultValue: Expression } }
+                ? K
+                : never
+            : never;
 }[keyof F];
 export type Shape<
     F extends Fields,
@@ -192,9 +196,9 @@ export type Shape<
     {
         -readonly [K in Exclude<keyof F, OptionalKeys<F, Action>>]: F[K][Mode];
     } & {
-        -readonly [K in OptionalKeys<F, Action>]?: F[K] extends { optional: true }
-            ? Exclude<F[K][Mode], undefined> | (Action extends true ? null : never)
-            : F[K][Mode];
+        -readonly [K in OptionalKeys<F, Action>]?: Required<F>[K] extends { optional: true }
+            ? Exclude<Required<F>[K][Mode], undefined> | (Action extends true ? null : never)
+            : Required<F>[K][Mode];
     }
 >;
 
@@ -322,18 +326,19 @@ export function functionSignature<const F extends Entries, const O extends Funct
 }
 
 type Calls<O> = Record<string, { fields: Fields; options: O }>;
+type CallSignature<C extends Calls<ActionOptions | FunctionOptions>[string], A extends boolean> = {
+    parameters: Shape<C["fields"], "Type", A>;
+    returnType: C["options"] extends { returnType: StreamResult<infer R> }
+        ? R
+        : C["options"] extends { returnType: Value<infer R, unknown> }
+          ? R
+          : void;
+} & (C["options"] extends { returnType: StreamResult<unknown> } ? { stream: true } : {}) &
+    (Shape<C["fields"], "Input", A> extends Shape<C["fields"], "Type", A>
+        ? {}
+        : { inputParameters: Shape<C["fields"], "Input", A> });
 type Signature<C extends Calls<ActionOptions | FunctionOptions>, A extends boolean> = {
-    -readonly [K in keyof C]: {
-        parameters: Shape<C[K]["fields"], "Type", A>;
-        returnType: C[K]["options"] extends { returnType: StreamResult<infer R> }
-            ? R
-            : C[K]["options"] extends { returnType: Value<infer R, unknown> }
-              ? R
-              : void;
-    } & (C[K]["options"] extends { returnType: StreamResult<unknown> } ? { stream: true } : {}) &
-        (Shape<C[K]["fields"], "Input", A> extends Shape<C[K]["fields"], "Type", A>
-            ? {}
-            : { inputParameters: Shape<C[K]["fields"], "Input", A> });
+    -readonly [K in keyof C]: CallSignature<Required<C>[K], A>;
 };
 type Objects = Record<string, ObjectSchema>;
 type Links<L extends readonly LinkTypeDef[], K> = {

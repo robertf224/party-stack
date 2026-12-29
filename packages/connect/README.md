@@ -30,6 +30,7 @@ import { connectModule } from "@party-stack/connect/server";
 import { egressProvider, makeHost } from "@party-stack/ontology-host";
 import { eq, literal, user } from "@party-stack/ontology-spec/query/ir";
 import { build } from "@party-stack/ontology-storage/module";
+import { Effect } from "effect";
 
 const origin = "https://example.my.salesforce.com";
 const { connections, http, activity } = connectModule({
@@ -68,19 +69,19 @@ const { connections, http, activity } = connectModule({
     },
 });
 
-const host =
-    yield *
-    makeHost({
+const install = Effect.gen(function* () {
+    const host = yield* makeHost({
         installation,
         providers: [egressProvider("org", { origin, version: "1", fetch: transport })],
     });
-yield * host.deploy("crm", build(connections), { credential: installRequest });
-const crm = yield * host.bind("crm", connections.ontology);
+    yield* host.deploy("crm", build(connections), { credential: installRequest });
+    return yield* host.bind("crm", connections.ontology);
+});
 ```
 
 Run the example in an Effect scope with the platform supplied. For a trusted, locally built release on Node without an isolated executor, pass `loadJavaScript: loadTrustedJavaScript` from `@party-stack/ontology-host/node`. That loader executes code in the host process. Never use it for untrusted modules.
 
-The [installation policy](../ontology-host/README.md) must authenticate `installRequest` as `connect` and permit this deployment. Use authenticated application identities for `crm.get`. The service user is an ordinary ID. A composed directory can additionally require an active account. `transport` forwards the host-created Request, including its abort signal and redirect policy. Never log the authorization header or token endpoint body.
+The [installation policy](../ontology-host/README.md) must authenticate `installRequest` as `connect` and permit this deployment. Use authenticated application identities when calling `get` on the returned binding. The service user is an ordinary ID. A composed directory can additionally require an active account. `transport` forwards the host-created Request, including its abort signal and redirect policy. Never log the authorization header or token endpoint body.
 
 Configure the [Salesforce External Client App](https://help.salesforce.com/s/articleView?id=sf.meta_configure_client_credentials_flow_for_external_client_apps.htm&language=en_US) with a limited integration user. Use the org's [My Domain token endpoint](https://help.salesforce.com/s/articleView?id=sf.remoteaccess_oauth_client_credentials_flow.htm&language=en_US&type=5) and configure scopes on the app. Leave `scopes` out of the machine registration. The sample grants one method under one path. Choose an API version supported by the org.
 
@@ -93,10 +94,20 @@ const { result } = await operator.actions.connectClientCredentials({ application
 await operator.actions.setOAuthAccess({ connection: result.connectionId, allow: ["submit"] });
 ```
 
-`useShared` controls access to active machine logins. It defaults to `manage`. Access also requires per-account approval. Query the approved `access.submit` property as the forms service, then open that reference inside trusted code.
+`useShared` controls access to active machine logins. It defaults to `manage`. Access also requires per-account approval. Save the returned connection ID in the form's trusted configuration. Select that exact account as the forms service and open its approved reference inside trusted code. The SDK infers the available actions and slot names from the module declaration.
 
 ```ts
-const crm = await ontology.egress.open(account.access.submit);
+import { eq as equal, queryBuilder } from "@party-stack/ontology-spec/query";
+
+const [account] = await ontology.query(
+    queryBuilder<typeof connections.ontology.Type>()
+        .from({ o: "OAuthConnection" })
+        .where(({ o }) => equal(o.id, approvedConnectionId))
+        .select(({ o }) => ({ access: o.access }))
+);
+const grant = account?.access?.submit;
+if (!grant) throw new Error("The form has no approved Salesforce connection.");
+const crm = await ontology.egress.open(grant);
 const response = await crm.fetch("/services/data/v65.0/sobjects/Lead", {
     method: "POST",
     headers: { "content-type": "application/json" },

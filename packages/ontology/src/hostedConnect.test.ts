@@ -9,6 +9,7 @@ import { liveQuery, materializeQuery, objectDocument } from "@party-stack/ontolo
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { egressProvider, makeHost, type HostOptions } from "@party-stack/ontology-host";
 import { loadTrustedJavaScript } from "@party-stack/ontology-host/node";
+import { eq as equal, queryBuilder } from "@party-stack/ontology-spec/query";
 import { eq, literal, user } from "@party-stack/ontology-spec/query/ir";
 import { build } from "@party-stack/ontology-storage/module";
 import { makeMemoryEncryptionKeyring, Platform, Runtime } from "@party-stack/runtime";
@@ -33,6 +34,15 @@ const { connections, activity: runHistory } = connectModule({
     serviceUser: installer.user,
     manage: eq(user(), literal("operator")),
     use: literal(true),
+    useShared: eq(user(), literal("forms")),
+    egress: {
+        submit: {
+            objectType: "OAuthConnection",
+            serviceInstance: "crm",
+            pathPrefix: "/lead",
+            methods: ["POST"],
+        },
+    },
     instances: [
         {
             id: "crm",
@@ -74,6 +84,8 @@ it.effect(
             );
             const secret = "demo-oauth-must-never-reach-disk";
             const calls: unknown[] = [];
+            const leads: (string | null)[] = [];
+            let connectionId: string | undefined;
             const renewed = yield* Deferred.make<void>();
             const open = (at: number) =>
                 Effect.gen(function* () {
@@ -84,6 +96,11 @@ it.effect(
                             version: "1",
                             fetch: (request) =>
                                 Effect.gen(function* () {
+                                    if (request.url === "https://crm.example.test/lead") {
+                                        expect(request.method).toBe("POST");
+                                        leads.push(request.headers.get("authorization"));
+                                        return Response.json({ created: true });
+                                    }
                                     expect(request.url).toBe("https://crm.example.test/token");
                                     const body = yield* Effect.promise(() => request.arrayBuffer());
                                     expect(
@@ -156,14 +173,21 @@ it.effect(
                                     backend: admin.backend,
                                 });
                                 yield* client.outbox.wait("seal-once");
+                                // Use the actual SDK and outbox for both provisioning and approval.
+                                const operator = client.view;
+                                yield* Effect.promise(async () => {
+                                    const { result } = await operator.actions.connectClientCredentials({
+                                        applicationId: "sync",
+                                    });
+                                    connectionId = result.connectionId;
+                                    await operator.actions.setOAuthAccess({
+                                        connection: result.connectionId,
+                                        allow: ["submit"],
+                                    });
+                                });
                                 expect(yield* client.outbox.entries).toHaveLength(0);
                             })
                         );
-                        yield* admin.backend.applyAction({
-                            name: "connectClientCredentials",
-                            id: "link",
-                            parameters: { applicationId: "sync" },
-                        });
                     }
                     if (at >= 9000) {
                         const activity = yield* (yield* binding.get(installer)).openExport(
@@ -199,6 +223,26 @@ it.effect(
                         },
                     ]);
                     expect(rows[0]!.value).not.toHaveProperty("accessToken");
+                    // An approved form can reuse the connection across cold starts and rotation.
+                    const forms = yield* binding.get({ user: "forms" });
+                    const app = yield* makeOntologyReplica<typeof connections.ontology.Type>({
+                        id: "forms-app",
+                        ir: forms.ir,
+                        backend: forms.backend,
+                        context: { user: "forms" },
+                    });
+                    const approved = connectionId;
+                    if (!approved) return yield* Effect.die("Missing login");
+                    const [account] = yield* app.query(
+                        queryBuilder<typeof connections.ontology.Type>()
+                            .from({ o: "OAuthConnection" })
+                            .where(({ o }) => equal(o.id, approved))
+                            .select(({ o }) => ({ access: o.access }))
+                    );
+                    const grant = account?.access?.submit;
+                    if (!grant) return yield* Effect.die("Missing approval");
+                    const api = yield* forms.egress!.open(grant);
+                    expect((yield* api.fetch("/lead", { method: "POST" })).status).toEqual(200);
                 }).pipe(Effect.scoped, Effect.provide(platform));
 
             // Close all scopes and SQLite files immediately after each request. Only
@@ -208,6 +252,12 @@ it.effect(
             expect(calls).toEqual([["installer", 0]]);
             yield* open(9200);
             yield* open(9300);
+            expect(leads).toEqual([
+                "Bearer private-0",
+                "Bearer private-0",
+                "Bearer private-9200",
+                "Bearer private-9200",
+            ]);
             // Include the receipt table, journals, any remaining WAL files and
             // cached release artifacts. A censored query alone cannot prove this.
             const files = readdirSync(dataDirectory, { withFileTypes: true, recursive: true }).filter(
