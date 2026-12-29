@@ -29,6 +29,17 @@ type Membership = Progress | { key: string; revision: string; status: "baseline"
 // All subscriptions share a bounded set of physical tables. Identity and
 // deadlines are indexed separately from the subscriber's private query.
 const members = Table.make<Membership & { subscriber: string }>({ name: "party-stack:subscription:members" });
+export function stateOf(value?: Membership & { subscriber: string }): RunState | undefined {
+    if (!value || value.status === "baseline") return;
+    const {
+        subscriber: _subscriber,
+        deadline: _,
+        signature: _signature,
+        dispatch: _dispatch,
+        ...state
+    } = value;
+    return state;
+}
 const bySubscriber = field("subscriber");
 const member = (name: string, key: string) => JSON.stringify([name, key]);
 const membership = (name: string, value: Membership) => ({
@@ -59,13 +70,15 @@ export const saveBaseline = (
     );
 
 /** Remove membership and its recovery wake in the same transaction as the owner. */
-export const retireRule = (tables: TablesService, name: string) =>
+export const retireRule = (tables: TablesService, name: string, managed?: Table<Signal>) =>
     Effect.gen(function* () {
-        yield* forgetObservation(tables, name);
+        yield* forgetObservation(tables, name, managed);
         yield* forgetQueryState(tables, subscriptionScope(name));
-        const keys = (yield* tables.query(members, { where: owned(name) })).map((row) => row.key);
+        const rows = yield* tables.query(members, { where: owned(name) });
+        const keys = rows.map((row) => row.key);
         if (keys.length && tables.deleteMany) yield* tables.deleteMany(members, keys);
         else for (const key of keys) yield* tables.delete(members, key);
+        return rows;
     });
 
 /** One owner per runtime partition. A single alarm can dispatch all subscriptions.
@@ -82,7 +95,7 @@ export const installRule = Effect.fn("Subscription.install")(function* <Row, E>(
     // A release calls a keyed action. Never retry one idempotency key with
     // a *different* body. Also avoid copying any protected inputs into state.
     action?: { readonly signature: (row: Row) => string; readonly windowMs: number },
-    managed = false
+    managed?: Table<Signal>
 ): Effect.fn.Return<
     SubscriptionControl & { runDue: Effect.Effect<void, unknown> },
     BackendError | RuntimeError | OntologyStorageError,
@@ -114,20 +127,7 @@ export const installRule = Effect.fn("Subscription.install")(function* <Row, E>(
         const row = scoped(value);
         return tables.put(members, row.key, row.value);
     };
-    const read = (key: string) =>
-        tables.get(members, member(name, key)).pipe(
-            Effect.map((value) => {
-                if (!value || value.status === "baseline") return;
-                const {
-                    subscriber: _subscriber,
-                    deadline: _,
-                    signature: _signature,
-                    dispatch: _dispatch,
-                    ...state
-                } = value;
-                return state;
-            })
-        );
+    const read = (key: string) => Effect.map(tables.get(members, member(name, key)), stateOf);
     const retry = (key: string) =>
         tables.withTransaction(
             Effect.gen(function* () {

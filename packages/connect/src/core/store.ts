@@ -1,12 +1,17 @@
-import { deploy } from "@party-stack/ontology-backend/owned";
+import { activateModule, openModuleOutput } from "@party-stack/ontology-host/projection";
 import { compileEffectSchemas } from "@party-stack/ontology-spec/effect";
 import { buildModule, revisionOf } from "@party-stack/ontology-storage/module";
+import { Table } from "@party-stack/ontology-storage/tables";
+import { workflowOntology } from "@party-stack/ontology-subscriptions";
+import { takeLocalSubscription } from "@party-stack/ontology-subscriptions/hosting";
 import { Runtime, type RuntimeService } from "@party-stack/runtime";
-import { Context, Effect } from "effect";
+import { Clock, Context, Effect } from "effect";
+import { Temporal } from "temporal-polyfill";
 import { connectOntology } from "../spec/index.js";
 import { connectError, type ConnectError } from "./errors.js";
 import { migrateConnectCredentials } from "./migrate.js";
 import { inventory } from "./module.js";
+import { renewalDeadline } from "./oauthAuthority.js";
 import type {
     OAuthConnectionRecord,
     OAuthApplicationRecord,
@@ -97,6 +102,82 @@ export function connectStore(storage: Storage): ConnectStore {
     return store;
 }
 
+const timing = Table.make<{ before?: number }>({ name: "party-stack:connect:renewal-settings" });
+const deviceStore = Effect.fn("Connect.renewals")(function* (
+    runtime: RuntimeService,
+    namespace: string,
+    base: ConnectStore,
+    before?: number
+) {
+    const { tables } = runtime;
+    type Account = Records["OAuthConnection"];
+    // Device imports have no login timestamp. Compute the lead once when
+    // importing, not on every restart or metadata update.
+    const deadline = Effect.fnUntraced(function* (row: Account) {
+        if (
+            before === undefined ||
+            row.status !== "active" ||
+            !row.accessTokenExpiresAt ||
+            (!row.refreshToken &&
+                (yield* base.get("OAuthApplication", row.application))?.flow !== "client-credentials")
+        )
+            return;
+        return Temporal.Instant.fromEpochMilliseconds(
+            renewalDeadline(row.accessTokenExpiresAt, before, yield* Clock.currentTimeMillis)
+        );
+    });
+    // A legacy rule scheduled by application + expiry already has a recovery
+    // decision. Transfer it atomically. Never wake a terminal exchange just
+    // because the owner moved to a new release.
+    const upgrade = Effect.gen(function* () {
+        const previous = yield* tables.get(timing, namespace, { forUpdate: true });
+        if (previous && previous.before === before) return;
+        const name = (kind: string) => JSON.stringify(["connect", namespace, kind]);
+        const prior = previous ? undefined : yield* takeLocalSubscription(tables, name("refresh"));
+        if (!previous) yield* takeLocalSubscription(tables, name("expiry"));
+        if (previous?.before !== before || before !== undefined) {
+            for (const row of yield* base.load("OAuthConnection", {})) {
+                const pending = prior?.get(row.id);
+                const same =
+                    pending &&
+                    row.accessTokenExpiresAt &&
+                    pending.revision ===
+                        JSON.stringify([row.application, row.accessTokenExpiresAt.toString()]);
+                const target = yield* deadline(row);
+                const renewAt =
+                    !same || !target
+                        ? target
+                        : pending.status === "pending" || pending.status === "retrying"
+                          ? Temporal.Instant.fromEpochMilliseconds(Math.max(pending.at, pending.retryAt ?? 0))
+                          : undefined;
+                if (row.renewAt?.epochNanoseconds !== renewAt?.epochNanoseconds)
+                    yield* base.put("OAuthConnection", { ...row, renewAt });
+            }
+        }
+        yield* tables.put(timing, namespace, { before });
+    });
+    yield* protect(base.transaction(upgrade));
+    const put: ConnectStore["put"] = (name, value) => {
+        if (name !== "OAuthConnection") return base.put(name, value);
+        const row = value as Account;
+        return base.transaction(
+            Effect.gen(function* () {
+                const previous = yield* base.get("OAuthConnection", row.id);
+                const same =
+                    previous &&
+                    row.status === previous.status &&
+                    row.application === previous.application &&
+                    row.accessTokenExpiresAt?.epochNanoseconds ===
+                        previous.accessTokenExpiresAt?.epochNanoseconds &&
+                    row.refreshToken?.ciphertext === previous.refreshToken?.ciphertext;
+                const renewAt = same ? previous.renewAt : yield* deadline(row);
+                yield* base.put("OAuthConnection", { ...row, renewAt });
+            })
+        );
+    };
+    return { ...base, put };
+});
+
 /** Additional application properties are validated and preserved by the compiled ontology. */
 export const makeConnectPersistence = Effect.fn("Connect.persistence")(function* (
     options: {
@@ -107,7 +188,8 @@ export const makeConnectPersistence = Effect.fn("Connect.persistence")(function*
     },
     implementation?: {
         release: ModuleRelease;
-        bindings: Pick<DeployOptions, "externalActions" | "externalFunctions" | "mutators">;
+        before?: number;
+        bindings: Pick<DeployOptions, "externalActions">;
     }
 ) {
     const ir = options.ir ?? connectOntology;
@@ -133,6 +215,8 @@ export const makeConnectPersistence = Effect.fn("Connect.persistence")(function*
                 "Connect definitions must retain their standard properties and primary keys."
             ),
     });
+    // A standalone store exists for importing data from stopped legacy
+    // installations. Its original release has neither tasks nor providers.
     const release =
         implementation?.release ??
         (yield* Effect.try({
@@ -141,20 +225,35 @@ export const makeConnectPersistence = Effect.fn("Connect.persistence")(function*
         }));
     // Adopt unversioned version-4 stores in place. The credential encryption
     // namespace does not depend on the release or the physical generation.
-    const installation = yield* deploy(release, {
+    const installedBy = options.runtime.owner;
+    const namespace = JSON.stringify([options.namespace, "connect", 4]);
+    const { backend, outputs } = yield* activateModule(release, {
         ...implementation?.bindings,
         maintenance: options.maintenance,
-        namespace: JSON.stringify([options.namespace, "connect", 4]),
+        namespace,
+        installation: { deployment: "connect", node: "inventory", instance: namespace, installedBy },
         adopt: [revisionOf(ir).revision],
     }).pipe(Effect.provideService(Runtime, options.runtime));
-    const backend = yield* installation.open;
-    const store = connectStore(backend.storage);
+    const base = connectStore(backend.storage);
     yield* protect(
-        migrateConnectCredentials({ tables: options.runtime.tables, namespace: options.namespace, ir, store })
+        migrateConnectCredentials({
+            tables: options.runtime.tables,
+            namespace: options.namespace,
+            ir,
+            store: base,
+        })
     );
-    return { store, backend };
+    const store = implementation
+        ? yield* deviceStore(options.runtime, options.namespace, base, implementation.before)
+        : base;
+    const activity = openModuleOutput(outputs, workflowOntology, installedBy).pipe(
+        Effect.map((view) => view.backend)
+    );
+    return { store, backend, activity };
 });
 
+/** For migrations from a stopped, standalone credential store. Use the
+ * manager's store for an inventory with installed actions and maintenance. */
 export const makeConnectStore = Effect.fn("Connect.store")(function* (
     options: Parameters<typeof makeConnectPersistence>[0]
 ) {

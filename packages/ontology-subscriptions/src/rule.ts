@@ -8,6 +8,8 @@ import { dispatchAction, receiptWindow, sourceIssue, type SubscriptionSource } f
 import { fingerprint } from "./identity.js";
 import { ownedDocument } from "./owned.js";
 import { installRule, lastTick } from "./runner.js";
+import type { Signal } from "./observation.js";
+import type { Table } from "@party-stack/ontology-storage/tables";
 
 type Row = Record<string, unknown>;
 
@@ -73,7 +75,8 @@ export function prepareRule(
     source: SubscriptionSource,
     name: string,
     rule: SubscriptionDefinition,
-    guard?: Effect.Effect<void, BackendError>
+    guard?: Effect.Effect<void, BackendError>,
+    managed?: Table<Signal>
 ) {
     const { backend } = source;
     checkSource(ir, source);
@@ -95,12 +98,20 @@ export function prepareRule(
             plan.kind === "onSchedule"
                 ? intervalQuery(plan.intervalMs, lastTick(tables, name))
                 : observedQuery<Row>(ir, source, plan.query, plan.root.name, true);
+        // An ordered head is a bounded unit of work. Let the scheduler
+        // serve other owners before taking a fresh window of replacements.
+        const limit = plan.kind === "onSchedule" ? undefined : plan.root.query.page?.limit;
+        const batchSize = limit === undefined ? undefined : Math.max(1, Math.min(32, limit));
         return installRule<Row, BackendError>(
             {
                 name,
                 query,
                 key,
-                concurrency: plan.kind === "onSchedule" ? undefined : plan.concurrency,
+                batchSize,
+                concurrency:
+                    plan.kind === "onSchedule" || !plan.concurrency
+                        ? undefined
+                        : Math.min(plan.concurrency, batchSize ?? Infinity),
                 changesOnly: plan.kind === "onChange",
                 revision: plan.kind === "onChange" ? fingerprint : undefined,
                 exit:
@@ -120,7 +131,7 @@ export function prepareRule(
                 signature: (row) => fingerprint([backend.sourceId, action.name, parameters(row)]),
                 windowMs: receiptWindow(source),
             },
-            guard !== undefined
+            managed
         );
     });
 }

@@ -1,10 +1,7 @@
 import { BackendError } from "@party-stack/ontology-backend";
-import { deploy, type FunctionResolvers } from "@party-stack/ontology-backend/owned";
 import {
-    activateSubscriptions,
-    prepareActions,
+    activateModule,
     openModuleOutput,
-    checkInstallation,
     CurrentInvocation,
     projectOntologyBackend,
 } from "@party-stack/ontology-host/projection";
@@ -35,6 +32,7 @@ import {
 import { claimDurableObjectOntology } from "./identity.js";
 import { makeDurableObjectRuntime, type DurableObjectRuntimeOptions } from "./runtime.js";
 import type { EgressBindings, RemoteEgress } from "./hostingEgress.js";
+import type { FunctionResolvers } from "@party-stack/ontology-backend/owned";
 import type { BackendAdapter, BoundOntology } from "@party-stack/ontology-host";
 
 /** Only the hosting Worker can call the object. Never reconstruct this envelope
@@ -134,19 +132,10 @@ export const makeDurableObjectEndpoint = Effect.fn("DurableObject.endpoint")(fun
             user === undefined ? undefined : yield* Effect.try({ try: () => userId(user), catch: mismatch }),
         release: release.id,
     });
-    yield* checkInstallation(release.manifest, installedBy);
-    const programs = yield* Effect.try({ try: () => prepareActions(release), catch: mismatch });
-    const installed = yield* deploy(release, {
-        mutators: programs.mutators,
+    const { id, backend, outputs } = yield* activateModule(release, {
         ...options.functions,
         ownerLiveness: exclusiveOwnerLiveness(options.storage),
-    }).pipe(Effect.provideService(Runtime, runtime));
-    const backend = yield* installed.open;
-    const outputs = yield* activateSubscriptions(release.manifest, backend, programs, {
-        installedBy,
-        deployment: ir.id,
-        node: ir.id,
-        instance: objectId,
+        installation: { installedBy, deployment: ir.id, node: ir.id, instance: objectId },
     }).pipe(Effect.provideService(Runtime, runtime));
     const server = yield* makeOntologyServer({
         enableRealtime: options.enableRealtime,
@@ -156,7 +145,7 @@ export const makeDurableObjectEndpoint = Effect.fn("DurableObject.endpoint")(fun
                 if (
                     !invocation ||
                     invocation.objectId !== objectId ||
-                    invocation.release !== installed.id ||
+                    invocation.release !== id ||
                     !invocation.receiptScope ||
                     !invocation.receiptAccess ||
                     invocation.contract !== contract ||

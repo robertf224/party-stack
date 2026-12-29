@@ -91,6 +91,7 @@ export interface OAuthAuthorityOptions {
     /** A shared inventory scopes saved accounts by local owner. Each application
      * can have many connections and remains immutable across sign-ins. */
     hosted?: boolean;
+    beforeExpiryMs?: number;
     values: ConnectCredentialValues;
     oauth(input: {
         application: OAuthApplicationRecord;
@@ -276,10 +277,11 @@ export const makeOAuthAuthority = (options: OAuthAuthorityOptions): Effect.Effec
                     "NeedsAuthentication",
                     "Provider identity changed; reconnect explicitly."
                 );
-            const application = options.hosted
-                ? yield* store.get("OAuthApplication", record.application)
-                : undefined;
-            const before = application?.refreshBeforeMs;
+            const application =
+                options.hosted || options.beforeExpiryMs !== undefined
+                    ? yield* store.get("OAuthApplication", record.application)
+                    : undefined;
+            const before = options.beforeExpiryMs ?? application?.refreshBeforeMs;
             const at = yield* Clock.currentTimeMillis;
             const renewAt =
                 before !== undefined &&
@@ -290,7 +292,9 @@ export const makeOAuthAuthority = (options: OAuthAuthorityOptions): Effect.Effec
                     : undefined;
             const next: OAuthConnectionRecord = {
                 ...record,
-                ...(options.hosted && { renewAt }),
+                ...((options.hosted || options.beforeExpiryMs !== undefined || "renewAt" in record) && {
+                    renewAt,
+                }),
                 status: "active",
                 statusReason: undefined,
                 userId: tokens.userId,
@@ -338,7 +342,9 @@ export const makeOAuthAuthority = (options: OAuthAuthorityOptions): Effect.Effec
                         (current.status !== "active" ||
                             current.application !== selected.application ||
                             ("expiresAt" in selected
-                                ? !current.accessTokenExpiresAt?.equals(selected.expiresAt)
+                                ? // A queued retry can outlive the setting or grant which scheduled it.
+                                  !current.accessTokenExpiresAt?.equals(selected.expiresAt) ||
+                                  !expired(current.renewAt, yield* Clock.currentTimeMillis)
                                 : current.accessToken?.ciphertext !== selected.ciphertext))
                     )
                         return current;

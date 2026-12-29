@@ -15,7 +15,7 @@ interface Managed {
     readonly installed: string;
     readonly definitions: Record<string, string>;
 }
-const inventory = Table.make<Managed>({ name: "party-stack:module:objects" });
+
 const conflict = () =>
     failure(
         "Conflict",
@@ -76,7 +76,11 @@ export const reconcileObjects = Effect.fn("Host.objects")(function* (
     manifest: ReleaseManifest,
     installer?: Effect.Effect<{ backend: OntologyBackendService }, BackendError>
 ) {
-    const { tables } = yield* Runtime;
+    const { tables, namespace } = yield* Runtime;
+    const name = "party-stack:module:objects";
+    const inventory = Table.make<Managed>({
+        name: owner.storage.namespace === namespace ? name : JSON.stringify([name, owner.storage.namespace]),
+    });
     const wanted = new Map(
         moduleObjects(manifest).map((object) => {
             const { objectType, key, properties, subscriptions } = object;

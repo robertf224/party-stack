@@ -1,8 +1,8 @@
 import {
-    deploy as install,
     bindInvocation,
     preflightRelease,
     resolveRelease,
+    type OwnedBackendService,
     type FunctionResolvers,
     type ObserveInputs,
 } from "@party-stack/ontology-backend/owned";
@@ -55,13 +55,7 @@ import { makeParentObject, type ReferenceGrant } from "./parentObject.js";
 import { describePlan, type DeploymentPlan } from "./plan.js";
 import { validateContext } from "./policyDefinition.js";
 import { replicaBackend } from "./replica.js";
-import {
-    activateSubscriptions,
-    openModuleOutput,
-    checkInstallation,
-    prepareActions,
-    requiresPersistence,
-} from "./subscriptions.js";
+import { activateModule, openModuleOutput, checkInstallation, requiresPersistence } from "./subscriptions.js";
 import type {
     BoundOntology,
     Invocation,
@@ -573,44 +567,37 @@ export const makeHost = Effect.fn("Host.make")(function* (
                         const current = yield* protect(readModuleState(runtime.tables, runtime.namespace));
                         yield* catalog.check(deployment);
                         const bundle = graph.releases[impl.release]!;
-                        const programs = prepareActions(
-                            bundle,
-                            functionDestinations(node, bundle.manifest, deployment)
-                        );
-                        const installed = yield* install(bundle, {
-                            ...execution,
-                            mutators: programs.mutators,
-                            history: impl.storage === "memory" ? { maxCommits: 0 } : impl.history,
-                            expected: current ? revisionGuard(current) : null,
-                        });
-                        const backend = yield* installed.open;
-                        const drivers = yield* localEgress(node, registry, backend);
                         const active = catalog.check(deployment);
                         const admit: typeof guard.run = (work) =>
                             lock.read(active.pipe(Effect.andThen(work)), true);
-                        const outputs = yield* activateSubscriptions(
-                            bundle.manifest,
-                            backend,
-                            programs,
-                            {
+                        const installed = yield* activateModule(bundle, {
+                            ...execution,
+                            history: impl.storage === "memory" ? { maxCommits: 0 } : impl.history,
+                            expected: current ? revisionGuard(current) : null,
+                            installation: {
                                 installedBy: deployment.installedBy,
                                 deployment: deployment.name,
                                 node: path.node,
                                 instance: partition.namespace,
                             },
-                            {
+                            guard: {
                                 check: active,
                                 run: admit,
-                                egress: backgroundEgress(
-                                    node,
-                                    { deployment, partition, node: path.node, reference },
-                                    registry,
-                                    drivers,
-                                    admit
-                                ),
-                            }
-                        );
-                        return { backend, ir, drivers, outputs };
+                                destinations: functionDestinations(node, bundle.manifest, deployment),
+                                bind: Effect.fnUntraced(function* (authority: OwnedBackendService) {
+                                    const drivers = yield* localEgress(node, registry, authority);
+                                    const egress = backgroundEgress(
+                                        node,
+                                        { deployment, partition, node: path.node, reference },
+                                        registry,
+                                        drivers,
+                                        admit
+                                    );
+                                    return { drivers, egress };
+                                }),
+                            },
+                        });
+                        return { ...installed, ir };
                     }).pipe(Effect.provideService(Runtime, runtime)),
                 impl.storage
             );

@@ -1,4 +1,9 @@
+import { deploy } from "@party-stack/ontology-backend/owned";
+import { objectSubset } from "@party-stack/ontology-backend/subset";
+import { queryBuilder } from "@party-stack/ontology-spec/query";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
+import { buildModule } from "@party-stack/ontology-storage/module";
+import { subscribeToQuery } from "@party-stack/ontology-subscriptions";
 import { makeMemoryEncryptionKeyring, Runtime, type MakeAlarm } from "@party-stack/runtime";
 import { memoryRuntimeFixture, makeTestRuntime } from "@party-stack/runtime/testing";
 import { Clock, Deferred, Effect, Exit, Schema, Scope } from "effect";
@@ -6,9 +11,11 @@ import { TestClock } from "effect/testing";
 import { Temporal } from "temporal-polyfill";
 import { expect, test } from "vite-plus/test";
 import { connectError } from "./core/errors.js";
+import { inventory } from "./core/module.js";
 import { makeConnectManager } from "./makeConnectManager.js";
 import type { ConnectOAuthService } from "./core/oauthAuthority.js";
 import type { ConnectManagerOptions } from "./makeConnectManager.js";
+import type { ConnectOntology } from "./spec/index.js";
 
 const run = <A, E>(work: Effect.Effect<A, E, Scope.Scope>) =>
     Effect.runPromise(Effect.scoped(work).pipe(Effect.provide(TestClock.layer())));
@@ -26,13 +33,17 @@ const fixture = Effect.fnUntraced(function* (provider: Partial<ConnectOAuthServi
                 }),
             get: Effect.sync(() => slot.at),
         });
-    const open = Effect.fnUntraced(function* (options: Omit<ConnectManagerOptions, "services"> = {}) {
-        const runtime = yield* makeTestRuntime({
-            ...memoryRuntimeFixture("owner", "inventory"),
-            tables: Effect.succeed(tables),
-            encryptionKeyring: Effect.succeed(encryptionKeyring),
-            alarm,
-        });
+    const runtimeForOpen = makeTestRuntime({
+        ...memoryRuntimeFixture("owner", "inventory"),
+        tables: Effect.succeed(tables),
+        encryptionKeyring: Effect.succeed(encryptionKeyring),
+        alarm,
+    });
+    const open = Effect.fnUntraced(function* (
+        options: Omit<ConnectManagerOptions, "services"> = {},
+        shared?: Runtime["Service"]
+    ) {
+        const runtime = shared ?? (yield* runtimeForOpen);
         const manager = yield* makeConnectManager({
             services: [
                 {
@@ -82,9 +93,12 @@ const fixture = Effect.fnUntraced(function* (provider: Partial<ConnectOAuthServi
             });
             yield* runtime.scheduler.wake;
         });
-        return { ...manager, save, wake: runtime.scheduler.wake };
+        const runs = manager.activity
+            .query(objectSubset("WorkflowRun"))
+            .pipe(Effect.map(({ rows }) => rows.map((row) => row.value)));
+        return { ...manager, runtime, runs, save, wake: runtime.scheduler.wake };
     });
-    return { slot, open };
+    return { slot, open, runtimeForOpen };
 });
 const refresh = { autoRefresh: { beforeExpiryMs: 1000 } };
 const credentials = (i: number) =>
@@ -99,7 +113,7 @@ test("one alarm expires credentials in bounded batches and moves to the next pen
         Effect.gen(function* () {
             const { open, slot } = yield* fixture();
             const manager = yield* open();
-            expect(manager.subscriptions.refresh).toBeUndefined();
+            expect(yield* manager.runs).toEqual([]);
             expect(slot.at).toBe(60_000);
             const key = {
                 title: "Saved",
@@ -163,13 +177,13 @@ test("machine credentials renew on a deadline with the same retry and backoff af
             yield* TestClock.adjust(1);
             yield* manager.wake;
             expect(calls).toBe(2);
-            const failed = yield* manager.subscriptions.refresh!.state(account.id);
-            expect(failed).toMatchObject({ status: "retrying", attempt: 1, retryAt: 10000 });
+            const failed = yield* manager.runs;
+            expect(failed).toMatchObject([{ status: "retrying", attempts: 1, wakeAt: instant(10000) }]);
             yield* Scope.close(owner, Exit.void);
             const restarted = yield* open(refresh);
             expect(calls).toBe(2);
             expect(slot.at).toBe(10000);
-            expect(yield* restarted.subscriptions.refresh!.state(account.id)).toEqual(failed);
+            expect(yield* restarted.runs).toEqual(failed);
             yield* TestClock.adjust(1000);
             yield* restarted.wake;
             expect(calls).toBe(3);
@@ -182,7 +196,7 @@ test("machine credentials renew on a deadline with the same retry and backoff af
             yield* TestClock.adjust(30000);
             yield* restarted.wake;
             expect(calls).toBe(3);
-            expect(yield* restarted.subscriptions.refresh!.state(account.id)).toBeUndefined();
+            expect(yield* restarted.runs).toMatchObject([{ status: "completed", attempts: 2 }]);
         })
     ));
 
@@ -208,11 +222,12 @@ test("a crash during a rotating exchange never resubmits the saved token unatten
             yield* Deferred.await(accepted);
             yield* Scope.close(owner, Exit.void);
             const next = yield* open(refresh);
-            const progress = yield* next.subscriptions.refresh!.state("a");
-            expect(progress).toMatchObject({ status: "failed" });
+            const progress = yield* next.runs;
+            expect(progress).toMatchObject([{ status: "running", attempts: 1 }]);
             expect(JSON.stringify(progress)).not.toContain("saved");
             yield* TestClock.adjust(120000);
             yield* next.wake;
+            expect(yield* next.runs).toMatchObject([{ status: "uncertain", attempts: 1 }]);
             expect(calls).toBe(1);
         })
     ));
@@ -289,11 +304,17 @@ test("the credential owner fences an ambiguous reply independently of the automa
             yield* manager.save("alice");
             yield* TestClock.adjust(9000);
             yield* manager.wake;
-            const task = manager.subscriptions.refresh!;
-            expect(yield* task.state("alice")).toMatchObject({ status: "failed" });
-            expect(yield* task.retry("alice")).toBe(true);
+            expect(yield* manager.runs).toMatchObject([{ status: "uncertain", attempts: 1 }]);
+            const duplicate = yield* Effect.flip(
+                manager.connect.refresh("alice", {
+                    application: "user",
+                    expiresAt: instant(10_000),
+                })
+            );
+            expect(duplicate.kind).toBe("NeedsAuthentication");
+            yield* TestClock.adjust(60_000);
             yield* manager.wake;
-            expect(yield* task.state("alice")).toMatchObject({ status: "failed", attempt: 2 });
+            expect(yield* manager.runs).toMatchObject([{ status: "uncertain", attempts: 1 }]);
             expect(calls).toBe(1);
         })
     ));
@@ -314,9 +335,7 @@ test("an access-only grant remains usable and never attempts an unsupported rene
             yield* TestClock.adjust(1_000);
             yield* manager.wake;
             expect((yield* manager.store.get("OAuthConnection", "access"))?.status).toBe("active");
-            expect(yield* manager.subscriptions.refresh!.state("access")).toMatchObject({
-                status: "completed",
-            });
+            expect(yield* manager.runs).toEqual([]);
         })
     ));
 
@@ -379,5 +398,171 @@ test("a credential with a fractional millisecond expiry gets a wake after its ex
             yield* TestClock.adjust(11);
             yield* manager.wake;
             expect((yield* manager.store.get("ApiKeyConnection", "key"))?.status).toBe("needs-auth");
+        })
+    ));
+
+test("two inventories share a runtime alarm without sharing task rows, credentials or workflow activity", () =>
+    run(
+        Effect.gen(function* () {
+            let calls = 0;
+            const { open, slot } = yield* fixture({ refresh: () => credentials(++calls) });
+            const left = yield* open({ namespace: "left", ...refresh });
+            const right = yield* open(
+                { namespace: "right", autoRefresh: { beforeExpiryMs: 2_000 } },
+                left.runtime
+            );
+            yield* left.save("same");
+            yield* right.save("same");
+            expect(slot.at).toBe(8000);
+            yield* TestClock.adjust(8000);
+            yield* right.wake;
+            expect(calls).toBe(1);
+            expect(yield* right.runs).toMatchObject([{ status: "completed" }]);
+            expect(yield* left.runs).toEqual([]);
+            expect((yield* left.store.get("OAuthConnection", "same"))!.accessTokenExpiresAt).toEqual(
+                instant(10000)
+            );
+            yield* left.wake;
+            expect(slot.at).toBe(9000);
+            yield* TestClock.adjust(1000);
+            yield* left.wake;
+            expect(calls).toBe(2);
+            expect(yield* left.runs).toMatchObject([{ status: "completed" }]);
+            expect(yield* right.runs).toHaveLength(1);
+        })
+    ));
+
+test("moving device subscriptions into the module respects a queued retry and a terminal exchange", () =>
+    run(
+        Effect.gen(function* () {
+            let calls = 0;
+            const { open, slot, runtimeForOpen } = yield* fixture({
+                clientCredentials: Effect.suspend(() => credentials(++calls)),
+            });
+            yield* Effect.scoped(
+                Effect.gen(function* () {
+                    const runtime = yield* runtimeForOpen;
+                    const installation = yield* deploy(buildModule(inventory), {
+                        namespace: JSON.stringify(["inventory", "connect", 4]),
+                    }).pipe(Effect.provideService(Runtime, runtime));
+                    const owner = yield* installation.open;
+                    yield* owner.storage.transaction((tx) =>
+                        Effect.gen(function* () {
+                            yield* tx.put("ServiceInstance", {
+                                id: "instance",
+                                service: "example",
+                                instanceUrl: "https://example.test",
+                                title: "Example",
+                            });
+                            yield* tx.put("OAuthApplication", {
+                                id: "robot",
+                                title: "Robot",
+                                clientId: "service",
+                                serviceInstance: "instance",
+                                flow: "client-credentials",
+                            });
+                            for (const id of ["retry", "failed"])
+                                yield* tx.put("OAuthConnection", {
+                                    id,
+                                    application: "robot",
+                                    status: "active",
+                                    title: "Robot",
+                                    userId: "reader",
+                                    accessTokenExpiresAt: instant(10_000),
+                                });
+                        })
+                    );
+                    const previous = yield* subscribeToQuery(owner, {
+                        name: JSON.stringify(["connect", "inventory", "refresh"]),
+                        includeExisting: true,
+                        query: queryBuilder<ConnectOntology>()
+                            .from({ c: "OAuthConnection" })
+                            .select(({ c }) => ({
+                                id: c.id,
+                                application: c.application,
+                                expiresAt: c.accessTokenExpiresAt,
+                            })),
+                        key: "id",
+                        revision: (row) => JSON.stringify([row.application, row.expiresAt!.toString()]),
+                        at: () => 9000,
+                        run: (row) =>
+                            Effect.fail(connectError("Provider", "Unavailable.", row.id === "retry")),
+                        retryable: (error) => error.retryable,
+                    }).pipe(Effect.provideService(Runtime, runtime));
+                    yield* runtime.scheduler.start;
+                    yield* runtime.scheduler.wake;
+                    yield* TestClock.adjust(9000);
+                    yield* runtime.scheduler.wake;
+                    expect(yield* previous.state("retry")).toMatchObject({
+                        status: "retrying",
+                        retryAt: 10_000,
+                    });
+                    expect(yield* previous.state("failed")).toMatchObject({ status: "failed" });
+                })
+            );
+            const manager = yield* open(refresh);
+            expect(calls).toBe(0);
+            expect(yield* manager.runs).toEqual([]);
+            expect(slot.at).toBe(10_000);
+            yield* TestClock.adjust(999);
+            yield* manager.wake;
+            expect(calls).toBe(0);
+            yield* TestClock.adjust(1);
+            yield* manager.wake;
+            expect(calls).toBe(1);
+            expect(yield* manager.runs).toMatchObject([{ status: "completed" }]);
+            expect((yield* manager.store.get("OAuthConnection", "retry"))?.accessTokenExpiresAt).toEqual(
+                instant(20_000)
+            );
+            expect((yield* manager.store.get("OAuthConnection", "failed"))?.accessTokenExpiresAt).toEqual(
+                instant(10_000)
+            );
+        })
+    ));
+
+test("a lead-time change and later opt-out supersede already accepted renewal retries", () =>
+    run(
+        Effect.gen(function* () {
+            let calls = 0;
+            const { open, slot } = yield* fixture({
+                clientCredentials: Effect.suspend(() =>
+                    ++calls === 1
+                        ? credentials(calls)
+                        : Effect.fail(connectError("Provider", "Unavailable.", true))
+                ),
+            });
+            const account = yield* Effect.scoped(
+                Effect.gen(function* () {
+                    const first = yield* open({ autoRefresh: { beforeExpiryMs: 5000 } });
+                    const created = yield* first.connect.clientCredentials({ applicationId: "robot" });
+                    yield* first.wake;
+                    expect(slot.at).toBe(5000);
+                    yield* TestClock.adjust(5000);
+                    yield* first.wake;
+                    expect(calls).toBe(2);
+                    expect(yield* first.runs).toMatchObject([{ status: "retrying", wakeAt: instant(6000) }]);
+                    return created;
+                })
+            );
+            yield* Effect.scoped(
+                Effect.gen(function* () {
+                    const second = yield* open(refresh);
+                    expect(
+                        (yield* second.store.get("OAuthConnection", account.id))?.renewAt?.epochMilliseconds
+                    ).toBe(9000);
+                    yield* TestClock.adjust(1000);
+                    yield* second.wake;
+                    expect(calls).toBe(2);
+                    expect(slot.at).toBe(9000);
+                    yield* TestClock.adjust(3000);
+                    yield* second.wake;
+                    expect(calls).toBe(3);
+                })
+            );
+            const third = yield* open();
+            expect((yield* third.store.get("OAuthConnection", account.id))?.renewAt).toBeUndefined();
+            yield* TestClock.adjust(11_000);
+            yield* third.wake;
+            expect(calls).toBe(3);
         })
     ));

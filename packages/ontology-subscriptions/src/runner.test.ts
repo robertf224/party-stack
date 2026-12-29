@@ -7,6 +7,7 @@ import { Clock, Deferred, Effect, Exit, Fiber, Schema, Scope } from "effect";
 import { TestClock } from "effect/testing";
 import { backendQuery } from "./backend.js";
 import { fixture } from "./fixture.js";
+import { takeLocalSubscription } from "./hosting.js";
 import { ownedQuery } from "./owned.js";
 import { runSubscription } from "./runner.js";
 import type { Occurrence } from "./types.js";
@@ -847,4 +848,43 @@ it.effect(
             expect(new Set(fired)).toEqual(new Set(Array.from({ length: 12 }, (_, i) => String(i))));
             expect(fired).toHaveLength(12);
         })
+);
+
+it.effect("a local subscription can only be transferred together with a successful write", ({ expect }) =>
+    Effect.gen(function* () {
+        const { open } = yield* fixture();
+        const { tables } = yield* Effect.scoped(
+            Effect.gen(function* () {
+                const runtime = yield* open;
+                const owner = yield* makeOwnedBackend({ ir }).pipe(Effect.provideService(Runtime, runtime));
+                yield* owner.storage.transaction((tx) => tx.put("Task", { id: "one", at: 100, ready: true }));
+                yield* runSubscription({
+                    name: "legacy",
+                    query: ownedQuery(owner, ready),
+                    key: "id",
+                    at: (row) => row.at,
+                    run: () => Effect.die("too early"),
+                    includeExisting: true,
+                }).pipe(Effect.provideService(Runtime, runtime));
+                yield* runtime.scheduler.start;
+                yield* runtime.scheduler.wake;
+                return runtime;
+            })
+        );
+        const take = takeLocalSubscription(tables, "legacy");
+        expect(yield* Effect.flip(take)).toMatchObject({ _tag: "RuntimeError" });
+        const aborted = yield* Effect.flip(
+            tables.transaction(() =>
+                Effect.gen(function* () {
+                    const states = yield* take;
+                    expect(states.get("one")).toMatchObject({ at: 100 });
+                    return yield* Effect.fail("rollback");
+                })
+            )
+        );
+        expect(aborted).toBe("rollback");
+        const transferred = yield* tables.transaction(() => take);
+        expect(transferred.get("one")).toMatchObject({ at: 100 });
+        expect((yield* tables.transaction(() => take)).size).toBe(0);
+    })
 );

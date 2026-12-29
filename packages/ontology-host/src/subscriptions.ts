@@ -1,5 +1,7 @@
 import { queryHandler, type BackendError, type OntologyBackendService } from "@party-stack/ontology-backend";
 import {
+    deploy,
+    type DeployOptions,
     subscriptionFields,
     type OwnedBackendService,
     type QueryMaintenance,
@@ -14,7 +16,7 @@ import {
 import { resolveType, userId, type UserId } from "@party-stack/ontology-spec/utils";
 import { contractId, moduleObjects } from "@party-stack/ontology-storage/module";
 import { workflowComponent, manageSubscriptions } from "@party-stack/ontology-subscriptions/hosting";
-import { Effect } from "effect";
+import { Effect, type Scope } from "effect";
 import {
     projectOntologyBackend,
     makeHostProjector,
@@ -23,7 +25,7 @@ import {
 import { CurrentInvocation } from "./binding.js";
 import { attempt, failure, identity, protect, type Deployment } from "./deployments.js";
 import { reconcileObjects } from "./objects.js";
-import type { backgroundEgress } from "./egress.js";
+import type { backgroundEgress, LocalEgress } from "./egress.js";
 import type { ReleaseManifest, ModuleRelease, OntologyIR } from "@party-stack/ontology-spec";
 
 // A trusted component binds the action receipt inside the owner transaction.
@@ -32,7 +34,7 @@ const components = [workflowComponent];
 export const requiresPersistence = (manifest: ReleaseManifest) =>
     subscriptionFields(manifest.ontology).size > 0 || components.some((c) => c.required(manifest));
 
-export function prepareActions(input: ModuleRelease, environments?: Readonly<Record<string, string>>) {
+function prepareActions(input: ModuleRelease, environments?: Readonly<Record<string, string>>) {
     const prepared = components.map((c) => ({ name: c.name, ...c.prepare(input, environments) }));
     const handlers = prepared.flatMap((p) => Object.entries(p.mutators));
     if (new Set(handlers.map(([name]) => name)).size !== handlers.length)
@@ -90,9 +92,52 @@ function outsideSession<A, E, R>(effect: Effect.Effect<A, E, R>) {
     );
 }
 
+type ModuleOptions = Omit<DeployOptions, "mutators"> & {
+    readonly installation: Installation;
+    readonly guard?: OntologyProjectionOptions["guard"] & {
+        readonly destinations?: Readonly<Record<string, string>>;
+        /** Trusted transports need the live owner. Their public destinations
+         * have already been pinned by the deployment before code is admitted. */
+        readonly bind?: (backend: OwnedBackendService) => Effect.Effect<
+            {
+                drivers?: LocalEgress;
+                egress?: ReturnType<typeof backgroundEgress>;
+            },
+            BackendError,
+            Scope.Scope
+        >;
+    };
+};
+
+/** Install a release on one scoped runtime. Platform entry points own the
+ * incoming caller, durable address and alarm. The same activation sequence
+ * applies whether the first event is an RPC, an alarm or a local open. */
+export const activateModule = Effect.fn("Host.activateModule")(function* (
+    release: ModuleRelease,
+    options: ModuleOptions
+) {
+    const { installation, guard, ...bindings } = options;
+    yield* checkInstallation(release.manifest, installation.installedBy);
+    const programs = yield* attempt(
+        () => prepareActions(release, guard?.destinations),
+        "Invalid module actions."
+    );
+    const installed = yield* deploy(release, { ...bindings, mutators: programs.mutators });
+    const backend = yield* installed.open;
+    const outbound = yield* guard?.bind ? guard.bind(backend) : Effect.succeed(undefined);
+    const outputs = yield* activateSubscriptions(
+        release.manifest,
+        backend,
+        programs,
+        installation,
+        guard && { check: guard.check, run: guard.run, egress: outbound?.egress }
+    );
+    return { id: installed.id, backend, drivers: outbound?.drivers, outputs };
+}, outsideSession);
+
 /** Attach once per activation. The scheduler has only invalidation hooks on
  * the authority. Each operation passes through a fresh policy projection. */
-export const activateSubscriptions = Effect.fn("Host.subscriptions")(function* (
+const activateSubscriptions = Effect.fn("Host.subscriptions")(function* (
     manifest: ReleaseManifest,
     owner: OwnedBackendService,
     programs: ReturnType<typeof prepareActions>,
@@ -100,7 +145,6 @@ export const activateSubscriptions = Effect.fn("Host.subscriptions")(function* (
     guard?: OntologyProjectionOptions["guard"] & { readonly egress?: ReturnType<typeof backgroundEgress> }
 ) {
     const { installedBy, ...address } = installation;
-    yield* checkInstallation(manifest, installedBy);
     const ir = manifest.ontology;
     const projector = makeHostProjector();
     // A managed object and its subscription share one admission. Keep the

@@ -213,6 +213,9 @@ export interface OwnedStorageTransaction extends OwnedWriteTransaction {
     ensureIndex(objectType: string, index: Index): Effect.Effect<void, BackendError>;
 }
 export interface OwnedStorageService {
+    /** Logical inventory on this runtime. Upper layers use the same scope
+     * for private tables and deadline sources as for the domain records. */
+    readonly namespace: string;
     /** A private capability for this authority. Its keys never cross the provider boundary. */
     readonly encryptedValues?: EncryptedValuesService;
     readonly manageSubscriptions?: NonNullable<ReturnType<typeof subscriptionOwner>>["attach"];
@@ -727,6 +730,7 @@ const makeOwnedCore = Effect.fnUntraced(function* (
         });
 
     const trustedStorage: OwnedStorageService = {
+        namespace: options.namespace,
         encryptedValues: options.encryptedValues,
         manageSubscriptions: subscriptions?.attach,
         inTransaction: (body) =>

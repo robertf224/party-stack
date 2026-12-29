@@ -17,18 +17,23 @@ import {
 import { immutableDefinition, type SubscriptionDefinition } from "@party-stack/ontology-spec";
 import { SubscriptionDefinitionSchema, validateSubscription } from "@party-stack/ontology-spec/effect";
 import { eq, field, ontologyDefinitionHash } from "@party-stack/ontology-storage";
-import { afterCommit, Table } from "@party-stack/ontology-storage/tables";
-import { Runtime } from "@party-stack/runtime";
+import {
+    afterCommit,
+    Table,
+    transactionMode,
+    type TablesService,
+} from "@party-stack/ontology-storage/tables";
+import { Runtime, RuntimeError } from "@party-stack/runtime";
 import { Effect, Schema } from "effect";
 import { deadlineQueue } from "./deadlines.js";
 import { fingerprint } from "./identity.js";
 import { interestsIndex, observeInterests } from "./interests.js";
-import { checkpoints, markObservation, writeCheckpoint } from "./observation.js";
+import { checkpoints as defaultQueue, type Signal, markObservation, writeCheckpoint } from "./observation.js";
 import { subscriptionScope, subscriptionState } from "./owned.js";
 import { intervalQuery, entryKey, prepareRule } from "./rule.js";
-import { prepareMembers, retireRule, saveBaseline } from "./runner.js";
+import { prepareMembers, retireRule, saveBaseline, stateOf } from "./runner.js";
 import type { SubscriptionSource } from "./delivery.js";
-import type { ObservedQuery } from "./types.js";
+import type { ObservedQuery, RunState } from "./types.js";
 
 interface Registration {
     readonly object: string;
@@ -37,8 +42,28 @@ interface Registration {
     readonly definition: SubscriptionDefinition;
     readonly interests: readonly string[];
 }
-const registrations = Table.make<Registration>({ name: "party-stack:subscription:registrations" });
-const installed = Table.make<string>({ name: "party-stack:subscription:schema" });
+const defaultRegistrations = Table.make<Registration>({ name: "party-stack:subscription:registrations" });
+const unavailable = (reason: string) =>
+    new RuntimeError({ operation: "subscription", cause: new Error(reason) });
+
+/** Transfer a retired in-process rule into an application migration. The
+ * old owner must be stopped. Require the transaction that will commit the
+ * replacement data, so a failed upgrade cannot lose any retry deadlines. */
+export const takeLocalSubscription = Effect.fnUntraced(function* (tables: TablesService, name: string) {
+    if ((yield* transactionMode(tables)) !== "readwrite")
+        return yield* unavailable("Migrate subscriptions inside a write transaction.");
+    const states = new Map<string, RunState>();
+    const signal = yield* tables.get(defaultQueue, name, { forUpdate: true });
+    if (!signal) return states;
+    if (yield* tables.get(defaultRegistrations, name))
+        return yield* unavailable("A stored handle must be retired with its owner.");
+    for (const { value } of yield* retireRule(tables, name)) {
+        const state = stateOf(value);
+        if (state) states.set(state.key, state);
+    }
+    return states;
+});
+
 const address = Schema.decodeUnknownEffect(
     Schema.fromJsonString(Schema.Tuple([Schema.String, Schema.Union([Schema.String, Schema.Number])]))
 );
@@ -65,19 +90,28 @@ export const manageSubscriptions = Effect.fn("Subscription.manage")(function* (
     const runtime = yield* Runtime;
     const { tables, scheduler } = runtime;
     const ir = owner.storage.ir;
+    // Older deployments use the runtime's own namespace. Extra inventories
+    // share the transaction and scheduler but never each other's durable queues.
+    const key = (name: string) =>
+        owner.storage.namespace === runtime.namespace
+            ? name
+            : JSON.stringify([name, owner.storage.namespace]);
+    const registrations = Table.make<Registration>({ name: key(defaultRegistrations.name) });
+    const installed = Table.make<string>({ name: key("party-stack:subscription:schema") });
+    const checkpoints = Table.make<Signal>({ name: key(defaultQueue.name) });
     const previous = yield* tables.get(installed, "active");
     if (!manage && previous === undefined) return;
     yield* prepareMembers(tables);
     yield* tables.ensureIndex(registrations, { name: "owner", field: objectField });
     yield* tables.ensureIndex(registrations, interestsIndex);
-    const queue = yield* deadlineQueue(checkpoints, "subscriptions");
-    const write = (id: string) => writeCheckpoint(tables, scheduler.refresh, id, true);
+    const queue = yield* deadlineQueue(checkpoints, key("subscriptions"));
+    const write = (id: string) => writeCheckpoint(tables, scheduler.refresh, id, checkpoints);
     const context = yield* Effect.context<Runtime | import("effect").Scope.Scope>();
     const active = new Map<string, Effect.Effect<void, unknown>>();
     const retire = Effect.fnUntraced(function* (id: string) {
         yield* tables.get(checkpoints, id, { forUpdate: true });
         yield* tables.delete(registrations, id);
-        yield* retireRule(tables, id);
+        yield* retireRule(tables, id, checkpoints);
         yield* afterCommit(
             tables,
             Effect.sync(() => {
@@ -127,7 +161,7 @@ export const manageSubscriptions = Effect.fn("Subscription.manage")(function* (
                             ? []
                             : yield* queryInterests(ir, plan.query, undefined, item.user);
                     yield* tables.put(registrations, id, { ...item, path, interests });
-                    yield* markObservation(tables, id, false, true, write(id));
+                    yield* markObservation(tables, id, false, checkpoints, write(id));
                 }
                 if (revision !== undefined) yield* tables.put(installed, "active", revision);
                 else yield* tables.delete(installed, "active");
@@ -152,7 +186,7 @@ export const manageSubscriptions = Effect.fn("Subscription.manage")(function* (
             row ? Effect.void : Effect.fail(rejected())
         ).pipe(Effect.mapError(rejected));
         const install = yield* Effect.try({
-            try: () => prepareRule(ir, source, id, item.definition, guard),
+            try: () => prepareRule(ir, source, id, item.definition, guard, checkpoints),
             catch: rejected,
         });
         const { runDue } = yield* Effect.provide(install, context);
@@ -268,7 +302,7 @@ export const manageSubscriptions = Effect.fn("Subscription.manage")(function* (
         owner,
         tables,
         (where) => tables.query(registrations, { where }),
-        (id, writes) => markObservation(tables, id, false, true, write(id), writes)
+        (id, writes) => markObservation(tables, id, false, checkpoints, write(id), writes)
     );
     yield* queue.attach((id, _signal, now) =>
         Effect.gen(function* () {

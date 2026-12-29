@@ -2,19 +2,18 @@ import {
     implementation,
     immutableDefinition,
     egress as route,
-    onEnter,
     onSchedule,
     projected,
     schema as s,
     type EgressReference,
     type Expression,
 } from "@party-stack/ontology-spec";
-import { deleteObject, subscribe, updateObject } from "@party-stack/ontology-spec/program";
-import { and, eq, lte, ne, now, queryBuilder } from "@party-stack/ontology-spec/query";
+import { updateObject } from "@party-stack/ontology-spec/program";
 import * as q from "@party-stack/ontology-spec/query/ir";
 import { module } from "@party-stack/ontology-storage/module";
 import { workflowActivity } from "@party-stack/ontology-subscriptions";
-import { connectAction, hostedActions, inventory } from "../core/module.js";
+import { connectAction, connectionActions, inventory } from "../core/module.js";
+import { taskType, taskActions, renewal, renewals, renewalTask } from "../core/tasks.js";
 import { connectSchema, type OAuthApplicationRecord, type ServiceInstanceRecord } from "../spec/index.js";
 import { connectionProviders, type ConnectionGrant } from "./bindings.js";
 import type { ProviderOptions } from "../core/backend.js";
@@ -114,7 +113,7 @@ function definition<const E extends Destinations>({
                 ...types.OAuthConnection.fields,
                 ...(oauth && { access: oauth }),
                 ...ownedFields,
-                renewAt: s.optional(s.timestamp()),
+                renewAt: renewal,
             },
         }),
         ApiKeyConnection: s.objectType({
@@ -133,10 +132,7 @@ function definition<const E extends Destinations>({
                 ...ownedFields,
             },
         }),
-        ConnectTask: s.objectType({
-            primaryKey: "id",
-            properties: { id: s.string(), work: s.subscription() },
-        }),
+        ConnectTask: taskType,
     };
 
     // A directory in this authority may allow signup. Connect itself
@@ -147,11 +143,6 @@ function definition<const E extends Destinations>({
     const owner = q.and(member, q.eq(q.field("o", "owner"), q.user()));
     const mine = q.or(manage, owner);
     const activeOwner = q.and(owner, q.eq(q.field("o", "status"), q.literal("active")));
-    const selected = {
-        connectionId: s.objectReference("OAuthConnection"),
-        application: s.objectReference("OAuthApplication"),
-        expiresAt: s.optional(s.timestamp()),
-    };
     const caller = [{ parameter: "principalId", expression: q.user() }];
     return s.ontology({
         id: "party-stack.connect",
@@ -188,21 +179,7 @@ function definition<const E extends Destinations>({
                 parameters: serviceApplication,
                 program: (args) => [createObject("OAuthApplication", args)],
             }),
-            createConnectTask: s.actionType({
-                parameters: { id: s.string(), rule: s.subscriptionDefinition() },
-                program: ({ id, rule }) => [createObject("ConnectTask", { id, work: subscribe(rule) })],
-            }),
-            updateConnectTask: s.actionType({
-                parameters: { task: objectReference("ConnectTask"), rule: s.subscriptionDefinition() },
-                program: ({ task, rule }) => [updateObject(task, { work: subscribe(rule) })],
-            }),
-            removeConnectTask: s.actionType({
-                parameters: { task: objectReference("ConnectTask") },
-                program: ({ task }) => [deleteObject(task)],
-            }),
-            expireCredentials: s.actionType({ parameters: {} }),
-            renewCredential: s.actionType({ parameters: selected }),
-            renewConnection: s.actionType({ parameters: selected, returnType: s.workflowRun() }),
+            ...taskActions(objectReference("ConnectTask")),
         }),
         policy: {
             objects: {
@@ -311,31 +288,15 @@ export function connectModule<const E extends Destinations = {}>(options: Connec
                 throw new TypeError("An interactive client needs a registered redirect URL.");
             return { ...row };
         }) ?? [];
-    const due = queryBuilder<typeof ontology.Type>()
-        .from({ c: "OAuthConnection" })
-        .where(({ c }) => and(eq(c.status, "active"), ne(c.renewAt, undefined), lte(c.renewAt, now())))
-        .select(({ c }) => ({
-            connectionId: c.id,
-            application: c.application,
-            expiresAt: c.accessTokenExpiresAt,
-        }));
-    const actions = Object.fromEntries(hostedActions.map((name) => [name, connectAction(name, true)]));
+    const actions = Object.fromEntries(connectionActions.map((name) => [name, connectAction(name, true)]));
     return module({
         build() {
             const connections = implementation({
                 ontology,
                 indexes: ({ ordered }) => ({
-                    renewals: ordered("OAuthConnection", (c) => [c.renewAt]),
                     byOwner: ordered("OAuthConnection", (c) => [c.owner]),
                 }),
-                actions: {
-                    ...actions,
-                    renewConnection: {
-                        workflow: ({ parameters, applyAction }) => {
-                            applyAction("renewCredential", parameters);
-                        },
-                    },
-                },
+                actions: { ...actions, ...renewals.actions },
                 objects: {
                     ServiceInstance: services,
                     OAuthApplication: applications,
@@ -344,20 +305,13 @@ export function connectModule<const E extends Destinations = {}>(options: Connec
                             id: "expiry",
                             work: onSchedule({ every: { minutes: 10 } }, { actionType: "expireCredentials" }),
                         },
-                        {
-                            id: "renew",
-                            work: onEnter(due, {
-                                actionType: "renewConnection",
-                                includeExisting: true,
-                                concurrency: 4,
-                            }),
-                        },
+                        renewalTask,
                     ],
                 },
             });
             const state = {
                 ...connections,
-                indexes: [...inventory.indexes!, ...connections.indexes!],
+                indexes: [...inventory.indexes!, ...renewals.indexes!, ...connections.indexes!],
                 ...(Object.keys(bindings).length && { bindings }),
             };
             return {

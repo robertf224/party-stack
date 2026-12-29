@@ -241,9 +241,10 @@ account or runs the configured OAuth flow, then calls the same
 `makeAuthenticationClient({ backend, browserAuthentication })` provides Effect-native
 commands and inventory queries. `createAuthenticationClient` is its Promise SDK facade.
 
-`makeConnectBackend` is the lower-level constructor for owners supplying Tables
-and encrypted values directly. Its `store` is trusted native persistence;
-`backend` is the ordinary read/action interface.
+`makeConnectBackend` installs the private Connect module on an existing runtime
+with caller-supplied encrypted values. Its `store` is trusted native persistence.
+`backend` serves reads and actions. Use `makeConnectStore` only when importing
+an older standalone inventory. Close that owner before installing the module.
 
 ## Serve and use it
 
@@ -331,8 +332,11 @@ The host calls `yield* runtime.scheduler.start` after installing its managers an
 deadline sources. Each manager's storage registers GC for its journal and delivery metadata.
 Close the manager's scope before reopening the same namespace on that runtime.
 
-The manager schedules the next PKCE, refresh token or API key expiry on the same alarm.
-Changes to those records update the schedule in the storage transaction. Set
+The device and hosted modules both install private `ConnectTask` objects.
+On device, four indexed queries track the next PKCE, refresh token, exchange lease
+and API key deadlines. A matching entry calls `expireCredentials` once per wake,
+processing up to 100 entries before yielding to other sources. Each inventory
+has its own durable registrations and shares the runtime alarm. Set
 `startMaintenance: false` if the host already handles expiry. Run
 `manager.connect.collectExpired()` for credentials alone or `manager.maintenance.run`
 for a manual pass over both credentials and storage. `maintenance.intervalMs`
@@ -344,10 +348,15 @@ and selected expiry again before contacting the provider. A user sign-in or manu
 renewal can supersede a queued attempt. Machine credentials can retry transient
 failures. If a rotating refresh token may already have been exchanged, unattended
 renewal stops. Verify that account or ask the user to reconnect before a manual
-exchange. For diagnostics, `yield* manager.subscriptions.refresh.state(connectionId)`
-returns the attempt status and next retry time when automatic renewal is enabled.
-The subscription saves no credential values. Background availability depends on
-the runtime's alarm guarantee.
+exchange.
+
+The same `renewConnection` workflow runs in both installations. The device
+owner can query `manager.activity` for `WorkflowRun` status, attempt count
+and next wake. The account inventory stays separate from that projection.
+During upgrade the module transfers queued retry deadlines in the same
+transaction that retires the old consumer. Terminal exchanges stay stopped.
+The subscription saves no credential values. Background availability depends
+on the runtime's alarm guarantee.
 
 `authentication.signOut(account)` invokes the ordinary Connect disconnect actions;
 `authentication.forget(account)` removes the saved row as well. Both use

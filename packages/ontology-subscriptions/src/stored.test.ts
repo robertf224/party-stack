@@ -419,3 +419,57 @@ it.effect("a later tick cannot erase an unconfirmed delivery while the runtime i
         expect(calls).toHaveLength(4);
     })
 );
+
+it.effect(
+    "bounded entry windows yield between batches even if an action continuously refills the window",
+    ({ expect }) =>
+        Effect.gen(function* () {
+            const { session, hook, calls, slot } = yield* setup;
+            const { owner, follow, put, wake } = yield* session;
+            for (const id of ["a", "b", "c"]) yield* put(id);
+            yield* follow(
+                "heads",
+                onEnter(
+                    tickets
+                        .orderBy(({ t }) => t.id)
+                        .limit(1)
+                        .select(({ t }) => ({ ticket: t.id })),
+                    { actionType: "notify", includeExisting: true }
+                )
+            );
+            hook(
+                Effect.orDie(
+                    owner.storage.transaction((tx) =>
+                        tx.delete("Ticket", String(calls.at(-1)!.request.parameters.ticket))
+                    )
+                )
+            );
+            for (const size of [1, 2, 3]) {
+                yield* wake;
+                expect(calls.map((c) => c.request.parameters.ticket)).toEqual(["a", "b", "c"].slice(0, size));
+                expect(slot.at).toBe(0);
+            }
+            yield* wake;
+            expect(calls).toHaveLength(3);
+            expect(slot.at).not.toBe(0);
+        })
+);
+
+it.effect("two owned namespaces on the same runtime register independent subscription queues", () =>
+    Effect.gen(function* () {
+        const { open } = yield* fixture();
+        const runtime = yield* open;
+        for (const namespace of ["north", "south"]) {
+            const owner = yield* makeOwnedBackend({ ir: assignment, namespace }).pipe(
+                Effect.provideService(Runtime, runtime)
+            );
+            yield* manageSubscriptions(
+                owner,
+                (user) => ({ identity: String(user), owner, backend: owner }),
+                (_, projection) => Effect.succeed(projection)
+            ).pipe(Effect.provideService(Runtime, runtime));
+        }
+        yield* runtime.scheduler.start;
+        yield* runtime.scheduler.wake;
+    })
+);

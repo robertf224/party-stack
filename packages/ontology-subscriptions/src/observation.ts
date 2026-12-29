@@ -24,27 +24,32 @@ export interface Signal {
     lease?: string;
 }
 export const checkpoints = Table.make<Signal>({ name: "party-stack:automation:checkpoints" });
-export const forgetObservation = (tables: TablesService, name: string) => tables.delete(checkpoints, name);
+export const forgetObservation = (tables: TablesService, name: string, managed?: Table<Signal>) =>
+    tables.delete(managed ?? checkpoints, name);
 
 const invalid = (reason: string) => new RuntimeError({ operation: "subscription", cause: new Error(reason) });
 
 export const writeCheckpoint =
-    (tables: TablesService, refresh: Effect.Effect<void>, name: string, managed: boolean) =>
+    (tables: TablesService, refresh: Effect.Effect<void>, name: string, managed: Table<Signal> | undefined) =>
     (signal: Signal) =>
         tables
-            .put(checkpoints, name, managed ? { ...signal, managedAt: signal.at ?? undefined } : signal)
+            .put(
+                managed ?? checkpoints,
+                name,
+                managed ? { ...signal, managedAt: signal.at ?? undefined } : signal
+            )
             .pipe(Effect.andThen(refresh));
 
 export const markObservation = Effect.fnUntraced(function* (
     tables: TablesService,
     name: string,
     baseline: boolean,
-    managed: boolean,
+    managed: Table<Signal> | undefined,
     checkpoint: (signal: Signal) => Effect.Effect<void, OntologyStorageError>,
     keys?: QueryWrites,
     executing?: Set<number>
 ) {
-    const previous = yield* tables.get(checkpoints, name, { forUpdate: true });
+    const previous = yield* tables.get(managed ?? checkpoints, name, { forUpdate: true });
     if (managed && !previous) return;
     // The first successful authorized read must establish membership, even
     // when the owner was unavailable during installation and writes followed.
@@ -66,14 +71,15 @@ export const observation = Effect.fnUntraced(function* (
     name: string,
     source: Pick<ObservedQuery<unknown>, "observe" | "recheckMs"> | undefined,
     baseline: boolean,
-    managed = false
+    managed?: Table<Signal>
 ) {
     const { tables, scheduler } = yield* Runtime;
     const interval = source?.recheckMs;
     if (interval !== undefined && (!Number.isSafeInteger(interval) || interval < 100))
         return yield* invalid("The unconditional query interval must be at least 100 milliseconds.");
+    const signals = managed ?? checkpoints;
     const checkpoint = writeCheckpoint(tables, scheduler.refresh, name, managed);
-    const next = tables.get(checkpoints, name).pipe(Effect.map((row) => row?.at ?? null));
+    const next = tables.get(signals, name).pipe(Effect.map((row) => row?.at ?? null));
     const nextWake = (boundary?: number, deadline?: number) =>
         Effect.map(Clock.currentTimeMillis, (now) => {
             const at = Math.min(
@@ -113,7 +119,7 @@ export const observation = Effect.fnUntraced(function* (
         tables.withTransaction(
             Effect.gen(function* () {
                 const start = yield* Clock.currentTimeMillis;
-                const signal = yield* tables.get(checkpoints, name, { forUpdate: true });
+                const signal = yield* tables.get(signals, name, { forUpdate: true });
                 if (signal?.at == null || signal.at > start) return;
                 if (signal.seeding) {
                     yield* checkpoint({ ...signal, at: start + 60_000, lease });
@@ -137,7 +143,7 @@ export const observation = Effect.fnUntraced(function* (
         tables
             .withTransaction(
                 Effect.gen(function* () {
-                    const signal = yield* tables.get(checkpoints, name, { forUpdate: true });
+                    const signal = yield* tables.get(signals, name, { forUpdate: true });
                     if (signal?.lease !== lease || signal.at == null) return;
                     yield* checkpoint({ ...signal, at: 0, lease: undefined });
                 })
@@ -169,7 +175,7 @@ export const observation = Effect.fnUntraced(function* (
             // First activation has a concrete boundary, even before scheduler.start.
             // A cold owner instead picks up matches that appeared while it was down.
             if (seed) {
-                const signal = yield* tables.get(checkpoints, name);
+                const signal = yield* tables.get(signals, name);
                 if (!signal || signal.seeding) return yield* seed;
             }
             yield* invalidate;
@@ -188,7 +194,7 @@ export const observation = Effect.fnUntraced(function* (
         attach,
         duringDispatch,
         nextWake,
-        current: tables.get(checkpoints, name),
-        locked: tables.get(checkpoints, name, { forUpdate: true }),
+        current: tables.get(signals, name),
+        locked: tables.get(signals, name, { forUpdate: true }),
     };
 });

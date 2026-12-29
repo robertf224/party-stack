@@ -26,8 +26,8 @@ export const inventory = implementation({
     }),
 });
 
-export const deviceActions = connectOntology.actionTypes.map((action) => action.name);
-export const hostedActions = [...deviceActions, "expireCredentials", "renewCredential"];
+export const inventoryActions = connectOntology.actionTypes.map((action) => action.name);
+export const connectionActions = [...inventoryActions, "expireCredentials", "renewCredential"];
 /** These operations only write owner state. Any remote logout happens after
  * a successful commit. All other providers run without a storage transaction. */
 export const atomicActions = new Set([

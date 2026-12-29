@@ -1,13 +1,12 @@
 import { BackendError, makePropertyDecryption } from "@party-stack/ontology-backend";
 import { CurrentUser } from "@party-stack/ontology-backend/policy";
 import { and, eq, field } from "@party-stack/ontology-storage";
-import { buildModule } from "@party-stack/ontology-storage/module";
 import { Clock, Effect, Schema } from "effect";
 import { connectOntology } from "../spec/index.js";
 import { withoutApproval } from "./credential.js";
 import { connectError } from "./errors.js";
-import { maintainConnect, type ConnectSchedule } from "./maintenance.js";
-import { atomicActions, connectAction, deviceActions, hostedActions, inventory } from "./module.js";
+import { deviceRelease, type ConnectSchedule } from "./maintenance.js";
+import { atomicActions, connectAction, connectionActions } from "./module.js";
 import { makeOAuthAuthority, oauthOperations } from "./oauthAuthority.js";
 import { makeConnectPersistence, connectStore, connectTransaction, type ConnectStore } from "./store.js";
 import type { ServiceConnector } from "../ServiceConnector.js";
@@ -50,7 +49,7 @@ export type ProviderOptions = {
     readonly services?: readonly ServiceConnector[];
 };
 
-type Owner = Pick<OAuthAuthorityOptions, "values" | "connectionProperties">;
+type Owner = Pick<OAuthAuthorityOptions, "values" | "connectionProperties"> & ConnectSchedule;
 export const makeOperations = Effect.fn("Connect.operations")(function* (
     options: ProviderOptions,
     device?: Owner
@@ -73,6 +72,7 @@ export const makeOperations = Effect.fn("Connect.operations")(function* (
     const config = (store: ConnectStore, values: ConnectCredentialValues): OAuthAuthorityOptions => ({
         values,
         hosted,
+        beforeExpiryMs: device?.autoRefresh?.beforeExpiryMs,
         connectionProperties:
             device?.connectionProperties ??
             (hosted
@@ -141,12 +141,32 @@ export const makeOperations = Effect.fn("Connect.operations")(function* (
                             })).id,
                         };
                     case "renewCredential": {
+                        // An upgrade can disable automatic renewal while a
+                        // previously accepted run is waiting for backoff.
+                        if (!hosted && !device?.autoRefresh) return;
                         const expiresAt = args.expiresAt;
                         if (!expiresAt) return;
-                        yield* connect.refresh(text("connectionId"), {
-                            application: text("application"),
-                            expiresAt: expiresAt as import("temporal-polyfill").Temporal.Instant,
-                        });
+                        yield* connect
+                            .refresh(text("connectionId"), {
+                                application: text("application"),
+                                expiresAt: expiresAt as import("temporal-polyfill").Temporal.Instant,
+                            })
+                            .pipe(
+                                Effect.mapError((error) => {
+                                    // A rejected machine grant has not committed a new credential.
+                                    // Presenting a rotating token permanently removes retryability
+                                    // from this error before it crosses the provider boundary.
+                                    if (error.kind === "Provider" && error.retryable)
+                                        return new BackendError({
+                                            operation: "renewCredential",
+                                            kind: "Unavailable",
+                                            retryable: true,
+                                            actionOutcome: "not-committed",
+                                            message: "Credential renewal was unavailable.",
+                                        });
+                                    return error;
+                                })
+                            );
                         return;
                     }
                     case "refreshConnection":
@@ -342,7 +362,7 @@ export const makeOperations = Effect.fn("Connect.operations")(function* (
         }
     });
     const externalActions: Record<string, ExternalAction & { version: string }> = {};
-    for (const name of hosted ? hostedActions : deviceActions) {
+    for (const name of connectionActions) {
         const { external, version } = connectAction(name, hosted);
         externalActions[external] = atomicActions.has(name)
             ? {
@@ -408,12 +428,6 @@ export const makeConnectBackend = Effect.fn("Connect.backend")(
 
         const { open, externalActions } = yield* makeOperations(options, options);
         const ir = options.ir ?? connectOntology;
-        const actions = Object.fromEntries(
-            [...deviceActions, ...Object.keys(options.actionHandlers ?? {})].map((name) => [
-                name,
-                connectAction(name),
-            ])
-        );
         for (const [name, callback] of Object.entries(options.actionHandlers ?? {})) {
             const { external, version } = connectAction(name);
             externalActions[external] = {
@@ -427,13 +441,19 @@ export const makeConnectBackend = Effect.fn("Connect.backend")(
             };
         }
         const release = yield* Effect.try({
-            try: () => buildModule({ ...inventory, ontology: ir, actions }),
+            try: () => deviceRelease(ir, options, Object.keys(options.actionHandlers ?? {})),
             catch: () => connectBackendError(connectError("Configuration", "Invalid Connect module.")),
         });
-        const { store, backend: persistence } = yield* makeConnectPersistence(options, {
+        const {
+            store,
+            backend: persistence,
+            activity: openActivity,
+        } = yield* makeConnectPersistence(options, {
             release,
             bindings: { externalActions },
+            before: options.autoRefresh?.beforeExpiryMs,
         });
+        const activity = yield* openActivity;
         const { connect } = yield* open(persistence.storage);
         // Only the manager may use the private store. The device transport
         // receives the same authorized action and read methods without it.
@@ -463,8 +483,7 @@ export const makeConnectBackend = Effect.fn("Connect.backend")(
                     ),
             }),
         };
-        const subscriptions = yield* maintainConnect(persistence, connect, options);
-        return { backend, connect, store, subscriptions };
+        return { backend, connect, store, activity };
     },
     Effect.mapError((error) => (error instanceof BackendError ? error : connectBackendError(error)))
 );
