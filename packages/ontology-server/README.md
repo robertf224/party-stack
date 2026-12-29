@@ -36,6 +36,58 @@ public addresses. Each route must verify access before using a URL parameter
 to construct trusted context. A hosted endpoint exposes the projected view.
 To serve an existing backend directly, use one of the roles below.
 
+## Mounts for callbacks, webhooks and installation
+
+A module can export a portable HTTP description alongside its ontology.
+Mount it explicitly on a trusted server. Each request gets a new, authorized view.
+
+```ts
+import { mount, serve, installations } from "@party-stack/ontology-server/http";
+import { router } from "@party-stack/ontology-spec";
+
+const hooks = router(orders, {
+    "/paid": { actionType: "recordPayment" },
+    "/quote": { function: "quote" },
+});
+
+const handle = serve("https://shop.example", {
+    "/v1": {
+        "/orders": mount(hooks, ({ request, body }) =>
+            Effect.flatMap(verifyProvider(request, body), (caller) => orderBinding.get(caller))
+        ),
+        "/account": mount(accounts.http, ({ request }) =>
+            Effect.flatMap(verifySession(request), (caller) => accountBinding.get(caller))
+        ),
+    },
+    "/admin": installations(host),
+});
+```
+
+`handle(request)` returns an Effect that owns the entire request scope.
+Mount paths are exact. A POST accepts up to 1 MiB of JSON matching the
+declared parameters. Authenticate with the headers and the original bytes
+in `body`. For webhooks, verify the provider's signature, freshness and
+delivery identity before opening a view. Actions require an
+`Idempotency-Key` identifying the delivery. Retries use ordinary action
+receipt semantics. Use the RPC transport for streams and file uploads.
+
+Hosted Connect exposes a GET at `/callback`. Register the complete
+`https://shop.example/v1/account/callback` on the OAuth application.
+Start with the normal `beginAuthorization` action. The callback passes
+the URL into `completeAuthorization` under the current account and returns
+the connection ID as JSON. Both the stored attempt and the signed-in
+user must match. Keep callback URLs out of request logs.
+
+The optional admin mount takes a host whose installation policy authenticates
+the HTTP request. The verifier and access policy belong to the server that
+owns the installation. They must be available before the app is installed.
+Publish the graph separately. POST `{ name, release }` to `/admin/plan`
+with the release digest, then send `{ name, release, review }` to
+`/admin/deploy`. The digest in `review` identifies what the user reviewed.
+Deployment repeats authentication and planning, checks the review against the
+current user and target, then asks the host to activate the plan. A changed
+target or a different reviewer returns 409. Review again before retrying.
+
 ## Server roles
 
 `makeOntologyServer` is a scoped, transport-neutral Effect. Configure one binding

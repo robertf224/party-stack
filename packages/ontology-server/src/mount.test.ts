@@ -1,0 +1,289 @@
+import { connectModule } from "@party-stack/connect/server";
+import { BackendError } from "@party-stack/ontology-backend";
+import { objectSubset } from "@party-stack/ontology-backend/subset";
+import { functionProvider, makeHost } from "@party-stack/ontology-host";
+import { implementation, router, schema as s } from "@party-stack/ontology-spec";
+import { eq, literal, user } from "@party-stack/ontology-spec/query/ir";
+import { build } from "@party-stack/ontology-storage/module";
+import { MemoryRuntime, Platform } from "@party-stack/runtime";
+import { Effect } from "effect";
+import { expect, test } from "vite-plus/test";
+import { mount, serve, installations } from "./http.js";
+
+const origin = "https://app.example";
+const credentials = () => {
+    const sessions = new Map<string, string>();
+    const login = (user: string) => {
+        const id = "Bearer " + crypto.randomUUID();
+        sessions.set(id, user);
+        return id;
+    };
+    const authenticate = (request: Request) =>
+        Effect.sync(() => sessions.get(request.headers.get("authorization") ?? ""));
+    const identify = (request: Request) =>
+        Effect.flatMap(authenticate(request), (user) =>
+            user
+                ? Effect.succeed(user)
+                : Effect.fail(
+                      new BackendError({
+                          operation: "authenticate",
+                          kind: "Unauthenticated",
+                          retryable: false,
+                          message: "private login failure",
+                      })
+                  )
+        );
+    return {
+        login,
+        identify,
+        logout: (id: string) => sessions.delete(id),
+        installation: {
+            authenticate,
+            authorize: (user: unknown) => Effect.succeed(user === "admin" || user === "other"),
+        },
+    };
+};
+const post = (path: string, body: unknown, authorization = "", headers: Record<string, string> = {}) =>
+    new Request(origin + path, {
+        method: "POST",
+        headers: { authorization, "Content-Type": "application/json", ...headers },
+        body: JSON.stringify(body),
+    });
+const inspect = (response: Response) =>
+    Effect.promise(() => response.json() as Promise<Record<string, unknown>>);
+const run = <A, E>(effect: Effect.Effect<A, E, import("effect").Scope.Scope | Platform>) =>
+    Effect.runPromise(effect.pipe(Effect.scoped, Effect.provide(Platform.layer(MemoryRuntime.layer))));
+const fields = { id: s.string(), text: s.string() };
+const events = s.ontology({
+    id: "events",
+    user: s.string(),
+    objectTypes: { Event: s.objectType({ primaryKey: "id", properties: fields }) },
+    actionTypes: ({ createObject }) => ({
+        record: s.actionType({ parameters: fields, program: (p) => [createObject("Event", p)] }),
+    }),
+});
+const graph = build(implementation({ ontology: events }));
+test("HTTP review and activation each authenticate, reject caller identities, and pin the reviewer and generation", () =>
+    run(
+        Effect.gen(function* () {
+            const { login, logout, installation } = credentials();
+            const host = yield* makeHost({ installation });
+            const release = yield* host.publish(graph);
+            const http = serve(origin, { "/control": installations(host) });
+            const target = { name: "example", release };
+            const plan = (credential: string) => http(post("/control/plan", target, credential));
+            const user = login("admin");
+            const other = login("other");
+            expect((yield* plan("")).status).toBe(401);
+            expect((yield* plan("Bearer admin")).status).toBe(401);
+            expect((yield* plan(login("reader"))).status).toBe(403);
+            expect((yield* http(post("/control/plan", { ...target, user: "admin" }, user))).status).toBe(400);
+            const res = yield* plan(user);
+            expect(res.status).toBe(200);
+            const body = yield* inspect(res);
+            expect(body.plan).toMatchObject({ installedBy: "admin", expected: null, release });
+            expect(JSON.stringify(body)).not.toContain(user);
+            const deploy = (auth: string, review = body.review) =>
+                http(post("/control/deploy", { ...target, review }, auth));
+            expect((yield* deploy(other)).status).toBe(409);
+            expect((yield* deploy(user, "tampered")).status).toBe(409);
+            logout(user);
+            expect((yield* deploy(user)).status).toBe(401);
+            const fresh = login("admin");
+            const result = yield* deploy(fresh);
+            expect(result.status).toBe(200);
+            expect(yield* inspect(result)).toMatchObject({ installedBy: "admin", generation: 1 });
+            expect((yield* deploy(fresh)).status).toBe(409);
+            const local = yield* makeHost<Request>();
+            const closed = serve(origin, { "/": installations(local) });
+            expect((yield* closed(post("/plan", target, fresh))).status).toBe(401);
+        })
+    ));
+test("a nested webhook keeps the original bytes for verification and invokes only its declared action", () =>
+    run(
+        Effect.gen(function* () {
+            const { login, identify } = credentials();
+            const token = login("source");
+            const host = yield* makeHost();
+            yield* host.deploy("events", graph);
+            const binding = yield* host.bind("events", events);
+            const hooks = router(events, { "/new": { actionType: "record" } });
+            let verified = "";
+            const inbox = mount(hooks, ({ request, body }) =>
+                Effect.gen(function* () {
+                    const user = yield* identify(request);
+                    verified = new TextDecoder().decode(body);
+                    return yield* binding.get({ user });
+                })
+            );
+            const http = serve(origin, { "/api": { "/hooks": inbox } });
+            const path = "/api/hooks/new";
+            const data = { id: "id-1", text: "Delivery" };
+            const headers = { "idempotency-key": "delivery-id" };
+            const send = (value: unknown) => http(post(path, value, token, headers));
+            const failed = yield* http(post(path, data, "bad", headers));
+            expect(failed.status).toBe(401);
+            expect(yield* Effect.promise(() => failed.text())).toBe("");
+            expect((yield* http(post(path, data, token))).status).toBe(400);
+            expect(
+                (yield* http(post(path, data, token, { ...headers, origin: "https://untrusted.example" })))
+                    .status
+            ).toBe(403);
+            expect((yield* send({ ...data, action: "somethingElse" })).status).toBe(400);
+            expect((yield* send(data)).status).toBe(204);
+            expect(verified).toBe(JSON.stringify(data));
+            expect((yield* send(data)).status).toBe(204);
+            expect((yield* send({ ...data, text: "changed" })).status).not.toBe(204);
+            expect((yield* send({ ...data, text: "A".repeat(1024 * 1024) })).status).toBe(413);
+            expect((yield* http(new Request(origin + path))).status).toBe(405);
+            expect((yield* http(post("/other" + path, data, token, headers))).status).toBe(404);
+            expect(
+                (yield* (yield* binding.get({ user: "source" })).backend.query(
+                    objectSubset("Event")
+                )).rows.map((r) => r.value)
+            ).toEqual([data]);
+            expect(() => serve(origin, { "/api": { "/hooks": inbox }, "/api/hooks": inbox })).toThrow(
+                /Duplicate/
+            );
+        })
+    ));
+test("a mounted OAuth callback uses the signed-in owner's ordinary Connect action exactly once", () =>
+    run(
+        Effect.gen(function* () {
+            const { login, identify, installation } = credentials();
+            const redirectUrl = origin + "/tools/account/callback";
+            const app = connectModule({
+                instances: [
+                    { id: "crm", title: "Example", service: "test", instanceUrl: "https://crm.example" },
+                ],
+                applications: [
+                    {
+                        id: "personal",
+                        title: "User",
+                        serviceInstance: "crm",
+                        clientId: "public",
+                        flow: "authorization-code",
+                        redirectUrl,
+                    },
+                ],
+                manage: eq(user(), literal("admin")),
+                use: literal(true),
+            });
+            let exchanges = 0;
+            const drivers = yield* app.providers({
+                oauth: () =>
+                    Effect.succeed({
+                        refresh: () => Effect.die("unexpected"),
+                        clientCredentials: Effect.die("unexpected"),
+                        authorizationUrl: ({ state }) => Effect.succeed("https://id.example/?state=" + state),
+                        exchange: () =>
+                            Effect.sync(() => {
+                                exchanges++;
+                                return { userId: "customer", accessToken: "provider-secret" };
+                            }),
+                    }),
+            });
+            const host = yield* makeHost({ ...drivers, installation });
+            yield* host.deploy("account", build(app.connections), {
+                credential: post("/", {}, login("admin")),
+            });
+            const binding = yield* host.bind("account", app.connections.ontology);
+            const http = serve(origin, {
+                "/tools": {
+                    "/account": mount(app.http, ({ request }) =>
+                        Effect.flatMap(identify(request), (user) => binding.get({ user }))
+                    ),
+                },
+            });
+            const alice = login("alice");
+            const view = yield* binding.get({ user: "alice" });
+            const receipt = yield* view.backend.applyAction({
+                id: "open",
+                name: "beginAuthorization",
+                parameters: { applicationId: "personal", redirectUrl },
+            });
+            const state = (receipt.result as { id: string }).id;
+            const url = redirectUrl + "?state=" + state + "&code=opaque-example";
+            const callback = (authorization: string, path = url) =>
+                http(new Request(path, { headers: { authorization } }));
+            expect((yield* callback("")).status).toBe(401);
+            expect((yield* callback(alice, url + "&state=" + state)).status).toBe(400);
+            expect((yield* callback(alice, url.replace("app.example", "other.example"))).status).toBe(400);
+            expect((yield* callback(login("bob"))).status).toBeGreaterThanOrEqual(400);
+            expect(exchanges).toBe(0);
+            const response = yield* callback(alice);
+            expect(response.status).toBe(200);
+            expect(response.headers.get("cache-control")).toBe("no-store");
+            const data = yield* inspect(response);
+            expect(Object.keys(data)).toEqual(["connectionId"]);
+            expect(JSON.stringify(data)).not.toMatch(/opaque-example|provider-secret/);
+            expect(yield* inspect(yield* callback(alice))).toEqual(data);
+            expect(exchanges).toBe(1);
+        })
+    ));
+
+test("function routes validate against the current bound projection and encode a single result", () =>
+    run(
+        Effect.gen(function* () {
+            const { login, identify } = credentials();
+            const token = login("caller");
+            const functions = s.ontology({
+                id: "pricing",
+                user: s.string(),
+                functions: {
+                    price: s.functionSignature({
+                        parameters: { amount: s.integer() },
+                        returnType: s.integer(),
+                    }),
+                },
+            });
+            const routes = router(functions, { "/price": { function: "price" } });
+            let calls = 0;
+            const host = yield* makeHost({
+                providers: [
+                    functionProvider("double", {
+                        version: "1",
+                        run: (_, { amount }) =>
+                            Effect.sync(() => {
+                                calls++;
+                                return Number(amount) * 2;
+                            }),
+                    }),
+                ],
+            });
+            yield* host.deploy(
+                "pricing",
+                build(
+                    implementation({
+                        ontology: functions,
+                        functions: { price: { external: "double", version: "1" } },
+                    })
+                )
+            );
+            const binding = yield* host.bind("pricing", functions);
+            const api = serve(origin, {
+                "/": mount(routes, ({ request }) =>
+                    Effect.flatMap(identify(request), (user) => binding.get({ user }))
+                ),
+            });
+            expect((yield* api(post("/price", { amount: "5" }, token))).status).toBe(400);
+            expect(yield* inspect(yield* api(post("/price", { amount: 5 }, token)))).toBe(10);
+            expect(calls).toBe(1);
+            const more = s.ontology({
+                id: "stream",
+                functions: {
+                    watch: s.functionSignature({ parameters: {}, returnType: s.stream(s.string()) }),
+                },
+            });
+            expect(() => router(more, { "/": { function: "watch" } })).toThrow(/single-result/);
+            expect(() =>
+                router(functions, {
+                    // @ts-expect-error Only functions in the supplied contract can be selected.
+                    "/": { function: "somethingElse" },
+                })
+            ).toThrow(/single-result/);
+            expect(() =>
+                router(events, { "/": { actionType: "record", callback: { url: "unknown" } } })
+            ).toThrow(/string parameter/);
+        })
+    ));

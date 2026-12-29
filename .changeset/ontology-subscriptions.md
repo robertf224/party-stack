@@ -5,6 +5,7 @@
 "@party-stack/ontology": minor
 "@party-stack/ontology-storage": minor
 "@party-stack/ontology-host": minor
+"@party-stack/ontology-server": minor
 "@party-stack/foundry-ontology": minor
 "@party-stack/ontology-replica": minor
 "@party-stack/connect": minor
@@ -34,3 +35,5 @@ Install hosted Connect with `connectModule(options)`. Call module factories with
 Bind a row-scoped egress provider to an owned backend with `OwnedEgressProvider.bind`. Hosted Connect can issue per-account HTTP and WebSocket grants backed by the installed inventory. Each request still needs a visible grant and a matching origin. Replacing a login clears approvals.
 
 Use `workflows().action` as the `component` of an action with a typed `run` builder. Each release contains a private implementation and delivery callbacks. The host accepts independently authored components with the same transaction, recovery and projection rules. Deployment plans list `deferredActions`. A stream can deliver validated batches to a private component action. Use `Scheduler.waitUntil` after a durable claim to keep the wake alive while later deadlines proceed. Explicit clears now remove optional fields from committed and predicted objects.
+
+Export portable HTTP routes with `router`. Mount authenticated views through `@party-stack/ontology-server/http`. Hosted Connect exports `http` for its OAuth callback. Use `installations(host)` to review and install published releases under the authenticated request.

@@ -37,3 +37,5 @@ export const toWebHandler = <E>(layer: Layer.Layer<OntologyHttpServer, E>) =>
         ),
         layer
     );
+
+export { mount, serve, installations, type IngressRequest, type Mount } from "./mount.js";

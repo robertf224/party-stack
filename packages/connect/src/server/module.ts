@@ -1,5 +1,6 @@
 import {
     implementation,
+    router,
     immutableDefinition,
     egress as route,
     onSchedule,
@@ -336,6 +337,11 @@ export function connectModule<const E extends Destinations = {}>(options: Connec
             };
             return {
                 connections: state,
+                // A stored attempt binds the registered URL and user. No
+                // handle to the unprojected credential inventory crosses HTTP.
+                http: router(ontology, {
+                    "/callback": { actionType: "completeAuthorization", callback: { url: "callbackUrl" } },
+                }),
                 // Build the driver's side of exactly these grants on the trusted
                 // host. Only the resource graph enters the portable release.
                 providers: (options: ProviderOptions) => connectionProviders(options, grants),
