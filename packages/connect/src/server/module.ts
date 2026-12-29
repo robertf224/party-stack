@@ -40,7 +40,7 @@ const serviceApplication = {
 const common = ["id", "owner", "title", "userId", "status"] as const;
 const accounts = {
     OAuthConnection: [...common, "application", "accessTokenExpiresAt", "renewAt"],
-    ApiKeyConnection: [...common, "serviceInstance", "expiresAt"],
+    ApiKeyConnection: [...common, "serviceInstance", "expiresAt", "shared"],
     ExternalSessionConnection: [...common, "serviceInstance", "expiresAt"],
 } as const;
 const instances = Object.keys(types.ServiceInstance.fields);
@@ -103,7 +103,7 @@ export interface ConnectModuleOptions<E extends Destinations = Destinations> {
     readonly use?: Expression;
     /** An ordinary authenticated account installs and runs this module. */
     readonly serviceUser: string;
-    /** Who can see approved machine connections. Defaults to administrators.
+    /** Who can use approved machine connections and explicitly shared API keys. Defaults to administrators.
      * No personal login is made shared by this permission. */
     readonly useShared?: Expression;
     readonly instances?: readonly ConnectInstance[];
@@ -146,6 +146,7 @@ function definition<const E extends Destinations>({
             ...types.ApiKeyConnection.options,
             properties: {
                 ...types.ApiKeyConnection.fields,
+                shared: s.optional(s.boolean()),
                 ...(keys && { access: keys.property }),
                 ...ownedFields,
             },
@@ -172,7 +173,10 @@ function definition<const E extends Destinations>({
     const shared = q.and(
         authenticated,
         useShared ?? allowAdmin,
-        q.eq(q.field("o", "owner"), q.literal(serviceUser)),
+        q.eq(q.field("o", "owner"), q.literal(serviceUser))
+    );
+    const sharedOAuth = q.and(
+        shared,
         q.exists({
             from: { source: { objectType: "OAuthApplication" }, binding: "app" },
             where: q.and(
@@ -181,6 +185,12 @@ function definition<const E extends Destinations>({
             ),
         })
     );
+    const sharedKey = q.and(shared, q.eq(q.field("o", "shared"), q.literal(true)));
+    const readers = {
+        OAuthConnection: sharedOAuth,
+        ApiKeyConnection: sharedKey,
+        ExternalSessionConnection: q.literal(false),
+    };
     const owner = q.and(member, q.eq(q.field("o", "owner"), q.user()));
     const mine = q.or(manage, owner);
     const active = q.eq(q.field("o", "status"), q.literal("active"));
@@ -223,6 +233,7 @@ function definition<const E extends Destinations>({
                 parameters: {
                     serviceInstanceId: objectReference("ServiceInstance"),
                     apiKey: s.encrypted(s.string()),
+                    shared: s.optional(s.boolean()),
                 },
                 returnType: s.struct({ connectionId: objectReference("ApiKeyConnection") }),
             }),
@@ -299,10 +310,7 @@ function definition<const E extends Destinations>({
                     // Every grant must retain required fields such as application.
                     ...(Object.keys(accounts) as Account[]).flatMap((type) => {
                         const fields = accounts[type];
-                        const activeOwner = q.and(
-                            active,
-                            type === "OAuthConnection" ? q.or(owner, shared) : owner
-                        );
+                        const activeOwner = q.and(active, q.or(owner, readers[type]));
                         const base = grant(type, fields, mine);
                         return grants[type]
                             ? [base, grant(type, [...fields, "access"], activeOwner, type + "Access")]
@@ -346,7 +354,13 @@ function definition<const E extends Destinations>({
                     ),
                 },
                 { actionType: "completeAuthorization", bind: caller, check: member },
-                { actionType: "connectApiKey", check: member },
+                {
+                    actionType: "connectApiKey",
+                    check: q.or(
+                        manage,
+                        q.and(member, q.eq(q.coalesce(q.input("shared"), q.literal(false)), q.literal(false)))
+                    ),
+                },
                 { actionType: "attachExternalSession", check: member },
                 ...Object.entries({
                     Connection: "OAuthConnection",

@@ -6,7 +6,7 @@ import { Type, type EgressReference, type OntologyIR } from "@party-stack/ontolo
 import { eq, literal, user, sub, selectField, field } from "@party-stack/ontology-spec/query/ir";
 import { build } from "@party-stack/ontology-storage/module";
 import { MemoryRuntime, Platform } from "@party-stack/runtime";
-import { Effect } from "effect";
+import { Effect, Fiber } from "effect";
 import { expect, test } from "vite-plus/test";
 import { makeSalesforceBackend } from "./connect.js";
 
@@ -73,6 +73,23 @@ test("a shared external client app signs actual Salesforce adapter queries and s
     const requests: { path: string; auth: string | null; body: string }[] = [];
     const grants: URLSearchParams[] = [];
     const secret = "synthetic-secret";
+    const barrier = (participants = 1) => {
+        let open!: () => void;
+        const done = new Promise<void>((resolve) => {
+            open = resolve;
+        });
+        return {
+            done,
+            arrive() {
+                if (--participants === 0) open();
+                return done;
+            },
+        };
+    };
+    const burst = 8;
+    let reject: { auth: string; together: ReturnType<typeof barrier> } | undefined;
+    const refreshing = barrier();
+    const continueRenewal = barrier();
     let expireRead = true,
         expireWrite = false;
     const network = egressProvider("org", {
@@ -85,6 +102,10 @@ test("a shared external client app signs actual Salesforce adapter queries and s
                 if (path === tokenPath) {
                     const fields = new URLSearchParams(body);
                     grants.push(fields);
+                    if (grants.length === 5) {
+                        await refreshing.arrive();
+                        await continueRenewal.done;
+                    }
                     if (fields.has("scope"))
                         return Response.json({ error: "invalid_scope" }, { status: 400 });
                     // No refresh token or expires_in in a typical response.
@@ -97,6 +118,16 @@ test("a shared external client app signs actual Salesforce adapter queries and s
                     });
                 }
                 requests.push({ path, auth: request.headers.get("Authorization"), body });
+                if (
+                    path === data + "/query" &&
+                    reject &&
+                    request.headers.get("Authorization") === reject.auth
+                ) {
+                    await reject.together.arrive();
+                    return Response.json([{ message: "expired", errorCode: "INVALID_SESSION_ID" }], {
+                        status: 401,
+                    });
+                }
                 if (path === data + "/query" && !expireRead)
                     return Response.json({ done: true, records: [], totalSize: 0 });
                 if (path === data + "/sobjects/Lead" && !expireWrite)
@@ -191,16 +222,46 @@ test("a shared external client app signs actual Salesforce adapter queries and s
                 expect(yield* Effect.isFailure(backend.applyAction({ ...form, id: "submit-2" }))).toBe(true);
                 expect(requests).toHaveLength(4);
                 expect(grants).toHaveLength(3);
+                // Two separately opened handles for the same shared account
+                // see the same expired grant. Only the issuer may renew it.
+                const parallel = yield* (yield* binding.get({ user: "forms" })).egress!.open(handle);
+                // Hold each expired response until every reader has used
+                // that credential. No timing assumptions about the scheduler.
+                const together = (n: number) =>
+                    Effect.forEach(
+                        Array.from({ length: n }, (_, i) => (i % 2 ? parallel : egress)),
+                        (access) =>
+                            Effect.result(
+                                access.fetch(data + "/query").pipe(Effect.map((res) => res.status))
+                            ),
+                        { concurrency: "unbounded" }
+                    );
+                reject = { auth: "Bearer token-3", together: barrier(burst) };
+                const batch = yield* together(burst);
+                expect(batch.map((r) => (r._tag === "Success" ? r.success : r.failure.kind))).toEqual(
+                    Array(burst).fill(200)
+                );
+                expect(grants).toHaveLength(4);
+                expect(requests.filter((r) => r.auth === "Bearer token-3")).toHaveLength(burst);
+                expect(requests.filter((r) => r.auth === "Bearer token-4")).toHaveLength(burst);
+                // Pull approvals after renewal has started. Neither the
+                // exchange owner nor the waiter may reissue the request.
+                reject = { auth: "Bearer token-4", together: barrier(2) };
+                const pending = yield* Effect.forkScoped(together(2));
+                yield* Effect.promise(() => refreshing.done);
+                yield* consent([]);
+                yield* Effect.promise(() => continueRenewal.arrive());
+                expect((yield* Fiber.join(pending)).map((r) => r._tag)).toEqual(["Failure", "Failure"]);
+                expect(requests.filter((r) => r.auth === "Bearer token-5")).toHaveLength(0);
                 for (const grant of grants)
                     expect(Object.fromEntries(grant)).toEqual({
                         client_id: clientId,
                         client_secret: secret,
                         grant_type: "client_credentials",
                     });
-                yield* consent([]);
                 expect(yield* Effect.isFailure(backend.applyAction({ ...form, id: "submit-3" }))).toBe(true);
-                expect(requests).toHaveLength(4);
-                expect(grants).toHaveLength(3);
+                expect(requests).toHaveLength(6 + burst * 2);
+                expect(grants).toHaveLength(5);
             })
         ).pipe(Effect.provide(Platform.layer(MemoryRuntime.layer)))
     );

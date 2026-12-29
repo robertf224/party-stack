@@ -106,6 +106,24 @@ const response = await crm.fetch("/services/data/v65.0/sobjects/Lead", {
 
 The [Salesforce adapter test](../salesforce-ontology/src/hosted.test.ts) exercises a full query and submission using an opened grant. Replacing a login clears its approvals. `setOAuthAccess({ connection, allow: [] })` stops further use, including by already-open clients. Credential rotation is checked on every request. A rejected GET or HEAD can be retried once after renewal. Writes require a new explicit attempt.
 
+When several requests encounter an expired token, one exchange claims the connection. Other callers wait for the saved grant to change, then recheck their own access. They never receive the exchange owner's token directly. If the issuer cannot establish that a replacement was committed, the other requests fail. An interrupted exchange with a rotating refresh token can require reconnection.
+
+### Share an API key
+
+For a service with an `apiKey.identity` endpoint, declare an egress slot for `ApiKeyConnection` and set `useShared` to the policy for its consumers. An operator with `manage` permission can create a service-owned key, then approve that slot.
+
+```ts
+const apiKey = await operator.encrypt("connectApiKey", "apiKey", key);
+const { result } = await operator.actions.connectApiKey({
+    serviceInstanceId: "directory",
+    apiKey,
+    shared: true,
+});
+await operator.actions.setApiKeyAccess({ connection: result.connectionId, allow: ["lookup"] });
+```
+
+Omit `shared` to store a personal key. An existing personal key stays private even if the same upstream account is used for both. Replacing the shared key clears approvals. Send an empty `allow` list to revoke access.
+
 ### Connect a personal account
 
 For an interactive provider, declare `oauth.authorize`, `oauth.token` and `oauth.identity` on the instance. The identity path returns an account ID (`sub` by default). Register an `authorization-code` application with a fixed `redirectUrl`, and provision its client secret if the provider requires one. Mount the module's `http` router under that callback prefix and resolve the actual application session on each request.

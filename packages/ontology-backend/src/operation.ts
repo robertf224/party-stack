@@ -3,7 +3,7 @@ import { handleTypes, userObjectName } from "@party-stack/ontology-spec/utils";
 import { QuerySchema } from "@party-stack/ontology-storage";
 import { moduleFingerprint, operationOwner, type OperationInput } from "@party-stack/ontology-storage/module";
 import { Table } from "@party-stack/ontology-storage/tables";
-import { Clock, Effect, Schema, Scope, Semaphore } from "effect";
+import { Clock, Effect, Option, Queue, Schema, Scope, Semaphore } from "effect";
 import { EncryptedValueSchema } from "./encrypted.js";
 import { BackendError } from "./errors.js";
 import { actionInputs } from "./inputEncryption.js";
@@ -28,12 +28,14 @@ const fields = Schema.Record(Schema.String, Schema.Unknown);
 const key = Schema.Union([Schema.String, Schema.Finite]);
 const type = Schema.NonEmptyString;
 const read = Schema.Union([Schema.Struct({ type, key }), Schema.Struct({ type, query: QuerySchema })]);
+const readSet = Schema.Array(Schema.Struct({ request: read, version: Schema.String }));
 const message = Schema.Union([
     Schema.Struct({ kind: Schema.Literal("now") }),
     Schema.Struct({ kind: Schema.Literal("read"), request: read }),
+    Schema.Struct({ kind: Schema.Literal("changed"), reads: readSet, until: Schema.Finite }),
     Schema.Struct({
         kind: Schema.Literal("commit"),
-        reads: Schema.Array(Schema.Struct({ request: read, version: Schema.String })),
+        reads: readSet,
         writes: Schema.Array(
             Schema.Union([Schema.Struct({ type, key }), Schema.Struct({ type, value: fields })])
         ),
@@ -199,6 +201,12 @@ export function operationAction(
             for (const row of rows) remember(req.type, row.value);
             return rows.map((r) => r.value);
         });
+        const changed = Effect.fnUntraced(function* (view: OwnedReadTransaction, reads: typeof readSet.Type) {
+            for (const check of reads) {
+                if (moduleFingerprint(yield* select(view, check.request)) !== check.version) return true;
+            }
+            return false;
+        });
         const invocation = yield* CurrentInvocation;
         const issued = phase === "atomic" ? [] : (binding.egress ?? []);
         const scope = yield* Effect.scope;
@@ -218,6 +226,26 @@ export function operationAction(
                 case "read": {
                     const value = yield* inspect((view) => select(view, command.request));
                     return yield* send({ version: moduleFingerprint(value), value });
+                }
+                case "changed": {
+                    if (atomic || phase !== "effect" || !command.reads.length) return yield* denied();
+                    const different = inspect((view) => changed(view, command.reads));
+                    if (!command.until) return yield* send(yield* different);
+                    const wait = Effect.scoped(
+                        Effect.gen(function* () {
+                            // Additional action grants may depend on any type.
+                            // Register before comparing to cover an intervening
+                            // commit. Never keep a transaction open while parked.
+                            const signal = yield* Queue.sliding<void>(1);
+                            yield* storage.observeWrites("*", {
+                                afterCommit: () => Effect.asVoid(Queue.offer(signal, undefined)),
+                            });
+                            while (!(yield* different)) yield* Queue.take(signal);
+                        })
+                    );
+                    const remaining = command.until - (yield* Clock.currentTimeMillis);
+                    if (remaining <= 0) return yield* send(false);
+                    return yield* send(Option.isSome(yield* Effect.timeoutOption(wait, remaining)));
                 }
                 case "encrypt": {
                     if (!crypto) return yield* failure("InvalidConfiguration");
@@ -279,10 +307,7 @@ export function operationAction(
                     if (phase === "cleanup" && command.writes.length) return yield* denied();
                     const commit = Effect.fnUntraced(function* (tx: OwnedStorageTransaction) {
                         const view = yield* auth(tx);
-                        for (const check of command.reads) {
-                            if (moduleFingerprint(yield* select(view, check.request)) !== check.version)
-                                return yield* conflict();
-                        }
+                        if (yield* changed(view, command.reads)) return yield* conflict();
                         for (const edit of command.writes) {
                             const def = objects.get(edit.type);
                             if (!def) return yield* denied();

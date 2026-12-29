@@ -1,5 +1,4 @@
-import { interestKey, objectDocument, type QueryWrites } from "@party-stack/ontology-backend/query";
-import { objectSubset } from "@party-stack/ontology-backend/subset";
+import { interestKey, type QueryWrites } from "@party-stack/ontology-backend/query";
 import { contains, field, or, type Filter, type Key } from "@party-stack/ontology-storage";
 import { Effect } from "effect";
 import type { BackendError } from "@party-stack/ontology-backend";
@@ -16,8 +15,7 @@ export function observeInterests(
     find: (where: Filter) => Effect.Effect<readonly { key: Key }[], BackendError | OntologyStorageError>,
     mark: (id: string, writes: QueryWrites) => Effect.Effect<void, BackendError | OntologyStorageError>
 ) {
-    const all = objectDocument(owner.storage.ir.objectTypes.map((o) => objectSubset(o.name)));
-    return owner.storage.observeWrites(all, {
+    return owner.storage.observeWrites("*", {
         tables,
         inTransaction: (writes) =>
             Effect.gen(function* () {

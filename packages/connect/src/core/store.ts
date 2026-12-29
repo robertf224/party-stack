@@ -37,7 +37,7 @@ export type Records = {
         renewAt?: OAuthConnectionRecord["accessTokenExpiresAt"];
     };
     OAuthAuthorizationAttempt: OAuthAuthorizationAttemptRecord;
-    ApiKeyConnection: ApiKeyConnectionRecord & { owner?: string };
+    ApiKeyConnection: ApiKeyConnectionRecord & { owner?: string; shared?: boolean };
     ExternalSessionConnection: ExternalSessionConnectionRecord & {
         owner?: string;
         credential?: import("@party-stack/ontology-spec/values").Encrypted<string>;

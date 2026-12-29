@@ -40,6 +40,13 @@ export interface OperationContext {
     readonly caller?: string | number;
     readonly now: () => Promise<number>;
     readonly transaction: <A>(body: (state: OperationState) => Promise<A>) => Promise<A>;
+    /** Wait during an effect operation for a condition on its authorized
+     * reads. The predicate can run repeatedly and must be pure. A timeout
+     * returns false. The wait ends with the invocation and holds no writes. */
+    readonly waitFor: (
+        predicate: (state: Pick<OperationState, "get" | "query">) => Promise<boolean>,
+        options: { timeoutMs: number }
+    ) => Promise<boolean>;
     readonly encrypted: {
         encrypt<T>(value: T): Promise<Encrypted<T>>;
         decrypt<T>(handle: Encrypted<T>): Promise<T>;
@@ -104,7 +111,7 @@ export function operationHandler(run: Handler, cleanup?: (data: unknown, ctx: Op
             if ("error" in response) throw new OperationError(response.error);
             return response.value;
         };
-        const transaction = async <A>(body: (state: OperationState) => Promise<A>) => {
+        const decide = async <A>(body: (state: OperationState) => Promise<A>) => {
             const reads: Fields[] = [];
             const writes: Fields[] = [];
             const read = async <T>(request: Fields) => {
@@ -139,8 +146,7 @@ export function operationHandler(run: Handler, cleanup?: (data: unknown, ctx: Op
                     },
                 });
                 open = false;
-                if (writes.length || reads.length > 1) await call({ kind: "commit", reads, writes });
-                return result;
+                return { result, reads, writes };
             } finally {
                 open = false;
             }
@@ -148,7 +154,30 @@ export function operationHandler(run: Handler, cleanup?: (data: unknown, ctx: Op
         let pending: { cleanup: unknown } | undefined;
         const api: OperationContext = {
             ...details,
-            transaction,
+            transaction: async (body) => {
+                const { result, reads, writes } = await decide(body);
+                if (writes.length || reads.length > 1) await call({ kind: "commit", reads, writes });
+                return result;
+            },
+            waitFor: async (predicate, { timeoutMs }) => {
+                if (phase !== "effect" || !Number.isSafeInteger(timeoutMs) || timeoutMs < 0)
+                    throw new OperationError("InvalidRequest");
+                const until = Math.min(Number.MAX_SAFE_INTEGER, (await api.now()) + timeoutMs);
+                for (;;) {
+                    const { result, reads } = await decide(({ get, query }) => predicate({ get, query }));
+                    if (result && reads.length <= 1) return true;
+                    if (!reads.length) throw new OperationError("InvalidRequest");
+                    // A positive decision must describe a single snapshot.
+                    // An inconsistent decision gets evaluated again.
+                    const changed = await call<boolean>({
+                        kind: "changed",
+                        reads,
+                        until: result ? 0 : until,
+                    });
+                    if (!changed) return result;
+                    if ((await api.now()) >= until) return false;
+                }
+            },
             now: () => call({ kind: "now" }),
             encrypted: {
                 encrypt: (value) => call({ kind: "encrypt", value }),

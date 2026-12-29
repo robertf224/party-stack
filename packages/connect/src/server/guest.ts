@@ -24,7 +24,7 @@ const unavailable = () => connectError("Storage", "Credential is unavailable.");
 const expired = () => connectError("NeedsAuthentication", "Connection requires a new login.");
 
 const authorize = Effect.fnUntraced(function* (
-    { store, values, now }: ReturnType<typeof state>,
+    { store, values, now, waitFor }: ReturnType<typeof state>,
     connect: OAuthAuthorityService,
     params: Record<string, unknown>
 ) {
@@ -35,35 +35,43 @@ const authorize = Effect.fnUntraced(function* (
     const grant = grants[slot]!;
     const instance = endpoints.find(({ instance }) => instance.id === grant.serviceInstance)?.instance;
     if (!instance) return yield* denied();
+    const approved = (row: object) => {
+        const access = (row as { access?: Record<string, { egress: string }> }).access;
+        return access && Object.hasOwn(access, slot) && access[slot]?.egress === slot;
+    };
     const read = () =>
-        store.transaction(
-            Effect.gen(function* () {
-                const row = yield* store.get(grant.objectType, key);
-                if (!row?.owner || !row.userId || row.status !== "active") return yield* denied();
-                const access = (row as { access?: Record<string, { egress: string }> }).access;
-                if (!access || !Object.hasOwn(access, slot) || access[slot]?.egress !== slot)
-                    return yield* denied();
-                const target =
-                    "application" in row
-                        ? (yield* store.get("OAuthApplication", row.application))?.serviceInstance
-                        : row.serviceInstance;
-                if (target !== instance.id) return yield* denied();
-                const actual = yield* store.get("ServiceInstance", target);
-                if (actual?.instanceUrl !== instance.instanceUrl || actual.service !== instance.service)
-                    return yield* denied();
-                const version = moduleFingerprint([
-                    row.owner,
-                    credentialIdentity(row),
-                    "sessionId" in row ? row.credential?.ciphertext : undefined,
-                ]);
-                const deadline = "application" in row ? row.accessTokenExpiresAt : row.expiresAt;
-                return {
-                    row,
-                    version,
-                    due: deadline !== undefined && deadline.epochMilliseconds <= (yield* now),
-                };
-            })
-        );
+        store
+            .transaction(
+                Effect.gen(function* () {
+                    const row = yield* store.get(grant.objectType, key);
+                    if (!row?.owner || !row.userId || row.status !== "active") return yield* denied();
+                    if (!approved(row)) return yield* denied();
+                    const target =
+                        "application" in row
+                            ? (yield* store.get("OAuthApplication", row.application))?.serviceInstance
+                            : row.serviceInstance;
+                    if (target !== instance.id) return yield* denied();
+                    const actual = yield* store.get("ServiceInstance", target);
+                    if (actual?.instanceUrl !== instance.instanceUrl || actual.service !== instance.service)
+                        return yield* denied();
+                    const version = moduleFingerprint([
+                        row.owner,
+                        credentialIdentity(row),
+                        "sessionId" in row ? row.credential?.ciphertext : undefined,
+                    ]);
+                    const deadline = "application" in row ? row.accessTokenExpiresAt : row.expiresAt;
+                    return {
+                        row,
+                        version,
+                        due: deadline !== undefined && deadline.epochMilliseconds <= (yield* now),
+                    };
+                })
+            )
+            .pipe(
+                // A concurrent exchange can invalidate this read-only decision
+                // at either edge of its claim. Never replay an outbound call.
+                Effect.retry({ times: 2, while: (e) => e.kind === "Storage" && e.retryable })
+            );
     let selected = yield* read();
     if (mode === "check") {
         if (previous !== selected.version || selected.due) return yield* expired();
@@ -73,11 +81,40 @@ const authorize = Effect.fnUntraced(function* (
     if (selected.due || retry) {
         const { row } = selected;
         if (!("application" in row)) return yield* expired();
-        yield* connect.refresh(row.id, {
-            application: row.application,
-            ciphertext: row.accessToken?.ciphertext,
-        });
+        const prior = selected.version;
+        const exchange = yield* Effect.result(
+            connect.refresh(row.id, {
+                application: row.application,
+                ciphertext: row.accessToken?.ciphertext,
+            })
+        );
+        if (Result.isFailure(exchange)) {
+            // Another caller (including scheduled work) may have acquired
+            // the lease before us or won a concurrent transaction. Reread
+            // its result under this call's grant. Never repeat the exchange.
+            const error = exchange.failure;
+            if (error.kind !== "Busy" && error.kind !== "Storage") return yield* error;
+            const settled = yield* Effect.tryPromise({
+                try: () =>
+                    waitFor(
+                        async (tx) => {
+                            const current = await tx.get("OAuthConnection", row.id);
+                            return (
+                                !current?.operationId ||
+                                !approved(current) ||
+                                current.status !== "active" ||
+                                current.owner !== row.owner ||
+                                current.userId !== row.userId
+                            );
+                        },
+                        { timeoutMs: 60_000 }
+                    ),
+                catch: unavailable,
+            });
+            if (!settled) return yield* error;
+        }
         selected = yield* read();
+        if (Result.isFailure(exchange) && prior === selected.version) return yield* exchange.failure;
         if (selected.due || selected.row.owner !== row.owner || selected.row.userId !== row.userId)
             return yield* expired();
     }
@@ -166,7 +203,9 @@ async function execute(parameters: Record<string, unknown>, ctx: OperationContex
         }
         // Machine grants belong to the service that runs Connect.
         // Interactive grants always belong to the originating principal.
-        const ops = yield* logic.open(store, values, name === "connectClientCredentials" ? ctx.user : caller);
+        const shared =
+            name === "connectClientCredentials" || (name === "connectApiKey" && parameters.shared === true);
+        const ops = yield* logic.open(store, values, shared ? ctx.user : caller);
         return name === "authorizeEgress"
             ? yield* authorize(runtime, ops.connect, parameters)
             : yield* ops.apply(request);

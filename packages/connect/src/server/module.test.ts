@@ -518,6 +518,7 @@ test("a slot has a single destination, including after combination and release e
 const accessDeployment = Effect.fnUntraced(function* () {
     const { connections } = connectModule({
         ...options,
+        useShared: eq(user(), literal("bob")),
         egress: { crm: { ...crm, pathPrefix: "/api", methods: ["GET"] } },
     });
     const assembly = owned(
@@ -585,7 +586,7 @@ const accessDeployment = Effect.fnUntraced(function* () {
         ],
     };
     const rows = alice.backend.query(document);
-    return { admin, alice, bob, connection, rows, calls, approve, login, document };
+    return { admin, alice, bob, connection, rows, calls, approve, login, document, binding };
 });
 testHosted(
     "an explicit approval lets the owner use the account and revocation fences an open client",
@@ -842,5 +843,72 @@ testHosted(
         yield* manage(id, []);
         expect(yield* Effect.isFailure(client.fetch("/api/intake"))).toBe(true);
         expect(calls).toEqual(["Bearer machine-token", "Bearer personal-token"]);
+    })
+);
+
+testHosted(
+    "shared keys require an administrator and fresh approval, even for an existing personal account",
+    Effect.gen(function* () {
+        const { admin, alice, bob, connection, approve, calls, login, document, binding } =
+            yield* accessDeployment();
+        const asShared = { ...login, parameters: { ...login.parameters, shared: true } };
+        expect(yield* Effect.isFailure(alice.backend.applyAction(asShared))).toBe(true);
+        yield* admin.backend.applyAction(approve("personal"));
+        expect((yield* bob.backend.query(document)).rows).toEqual([]);
+        const provision = Effect.fnUntraced(function* (who: BoundOntology, key: string, shared?: boolean) {
+            const apiKey = yield* who.backend.encrypted!.encrypt!({
+                actionType: "connectApiKey",
+                parameter: "apiKey",
+                value: key,
+            });
+            const receipt = yield* who.backend.applyAction({
+                ...login,
+                id: crypto.randomUUID(),
+                parameters: { ...login.parameters, apiKey, shared },
+            });
+            return (receipt.result as { connectionId: string }).connectionId;
+        });
+        // The service account itself can still have a private login.
+        const bot = yield* binding.get({ user: serviceUser });
+        const personal = yield* provision(bot, "bot-only");
+        const shared = yield* provision(admin, "organization-key", true);
+        expect(new Set([connection, personal, shared]).size).toBe(3);
+        const allow = (id: string, enabled = true) =>
+            admin.backend.applyAction({
+                name: "setApiKeyAccess",
+                id: crypto.randomUUID(),
+                parameters: { connection: id, allow: enabled ? ["crm"] : [] },
+            });
+        yield* allow(personal);
+        const handle = {
+            egress: "crm",
+            source: { objectType: "ApiKeyConnection", primaryKey: shared, property: "access" },
+        };
+        expect(yield* Effect.isFailure(bob.egress!.open(handle))).toBe(true);
+        yield* allow(shared);
+        const { rows } = yield* bob.backend.query(document);
+        expect(rows).toHaveLength(1);
+        expect(rows).toMatchObject([{ id: shared, access: { crm: handle } }]);
+        expect(JSON.stringify(rows)).not.toMatch(/organization-key|ciphertext|bot-only/);
+        expect(yield* Effect.isFailure(alice.egress!.open(handle))).toBe(true);
+        expect(
+            yield* Effect.isFailure(
+                bob.backend.applyAction({
+                    name: "forgetApiKey",
+                    id: "steal",
+                    parameters: { connectionId: shared },
+                })
+            )
+        ).toBe(true);
+        const client = yield* bob.egress!.open(handle);
+        yield* client.fetch("/api/info");
+        expect(calls.map((c) => c.key)).toEqual(["organization-key"]);
+        expect(yield* provision(admin, "new-organization-key", true)).toBe(shared);
+        expect(yield* Effect.isFailure(client.fetch("/api/info"))).toBe(true);
+        yield* allow(shared);
+        yield* (yield* bob.egress!.open(handle)).fetch("/api/info");
+        yield* allow(shared, false);
+        expect(yield* Effect.isFailure(bob.egress!.open(handle))).toBe(true);
+        expect(calls.map((c) => c.key)).toEqual(["organization-key", "new-organization-key"]);
     })
 );

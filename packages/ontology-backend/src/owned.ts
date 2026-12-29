@@ -233,9 +233,10 @@ export interface OwnedStorageService {
     readonly ir: OntologyIR;
     /** One dependency filter for scoped and durable observers. A durable
      * checkpoint joins the writer's transaction on the same tables. Ephemeral
-     * readers see only successful commits. No private values cross this seam. */
+     * readers see only successful commits. Use "*" when dependencies are
+     * dynamic. Only identities cross this seam. */
     readonly observeWrites: (
-        document: QueryDocument,
+        document: QueryDocument | "*",
         listener:
             | { afterCommit: (writes: QueryWrites) => Effect.Effect<void> }
             | {
@@ -779,7 +780,7 @@ const makeOwnedCore = Effect.fnUntraced(function* (
                         // grant path to its sources, including conditional and nested
                         // reads, without waking on unrelated policy roots. An unknown
                         // dependency still observes every write.
-                        const roots = queryObjectTypes(options.ir, document);
+                        const roots = document === "*" ? undefined : queryObjectTypes(options.ir, document);
                         const types = options.ir.policy
                             ? roots?.flatMap((type) => policyDependencies(options.ir, type))
                             : roots;

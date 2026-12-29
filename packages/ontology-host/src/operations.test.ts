@@ -22,6 +22,7 @@ import {
 } from "@party-stack/ontology-storage/module";
 import { MemoryRuntime, Platform } from "@party-stack/runtime";
 import { Deferred, Effect, Fiber } from "effect";
+import { TestClock } from "effect/testing";
 import { authenticatedHost, session } from "./installation.fixture.js";
 import { egressProvider } from "./index.js";
 import type { Encrypted } from "@party-stack/ontology-spec/values";
@@ -60,13 +61,14 @@ const ir = s.ontology({
         save: s.actionType({ parameters: { id, value: s.string() }, returnType: s.string() }),
         relay: s.actionType({ parameters: { id }, returnType: s.string() }),
         fake: s.actionType({ parameters: { id }, returnType: s.string() }),
+        wait: s.actionType({ parameters: { id }, returnType: s.boolean() }),
     }),
     policy: {
         objects: { select: [fields("Account", ["id"]), fields("Entry", ["id", "owner"], caller)] },
         actions: [
             { actionType: "enroll", check: relay },
             { actionType: "drop", check: relay },
-            ...["save", "relay", "fake"].map((actionType) => ({
+            ...["save", "relay", "fake", "wait"].map((actionType) => ({
                 actionType,
                 check: or(caller, allowed),
                 additionalObjects: { select: [fields("Entry", ["id", "owner", "data"], allowed, "All")] },
@@ -89,6 +91,7 @@ const graph = decodeGraph(
                         runAs: svc,
                     }),
                     fake: operation({ javascript: "code", mode: "effect", runAs: svc }),
+                    wait: operation({ javascript: "code", mode: "effect", runAs: svc }),
                 },
             })
         )
@@ -115,6 +118,7 @@ const launch = Effect.fnUntraced(function* () {
         loadJavaScript: () =>
             Effect.succeed({
                 save: operationHandler(async ({ id, value }, ctx) => {
+                    if (id === "park") await ctx.waitFor(async () => true, { timeoutMs: 10 });
                     calls++;
                     const data = await ctx.encrypted.encrypt(value as string);
                     forged = data;
@@ -131,6 +135,21 @@ const launch = Effect.fnUntraced(function* () {
                     }
                     return (await ctx.env.out!.fetch("/messages", { method: "POST", body: text })).text();
                 }),
+                wait: operationHandler(({ id }, ctx) =>
+                    ctx.waitFor(
+                        async (state) => {
+                            const row = await state.get("Entry", "entry");
+                            if (id === "both") return !!row && (await state.query("Account", {})).length > 0;
+                            if (id === "before") {
+                                await Effect.runPromise(Deferred.succeed(loaded, undefined));
+                                await Effect.runPromise(Deferred.await(resume));
+                            }
+                            if (!row) await Effect.runPromise(Deferred.succeed(loaded, undefined));
+                            return !!row;
+                        },
+                        { timeoutMs: 100 }
+                    )
+                ),
                 fake: operationHandler(async (_, ctx) => ctx.encrypted.decrypt(forged!)),
             }),
     });
@@ -198,4 +217,47 @@ it.effect("revoking the service after decryption prevents a new outbound request
         expect(yield* Fiber.join(call)).toBe(true);
         expect(traffic).toEqual([]);
     }).pipe(Effect.provide(runtime))
+);
+
+const wait = (id: string) => ({ name: "wait", id, parameters: { id } });
+it.effect(
+    "effect decisions compare the read set after registering and take no locks while parked",
+    ({ expect }) =>
+        Effect.gen(function* () {
+            const { alice, loaded, resume } = yield* install;
+            const pending = yield* Effect.forkScoped(alice.applyAction(wait("before")));
+            yield* Deferred.await(loaded);
+            // The change commits after a negative read, before wait registration.
+            yield* alice.applyAction(save);
+            yield* Deferred.succeed(resume, undefined);
+            expect((yield* Fiber.join(pending)).result).toBe(true);
+            expect((yield* alice.applyAction(wait("both"))).result).toBe(true);
+        }).pipe(Effect.provide(runtime))
+);
+
+it.effect("the same operation cannot wait inside an atomic receipt or beyond its bound", ({ expect }) =>
+    Effect.gen(function* () {
+        const { alice, loaded } = yield* install;
+        expect(
+            yield* Effect.isFailure(
+                alice.applyAction({ ...save, parameters: { ...save.parameters, id: "park" } })
+            )
+        ).toBe(true);
+        const pending = yield* Effect.forkScoped(alice.applyAction(wait("expired")));
+        yield* Deferred.await(loaded);
+        yield* TestClock.adjust(101);
+        expect((yield* Fiber.join(pending)).result).toBe(false);
+    }).pipe(Effect.provide(runtime))
+);
+
+it.effect(
+    "a pending read notices revocation in another object type before returning any data",
+    ({ expect }) =>
+        Effect.gen(function* () {
+            const { alice, service, loaded } = yield* install;
+            const pending = yield* Effect.forkScoped(Effect.isFailure(alice.applyAction(wait("revoke"))));
+            yield* Deferred.await(loaded);
+            yield* service.applyAction({ name: "drop", id: "drop", parameters: { account: svc } });
+            expect(yield* Fiber.join(pending)).toBe(true);
+        }).pipe(Effect.provide(runtime))
 );

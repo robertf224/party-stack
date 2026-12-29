@@ -399,6 +399,17 @@ By default an operation uses its caller's identity. To run as a service account,
 
 `mode: "atomic"` joins the caller's write and receipt. It cannot issue network requests inside that transaction. Its optional `afterCommit` cleanup runs in memory and may be lost on a crash. Use durable delivery for required follow-up work. `mode: "effect"` can use its declared `imports` through `ctx.env`. It holds no transaction while waiting for I/O. A `ctx.transaction` reads its inputs before staging edits and rechecks the observed records and query results at commit. A conflict aborts the edits without replaying arbitrary code. Direct effect calls have no durable receipt. Choose a workflow when you need recovery of a multi-step operation.
 
+An effect operation can wait briefly for another caller to finish. For example, two requests may need the same resource. \`ctx.waitFor\` observes the authorized records and queries read by its predicate. The predicate can run repeatedly, so keep it free of side effects. The result is a snapshot. Check again before a protected operation.
+
+\`\`\`ts
+const ready = await ctx.waitFor(async (tx) => {
+const job = await tx.get("Export", id);
+return job?.status === "ready";
+}, { timeoutMs: 5000 });
+\`\`\`
+
+Registration precedes the comparison so an intervening write wakes the caller. The wait returns false on timeout and releases its observation when the call ends. Atomic actions cannot wait. For a wait that must survive process loss, use a workflow's durable \`waitFor\`.
+
 ## Egress in a trusted function
 
 The target supplies a versioned HTTPS driver. Its binding describes public

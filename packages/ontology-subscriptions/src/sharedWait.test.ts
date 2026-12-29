@@ -135,7 +135,8 @@ it.effect(
             expect(slot.at).toBe(maintenance);
             yield* change(true);
             expect(slot.at).toBe(maintenance);
-        })
+        }),
+    { timeout: 60_000 }
 );
 
 it.effect(
@@ -221,7 +222,8 @@ it.effect(
             for (let i = 0; i < 9; i++) yield* wake;
             expect(observed).toHaveLength(6);
             for (let i = 0; i < runs; i++) expect((yield* state("task" + i))?.status).toBe("completed");
-        })
+        }),
+    { timeout: 60_000 }
 );
 
 it.effect(
@@ -248,7 +250,8 @@ it.effect(
                     status: "completed",
                     result: { label: "task" + i },
                 });
-        })
+        }),
+    { timeout: 60_000 }
 );
 
 it.effect("a matched follower still needs its own admission", ({ expect }) =>

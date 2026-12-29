@@ -124,8 +124,15 @@ export const credentialActions = Effect.fn("Connect.credentialActions")(function
                         });
                         if (identity.expiresAt && identity.expiresAt.epochMilliseconds <= (yield* now))
                             return yield* connectError("NeedsAuthentication", "The API key has expired.");
+                        const shared = hosted && args.shared === true;
+                        // A service account's personal key and an explicitly
+                        // shared key may have the same upstream identity.
                         const id = JSON.stringify(
-                            hosted ? [principal, value.id, identity.userId] : [value.id, identity.userId]
+                            shared
+                                ? ["shared", principal, value.id, identity.userId]
+                                : hosted
+                                  ? [principal, value.id, identity.userId]
+                                  : [value.id, identity.userId]
                         );
                         const apiKey = yield* values
                             .encrypt(Schema.String, text("apiKey"))
@@ -136,6 +143,7 @@ export const credentialActions = Effect.fn("Connect.credentialActions")(function
                             );
                         yield* store.put("ApiKeyConnection", {
                             ...owner,
+                            ...(shared && { shared: true }),
                             id,
                             serviceInstance: value.id,
                             userId: identity.userId,

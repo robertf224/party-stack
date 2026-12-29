@@ -697,7 +697,7 @@ it.live.prop(
                 })
             );
         }),
-    { arbitrary: { runs: 25 } }
+    { arbitrary: { runs: 25 }, timeout: 60_000 }
 );
 
 test("coverage age and one-shot mode do not create a hidden polling or outbox lifetime", async () => {

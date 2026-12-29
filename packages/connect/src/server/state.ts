@@ -70,5 +70,5 @@ export function state(ctx: OperationContext) {
         // the property removes it, without a second credential cache to evict.
         evict: () => Effect.void,
     };
-    return { values, store: storeFor(ctx), now: Effect.promise(() => ctx.now()) };
+    return { values, store: storeFor(ctx), now: Effect.promise(() => ctx.now()), waitFor: ctx.waitFor };
 }
