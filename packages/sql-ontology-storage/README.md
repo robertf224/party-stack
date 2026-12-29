@@ -18,8 +18,10 @@ export const makeStorageLayer = Effect.gen(function* () {
 
 Supply an Effect SqlClient layer for SQLite or PostgreSQL. Install an ontology
 module to use [typed tables and compound indexes](./COLUMNS.md). Unversioned models
-keep the generic layout. Their array projections use GIN on PostgreSQL and
-`json_each` on SQLite. A query is paginated in SQL only when its order and
+keep the generic layout. Their array projections use GIN on PostgreSQL.
+On SQLite the first list index installs a shared membership table and three
+triggers that maintain it in the writer's transaction. Opening an older
+database backfills the lists once. A query is paginated in SQL only when its order and
 predicates are exact. Residual filtering always precedes the final limit.
 Both dialects support [exact semijoins and grouped reductions](COLUMNS.md#reducing-results-in-the-database).
 PostgreSQL modules also use native booleans, named domains and flat scalar arrays.

@@ -88,7 +88,8 @@ export function compileQuery(
     query: Query,
     columns?: ObjectColumns,
     parameterOffset = 0,
-    useIndex?: (name: string) => void
+    useIndex?: (name: string) => void,
+    members?: string
 ) {
     const params: (string | number)[] = [];
     const bind = (value: string | number): string => {
@@ -160,12 +161,59 @@ export function compileQuery(
             ? `jsonb_array_length(${arrayIndexExpression(dialect, index.name)})`
             : `COALESCE(json_array_length(projection, '$.${projectionKey(index.name)}'), 0)`;
     };
+    // Collapse alternatives over the same collection into one indexed
+    // lookup. An OR of separate IN subqueries can make SQLite walk every
+    // row of the outer table, even when all subqueries use indexes.
+    const membership = (terms: readonly Filter[]): Fragment | undefined => {
+        if (!terms.length || (!columns && !members)) return;
+        let list: Field | undefined;
+        const values: string[] = [];
+        for (const term of terms) {
+            if (term.kind !== "contains") return;
+            const left = filterOperand(term.value.left);
+            const right = filterOperand(term.value.right);
+            if (left?.kind !== "field" || right?.kind !== "literal" || (list && !sameField(list, left.field)))
+                return;
+            list = left.field;
+            values.push(scalarKey(right.value));
+        }
+        if (!list) return;
+        let relation: string;
+        let predicates = "";
+        if (columns) {
+            const table = columns.member(list);
+            if (!table) return;
+            relation = table;
+            if (columns.shared) predicates = "table_name=" + literal(dialect, columns.spec.table) + " AND ";
+        } else {
+            const index = arrayIndex(list);
+            if (dialect !== "sqlite" || !members || !index) return;
+            useIndex?.(index.name);
+            relation = members;
+            predicates =
+                "table_name=" +
+                literal(dialect, index.table) +
+                " AND index_key=" +
+                literal(dialect, projectionKey(index.name)) +
+                " AND ";
+        }
+        const equality =
+            values.length === 1 ? "= " + bind(values[0]!) : "IN (" + values.map(bind).join(",") + ")";
+        return {
+            sql: `row_key IN (SELECT row_key FROM "${relation.replaceAll('"', '""')}" WHERE ${predicates}value_key ${equality})`,
+            complete: true,
+        };
+    };
     const predicate = (p: Filter): Fragment => {
         const checkpoint = params.length;
         const unsupported = (): Fragment => {
             params.length = checkpoint;
             return unknown;
         };
+        if (p.kind === "or" || p.kind === "contains") {
+            const indexed = membership(p.kind === "or" ? p.value.expressions : [p]);
+            if (indexed) return indexed;
+        }
         if (p.kind === "and" || p.kind === "or") {
             const children = p.value.expressions.map(predicate);
             if (p.kind === "or" && children.some((c) => c.sql === undefined)) return unsupported();
@@ -201,12 +249,6 @@ export function compileQuery(
             const index = arrayIndex(left.field);
             const needle = operand(right);
             if (!needle) return unsupported();
-            const member = columns?.member(left.field);
-            if (member && right.kind === "literal")
-                return {
-                    sql: `row_key IN (SELECT row_key FROM "${member}" WHERE ${columns?.shared ? "table_name=" + literal(dialect, columns.spec.table) + " AND " : ""}value_key = ${needle})`,
-                    complete: true,
-                };
             if (!index) return unsupported();
             useIndex?.(index.name);
             const array = arrayIndexExpression(dialect, index.name);
@@ -476,7 +518,8 @@ export function compileGroupedQuery(
     partition: Field,
     query: Query,
     columns?: ObjectColumns,
-    useIndex?: (name: string) => void
+    useIndex?: (name: string) => void,
+    members?: string
 ) {
     if (query.after) return;
     const partitionExpression =
@@ -490,7 +533,8 @@ export function compileGroupedQuery(
         { ...query, limit: undefined, offset: undefined },
         columns,
         0,
-        useIndex
+        useIndex,
+        members
     );
     if (!plan.complete) return;
     const offset = query.offset ?? 0;

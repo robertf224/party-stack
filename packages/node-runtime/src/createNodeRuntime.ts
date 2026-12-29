@@ -51,7 +51,7 @@ export const make = Effect.fn("NodeRuntime.make")(function* (options: CreateNode
             }),
             (database) => Effect.sync(() => database.close())
         );
-        const sql = yield* SQLite.makeClient(storageDatabase).pipe(
+        const sql = yield* SQLite.makeClient(storageDatabase, { statementCacheSize: 128 }).pipe(
             Effect.provide(Reactivity.layer),
             Effect.mapError((cause) => storageError("sql", "open", cause))
         );

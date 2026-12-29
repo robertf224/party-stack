@@ -147,7 +147,7 @@ export type StatementStats = Map<string, { count: number; prepareMs: number; run
 
 /**
  * One SQLite file per partition exposed through an Effect SQL client with synchronous
- * statements, prepared per call, inside a native exclusive transaction. Memory partitions are
+ * statements cached as in the Node runtime, inside a native exclusive transaction. Memory partitions are
  * discarded with their owner, so a memory reopen is not meaningful.
  */
 export const makePlatform = (
@@ -175,18 +175,19 @@ export const makePlatform = (
             );
             databases.add(database);
             database.exec("PRAGMA journal_mode = WAL");
-            const sql = yield* SQLite.makeClient({
+            const adapter: SQLite.SQLiteDatabase = {
                 exec: (query) => database.exec(query),
                 prepare: (query) => {
                     const started = performance.now();
                     const statement = database.prepare(query);
-                    const prepared = performance.now() - started;
+                    let prepared = performance.now() - started;
                     const record = (ran: number) => {
                         if (!statementStats) return;
                         const shape = query.replace(/'[^']*'/g, "'…'").slice(0, 110);
                         const stats = statementStats.get(shape) ?? { count: 0, prepareMs: 0, runMs: 0 };
                         stats.count++;
                         stats.prepareMs += prepared;
+                        prepared = 0;
                         stats.runMs += ran;
                         statementStats.set(shape, stats);
                     };
@@ -232,7 +233,11 @@ export const makePlatform = (
                         throw error;
                     }
                 },
-            }).pipe(Effect.provide(Reactivity.layer), Effect.orDie);
+            };
+            const sql = yield* SQLite.makeClient(adapter, { statementCacheSize: 128 }).pipe(
+                Effect.provide(Reactivity.layer),
+                Effect.orDie
+            );
             // As the Expo runtime configures it.
             const tables = yield* SqlTables.make({ maxParameters: 900 }).pipe(
                 Effect.provideService(SqlClient.SqlClient, sql),

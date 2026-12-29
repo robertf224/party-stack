@@ -34,6 +34,7 @@ import {
 import * as Postgres from "./postgres.js";
 import { compileProjection } from "./projection.js";
 import { compileSemijoin } from "./semijoin.js";
+import { sqliteMembership } from "./sqliteMembership.js";
 
 /** Bound parameters in one batched statement, unless `maxParameters` says the engine takes more.
  * Some hosted SQLite engines allow only a hundred. */
@@ -88,7 +89,7 @@ export const make = Effect.fnUntraced(function* (
     // Binary collation is part of the portable index/key encoding contract.
     const text = dialect === "pg" ? 'TEXT COLLATE "C"' : "TEXT COLLATE BINARY";
     const q = (identifier: string) => `"${identifier.replaceAll('"', '""')}"`;
-    const run = <A extends object>(statement: Effect.Effect<readonly A[], unknown>) =>
+    const run = <A>(statement: Effect.Effect<A, unknown>) =>
         statement.pipe(
             Effect.mapError((cause) =>
                 storageError("sql", "sql", cause, isSqlError(cause) && cause.isRetryable)
@@ -187,6 +188,8 @@ export const make = Effect.fnUntraced(function* (
                 )
             );
     else yield* initialize;
+    const lists = dialect === "sqlite" ? sqliteMembership(sql, prefix) : undefined;
+    if (lists) yield* run(lists.upgrade);
     if (!shared && dialect === "sqlite") {
         // Storage written by an older version has an index per logical table. Replace them with
         // the shared ones once; the projections they index are unchanged.
@@ -495,7 +498,8 @@ export const make = Effect.fnUntraced(function* (
                                             query,
                                             columns.layouts.get(table.name),
                                             0,
-                                            useIndex
+                                            useIndex,
+                                            lists?.name
                                         );
                                         const selected =
                                             compiled.complete && table.columns
@@ -624,7 +628,8 @@ export const make = Effect.fnUntraced(function* (
                                             partition,
                                             query,
                                             columns.layouts.get(table.name),
-                                            useIndex
+                                            useIndex,
+                                            lists?.name
                                         );
                                         if (!compiled) return Effect.succeed(undefined);
                                         return run(
@@ -983,6 +988,12 @@ export const make = Effect.fnUntraced(function* (
                                     }
                                     yield* write(
                                         Effect.gen(function* () {
+                                            if (
+                                                lists &&
+                                                index.multiEntry &&
+                                                columns.physical(index.table) === rows
+                                            )
+                                                yield* run(lists.ensure(index.table));
                                             if (shared)
                                                 yield* sharedProjections(
                                                     columns.physical(index.table),
