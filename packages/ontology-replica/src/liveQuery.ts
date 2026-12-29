@@ -354,15 +354,17 @@ const observe = Effect.fnUntraced(function* (
         queued.clear();
     };
     const scanKeys = new WeakMap<CompiledSubset, string>();
-    const depend = (source: number, scan: CompiledSubset, probe?: number): Dependency => {
+    const depend = (source: number, { scan, probe, retain }: BoundedInput): Dependency => {
         const { query } = scan;
-        const key = scanKeys.get(scan) ?? source + ":" + subsets.encode(scan);
+        const key =
+            scanKeys.get(scan) ??
+            source + ":" + subsets.encode(scan) + (retain ? JSON.stringify(retain) : "");
         if (incremental) scanKeys.set(scan, key);
         const held = dependencies.get(key);
         if (held) return held;
         const dependency: Dependency = { source, scope: Scope.forkUnsafe(owner), revision: -1 };
         dependencies.set(key, dependency);
-        const input = new QueryInput(query);
+        const input = new QueryInput(query, retain);
         Stream.runForEach(queryRows(plans[source]!.replica, scan, options, probe), (batch) => {
             const apply = () => {
                 const touched = input.apply(batch);
@@ -449,10 +451,11 @@ const observe = Effect.fnUntraced(function* (
             holding = !!incremental;
             const requested = new Set<Dependency>();
             const input = Effect.fnUntraced(function* (
-                { scan, probe, check, ontology }: BoundedInput,
-                source = sources.resolve(ontology).id
+                request: BoundedInput,
+                source = sources.resolve(request.ontology).id
             ) {
-                const dependency = depend(source, scan, probe);
+                const { check } = request;
+                const dependency = depend(source, request);
                 requested.add(dependency);
                 yield* until(() => dependency.answer !== undefined);
                 const answer = used.get(dependency) ?? dependency.answer!;

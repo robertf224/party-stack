@@ -4,11 +4,12 @@ import {
     selectedProperty,
     validateQueryDocument,
 } from "@party-stack/ontology-spec/query/ir";
-import { field as ref, eq, evaluateQuery, filterField, fieldValues } from "@party-stack/ontology-storage";
+import { field as ref, eq, evaluateQuery, fieldValues } from "@party-stack/ontology-storage";
 import { conjuncts } from "@party-stack/ontology-storage/query";
 import { Effect } from "effect";
 import { BackendError } from "../index.js";
 import { queryExecutor } from "../query.js";
+import { requiredFields } from "../readFields.js";
 import { authorizationPlans, inheritedGrants } from "./planner.js";
 import type { OwnedReadTransaction } from "../owned.js";
 import type { QueryEntity, QueryReader } from "../query.js";
@@ -74,19 +75,7 @@ export function policyProperties(ir: OntologyIR) {
     return { allowed, guaranteed };
 }
 function filterFields(query: Scan): Set<string> {
-    const result = new Set<string>();
-    // Every row field a filter reads, including inside `length`; literals read none.
-    const visit = (value: unknown): void => {
-        if (!value || typeof value !== "object") return;
-        const read = filterField(value);
-        if (read) {
-            result.add(read.path[0]!);
-            return;
-        }
-        if ("kind" in value && value.kind === "literal") return;
-        Object.values(value).forEach((v) => (Array.isArray(v) ? v.forEach(visit) : visit(v)));
-    };
-    visit(query.where);
+    const result = requiredFields(query.where);
     query.orderBy?.forEach((o) => result.add(o.field.path[0]!));
     return result;
 }

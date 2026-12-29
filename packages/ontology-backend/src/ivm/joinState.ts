@@ -2,9 +2,9 @@ import { cursorOf, field, type Cursor, type Key, type Scalar } from "@party-stac
 import { readField } from "@party-stack/ontology-storage/query";
 import { Effect } from "effect";
 import { changedKeys, type DirtyKeys } from "./clock.js";
-import { readKeys } from "./committed.js";
 import { partitions, type Link, type Parent } from "./partitions.js";
 import { rankChanges } from "./rank.js";
+import { readKeys } from "./selection.js";
 import { selectChanges } from "./selection.js";
 import type { QueryReader } from "../query.js";
 import type { correlationPlan } from "./correlatedQuery.js";

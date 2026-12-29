@@ -1,5 +1,4 @@
 import { planTemporalQuery } from "@party-stack/ontology-spec/query/ir";
-import { field, inArray, type Key } from "@party-stack/ontology-storage";
 import { windowChanges } from "@party-stack/ontology-storage/query";
 import { Table } from "@party-stack/ontology-storage/tables";
 import { Clock, Effect, Stream } from "effect";
@@ -8,12 +7,14 @@ import { complete } from "../queryProgress.js";
 import { changedKeys, clockChanges, type DirtyKeys } from "./clock.js";
 import { lowerIncremental, rootScans, startIncremental } from "./plan.js";
 import { QueryInput, type Entity, type Roots, type SourceRow } from "./queryInput.js";
+import { readKeys, readMembership } from "./selection.js";
 import type { BackendError } from "../errors.js";
 import type { QueryReader } from "../query.js";
 import type { LiveQueryBatch } from "../queryChanges.js";
 import type { CompiledSubset } from "../subset.js";
 import type { BoundedInput, InputSource } from "./inputPlan.js";
 import type { QueryDocument } from "@party-stack/ontology-spec";
+import type { Key } from "@party-stack/ontology-storage";
 
 /** A writer discloses only identities. Values always come from the consumer's
  * own snapshot, including when refilling a ranked window. */
@@ -46,17 +47,25 @@ export type QueryMaintenance = <A>(
 
 const scans = Table.make<CompiledSubset>({ name: "maintained-scan" });
 
-/** Dirty keys carry no row contents. Always load from the receiving
- * reader, including after a policy change or waking a cold instance. */
-export function readKeys(reader: QueryReader, objectType: string, keys: readonly Key[]) {
-    const pk = reader.ir.objectTypes.find((t) => t.name === objectType)!.primaryKey;
-    return keys.length
-        ? reader.loadSubset(objectType, { where: inArray(field(pk), [...keys]) })
-        : Effect.succeed<SourceRow[]>([]);
-}
-
-function inputWindow({ objectType, query = {} }: CompiledSubset) {
-    const state = new QueryInput(query);
+function inputWindow({ objectType, query = {} }: CompiledSubset, retain?: readonly string[]) {
+    const state = new QueryInput(query, retain);
+    if (retain) {
+        let first = true;
+        let scan: CompiledSubset = { objectType, query };
+        const read = Effect.fnUntraced(function* (reader: QueryReader, changes: readonly Key[]) {
+            const delta = yield* readMembership(reader, scan, first, changes, retain);
+            state.apply({ reset: first, ...delta });
+            first = false;
+            return state;
+        });
+        return {
+            state,
+            read,
+            rebind: (where: typeof query.where) => {
+                scan = { objectType, query: { where } };
+            },
+        };
+    }
     const window = windowChanges<Entity>(query);
     let started = false;
     const read = Effect.fnUntraced(function* (reader: QueryReader, changes: readonly Key[]) {
@@ -127,7 +136,7 @@ export function committedQuery(
                 const id = bound ? "root:" + root : scans.encode(scan);
                 const prior = loading.get(id);
                 if (prior) return yield* prior;
-                const input = opened.get(id) ?? inputWindow(scan);
+                const input = opened.get(id) ?? inputWindow(scan, request.retain);
                 if (bound) input.rebind(scan.query?.where);
                 const once = yield* Effect.cached(
                     input.read(reader, [...(pending.get(scan.objectType) ?? [])])

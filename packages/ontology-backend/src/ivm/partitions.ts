@@ -18,7 +18,7 @@ import {
     type OrderedPage,
 } from "@party-stack/ontology-storage/query";
 import { Effect, Order } from "effect";
-import { readKeys } from "./committed.js";
+import { readKeys } from "./selection.js";
 import { selectChanges } from "./selection.js";
 import type { QueryReader } from "../query.js";
 import type { Entity, SourceRow } from "./queryInput.js";

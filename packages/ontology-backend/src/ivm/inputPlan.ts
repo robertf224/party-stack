@@ -76,6 +76,9 @@ export function inputBinding(source: InputSource, ontology?: string, limits?: Re
 export interface BoundedInput {
     readonly ontology?: string;
     readonly scan: CompiledSubset;
+    /** Only reduction plans can discard all other columns after filtering.
+     * The acquisition request still means whole entities for offline coverage. */
+    readonly retain?: readonly string[];
     readonly probe?: number;
     readonly check?: (count: number) => BackendError | undefined;
 }

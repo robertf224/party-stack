@@ -12,7 +12,9 @@ import {
     type Order,
 } from "@party-stack/ontology-storage";
 import { groupChanges, orderedChanges, type GroupValue } from "@party-stack/ontology-storage/query";
+import { Table } from "@party-stack/ontology-storage/tables";
 import { Effect } from "effect";
+import { requiredFields } from "../readFields.js";
 import { prepareInputs, inputBinding, boundedInput } from "./inputPlan.js";
 import { projectFields } from "./projection.js";
 import type { BackendError } from "../index.js";
@@ -21,6 +23,8 @@ import type { ReadLimits } from "../readLimits.js";
 import type { InputSource, PlanOptions } from "./inputPlan.js";
 import type { Entity, IncrementalQuery, Read } from "./queryInput.js";
 import type { OntologyIR, Expression, QueryDocument } from "@party-stack/ontology-spec";
+
+const scans = Table.make<unknown>({ name: "group-input" });
 
 // Reuse the same ordered data for any number of extrema and quantiles.
 // Percentile coerces bigint to number. Never reuse such a tree for exact
@@ -69,6 +73,9 @@ export const groupPlans = Effect.fnUntraced(function* (
     if (validateQueryDocument(source.ir, document, { sources: source.sources }).length) return;
     const executor = yield* prepareInputs(source, document, settings);
     const plans = [];
+    // Roots can share a physical input. Retain the union of the columns
+    // those reductions consume. Predicates run before this projection.
+    const fields = new Map<string, Set<string>>();
     for (const item of document.select) {
         if (item.kind !== "sub") return;
         const { query, cardinality, name } = item.value;
@@ -124,7 +131,12 @@ export const groupPlans = Effect.fnUntraced(function* (
         const binding = inputBinding(source, from.source.ontology, limits);
         const object = binding.ir.objectTypes.find((t) => t.name === objectType)!;
         const scan = { objectType, query: plan.query.where ? { where: plan.query.where } : undefined };
+        const key = scans.encode([from.source.ontology, scan]);
+        const columns = fields.get(key) ?? new Set<string>();
+        fields.set(key, columns);
+        for (const name of requiredFields(plan.query.keys, plan.query.measures)) columns.add(name);
         plans.push({
+            columns,
             ontology: from.source.ontology,
             name,
             cardinality,
@@ -137,7 +149,10 @@ export const groupPlans = Effect.fnUntraced(function* (
             request: boundedInput(scan, object.primaryKey, settings, binding),
         });
     }
-    return plans;
+    return plans.map(({ columns, request, ...plan }) => ({
+        ...plan,
+        request: { ...request, retain: [...columns] },
+    }));
 });
 export function startGroups(
     plans: NonNullable<Effect.Success<ReturnType<typeof groupPlans>>>

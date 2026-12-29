@@ -91,6 +91,13 @@ Each reader can wait for a different proof of completeness. A late reader
 receives the current keyed groups, then changes. The resulting counts,
 sums and other measures grant no coverage of the contributing rows.
 
+An incremental authority tracks the contribution it must undo when an
+object moves groups or disappears. For a plain count this is group
+membership. A sum needs the old value, a distinct count needs occurrence
+counts, and percentiles need an ordered index. The planner requests only
+the columns read by those reductions and their filters. It discards other
+fields even when the source returns entire objects.
+
 For an exact, non-temporal grouped live query, `checkpoint: true` saves a
 small confirmed answer on the device. Set `waitFor: "local"` to reuse it
 immediately on a later live or finite read, including offline. A restored

@@ -34,10 +34,10 @@ export function queryOracle(
     let revision = -1;
     return Effect.fnUntraced(function* (replacement: boolean, retry: boolean) {
         const used = new Set<string>();
-        const commit = yield* plan(({ scan }) =>
+        const commit = yield* plan(({ scan, retain }) =>
             Effect.sync(() => {
                 const key = JSON.stringify(scan);
-                const input = open.get(key) ?? new QueryInput(scan.query);
+                const input = open.get(key) ?? new QueryInput(scan.query, retain);
                 const reset = !open.has(key) || replacement;
                 const fresh = evaluateQuery(rows(scan.objectType), scan.query);
                 const next = new Set(fresh.map((r) => r.key));

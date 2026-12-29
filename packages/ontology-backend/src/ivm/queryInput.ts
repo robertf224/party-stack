@@ -9,6 +9,7 @@ import type { Effect } from "effect";
 
 export type Entity = Record<string, unknown>;
 export type SourceRow = Row<Entity>;
+const empty = Object.freeze(Object.create(null) as Entity);
 /** Root predicates may be rebound to a later clock instant. Child
  * requests keep their ordinary physical identity across clock ticks. */
 export type Read = (request: BoundedInput, root?: string) => Effect.Effect<QueryInput, BackendError>;
@@ -25,7 +26,20 @@ export class QueryInput {
     readonly before = new Map<Key, SourceRow | undefined>();
     private ordered?: readonly SourceRow[];
     private initialized = false;
-    constructor(private readonly query?: Query) {}
+    constructor(
+        private readonly query?: Query,
+        private readonly retain?: readonly string[]
+    ) {}
+
+    private project(row: SourceRow): SourceRow {
+        if (!this.retain) return row;
+        if (!this.retain.length) return { key: row.key, value: empty };
+        const value: Entity = Object.create(null);
+        for (const column of this.retain) {
+            if (Object.hasOwn(row.value, column)) value[column] = row.value[column];
+        }
+        return { key: row.key, value };
+    }
 
     apply(batch: {
         readonly reset: boolean;
@@ -47,14 +61,15 @@ export class QueryInput {
             for (const key of this.current.keys()) if (!retained.has(key)) remove(key);
         }
         for (const key of batch.removed) remove(key);
-        for (const row of batch.rows) {
+        for (const source of batch.rows) {
+            const row = this.project(source);
             const old = this.current.get(row.key);
             if (old && equalValues(old.value, row.value)) continue;
             if (!this.before.has(row.key)) this.before.set(row.key, old);
             this.current.set(row.key, row);
             changed = true;
         }
-        if (batch.reset) this.ordered = batch.rows;
+        if (batch.reset) this.ordered = this.retain ? undefined : batch.rows;
         else if (changed) this.ordered = undefined;
         return changed;
     }

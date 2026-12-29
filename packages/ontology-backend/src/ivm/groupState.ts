@@ -16,7 +16,7 @@ import {
 import { Effect, Order } from "effect";
 import { changedKeys, type DirtyKeys } from "./clock.js";
 import { rankChanges } from "./rank.js";
-import { selectChanges } from "./selection.js";
+import { readMembership } from "./selection.js";
 import type { QueryReader } from "../query.js";
 import type { groupPlans } from "./groupedQuery.js";
 import type { Entity, SourceRow } from "./queryInput.js";
@@ -101,8 +101,20 @@ export const groupState = Effect.fnUntraced(function* (
 ) {
     const { query, objectType } = plan;
     const projection = groupProjection(query);
+    // For COUNT(*) or key-only grouping the inverse tree is already the
+    // complete removal proof. A separate page of "true" per member is redundant.
+    const membershipOnly = projection.measures.every(
+        ({ expression: e }) =>
+            e.kind === "count" && !e.value.distinct && !e.value.where && !e.value.expression
+    );
     const scan = { objectType, query: query.where ? { where: query.where } : undefined };
-    const delta = yield* selectChanges(reader, state, scan, [...changedKeys(dirty, objectType)], "source");
+    const delta = yield* readMembership(
+        reader,
+        scan,
+        state.first,
+        [...changedKeys(dirty, objectType)],
+        plan.request.retain
+    );
     // Two point lookups replace one record and two index entries per
     // contribution. The inverse tree finds the prior group. The group's
     // own pages keep its inputs in snapshot reduction order.
@@ -124,15 +136,23 @@ export const groupState = Effect.fnUntraced(function* (
         return target;
     }
     if (state.first && !query.keys.length) group("[]").keys = {};
-    for (const [key, id] of previous.values()) group(id).removed.push(key);
+    const unassigned: Posting<string>[] = [];
+    for (const key of delta.removed) {
+        const old = previous.get(key);
+        if (!old) continue;
+        group(old[1]).removed.push(key);
+        unassigned.push(old);
+    }
     for (const { key, value } of delta.rows) {
         const { id, values, inputs } = projection.read(value);
+        const old = previous.get(key);
+        if (membershipOnly && old?.[1] === id) continue;
+        if (old) group(old[1]).removed.push(key);
         const changes = group(id);
         changes.keys ??= projection.keys(values);
         changes.added.set(key, inputs);
-        if (previous.get(key)?.[1] !== id) assigned.push([key, id]);
+        if (old?.[1] !== id) assigned.push([key, id]);
     }
-    const unassigned = delta.removed.flatMap((key) => (previous.has(key) ? [previous.get(key)!] : []));
     if (assigned.length || unassigned.length) {
         yield* membership.edit(unassigned, assigned);
         const next = membership.finish();
@@ -146,14 +166,20 @@ export const groupState = Effect.fnUntraced(function* (
         const old = prior.get(id);
         if (old) before.set(id, old.value);
         const input = orderedPages(old?.members, byKey<Input>(), members);
-        const priorInputs = yield* input.lookup(changes.removed, compareKey);
-        const deleted: Posting<Input>[] = [];
-        for (const [key, value] of priorInputs.values()) {
-            changes.deleted.set(key, value);
-            if (!changes.added.has(key)) deleted.push([key, value]);
+        // Existing checkpoints may still have contribution pages. Keep
+        // editing those until the group empties so no pages become orphaned.
+        if (!membershipOnly || old?.members) {
+            const priorInputs = yield* input.lookup(changes.removed, compareKey);
+            const deleted: Posting<Input>[] = [];
+            for (const [key, value] of priorInputs.values()) {
+                changes.deleted.set(key, value);
+                if (!changes.added.has(key)) deleted.push([key, value]);
+            }
+            yield* input.edit(deleted, Array.from(changes.added));
         }
-        yield* input.edit(deleted, Array.from(changes.added));
-        const count = input.size;
+        const count = membershipOnly
+            ? (old?.count ?? 0) - changes.removed.length + changes.added.size
+            : input.size;
         const keys = old?.value.keys ?? changes.keys!;
         const accumulators: Accumulator[] = [];
         const measures: Entity = Object.create(null);
@@ -168,6 +194,11 @@ export const groupState = Effect.fnUntraced(function* (
             const acc: Accumulator = { ...previous, count: previous?.count ?? 0 };
             accumulators.push(acc);
             const indexSlot = plan.indexes[i]!;
+            if (membershipOnly) {
+                acc.count = count;
+                measures[name] = count;
+                continue;
+            }
             const change = indexSlot === i ? edits(changes, i) : undefined;
             if (change) {
                 if (expression.kind === "count" && expression.value.distinct) {

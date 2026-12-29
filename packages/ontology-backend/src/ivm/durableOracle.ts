@@ -25,14 +25,23 @@ export const durableOracle = Effect.fnUntraced(function* (
     const name = item.value.name;
     const project = (value: Entity) => value[name] as Entity[];
     const visible = new Map<string, Entity>();
-    const loads: { objectType: string; query?: Query; count: number }[] = [];
+    const loads: { objectType: string; query?: Query; count: number; columns?: readonly string[] }[] = [];
     const reader: QueryReader = {
         ir,
-        loadSubset: (objectType, query) =>
+        loadSubset: (objectType, query, columns) =>
             Effect.sync(() => {
                 const result = evaluateQuery([...rows(objectType)], query);
-                loads.push({ objectType, query, count: result.length });
-                return result;
+                loads.push({ objectType, query, count: result.length, ...(columns ? { columns } : {}) });
+                return !columns
+                    ? result
+                    : result.map(({ key, value }) => ({
+                          key,
+                          value: Object.fromEntries(
+                              columns
+                                  .filter((name) => Object.hasOwn(value, name))
+                                  .map((name) => [name, value[name]])
+                          ),
+                      }));
             }),
     };
     const read = (writes: QueryWrites | null, due?: readonly string[], contract = "1") =>

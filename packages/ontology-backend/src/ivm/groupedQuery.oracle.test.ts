@@ -12,11 +12,12 @@ import {
     queryBuilder,
     sum,
 } from "@party-stack/ontology-spec/query";
+import { Table } from "@party-stack/ontology-storage/tables";
 import { Effect, Schema } from "effect";
 import { expect } from "vitest";
 import { durableOracle } from "./durableOracle.js";
+import { QueryInput, type SourceRow } from "./queryInput.js";
 import { queryOracle, relationQuery } from "./queryOracle.js";
-import type { SourceRow } from "./queryInput.js";
 
 const property = (name: string, type: Parameters<typeof Type.optional>[0]["type"]) => ({
     name,
@@ -254,5 +255,85 @@ it.effect("one cold write only reads one source row and re-emits its old and new
         const due = yield* advance([], { due: ["a"] });
         expect(due.rows.map((r) => r.team)).toEqual(["a"]);
         expect(due.work).toHaveLength(0);
+    })
+);
+
+it.effect("a cold filtered count needs only membership, without copying measure inputs", ({ expect }) =>
+    Effect.gen(function* () {
+        const { document: grouped } = compileQuery({
+            teams: source
+                .where(({ fact }) => eq(fact.paid, true))
+                .groupBy(({ fact }) => ({ team: fact.team }))
+                .select(({ team }) => ({ team, n: count() })),
+        });
+        const data = new Map<string, SourceRow>();
+        const set = (key: string, team: string, paid = true) =>
+            data.set(key, { key, value: { id: key, team, score: 33, label: "omit-me", paid } });
+        for (let i = 0; i < 600; i++) set(String(i), String(i % 3));
+        const { advance, tables, dirty } = yield* durableOracle(
+            ir,
+            grouped,
+            (r) => String(r.team),
+            () => [...data.values()]
+        );
+        const initial = yield* advance(null);
+        expect(new Set(initial.work[0]!.columns)).toEqual(new Set(["id", "paid", "team"]));
+        const persisted = Table.make<{ bucket: string }>({ name: "party-stack:ivm:records" });
+        const assertCompact = Effect.gen(function* () {
+            const pages = yield* tables.query(persisted);
+            expect(pages.some((r) => r.value.bucket.includes("membership"))).toBe(true);
+            expect(pages.some((r) => r.value.bucket.includes("input-page"))).toBe(false);
+            expect(JSON.stringify(pages)).not.toContain("omit-me");
+        });
+        yield* assertCompact;
+        set("15", "4");
+        data.delete("11");
+        set("12", "0", false);
+        set("13", "1");
+        const delta = yield* advance(dirty("Fact", "15", "11", "12", "13"), { crash: true });
+        expect(new Set(delta.work[0]!.columns)).toEqual(new Set(["id", "paid", "team"]));
+        yield* assertCompact;
+        set("15", "1");
+        set("11", "2");
+        yield* advance(dirty("Fact", "11", "15"));
+    })
+);
+
+it.effect("sibling reductions sharing an input retain just the fields needed to undo edits", ({ expect }) =>
+    Effect.gen(function* () {
+        const group = source.groupBy(({ fact }) => ({ team: fact.team }));
+        const { document: query } = compileQuery({
+            counts: group.select(({ team, fact }) => ({ team, n: count({ where: eq(fact.paid, true) }) })),
+            sums: group.select(({ team, fact }) => ({ team, total: sum(fact.score) })),
+        });
+        const observe = yield* relationQuery({ ir }, query, { readFrom: "local" });
+        if (!observe) throw new Error("Expected grouped subscription");
+        const fact = { id: "1", team: "a", score: 4, paid: true, label: "private" };
+        let shared: QueryInput | undefined;
+        const commit = yield* observe(({ scan, retain }) =>
+            Effect.sync(() => {
+                expect(new Set(retain)).toEqual(new Set(["team", "paid", "score"]));
+                if (!shared) {
+                    shared = new QueryInput(scan.query, retain);
+                    shared.apply({ reset: true, rows: [{ key: "1", value: fact }], removed: [] });
+                }
+                return shared;
+            })
+        );
+        expect(commit()).toMatchObject({
+            counts: { rows: [{ value: { team: "a", n: 1 } }] },
+            sums: { rows: [{ value: { team: "a", total: 4 } }] },
+        });
+        const state = shared!;
+        expect(state.snapshot()).toEqual([{ key: "1", value: { team: "a", paid: true, score: 4 } }]);
+        state.before.clear();
+        expect(
+            state.apply({
+                reset: false,
+                rows: [{ key: "1", value: { ...fact, label: "different" } }],
+                removed: [],
+            })
+        ).toBe(false);
+        expect(state.before.size).toBe(0);
     })
 );

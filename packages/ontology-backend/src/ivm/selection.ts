@@ -1,4 +1,4 @@
-import { type Cursor, type Key, type Query } from "@party-stack/ontology-storage";
+import { field, inArray, type Cursor, type Key, type Query } from "@party-stack/ontology-storage";
 import {
     afterCursor,
     compareCursors,
@@ -6,7 +6,7 @@ import {
     windowChanges,
 } from "@party-stack/ontology-storage/query";
 import { Effect } from "effect";
-import { readKeys } from "./committed.js";
+import { requiredFields } from "../readFields.js";
 import type { QueryReader } from "../query.js";
 import type { CompiledSubset } from "../subset.js";
 import type { Entity, SourceRow } from "./queryInput.js";
@@ -17,9 +17,20 @@ export interface SelectionDelta {
     readonly removed: readonly Key[];
 }
 
-/** Membership has no delivery order. An unbounded scan needs no sort
- * index or copy of a document. Missing, hidden and filtered keys all leave.
- * Time and data invalidations feed this same operator. */
+/** Dirty keys carry no row contents. Always load from the receiving
+ * reader, including after a policy change or waking a cold instance. */
+export function readKeys(
+    reader: QueryReader,
+    objectType: string,
+    keys: readonly Key[],
+    columns?: readonly string[]
+) {
+    const pk = reader.ir.objectTypes.find((t) => t.name === objectType)!.primaryKey;
+    return keys.length
+        ? reader.loadSubset(objectType, { where: inArray(field(pk), [...keys]) }, columns)
+        : Effect.succeed<SourceRow[]>([]);
+}
+
 export const selectChanges = Effect.fnUntraced(function* (
     reader: QueryReader,
     state: QueryState,
@@ -29,11 +40,31 @@ export const selectChanges = Effect.fnUntraced(function* (
 ) {
     if (query.limit !== undefined || query.offset)
         return yield* ranked(reader, state, objectType, query, keys, slot);
-    if (state.first) return { rows: yield* reader.loadSubset(objectType, query), removed: [] };
-    if (!keys.length) return { rows: [], removed: [] };
+    return yield* readMembership(reader, { objectType, query }, state.first, keys);
+});
+
+/** Membership has no delivery order. An unbounded scan needs no sort
+ * index or copy of a document. Missing, hidden and filtered keys all leave.
+ * Resident and durable groups share this read and column projection. */
+export const readMembership = Effect.fnUntraced(function* (
+    reader: QueryReader,
+    { objectType, query = {} }: CompiledSubset,
+    first: boolean,
+    keys: readonly Key[],
+    retain?: readonly string[]
+) {
+    if (!first && !keys.length) return { rows: [], removed: [] };
+    const select = retain && [
+        ...new Set([
+            reader.ir.objectTypes.find((t) => t.name === objectType)!.primaryKey,
+            ...retain,
+            ...requiredFields(query.where),
+        ]),
+    ];
+    if (first) return { rows: yield* reader.loadSubset(objectType, query, select), removed: [] };
     const affected = new Set(keys);
     const matches = compileFilter(query.where);
-    const rows = (yield* readKeys(reader, objectType, keys)).filter((row) => {
+    const rows = (yield* readKeys(reader, objectType, keys, select)).filter((row) => {
         if (!matches(row.value) || !afterCursor(row, query)) return false;
         affected.delete(row.key);
         return true;
