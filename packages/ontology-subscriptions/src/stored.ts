@@ -16,10 +16,11 @@ import {
 } from "@party-stack/ontology-backend/query";
 import { immutableDefinition, type SubscriptionDefinition } from "@party-stack/ontology-spec";
 import { SubscriptionDefinitionSchema, validateSubscription } from "@party-stack/ontology-spec/effect";
-import { and, eq, field, gte, lte, ontologyDefinitionHash } from "@party-stack/ontology-storage";
+import { eq, field, ontologyDefinitionHash } from "@party-stack/ontology-storage";
 import { afterCommit, Table } from "@party-stack/ontology-storage/tables";
 import { Runtime } from "@party-stack/runtime";
-import { Clock, Effect, Schema } from "effect";
+import { Effect, Schema } from "effect";
+import { deadlineQueue } from "./deadlines.js";
 import { fingerprint } from "./identity.js";
 import { interestsIndex, observeInterests } from "./interests.js";
 import { checkpoints, markObservation, writeCheckpoint } from "./observation.js";
@@ -42,8 +43,6 @@ const address = Schema.decodeUnknownEffect(
     Schema.fromJsonString(Schema.Tuple([Schema.String, Schema.Union([Schema.String, Schema.Number])]))
 );
 const objectField = field("object");
-const deadline = field("managedAt");
-const orderBy = [{ field: deadline }];
 const decode = Schema.decodeUnknownSync(SubscriptionDefinitionSchema, { onExcessProperty: "error" });
 const rejected = () =>
     new BackendError({
@@ -71,7 +70,7 @@ export const manageSubscriptions = Effect.fn("Subscription.manage")(function* (
     yield* prepareMembers(tables);
     yield* tables.ensureIndex(registrations, { name: "owner", field: objectField });
     yield* tables.ensureIndex(registrations, interestsIndex);
-    yield* tables.ensureIndex(checkpoints, { name: "managedAt", field: deadline });
+    const queue = yield* deadlineQueue(checkpoints, "subscriptions");
     const write = (id: string) => writeCheckpoint(tables, scheduler.refresh, id, true);
     const context = yield* Effect.context<Runtime | import("effect").Scope.Scope>();
     const active = new Map<string, Effect.Effect<void, unknown>>();
@@ -271,35 +270,20 @@ export const manageSubscriptions = Effect.fn("Subscription.manage")(function* (
         (where) => tables.query(registrations, { where }),
         (id, writes) => markObservation(tables, id, false, true, write(id), writes)
     );
-    yield* scheduler.register("subscriptions", {
-        next: Effect.map(
-            tables.query(checkpoints, { where: gte(deadline, 0), orderBy, limit: 1 }),
-            (rows) => rows[0]?.value.managedAt ?? null
-        ),
-        runDue: Effect.gen(function* () {
-            const now = yield* Clock.currentTimeMillis;
-            const due = yield* tables.query(checkpoints, {
-                where: and(gte(deadline, 0), lte(deadline, now)),
-                orderBy,
-                limit: 32,
-            });
-            for (const { key } of due) {
-                const id = String(key);
-                const attempt = yield* Effect.result(
-                    Effect.flatMap(attach(id), (work) => work ?? Effect.void)
+    yield* queue.attach((id, _signal, now) =>
+        Effect.gen(function* () {
+            const attempt = yield* Effect.result(Effect.flatMap(attach(id), (work) => work ?? Effect.void));
+            if (attempt._tag === "Failure") {
+                // An unavailable creator must not block a different subscriber.
+                // Preserve its initial membership and any concurrent writes.
+                yield* tables.withTransaction(
+                    Effect.gen(function* () {
+                        const prior = yield* tables.get(checkpoints, id, { forUpdate: true });
+                        if (prior?.managedAt !== undefined && prior.managedAt <= now)
+                            yield* write(id)({ ...prior, at: now + 60_000 });
+                    })
                 );
-                if (attempt._tag === "Failure") {
-                    // An unavailable creator must not block a different subscriber.
-                    // Preserve its initial membership and any concurrent writes.
-                    yield* tables.withTransaction(
-                        Effect.gen(function* () {
-                            const prior = yield* tables.get(checkpoints, id, { forUpdate: true });
-                            if (prior?.managedAt !== undefined && prior.managedAt <= now)
-                                yield* write(id)({ ...prior, at: now + 60_000 });
-                        })
-                    );
-                }
             }
-        }),
-    });
+        })
+    );
 });

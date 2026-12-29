@@ -552,8 +552,8 @@ it.effect("a competing or expired worker cannot claim or finish a newer instruct
             store
         ).pipe(Effect.provideService(Runtime, runtime));
         yield* runner.start(review("first"), input);
-        const read = store.ready.read.pipe(Effect.orDie);
-        const [row] = (yield* read).rows;
+        const read = store.due;
+        const [row] = yield* read;
         expect(row).toEqual({ id: input.id, version: 0 });
         const claims = yield* Effect.all([store.claim(row!), store.claim(row!)], {
             concurrency: "unbounded",
@@ -562,7 +562,7 @@ it.effect("a competing or expired worker cannot claim or finish a newer instruct
         expect(claims.filter(Boolean)).toHaveLength(1);
         const version = first!.run.version;
         expect(yield* store.claim({ id: input.id, version })).toBeUndefined();
-        expect((yield* read).rows).toEqual([]);
+        expect(yield* read).toEqual([]);
         yield* TestClock.adjust(60_000);
         const next = yield* store.claim({ id: input.id, version });
         expect(next?.run.version).toBe(version + 1);
@@ -577,7 +577,7 @@ it.effect("a competing or expired worker cannot claim or finish a newer instruct
             status: "completed",
             continuation: { values: {}, result: { clearance: "redacted" } },
         });
-        expect((yield* lookup)?.readyAt).toBeUndefined();
+        expect((yield* lookup)?.wake).toBeUndefined();
         expect(yield* store.database.storage.read((tx) => tx.get("WorkflowSource", "domain"))).toMatchObject({
             active: 0,
         });
@@ -785,9 +785,7 @@ it.effect(
             yield* Effect.scoped(
                 Effect.gen(function* () {
                     const store = yield* workflowStore(scope).pipe(Effect.provideService(Runtime, runtime));
-                    expect((yield* store.ready.read.pipe(Effect.orDie)).rows).toEqual([
-                        { id: "changed", version: 2 },
-                    ]);
+                    expect(yield* store.due).toEqual([{ id: "changed", version: 2 }]);
                     for (const id of ["sleep", "lease"])
                         expect((yield* store.state(id))?.deadline).toBe(30_000);
                     expect((yield* readModuleState(runtime.tables, namespace))?.revision).toBe(
@@ -966,4 +964,47 @@ it.effect.each(["timeout", "malformed", "rejected"] as const)(
                 status: mode === "rejected" ? "sleeping" : "uncertain",
             });
         })
+);
+
+it.effect("the wake belongs to one continuation and retirement uses the owner's commit", ({ expect }) =>
+    Effect.gen(function* () {
+        const { owner, runtime } = yield* provide();
+        const identity = "handoff";
+        const store = yield* workflowStore(workflowScope(identity, ontology)).pipe(
+            Effect.provideService(Runtime, runtime)
+        );
+        const runner = yield* activateWorkflows(
+            { ir: ontology, identity, owner, backend: owner },
+            store
+        ).pipe(Effect.provideService(Runtime, runtime));
+        const { storage } = store.database;
+        yield* runtime.scheduler.start;
+        yield* runner.start(review("first"), input);
+        const row = storage.read((tx) => tx.get("WorkflowRun", input.id));
+        const active = (yield* row)!;
+        expect(active.wake).toMatchObject({ subscriptionId: expect.any(String) });
+        expect(yield* store.due).toEqual([{ id: input.id, version: 0 }]);
+        const copy = yield* Effect.result(
+            storage.transaction((tx) => tx.put("WorkflowRun", { ...active, id: "copy" }))
+        );
+        expect(copy._tag).toBe("Failure");
+        const remove = storage.transaction((tx) => tx.delete("WorkflowRun", input.id));
+        yield* Effect.result(
+            runtime.tables.withTransaction(remove.pipe(Effect.andThen(Effect.fail("abort"))))
+        );
+        expect(yield* row).toEqual(active);
+        expect(yield* store.due).toHaveLength(1);
+        yield* runtime.scheduler.wake;
+        const next = (yield* row)!;
+        expect(next.wake).not.toEqual(active.wake);
+        expect(next.status).toBe("waiting");
+        const replace = yield* Effect.result(
+            storage.transaction((tx) => tx.put("WorkflowRun", { ...next, wake: active.wake }))
+        );
+        expect(replace._tag).toBe("Failure");
+        yield* remove;
+        yield* TestClock.adjust(100000);
+        expect(yield* store.due).toHaveLength(0);
+        expect(yield* row).toBeUndefined();
+    })
 );

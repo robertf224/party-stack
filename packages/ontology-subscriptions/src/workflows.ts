@@ -31,7 +31,6 @@ import {
     type SubscriptionSource,
 } from "./delivery.js";
 import { fingerprint } from "./identity.js";
-import { runSubscription } from "./runner.js";
 import {
     invalid,
     type Definition,
@@ -434,14 +433,7 @@ export const activateWorkflows = Effect.fn("Workflow.activate")(function* (
     const session = yield* Scope.fork(yield* Effect.scope);
     yield* Effect.gen(function* () {
         if (owner) yield* store.observe(owner);
-        yield* runSubscription({
-            name: "workflow:" + store.partition,
-            query: store.ready,
-            key: "id",
-            revision: (row) => String(row.version),
-            includeExisting: true,
-            run: resume,
-        });
+        yield* store.activate(resume);
     }).pipe(
         Scope.provide(session),
         Effect.onExit((exit) => (Exit.isFailure(exit) ? Scope.close(session, exit) : Effect.void))

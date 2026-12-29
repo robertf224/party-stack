@@ -1,16 +1,9 @@
 import {
     deploy,
     type OwnedReadTransaction,
-    type OwnedBackendService,
     type OwnedStorageTransaction,
 } from "@party-stack/ontology-backend/owned";
-import {
-    forgetQueryState,
-    mergeWrites,
-    type DurableResult,
-    type QueryWrites,
-} from "@party-stack/ontology-backend/query";
-import { lte, now, queryBuilder } from "@party-stack/ontology-spec/query";
+import { forgetQueryState, type DurableResult, type QueryWrites } from "@party-stack/ontology-backend/query";
 import { replicaOwner, type UserId } from "@party-stack/ontology-spec/utils";
 import { hasOntologyStorage } from "@party-stack/ontology-storage/module";
 import { transactionMode } from "@party-stack/ontology-storage/tables";
@@ -18,19 +11,12 @@ import { Runtime, RuntimeError } from "@party-stack/runtime";
 import { Clock, Effect } from "effect";
 import { Temporal } from "temporal-polyfill";
 import { fingerprint } from "./identity.js";
-import { observeInterests } from "./interests.js";
-import { ownedQuery } from "./owned.js";
-import {
-    executionOntology,
-    executionRelease,
-    previousExecution,
-    type Execution,
-    type Source,
-} from "./workflowModule.js";
+import { oneShots, type OneShot } from "./oneShot.js";
+import { executionRelease, previousExecution, type Execution, type Source } from "./workflowModule.js";
 import type { Dispatch } from "./delivery.js";
 import type { Submission } from "./workflowOntology.js";
 import type { BackendErrorKind } from "@party-stack/ontology-backend";
-import type { WorkflowProgram } from "@party-stack/ontology-spec";
+import type { WorkflowProgram, Subscription } from "@party-stack/ontology-spec";
 
 type Values = Record<string, unknown>;
 
@@ -55,7 +41,7 @@ export interface WorkflowState {
     readonly deadline?: number;
 }
 
-export interface Run extends WorkflowState {
+export interface Run extends WorkflowState, OneShot {
     submission: Submission & { steps: number; created: number; requestedBy?: string };
     /** Only the stable authenticated identity resumes a run. Kept in the
      * private continuation until completion, preserving integer ids. */
@@ -63,12 +49,7 @@ export interface Run extends WorkflowState {
     attempts?: number;
     input: string;
     values: Values;
-    version: number;
     started?: number;
-    interests?: string[];
-    dirty?: boolean;
-    /** Identities pending since the last successful wait. Null requests a full read. */
-    writes?: QueryWrites | null;
     batch?: { index: number; count: number };
     /** Saved before crossing the action boundary. A crash leaves it in place. */
     dispatch?: Dispatch;
@@ -92,7 +73,6 @@ const expose = (run: Run): WorkflowState => {
         version: _i,
         started: _s,
         interests: _o,
-        dirty: _dirty,
         writes: _writes,
         batch: _b,
         dispatch: _d,
@@ -106,10 +86,7 @@ const itemId = (run: Run, index: number) => JSON.stringify([run.id, run.step, in
 
 // Payloads belong to the interpreter. The schedule, cursor, lifecycle and
 // public fields have one source of truth, a normal WorkflowRun object.
-type Continuation = Pick<
-    Run,
-    "user" | "attempt" | "values" | "started" | "dispatch" | "batch" | "result" | "writes"
->;
+type Continuation = Pick<Run, "user" | "attempt" | "values" | "started" | "dispatch" | "batch" | "result">;
 const instant = (ms: number) => Temporal.Instant.fromEpochMilliseconds(ms);
 const finished = (run: Run) =>
     run.status === "completed" || run.status === "failed" || run.status === "uncertain";
@@ -118,7 +95,6 @@ function resumeData(run: Run): Continuation {
         ? { attempt: run.attempt, values: {}, result: run.result }
         : {
               user: run.user,
-              writes: run.writes,
               attempt: run.attempt,
               values: run.values,
               started: run.started,
@@ -126,10 +102,9 @@ function resumeData(run: Run): Continuation {
               batch: run.batch,
           };
 }
-function encode(run: Run, ms: number): Execution {
+function encode(run: Run, ms: number, wake?: Subscription): Execution {
     const { submission, deadline, status } = run;
     const updatedAt = instant(ms);
-    const ready = status === "waiting" && run.dirty ? Math.min(ms, deadline ?? ms) : deadline;
     const done = finished(run);
     const continuation = resumeData(run);
     return {
@@ -144,20 +119,18 @@ function encode(run: Run, ms: number): Execution {
         updatedAt,
         ...(done && { finishedAt: updatedAt }),
         ...(run.failure && { failure: run.failure }),
-        ...(!done && ready !== undefined && { readyAt: instant(ready) }),
+        ...(wake && { wake }),
         ...(!done &&
             status !== "running" &&
             status !== "pending" &&
             deadline !== undefined && { wakeAt: instant(deadline) }),
-        interests: done ? [] : (run.interests ?? []),
-        dirty: !done && !!run.dirty,
         version: run.version,
         input: run.input,
         program: run.program,
         continuation,
     };
 }
-function decode(row: Execution): Run {
+function decode(row: Execution, slot?: OneShot): Run {
     const cursor = row.continuation as Continuation;
     return {
         id: row.id,
@@ -175,30 +148,16 @@ function decode(row: Execution): Run {
         attempts: row.attempts,
         ...cursor,
         ...(row.failure && { failure: row.failure as WorkflowState["failure"] }),
-        ...(row.readyAt && { deadline: row.readyAt.epochMilliseconds }),
-        interests: row.interests,
-        dirty: row.dirty,
+        ...slot,
     };
 }
-const readRun = (tx: OwnedReadTransaction, id: string) =>
-    Effect.map(tx.get("WorkflowRun", id), (row) => row && decode(row as Execution));
 const readSource = (tx: OwnedReadTransaction) =>
     Effect.map(tx.get("WorkflowSource", "domain"), (value) => value as Source | undefined);
 const lockSource = (tx: OwnedStorageTransaction) =>
     Effect.map(
         tx.get("WorkflowSource", "domain", { forUpdate: true }),
-        (s) => (s as Source | undefined) ?? { id: "domain", active: 0 }
+        (s) => (s as Source | undefined) ?? { id: "domain", active: 0, adopted: true }
     );
-
-// Bound membership independently of the number of sleeping runs. If
-// deadlines tie, service matching writes before newly queued timers.
-const clock = queryBuilder<typeof executionOntology.Type>()
-    .from({ r: "WorkflowRun" })
-    .where(({ r }) => lte(r.readyAt, now()))
-    .orderBy(({ r }) => r.readyAt)
-    .orderBy(({ r }) => r.dirty, "desc")
-    .limit(32)
-    .select(({ r }) => ({ id: r.id, version: r.version }));
 
 const address = (scope: string) =>
     Effect.map(Runtime, ({ namespace, owner, tables }) => {
@@ -220,12 +179,57 @@ export const workflowStore = Effect.fn("Workflow.store")(function* (scope: strin
     });
     const database = yield* installation.open;
     const { storage } = database;
-    const ready = ownedQuery(database, clock);
+    const wakes = yield* oneShots(database, { partition, objectType: "WorkflowRun", property: "wake" });
     const initial = yield* storage.read(readSource);
+    if (initial && !initial.adopted)
+        yield* storage.transaction((tx) =>
+            Effect.gen(function* () {
+                const source = yield* lockSource(tx);
+                if (source.adopted) return;
+                for (const { value } of yield* tx.loadSubset("WorkflowRun", {})) {
+                    const { legacySchedule: previous, ...row } = value as Execution;
+                    if (!previous) continue;
+                    const { writes, ...continuation } = (row.continuation ?? {}) as Continuation & {
+                        writes?: QueryWrites | null;
+                    };
+                    const live =
+                        row.status !== "completed" && row.status !== "failed" && row.status !== "uncertain";
+                    const wake = live
+                        ? yield* wakes.arm(
+                              row.id,
+                              {
+                                  deadline: previous.at?.epochMilliseconds,
+                                  version: row.version,
+                                  interests: previous.interests,
+                                  writes: previous.dirty ? (writes ?? null) : undefined,
+                              },
+                              row.status === "running"
+                          )
+                        : undefined;
+                    yield* tx.put("WorkflowRun", { ...row, ...(wake && { wake }), continuation });
+                }
+                yield* tx.put("WorkflowSource", { ...source, adopted: true });
+            })
+        );
+    const retrieve = Effect.fnUntraced(function* (
+        value: Record<string, unknown> | undefined,
+        locked: boolean
+    ) {
+        if (!value) return;
+        const row = value as Execution;
+        const slot = row.wake ? yield* wakes.read(row.id, row.wake, row.version, locked) : undefined;
+        return decode(row, slot);
+    });
+    const readRun = (tx: OwnedReadTransaction, id: string) =>
+        Effect.flatMap(tx.get("WorkflowRun", id), (row) => retrieve(row, false));
+    const locked = (tx: OwnedStorageTransaction, id: string) =>
+        Effect.flatMap(tx.get("WorkflowRun", id, { forUpdate: true }), (row) => retrieve(row, true));
     const find = (id: string) => storage.read((tx) => readRun(tx, id));
     const state = (id: string) => Effect.map(find(id), (run) => run && expose(run));
-    const persist = (tx: OwnedStorageTransaction, run: Run) =>
-        Effect.flatMap(Clock.currentTimeMillis, (ms) => tx.put("WorkflowRun", encode(run, ms)));
+    const persist = Effect.fnUntraced(function* (tx: OwnedStorageTransaction, run: Run) {
+        const wake = finished(run) ? undefined : yield* wakes.arm(run.id, run, run.status === "running");
+        yield* tx.put("WorkflowRun", encode(run, yield* Clock.currentTimeMillis, wake));
+    });
     const add = Effect.fnUntraced(function* (
         program: string,
         definition: Definition,
@@ -273,8 +277,6 @@ export const workflowStore = Effect.fn("Workflow.store")(function* (scope: strin
             ? storage.inTransaction(write)
             : storage.transaction(write);
     });
-    const locked = (tx: OwnedStorageTransaction, id: string) =>
-        Effect.map(tx.get("WorkflowRun", id, { forUpdate: true }), (row) => row && decode(row as Execution));
     // A lease is an internal compare-and-set, never an invocable action.
     // Replaying a claim receipt could otherwise grant the same lease twice.
     const claim = (row: { id: string; version: number }) =>
@@ -289,7 +291,6 @@ export const workflowStore = Effect.fn("Workflow.store")(function* (scope: strin
                     status: "running",
                     version: prior.version + 1,
                     deadline: ms + 60_000,
-                    dirty: false,
                     // Leave the listener installed. A writer between this claim
                     // and listen() belongs to the next pass as well.
                     writes: undefined,
@@ -299,49 +300,12 @@ export const workflowStore = Effect.fn("Workflow.store")(function* (scope: strin
                 // A new wait, interrupted claim or failed read re-establishes
                 // evidence. A timed wake of a clean wait has no data changes.
                 const claimed =
-                    prior.status === "waiting" ? (prior.dirty ? (prior.writes ?? null) : []) : null;
+                    prior.status === "waiting" ? (prior.writes === undefined ? [] : prior.writes) : null;
                 return { run, claimed };
             })
         );
 
-    // Install before reading. A matching write between installation and
-    // persisting the continuation leaves the wait dirty for another pass.
-    const listen = (run: Run, interests: string[]) =>
-        storage.transaction((tx) =>
-            Effect.gen(function* () {
-                const prior = yield* locked(tx, run.id);
-                if (!prior || prior.version !== run.version || prior.status !== "running") return false;
-                yield* tx.patch("WorkflowRun", run.id, [{ path: ["interests"], value: interests }]);
-                return true;
-            })
-        );
-    const observe = Effect.fnUntraced(function* (source: OwnedBackendService) {
-        yield* observeInterests(
-            source,
-            tables,
-            (where) => storage.inTransaction((tx) => tx.loadSubset("WorkflowRun", { where }, ["id"])),
-            (id, writes) =>
-                storage.inTransaction((tx) =>
-                    Effect.gen(function* () {
-                        const prior = yield* locked(tx, id);
-                        if (!prior?.interests?.length || (prior.dirty && prior.writes == null)) return;
-                        const pending = mergeWrites(prior.writes, writes);
-                        // Never release a dispatch lease early. A concurrent write
-                        // during evaluation is carried into its next waiting state.
-                        const now = yield* Clock.currentTimeMillis;
-                        const activate =
-                            prior.status === "waiting" &&
-                            (prior.deadline === undefined || prior.deadline > now);
-                        yield* tx.patch("WorkflowRun", id, [
-                            ...(activate ? [{ path: ["readyAt"], value: instant(now) }] : []),
-                            { path: ["dirty"], value: true },
-                            { path: ["continuation"], value: resumeData({ ...prior, writes: pending }) },
-                        ]);
-                    })
-                )
-        );
-    });
-    const waitState = (id: string) => ({ tables, scope: JSON.stringify(["wait", partition, id]) });
+    const { waitState, observe, activate, due } = wakes;
     const update = (run: Run, batch?: readonly WorkItem[], evidence?: DurableResult<unknown>["commit"]) =>
         storage.transaction((tx) =>
             Effect.gen(function* () {
@@ -349,7 +313,8 @@ export const workflowStore = Effect.fn("Workflow.store")(function* (scope: strin
                 const prior = yield* locked(tx, run.id);
                 if (!prior || prior.version !== run.version || prior.status !== "running") return false;
                 if (evidence && run.status === "waiting") yield* evidence;
-                else if (prior.interests?.length) yield* forgetQueryState(tables, waitState(run.id).scope);
+                else if (prior.interests?.length && !current)
+                    yield* forgetQueryState(tables, waitState(run.id).scope);
                 if (batch?.length)
                     yield* tx.append(
                         "WorkflowItem",
@@ -364,8 +329,8 @@ export const workflowStore = Effect.fn("Workflow.store")(function* (scope: strin
                 yield* persist(
                     tx,
                     run.status === "waiting"
-                        ? { ...run, interests: prior.interests, dirty: prior.dirty, writes: prior.writes }
-                        : { ...run, interests: [], dirty: false, writes: undefined }
+                        ? { ...run, interests: prior.interests, writes: prior.writes }
+                        : { ...run, interests: [], writes: undefined }
                 );
                 return true;
             })
@@ -373,7 +338,8 @@ export const workflowStore = Effect.fn("Workflow.store")(function* (scope: strin
     const payload = <A>(type: string, id: string) =>
         storage.read((tx) => Effect.map(tx.get(type, id), (row) => row?.payload as A | undefined));
     return {
-        ready,
+        due,
+        activate,
         partition,
         database,
         initial,
@@ -381,15 +347,10 @@ export const workflowStore = Effect.fn("Workflow.store")(function* (scope: strin
         claim,
         update,
         state,
-        listen,
+        listen: (run: Run, interests: string[]) => wakes.listen(run.id, run.version, interests),
         waitState,
         observe,
-        writes: (run: Run, claimed: QueryWrites | null) =>
-            Effect.map(find(run.id), (live) =>
-                live?.version === run.version && live.status === "running"
-                    ? (mergeWrites(claimed, live.dirty ? (live.writes ?? null) : undefined) ?? null)
-                    : null
-            ),
+        writes: (run: Run, claimed: QueryWrites | null) => wakes.pending(run.id, run.version, claimed),
         definition: (key: string) => payload<Definition>("WorkflowProgram", key),
         item: (run: Run, index: number) => payload<WorkItem>("WorkflowItem", itemId(run, index)),
     };

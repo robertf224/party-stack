@@ -1,0 +1,93 @@
+import { it } from "@effect/vitest";
+import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
+import { interestKey } from "@party-stack/ontology-backend/query";
+import { schema as s } from "@party-stack/ontology-spec";
+import { Runtime } from "@party-stack/runtime";
+import { Effect } from "effect";
+import { TestClock } from "effect/testing";
+import { fixture } from "./fixture.js";
+import { oneShots } from "./oneShot.js";
+
+const owner = s.ontology({
+    id: "resumable",
+    objectTypes: {
+        Job: s.objectType({
+            primaryKey: "id",
+            properties: { id: s.string(), wake: s.subscription(), body: s.string() },
+        }),
+    },
+});
+const input = s.ontology({
+    id: "input",
+    objectTypes: {
+        Approval: s.objectType({ primaryKey: "id", properties: { id: s.string() } }),
+    },
+});
+
+it.effect(
+    "two thousand sleepers share a single deadline source and only matching listeners run",
+    ({ expect }) =>
+        Effect.gen(function* () {
+            const { open, slot } = yield* fixture();
+            const runtime = yield* open;
+            yield* Effect.gen(function* () {
+                const jobs = yield* makeOwnedBackend({
+                    ir: owner,
+                    namespace: "jobs",
+                    history: { maxCommits: 0 },
+                });
+                const approvals = yield* makeOwnedBackend({
+                    ir: input,
+                    namespace: "approvals",
+                    history: { maxCommits: 0 },
+                });
+                const queue = yield* oneShots(jobs, {
+                    objectType: "Job",
+                    property: "wake",
+                    partition: "approvals",
+                });
+                yield* queue.observe(approvals);
+                const seen: string[] = [];
+                yield* queue.activate(({ id }) =>
+                    jobs.storage.transaction((tx) =>
+                        Effect.gen(function* () {
+                            yield* tx.delete("Job", id);
+                            seen.push(id);
+                        })
+                    )
+                );
+                yield* runtime.scheduler.start;
+                yield* jobs.storage.transaction((tx) =>
+                    Effect.gen(function* () {
+                        const objects = [];
+                        for (let i = 0; i < 2000; i++) {
+                            const id = String(i);
+                            const wake = yield* queue.arm(
+                                id,
+                                {
+                                    version: 1,
+                                    deadline: 1000 + i,
+                                    interests: [interestKey("Approval", String(i % 1000))],
+                                },
+                                false
+                            );
+                            objects.push({ id, wake, body: "long-running step " + id });
+                        }
+                        yield* tx.append("Job", objects);
+                    })
+                );
+                expect(slot.at).toBe(1000);
+                const before = yield* jobs.storage.read((tx) => tx.get("Job", "37"));
+                yield* approvals.storage.transaction((tx) => tx.put("Approval", { id: "37" }));
+                expect(yield* jobs.storage.read((tx) => tx.get("Job", "37"))).toEqual(before);
+                expect(slot.at).toBe(0);
+                yield* runtime.scheduler.wake;
+                expect(seen.sort()).toEqual(["1037", "37"]);
+                expect(slot.at).toBe(1000);
+                yield* TestClock.adjust(1000);
+                yield* runtime.scheduler.wake;
+                expect(seen.at(-1)).toBe("0");
+                expect(slot.at).toBe(1001);
+            }).pipe(Effect.provideService(Runtime, runtime));
+        })
+);

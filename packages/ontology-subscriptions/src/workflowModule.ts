@@ -59,7 +59,7 @@ export const legacyExecution = s.ontology({
 
 /** A time boundary, a data change and an expired dispatch lease all mean
  * the same thing to the scheduler. A run occupies at most one queue slot. */
-export const executionOntology = s.ontology({
+export const embeddedExecution = s.ontology({
     ...contract,
     objectTypes: {
         WorkflowRun: s.objectType({
@@ -77,17 +77,59 @@ export const executionOntology = s.ontology({
 });
 
 export const previousExecution = revisionOf(legacyExecution);
-const migration = generateMigration(legacyExecution, executionOntology, {
-    objects: {
-        WorkflowRun: ({ dueAt, ...row }) => ({
-            ...row,
-            readyAt: caseWhen(
-                { when: and(equal(row.status, "waiting"), equal(row.dirty, true)), then: row.updatedAt },
-                { else: dueAt }
-            ),
+// Old executions embedded the lease, interests and incoming writes in
+// the continuation. Keep them through the schema switch until the adoption
+// transaction can issue real handles. New executions never write this field.
+export const executionOntology = s.ontology({
+    ...contract,
+    objectTypes: {
+        ...related,
+        WorkflowSource: s.objectType({
+            primaryKey: "id",
+            properties: { id: s.string(), active: s.double(), adopted: s.optional(s.boolean()) },
+        }),
+        WorkflowRun: s.objectType({
+            primaryKey: "id",
+            properties: {
+                ...properties,
+                version: s.double(),
+                wake: s.optional(s.subscription()),
+                program: details.program,
+                input: details.input,
+                continuation: details.continuation,
+                legacySchedule: s.optional(
+                    s.struct({
+                        at: s.optional(s.timestamp()),
+                        interests: details.interests,
+                        dirty: details.dirty,
+                    })
+                ),
+            },
         }),
     },
+    policy,
 });
+const migrations = [
+    generateMigration(legacyExecution, embeddedExecution, {
+        objects: {
+            WorkflowRun: ({ dueAt, ...row }) => ({
+                ...row,
+                readyAt: caseWhen(
+                    { when: and(equal(row.status, "waiting"), equal(row.dirty, true)), then: row.updatedAt },
+                    { else: dueAt }
+                ),
+            }),
+        },
+    }),
+    generateMigration(embeddedExecution, executionOntology, {
+        objects: {
+            WorkflowRun: ({ readyAt, interests, dirty, ...row }) => ({
+                ...row,
+                legacySchedule: { at: readyAt, interests, dirty },
+            }),
+        },
+    }),
+];
 
 export type Execution = ObjectOf<typeof executionOntology.Type, "WorkflowRun">;
 export type Source = ObjectOf<typeof executionOntology.Type, "WorkflowSource">;
@@ -99,10 +141,8 @@ const workflows = module({
     build() {
         const state = implementation({
             ontology: executionOntology,
-            migrations: [migration],
-            indexes: ({ ordered, membership }) => ({
-                ready: ordered("WorkflowRun", (r) => [r.readyAt]),
-                interests: membership("WorkflowRun", (r) => r.interests),
+            migrations,
+            indexes: ({ ordered }) => ({
                 byUser: ordered("WorkflowRun", (r) => [r.requestedBy]),
             }),
         });
