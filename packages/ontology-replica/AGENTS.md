@@ -4,6 +4,10 @@ Read the code a claim depends on before acting on it. `engine.ts` is large, and 
 found by search is rarely the whole story: check the table definitions and every writer of
 the state involved. Each fact below cites where to verify it.
 
+## Encrypted action parameters
+
+`service.ts` exposes `encrypt` from `decrypt.ts`. Only the authority seals inputs. A replica never queues an encryption request, stores its plaintext, or consults the decrypted-property cache to satisfy it. Keep parameter handles opaque through retries. See `decrypt.test.ts` and `../ontology/src/hostedConnect.test.ts`.
+
 ## Sync model
 
 - **Base and overlay.** Each object type has a `base` table (confirmed upstream rows) and

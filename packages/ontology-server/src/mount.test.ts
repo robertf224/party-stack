@@ -1,7 +1,8 @@
 import { connectModule } from "@party-stack/connect/server";
 import { BackendError } from "@party-stack/ontology-backend";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
-import { functionProvider, makeHost } from "@party-stack/ontology-host";
+import { egressProvider, functionProvider, makeHost } from "@party-stack/ontology-host";
+import { loadTrustedJavaScript } from "@party-stack/ontology-host/node";
 import { implementation, router, schema as s } from "@party-stack/ontology-spec";
 import { eq, literal, user } from "@party-stack/ontology-spec/query/ir";
 import { build } from "@party-stack/ontology-storage/module";
@@ -153,8 +154,15 @@ test("a mounted OAuth callback uses the signed-in owner's ordinary Connect actio
             const { login, identify, installation } = credentials();
             const redirectUrl = origin + "/tools/account/callback";
             const app = connectModule({
+                serviceUser: "admin",
                 instances: [
-                    { id: "crm", title: "Example", service: "test", instanceUrl: "https://crm.example" },
+                    {
+                        id: "crm",
+                        title: "Example",
+                        service: "test",
+                        instanceUrl: "https://crm.example",
+                        oauth: { token: "/token", authorize: "/authorize", identity: { path: "/me" } },
+                    },
                 ],
                 applications: [
                     {
@@ -170,20 +178,34 @@ test("a mounted OAuth callback uses the signed-in owner's ordinary Connect actio
                 use: literal(true),
             });
             let exchanges = 0;
-            const drivers = yield* app.providers({
-                oauth: () =>
-                    Effect.succeed({
-                        refresh: () => Effect.die("unexpected"),
-                        clientCredentials: Effect.die("unexpected"),
-                        authorizationUrl: ({ state }) => Effect.succeed("https://id.example/?state=" + state),
-                        exchange: () =>
-                            Effect.sync(() => {
+            const host = yield* makeHost({
+                installation,
+                loadJavaScript: loadTrustedJavaScript,
+                providers: [
+                    egressProvider("crm", {
+                        origin: "https://crm.example",
+                        version: "1",
+                        fetch: (request) =>
+                            Effect.gen(function* () {
+                                if (request.url === "https://crm.example/me") {
+                                    expect(request.headers.get("authorization")).toBe(
+                                        "Bearer provider-secret"
+                                    );
+                                    return Response.json({ sub: "customer" });
+                                }
+                                expect(request.url).toBe("https://crm.example/token");
+                                const body = new URLSearchParams(yield* Effect.promise(() => request.text()));
+                                expect(body.get("code")).toBe("opaque-example");
+                                expect(body.get("code_verifier")).toBeTruthy();
                                 exchanges++;
-                                return { userId: "customer", accessToken: "provider-secret" };
+                                return Response.json({
+                                    token_type: "Bearer",
+                                    access_token: "provider-secret",
+                                });
                             }),
                     }),
+                ],
             });
-            const host = yield* makeHost({ providers: drivers, installation });
             yield* host.deploy("account", build(app.connections), {
                 credential: post("/", {}, login("admin")),
             });

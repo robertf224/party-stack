@@ -52,7 +52,8 @@ export interface EgressProvider extends Omit<EgressTarget, "webSocket"> {
      * endpoint. The host never hands the underlying socket to a handler. */
     readonly createWebSocket?: (
         url: string,
-        grant: EgressGrant
+        grant: EgressGrant,
+        authorization?: string
     ) => Effect.Effect<
         {
             readonly socket: WebSocket;

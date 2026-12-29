@@ -2,7 +2,6 @@ import {
     bindInvocation,
     preflightRelease,
     resolveRelease,
-    type OwnedBackendService,
     type FunctionResolvers,
     type ObserveInputs,
 } from "@party-stack/ontology-backend/owned";
@@ -41,9 +40,8 @@ import {
     bindEgress,
     backgroundEgress,
     functionDestinations,
-    localEgress,
     egressPins,
-    type LocalEgress,
+    type SignRequest,
     type EgressCheck,
 } from "./egress.js";
 import { makeInstances } from "./instances.js";
@@ -512,14 +510,14 @@ export const makeHost = Effect.fn("Host.make")(function* <C = never>(
         const request: InstanceRequest = Object.freeze({ ...invocation, partition });
         // A callback can outlive the initial lookup. Run the complete
         // grant again for every dispatch, including through parent references.
-        let drivers: LocalEgress | undefined;
+        let sign: SignRequest | undefined;
         let upstreamEgress: BoundOntology["egress"];
         let egressGrant: EgressCheck = () => Effect.fail(failure("NotFound", "Resource not found."));
         const egress = bindEgress(
             node,
             request,
             registry,
-            () => drivers,
+            () => sign,
             (effect) => lock.read(check.pipe(Effect.andThen(effect)), true),
             (ref, snapshot) => egressGrant(ref, snapshot),
             (ref) => upstreamEgress?.open(ref) ?? Effect.fail(failure("NotFound", "Resource not found."))
@@ -625,24 +623,19 @@ export const makeHost = Effect.fn("Host.make")(function* <C = never>(
                                 check: active,
                                 run: admit,
                                 destinations: functionDestinations(node, bundle.manifest, deployment),
-                                bind: Effect.fnUntraced(function* (authority: OwnedBackendService) {
-                                    const drivers = yield* localEgress(node, registry, authority);
-                                    const egress = backgroundEgress(
-                                        node,
-                                        { deployment, partition, node: path.node, reference },
-                                        registry,
-                                        drivers,
-                                        admit
-                                    );
-                                    return { drivers, egress };
-                                }),
+                                egress: backgroundEgress(
+                                    node,
+                                    { deployment, partition, node: path.node, reference },
+                                    registry,
+                                    admit
+                                ),
                             },
                         });
                         return { ...installed, ir };
                     }).pipe(Effect.provideService(Runtime, runtime)),
                 impl.storage
             );
-            drivers = instance.drivers;
+            sign = instance.sign;
             const outputs = instance.outputs;
             if (!node.exports && outputs?.size && user !== undefined)
                 openExport = (contract) => openModuleOutput(outputs, contract, user, guard);

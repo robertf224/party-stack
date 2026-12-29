@@ -1,6 +1,7 @@
 import { immutableDefinition, declaredEgress, type FunctionEgress } from "@party-stack/ontology-spec";
 import {
     moduleSubscriptions,
+    operationOwner,
     nodeOntology,
     type ReleaseGraph,
     type ReleaseNode,
@@ -29,6 +30,15 @@ export interface PlannedModule {
     readonly history?: OwnedHistory;
     readonly egress?: ReleaseNode["egress"];
     readonly functionEgress?: FunctionEgress;
+    readonly operations?: readonly {
+        readonly actionType: string;
+        readonly mode: "atomic" | "effect";
+        readonly artifact: string;
+        readonly export: string;
+        readonly owner: string;
+        readonly runAs?: string | number;
+        readonly egress: readonly string[];
+    }[];
     readonly revision?: string;
     readonly subscriptions?: readonly {
         readonly objectType: string;
@@ -85,11 +95,26 @@ export function describePlan(
         const manifest = impl.kind === "owned" ? source.releases[impl.release]!.manifest : undefined;
         const permissions = manifest ? declaredEgress(manifest.implementation.functions) : {};
         const rules = manifest ? moduleSubscriptions(manifest) : [];
+        const operations = manifest
+            ? Object.entries(manifest.implementation.actions ?? {}).flatMap(([actionType, binding]) => {
+                  if (binding.kind !== "operation") return [];
+                  const { kind: _, ...spec } = binding;
+                  return [
+                      {
+                          actionType,
+                          ...spec,
+                          egress: binding.egress ?? [],
+                          owner: operationOwner(manifest, { actionType }).id,
+                      },
+                  ];
+              })
+            : [];
         const deferredActions = Object.entries(manifest?.implementation.actions ?? {})
             .filter(([, action]) => action.kind === "component")
             .map(([name]) => name)
             .sort();
         nodes.push({
+            ...(operations.length && { operations }),
             ...(deferredActions.length > 0 && { deferredActions }),
             ...(rules.length && {
                 subscriptions: rules.map(({ definition, ...slot }) => ({ ...slot, kind: definition.kind })),

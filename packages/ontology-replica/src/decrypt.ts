@@ -1,4 +1,11 @@
-import { BackendError, encryptedPropertyCodec, EncryptedValueSchema } from "@party-stack/ontology-backend";
+import {
+    BackendError,
+    type EncryptRequest,
+    encryptedParameterCodec,
+    protectEncryption,
+    encryptedPropertyCodec,
+    EncryptedValueSchema,
+} from "@party-stack/ontology-backend";
 import { makeEncryptedValues } from "@party-stack/ontology-storage/encrypted";
 import { Effect, Schema } from "effect";
 import type { ReplicaService } from "./engine.js";
@@ -28,7 +35,7 @@ const safe = <A, E>(effect: Effect.Effect<A, E>) =>
 /** One cache per already authenticated Runtime partition, further separated by authority and property.
  * Ciphertexts are device-encrypted copies, never imported provider ciphertext.
  */
-export const makeReplicaDecryption = (options: {
+export const makeReplicaEncryptedValues = (options: {
     readonly ir: OntologyIR;
     readonly cache: ReplicaService["encryptedCache"];
     readonly namespace: string;
@@ -106,5 +113,30 @@ export const makeReplicaDecryption = (options: {
         },
         Effect.catchDefect(() => Effect.fail(rejected("Decryption failed.", "Internal")))
     );
-    return { decrypt };
+    // There is no offline fallback. Only the sealed result may enter an
+    // action, its persisted outbox entry, or an idempotency receipt.
+    const encrypt = (request: EncryptRequest) =>
+        protectEncryption(
+            Effect.gen(function* () {
+                if (!backend.encrypted?.encrypt)
+                    return yield* new BackendError({
+                        operation: "encrypt",
+                        kind: "NotImplemented",
+                        message: "The source cannot encrypt action inputs.",
+                        retryable: false,
+                    });
+                yield* Effect.try({
+                    try: () => encryptedParameterCodec(ir, request).encode(request.value),
+                    catch: () =>
+                        new BackendError({
+                            operation: "encrypt",
+                            kind: "InvalidRequest",
+                            message: "Unknown or invalid encrypted parameter.",
+                            retryable: false,
+                        }),
+                });
+                return yield* backend.encrypted.encrypt(request);
+            })
+        );
+    return { encrypt, decrypt };
 };

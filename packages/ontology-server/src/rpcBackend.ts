@@ -56,6 +56,7 @@ export function makeRpcBackend(
             : undefined,
         encrypted: description.encrypted
             ? {
+                  encrypt: operations.encrypt,
                   decrypt: (value) =>
                       client
                           .Decrypt({ value })

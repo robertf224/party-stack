@@ -370,6 +370,35 @@ on its upstream before opening the replica. Delivery includes that user's select
 actions. It grants no access to replica administration. See the
 [RPC test](../ontology-server/src/hostedReplica.test.ts).
 
+## Module action implementations
+
+Use a declarative action program for ordinary edits. For JavaScript that needs encrypted values or a network request, declare an `operation` and export an `operationHandler` from its artifact.
+
+```ts
+// release authoring
+const saveImplementation = operation({
+    mode: "atomic",
+    javascript: bundledSource,
+    export: "save",
+    runAs: "vault",
+});
+
+// artifact source
+import { operationHandler } from "@party-stack/ontology-storage/module";
+
+export const save = operationHandler(async ({ id, secret }, ctx) => {
+    const plaintext = await ctx.encrypted.decrypt(secret);
+    const data = await ctx.encrypted.encrypt(plaintext);
+    await ctx.transaction((tx) => tx.put("Entry", { id, owner: ctx.caller, data }));
+});
+```
+
+Pass the first value under `actions` in `implementation`. The example assumes a top-level encrypted `secret` parameter. [Seal it](../ontology/encrypted-values.md) before enqueueing the call. Use the platform executor for isolation. A trusted Node loader runs in process and provides no sandbox.
+
+By default an operation uses its caller's identity. To run as a service account, the authenticated installer must be that account. The deployment plan identifies each such operation. The caller must be allowed to submit the action and the service user must independently satisfy the action policy. `ctx.caller` remains the original user. `ctx.user` is the account running the operation. The handler sees the owning component's types only. Give additional read access within the action policy when the normal view hides private properties. Reading a ciphertext elsewhere does not authorize decryption inside a handler.
+
+`mode: "atomic"` joins the caller's write and receipt. It cannot issue network requests inside that transaction. Its optional `afterCommit` cleanup runs in memory and may be lost on a crash. Use durable delivery for required follow-up work. `mode: "effect"` can use its declared `imports` through `ctx.env`. It holds no transaction while waiting for I/O. A `ctx.transaction` reads its inputs before staging edits and rechecks the observed records and query results at commit. A conflict aborts the edits without replaying arbitrary code. Direct effect calls have no durable receipt. Choose a workflow when you need recovery of a multi-step operation.
+
 ## Egress in a trusted function
 
 The target supplies a versioned HTTPS driver. Its binding describes public
@@ -431,7 +460,8 @@ A trusted adapter uses `yield* providerEnvironment(driver)` inside an invocation
 A property such as `egress: s.egressReference("saved")` declares a row-selected
 slot. Bind it on the module that owns the property, for example
 `provide(inventory, { saved: egress("accounts", { pathPrefix: "/api" }) })`.
-The driver for `accounts` must declare the exact `source: { objectType, property }`.
+A driver which manages credentials itself must declare the exact `source: { objectType, property }`.
+Alternatively a module can bind `authorization: { actionType, objectType, property }` on an egress import with a pinned HTTPS origin. The signing operation belongs to the same component, runs as its installer and checks the current credential. The transport only forwards the resulting request. [Hosted Connect](../connect/README.md#hosted-connect) uses this path and needs no credential-aware driver. For a fixed token-exchange endpoint, `authorization: "provided"` permits a handler-supplied authorization header on that pinned import only.
 The issuing ontology attaches the row key when projecting the property.
 Control access with the inventory's policy. For example, let a user read an
 account's ID and expose the egress property only when an administrator has

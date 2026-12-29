@@ -1081,3 +1081,83 @@ it.effect.prop(
             }
         }).pipe(Effect.scoped)
 );
+
+it("only unconditional roots extend guaranteed fields beyond the intersection of grants", async () => {
+    const ir = definition();
+    const pub = sub("public", {
+        from: { source: { objectType: "Issue" }, binding: "p" },
+        select: [selectField("id", field("p", "id"))],
+    });
+    const extra = {
+        from: { source: { objectType: "Issue" }, binding: "i" },
+        select: [selectField("title", field("i", "title")), selectField("secret", field("i", "secret"))],
+    };
+    const grant = sub("extra", extra);
+    for (const selection of [
+        selectCase({ branches: [{ condition: eq(currentUser(), literal("admin")), select: [grant] }] }),
+        sub("filtered", { ...extra, where: eq(field("i", "id"), literal("x")) }),
+        sub("paged", { ...extra, page: { limit: 1 } }),
+        sub("nested", { from: { source: { objectType: "Project" }, binding: "r" }, select: [grant] }),
+    ]) {
+        ir.policy = { objects: { select: [pub, selection] } };
+        expect(policyProperties(ir).guaranteed.get("Issue")).toEqual(new Set(["id"]));
+    }
+    for (const select of [
+        [pub, grant],
+        [grant, pub],
+    ]) {
+        ir.policy = { objects: { select } };
+        expect(policyProperties(ir).guaranteed.get("Issue")).toEqual(new Set(["id", "title", "secret"]));
+        const { source } = reader(ir, {
+            Issue: [
+                { id: "x", title: "First", secret: "A" },
+                { id: "y", title: "Other", secret: "B" },
+            ],
+        });
+        for (const strategy of strategies) {
+            const view = evaluatePolicyView(source, { user: "worker" }, undefined, strategy);
+            const rows = await Effect.runPromise(
+                view.tx.loadSubset("Issue", { where: scanEq(scanField("secret"), "B") })
+            );
+            expect(rows.map((row) => row.key)).toEqual(["y"]);
+        }
+    }
+});
+
+it("a complete static action grant reads the requested key once and still masks other properties", async () => {
+    const ir = definition();
+    const select = (name: string, fields: string[], where?: ReturnType<typeof eq>) =>
+        sub(name, {
+            from: { source: { objectType: "Issue" }, binding: "it" },
+            where,
+            select: fields.map((p) => selectField(p, field("it", p))),
+        });
+    ir.policy = {
+        objects: { select: [select("personal", ["id", "title"], eq(field("it", "id"), literal("a")))] },
+    };
+    const granted = { additionalObjects: { select: [select("inside", ["id", "title"])] } };
+    const { source, calls } = reader(ir, {
+        Issue: [
+            { id: "a", title: "First", secret: "s1" },
+            { id: "b", title: "Second", secret: "s2" },
+        ],
+    });
+    const expected = await Effect.runPromise(
+        evaluatePolicyView(source, {}, granted, "eager").tx.get("Issue", "b")
+    );
+    calls.length = 0;
+    const view = evaluatePolicyView(source, {}, granted);
+    const row = await Effect.runPromise(view.tx.get("Issue", "b"));
+    expect(row).toEqual(expected);
+    expect(row).toEqual({ id: "b", title: "Second" });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.returned).toBe(1);
+    expect(
+        await Effect.runPromise(
+            Effect.isFailure(view.tx.loadSubset("Issue", { where: scanEq(scanField("secret"), "s1") }))
+        )
+    ).toBe(true);
+    expect(calls).toHaveLength(1);
+    // A separate operation with ordinary access cannot reuse this proof.
+    expect(await Effect.runPromise(evaluatePolicyView(source, {}).tx.get("Issue", "b"))).toBeUndefined();
+});

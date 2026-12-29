@@ -2,7 +2,9 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { builtinModules } from "node:module";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { encodeGraph } from "@party-stack/ontology-storage/module";
+import { connectModule } from "@party-stack/connect/server";
+import { eq, user, literal } from "@party-stack/ontology-spec/query/ir";
+import { build as packageGraph, encodeGraph } from "@party-stack/ontology-storage/module";
 import { bundleDeployment } from "@party-stack/ontology/module/node";
 import { build } from "alchemy/Bundle/Bundle";
 import { Effect } from "effect";
@@ -41,3 +43,33 @@ for (const [entry, name] of [
     if (!("nodes" in graph)) throw new Error("Expected a deployment graph.");
     await writeFile(resolve(packageRoot, "temp/" + name + ".graph"), encodeGraph(graph));
 }
+
+// Only the build machine imports the application. The Worker sees its release.
+const account = connectModule({
+    serviceUser: "issuer",
+    manage: eq(user(), literal("operator")),
+    use: literal(true),
+    instances: [
+        {
+            id: "login",
+            service: "login",
+            title: "Directory",
+            instanceUrl: "https://id.example",
+            oauth: { authorize: "/authorize", token: "/token", identity: { path: "/me" } },
+        },
+    ],
+    applications: [
+        {
+            id: "portal",
+            title: "Portal",
+            clientId: "public",
+            serviceInstance: "login",
+            flow: "authorization-code",
+            redirectUrl: "https://portal.example/callback",
+        },
+    ],
+    egress: {
+        userProfile: { objectType: "OAuthConnection", serviceInstance: "login", pathPrefix: "/profile" },
+    },
+});
+await writeFile(resolve(packageRoot, "temp/account.graph"), encodeGraph(packageGraph(account.connections)));

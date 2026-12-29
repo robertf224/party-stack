@@ -444,6 +444,7 @@ export const followReplicaDefinition = Effect.fnUntraced(function* (options: {
             get: (type, key) => read((service) => service.confirmed.get(type, key)),
             readSubset: (subset) => read((service) => service.confirmed.readSubset(subset)),
         },
+        encrypt: (request) => read((service) => service.encrypt(request)),
         decrypt: (value, settings) => read((service) => service.decrypt(value, settings)),
         attachments: {
             create: (input, settings) => write((service) => service.attachments.create(input, settings)),

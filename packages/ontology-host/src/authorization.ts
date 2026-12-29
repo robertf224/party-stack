@@ -914,6 +914,20 @@ const project = Effect.fnUntraced(function* (
             ),
     };
     const encrypted = backend.encrypted && {
+        ...(backend.encrypted.encrypt && {
+            encrypt: (request: import("@party-stack/ontology-backend").EncryptRequest) =>
+                expose(
+                    "encrypt",
+                    Effect.gen(function* () {
+                        const action = ir.actionTypes.find((a) => a.name === request.actionType);
+                        if (!action?.parameters.some((p) => p.name === request.parameter))
+                            return yield* unavailable("encrypt");
+                        return yield* backend.encrypted!.encrypt!(request).pipe(
+                            Effect.provideService(CurrentUser, input.guard?.user)
+                        );
+                    })
+                ),
+        }),
         decrypt: (value: Parameters<NonNullable<OntologyBackendService["encrypted"]>["decrypt"]>[0]) =>
             expose(
                 "decrypt",

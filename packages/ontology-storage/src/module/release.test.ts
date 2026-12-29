@@ -11,7 +11,26 @@ import {
 import { literal, length } from "@party-stack/ontology-spec/query";
 import { expect, test } from "vite-plus/test";
 import { contentAndPins } from "../testing/notes.js";
+import { schemaRevision } from "./identity.js";
 import { buildModule, verifyRelease, encodeRelease, decodeRelease } from "./index.js";
+
+test("a shallow freeze or changing getter never pins a schema identity", () => {
+    const mutable = structuredClone(ir);
+    Object.freeze(mutable);
+    const before = schemaRevision(mutable);
+    mutable.functions[0]!.name = "newName";
+    expect(schemaRevision(mutable)).not.toBe(before);
+    let current = ir.functions;
+    const dynamic = Object.freeze({
+        ...ir,
+        get functions() {
+            return current;
+        },
+    });
+    const initial = schemaRevision(dynamic);
+    current = Object.freeze([...ir.functions].slice(1)) as typeof current;
+    expect(schemaRevision(dynamic)).not.toBe(initial);
+});
 
 const testAction = (component: PrivateComponent) =>
     componentAction(component, (ir, fields, run) => lowerProgram(ir, buildProgram(ir, fields, run)), {
@@ -66,6 +85,17 @@ test("deduplicates artifacts, pins imports and gives each export an independent 
     expect(indexed.manifest.revision).toBe(first.manifest.revision);
     expect(indexed.manifest.implementation).toEqual(first.manifest.implementation);
 });
+test("only the exact verified immutable release reuses an integrity check", () => {
+    const input = { ...first, artifacts: { ...first.artifacts } };
+    const pinned = verifyRelease(input);
+    expect(verifyRelease(pinned, pinned.id)).toBe(pinned);
+    expect(() => verifyRelease(pinned, "elsewhere")).toThrow("Unexpected release");
+    input.artifacts[digest] = "edited";
+    expect(() => verifyRelease(input)).toThrow("digest");
+    expect(() => verifyRelease({ ...pinned, artifacts: input.artifacts })).toThrow("digest");
+    expect(verifyRelease(pinned).artifacts[digest]).toBe(source);
+});
+
 test("the bundle validates the full history, descriptors and reference closure", () => {
     const manifest = first.manifest;
     const replace = (upper: unknown) => ({

@@ -570,6 +570,11 @@ export function moduleSlots(node: ModuleNode) {
                       ? declaredEgress(node.release.manifest.implementation.functions)
                       : "egress" in node
                         ? node.egress
+                        : undefined,
+                  "release" in node
+                      ? node.release.manifest.implementation.actions
+                      : "actions" in node
+                        ? node.actions
                         : undefined
               );
     const egress = new Set(properties);

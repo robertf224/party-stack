@@ -273,6 +273,20 @@ export const isolatedJavaScript = (executor: Executor): NonNullable<FunctionReso
                     failure("InvalidConfiguration", "Expected a valid isolated JavaScript artifact.")
                 )
             );
+        if (kind === "operation") {
+            const code: Executable = { kind: "javascript", source };
+            return Object.fromEntries(
+                names.map((name) => [
+                    name,
+                    (input: string, send: (body: string) => Promise<string | Response>) =>
+                        executor
+                            .invoke(code, name, input, (body) =>
+                                Effect.tryPromise({ try: () => send(body), catch: denied })
+                            )
+                            .pipe(Effect.mapError(executionFailure)),
+                ])
+            );
+        }
         const { guestSource } = yield* Effect.promise(() => import("./guestSource.js"));
         const bridge = kind === "adapter" ? "guestAdapter" : "guestFunction";
         const streamed = kind === "adapter" ? "guestAdapterStream" : "guestStream";

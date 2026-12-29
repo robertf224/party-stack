@@ -31,6 +31,19 @@ An AbortSignal can cancel decryption, and the ontology scope owns its lifetime.
 The convenience method currently requires a known top-level property source.
 Standalone native values can use `EncryptedValues.encrypt/decrypt(schema, value)`.
 
+## Seal an action parameter
+
+Declare a top-level parameter as `encrypted(string())`, for example. Seal the value online against the action before putting it in any action request. The SDK checks the parameter type. The authority validates the same input against its schema and seals it for the authenticated user, module, action and parameter.
+
+```ts
+const clientSecret = await account.encrypt("configureOAuthSecret", "clientSecret", secret);
+await account.actions.configureOAuthSecret.enqueue({ applicationId, clientSecret });
+```
+
+In Effect use `yield* account.effect.encrypt("configureOAuthSecret", "clientSecret", secret)`. The encryption RPC requires a protected transport. It sends the plaintext to the authority and only the parameter coordinates to the authorization hook. It never queues the plaintext for a later attempt. Disable request-body logging on that endpoint.
+
+A sealed input is an opaque handle without a property source. It cannot be decrypted through `account.decrypt`. The receiving operation opens the submitted handle using `ctx.encrypted.decrypt`. To store the value, use `ctx.encrypted.encrypt` and write the new handle in the operation's transaction. The two encryption domains stay separate. This support is specific to operations on an owned backend. Providers without parameter encryption return `NotImplemented`.
+
 ## Local copies and row GC
 
 `cache: false` bypasses both reading and writing the downloaded-value cache. It

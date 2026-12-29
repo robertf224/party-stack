@@ -1,8 +1,9 @@
 import { egressRequest, egressResponse, egressUrl } from "@party-stack/ontology-backend/egress";
+import { CurrentUser } from "@party-stack/ontology-backend/policy";
 import { egress } from "@party-stack/ontology-spec";
 import { SourcedEgressReference } from "@party-stack/ontology-spec/effect";
 import { handleTypes } from "@party-stack/ontology-spec/utils";
-import { nodeOntology } from "@party-stack/ontology-storage/module";
+import { operationOwner, nodeOntology } from "@party-stack/ontology-storage/module";
 import { Effect, Schema, Scope } from "effect";
 import { failure, identity } from "./deployments.js";
 import { closeNativeSocket, guardSocket, socketChannel } from "./egressSocket.js";
@@ -11,7 +12,6 @@ import type { BackendError } from "@party-stack/ontology-backend";
 import type {
     EgressProvider,
     EgressTarget as Target,
-    OwnedBackendService,
     OpenEgress,
     OpenedEgress,
     ReferenceSnapshot,
@@ -27,21 +27,19 @@ import type { ReleaseGraph, ReleaseNode } from "@party-stack/ontology-storage/mo
 
 export type { EgressProvider, EgressGrant } from "@party-stack/ontology-backend/owned";
 
-export type EgressTarget = Target & { readonly owned?: true };
+export type EgressTarget = Target;
 type Transport = Pick<EgressProvider, "fetch" | "createWebSocket">;
-/** Trusted code in an owned activation. The source property must be
- * readable on each request. No backend travels in a grant or a release. */
-export interface OwnedEgressProvider extends Target {
-    readonly source: NonNullable<Target["source"]>;
-    readonly bind: (owner: OwnedBackendService) => Effect.Effect<Transport, BackendError, Scope.Scope>;
-}
-export type LocalEgress = ReadonlyMap<string, Transport>;
+/** An ordinary policy-authorized action. No transport receives backend access. */
+export type SignRequest = (
+    name: string,
+    parameters: Record<string, unknown>
+) => Effect.Effect<unknown, BackendError>;
 const transport = (provider: Transport): Transport => ({
     fetch: provider.fetch.bind(provider),
     createWebSocket: provider.createWebSocket?.bind(provider),
 });
 
-export function egressCatalog(input: Readonly<Record<string, EgressProvider | OwnedEgressProvider>> = {}) {
+export function egressCatalog(input: Readonly<Record<string, EgressProvider>> = {}) {
     return new Map(
         Object.entries(input).map(([name, provider]) => {
             const { version, origin, source } = provider;
@@ -51,11 +49,12 @@ export function egressCatalog(input: Readonly<Record<string, EgressProvider | Ow
                 !version.trim() ||
                 url.protocol !== "https:" ||
                 url.origin !== origin ||
-                ("bind" in provider && !source) ||
+                "bind" in provider ||
+                typeof provider.fetch !== "function" ||
                 (source && (!source.objectType.trim() || !source.property.trim()))
             )
                 throw new TypeError("Invalid egress target.");
-            const webSocket = !!("bind" in provider ? provider.webSocket : provider.createWebSocket);
+            const webSocket = !!provider.createWebSocket;
             const bounds = provider.limits && egress(name, { ...provider.limits, webSocket });
             const pin: EgressTarget = Object.freeze({
                 ...(bounds && {
@@ -63,7 +62,6 @@ export function egressCatalog(input: Readonly<Record<string, EgressProvider | Ow
                 }),
                 version,
                 origin,
-                ...("bind" in provider && { owned: true as const }),
                 ...(webSocket && {
                     webSocket: true as const,
                 }),
@@ -75,8 +73,7 @@ export function egressCatalog(input: Readonly<Record<string, EgressProvider | Ow
                 name,
                 {
                     pin,
-                    driver: "bind" in provider ? undefined : transport(provider),
-                    bind: "bind" in provider ? provider.bind.bind(provider) : undefined,
+                    driver: transport(provider),
                 },
             ] as const;
         })
@@ -84,25 +81,7 @@ export function egressCatalog(input: Readonly<Record<string, EgressProvider | Ow
 }
 type Registry = ReturnType<typeof egressCatalog>;
 
-/** Allocate a credential driver once per authority, within the same scope
- * as its changes, encryption keys and storage. */
-export const localEgress = Effect.fnUntraced(function* (
-    node: ReleaseNode,
-    registry: Registry,
-    owner: OwnedBackendService
-) {
-    let drivers: Map<string, Transport> | undefined;
-    for (const { destination } of Object.values(node.egress ?? {})) {
-        const provider = registry.get(destination);
-        if (!provider?.bind || drivers?.has(destination)) continue;
-        const driver = yield* provider.bind(owner);
-        if (!!driver.createWebSocket !== !!provider.pin.webSocket)
-            return yield* failure("InvalidConfiguration", "Mismatched local egress transport.");
-        drivers ??= new Map();
-        drivers.set(destination, transport(driver));
-    }
-    return drivers;
-});
+const signed = Schema.Struct({ authorization: Schema.NonEmptyString, version: Schema.NonEmptyString });
 
 export function egressPins(graph: ReleaseGraph, providers: Registry) {
     const pins = new Map<string, EgressTarget>();
@@ -111,8 +90,9 @@ export function egressPins(graph: ReleaseGraph, providers: Registry) {
             const pin = providers.get(edge.destination)?.pin;
             if (
                 !pin ||
-                (pin.owned && node.implementation.kind !== "owned") ||
-                !!pin.source !== !!edge.reference ||
+                (!!edge.origin && edge.origin !== pin.origin) ||
+                (!!pin.source && !!edge.authorization) ||
+                (!!pin.source || typeof edge.authorization === "object") !== !!edge.reference ||
                 (edge.webSocket && !pin.webSocket)
             )
                 throw new TypeError("Missing egress provider or mismatched source for " + slot + ".");
@@ -123,7 +103,18 @@ export function egressPins(graph: ReleaseGraph, providers: Registry) {
                 if (!edge.methods.every((method) => methods.includes(method)))
                     throw new TypeError("Egress methods exceed the provider's grant for " + slot + ".");
             }
-            const source = pin.source;
+            const signer = typeof edge.authorization === "object" ? edge.authorization : undefined;
+            if (signer) {
+                const impl = node.implementation;
+                if (impl.kind !== "owned") throw new TypeError("Signing requires an owned action.");
+                const { manifest } = graph.releases[impl.release]!;
+                if (
+                    operationOwner(manifest, signer).id !==
+                    operationOwner(manifest, { objectType: signer.objectType }).id
+                )
+                    throw new TypeError("The signing action must belong to the source implementation.");
+            }
+            const source = signer ?? pin.source;
             if (source) {
                 const ir = nodeOntology(graph, node);
                 const property = ir.objectTypes
@@ -176,16 +167,15 @@ export function backgroundEgress(
     node: ReleaseNode,
     address: Omit<EgressRequestContext, "principal">,
     registry: Registry,
-    drivers: LocalEgress | undefined,
     admit: Admission
 ) {
     if (!node.egress) return;
-    return (user: UserId, verify: EgressCheck) =>
+    return (user: UserId, verify: EgressCheck, sign: SignRequest) =>
         bindEgress(
             node,
             { ...address, principal: Object.freeze({ user }) },
             registry,
-            () => drivers,
+            () => sign,
             admit,
             verify,
             () => Effect.fail(denied())
@@ -220,7 +210,7 @@ export function bindEgress(
     node: ReleaseNode,
     request: EgressRequestContext,
     registry: Registry,
-    local: () => LocalEgress | undefined,
+    signer: () => SignRequest | undefined,
     admit: Admission,
     verify: EgressCheck,
     forward: (ref: EgressReference) => ReturnType<OpenEgress>
@@ -232,7 +222,7 @@ export function bindEgress(
         snapshot?: ReferenceSnapshot
     ) {
         const entry = registry.get(edge.destination);
-        const provider = entry?.driver ?? local()?.get(edge.destination);
+        const provider = entry?.driver;
         const pins = deployment.egress;
         const expected = pins && Object.hasOwn(pins, edge.destination) && pins[edge.destination];
         if (!entry || !provider || !expected || identity(expected) !== identity(entry.pin))
@@ -240,19 +230,27 @@ export function bindEgress(
                 "InvalidConfiguration",
                 "The egress target changed. Deploy the reviewed target first."
             );
-        const { source, origin } = entry.pin;
+        const { origin } = entry.pin;
+        const auth = typeof edge.authorization === "object" ? edge.authorization : undefined;
+        const source = auth ?? entry.pin.source;
         if (
             source
                 ? source.objectType !== ref?.source?.objectType || source.property !== ref?.source?.property
                 : !!ref
         )
             return yield* denied();
+        // Fixed imports may be opened by an authenticated service account.
+        // A sourced handle always belongs to the view that issued it.
+        const activeUser = ref ? undefined : yield* CurrentUser;
         const grant = Object.freeze({
             deployment: deployment.name,
             node: request.node,
             ...(request.reference && { reference: request.reference }),
             partition,
-            principal,
+            principal:
+                activeUser !== undefined && activeUser !== principal.user
+                    ? Object.freeze({ user: activeUser })
+                    : principal,
             ...(ref?.source && { source: ref.source }),
         });
         const check = ref ? verify(ref, snapshot) : Effect.void;
@@ -260,6 +258,26 @@ export function bindEgress(
         const scope = yield* Effect.scope;
         const lifetime = new AbortController();
         yield* Effect.addFinalizer(() => Effect.sync(() => lifetime.abort()));
+        const credential = Effect.fnUntraced(function* (
+            mode: "sign" | "refresh" | "check",
+            version?: string
+        ) {
+            const apply = signer();
+            if (!auth || !apply || !ref?.source) return yield* denied();
+            const value = yield* apply(auth.actionType, {
+                slot: ref.egress,
+                key: ref.source.primaryKey,
+                mode,
+                ...(version !== undefined && { version }),
+            }).pipe(
+                Effect.flatMap(Schema.decodeUnknownEffect(signed, { onExcessProperty: "error" })),
+                Effect.mapError(() => failure("Unauthenticated", "Connection authentication required."))
+            );
+            // A refresh may have suspended while the caller lost access.
+            yield* check;
+            if (mode === "check" && value.version !== version) return yield* denied();
+            return value;
+        });
         const fetch: OpenedEgress["fetch"] = (path, options) =>
             admit(
                 Effect.gen(function* () {
@@ -279,15 +297,33 @@ export function bindEgress(
                     });
                     yield* check;
                     if (outgoing.signal.aborted) return yield* unreachable();
-                    // A provider can require a scoped connection while its response
-                    // streams. Keep it until the caller releases this egress.
-                    return yield* Effect.suspend(() => provider.fetch(outgoing, grant)).pipe(
-                        Scope.provide(scope),
-                        Effect.flatMap(response),
-                        Effect.mapError(sanitize),
-                        Effect.catchDefect(() => Effect.fail(unreachable())),
-                        Effect.onInterrupt(() => Effect.sync(() => abort.abort()))
-                    );
+                    const send = Effect.fnUntraced(function* (header?: string) {
+                        if (header)
+                            yield* Effect.try({
+                                try: () => outgoing.headers.set("authorization", header),
+                                catch: invalid,
+                            });
+                        if (outgoing.signal.aborted) return yield* unreachable();
+                        return yield* Effect.suspend(() => provider.fetch(outgoing, grant)).pipe(
+                            Scope.provide(scope),
+                            Effect.flatMap(response),
+                            Effect.mapError(sanitize),
+                            Effect.catchDefect(() => Effect.fail(unreachable())),
+                            Effect.onInterrupt(() => Effect.sync(() => abort.abort()))
+                        );
+                    });
+                    if (!auth) return yield* send();
+                    const first = yield* credential("sign");
+                    const result = yield* send(first.authorization);
+                    if (result.status !== 401) return result;
+                    yield* Effect.promise(async () => {
+                        await result.body?.cancel().catch(() => {});
+                    });
+                    const fresh = yield* credential("refresh", first.version);
+                    // Never replay mutations or an already consumed body.
+                    if (outgoing.method !== "GET" && outgoing.method !== "HEAD")
+                        return yield* failure("Unauthenticated", "Renewed credentials. Retry the request.");
+                    return yield* send(fresh.authorization);
                 })
             );
         const webSocket: OpenedEgress["webSocket"] = (path) =>
@@ -307,13 +343,16 @@ export function bindEgress(
                         ? Effect.fail(failure("SessionExpired", "The egress handle expired."))
                         : check
                 );
+                const handshake = auth
+                    ? yield* admit(active.pipe(Effect.andThen(credential("sign"))))
+                    : undefined;
                 const remote = yield* admit(
                     active.pipe(
                         Effect.andThen(() =>
                             // Register ownership inside the admission lock. An interruption
                             // before the channel installs its listeners must still close it.
                             Effect.acquireRelease(
-                                Effect.suspend(() => connect(url, grant)).pipe(
+                                Effect.suspend(() => connect(url, grant, handshake?.authorization)).pipe(
                                     Effect.mapError(sanitize),
                                     Effect.catchDefect(() => Effect.fail(unreachable()))
                                 ),
@@ -324,7 +363,7 @@ export function bindEgress(
                     )
                 );
                 const channel = yield* socketChannel(remote.socket, lifetime.signal);
-                const allowed = remote.check
+                const alive = remote.check
                     ? active.pipe(
                           Effect.andThen(
                               remote.check.pipe(
@@ -334,6 +373,9 @@ export function bindEgress(
                           )
                       )
                     : active;
+                const allowed = handshake
+                    ? alive.pipe(Effect.andThen(credential("check", handshake.version)), Effect.asVoid)
+                    : alive;
                 yield* admit(allowed).pipe(Effect.onError(() => Effect.ignore(channel.close())));
                 return guardSocket(channel, (work) => admit(allowed.pipe(Effect.andThen(work))));
             });

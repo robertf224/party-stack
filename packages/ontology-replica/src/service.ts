@@ -4,6 +4,7 @@ import {
     intersectReadLimits,
     resolveReadLimits,
     type ReadLimits,
+    type BackendEncryptedValues,
     queryHandler,
 } from "@party-stack/ontology-backend";
 import { executeAction, resolveReadActionParameters } from "@party-stack/ontology-backend/actions";
@@ -27,7 +28,7 @@ import {
     uploadAllowanceMs,
 } from "./attachments/prepare.js";
 import { makeReplicaAttachments } from "./attachments/service.js";
-import { makeReplicaDecryption } from "./decrypt.js";
+import { makeReplicaEncryptedValues } from "./decrypt.js";
 import { DEFAULT_IDLE_RETENTION_MS, makeReplicaKernel } from "./engine.js";
 import { content, kernel, upstream } from "./internal.js";
 import { liveQuery, outboxQuery, queryOnce, type LiveQueryOptions } from "./liveQuery.js";
@@ -235,6 +236,8 @@ export interface ReplicaService extends ReplicaReads {
     readonly upstreamKind: "committed" | "speculative";
     readonly network: NetworkConnectivity;
     readonly authentication?: ConnectionMonitor;
+    /** Online only. Seal an action parameter before creating its outbox entry. */
+    readonly encrypt: NonNullable<BackendEncryptedValues["encrypt"]>;
     readonly decrypt: (
         value: Encrypted,
         options?: { readonly cache?: boolean }
@@ -576,7 +579,7 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
                 resolveOnly: settings?.optimistic === false,
             }).pipe(Effect.map((execution) => execution.parameters)),
     });
-    const decryption = makeReplicaDecryption({
+    const encryptedValues = makeReplicaEncryptedValues({
         ir: options.ir,
         namespace: options.namespace,
         keyring: options.encryptionKeyring,
@@ -803,7 +806,8 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
         upstreamKind: speculative ? "speculative" : "committed",
         network: engine.connectivity,
         authentication: engine.connection,
-        decrypt: decryption.decrypt,
+        encrypt: encryptedValues.encrypt,
+        decrypt: encryptedValues.decrypt,
         attachments,
         actions: {
             resolveParameters: (name, parameters) =>

@@ -13,6 +13,7 @@ import type { BackendAdapter } from "@party-stack/ontology-host";
 export const adapter = makeAdapterBuilder<BackendAdapter["open"]>();
 export {
     implementation,
+    operation,
     router,
     type HttpEndpoint,
     type HttpRouter,

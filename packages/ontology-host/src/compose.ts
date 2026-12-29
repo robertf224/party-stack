@@ -197,6 +197,18 @@ export function composeBackend(
             : undefined,
         encrypted: backends.some((b) => b.encrypted)
             ? {
+                  ...(backends.some((b) => b.encrypted?.encrypt) && {
+                      encrypt: (request: import("@party-stack/ontology-backend").EncryptRequest) => {
+                          const slot = lookup(plan.actions, request.actionType);
+                          const source = slot ? inputs.get(slot)?.view.backend : undefined;
+                          return (
+                              source?.encrypted?.encrypt?.({
+                                  ...request,
+                                  actionType: localName(plan.originals.actions, request.actionType),
+                              }) ?? Effect.fail(unavailable())
+                          );
+                      },
+                  }),
                   decrypt: (value) =>
                       files(value.source)?.encrypted?.decrypt(value) ?? Effect.fail(unavailable()),
               }

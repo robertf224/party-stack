@@ -104,6 +104,13 @@ const instance = Schema.Struct({
             text,
             Schema.Struct({
                 destination: text,
+                origin: Schema.optionalKey(text),
+                authorization: Schema.optionalKey(
+                    Schema.Union([
+                        Schema.Literal("provided"),
+                        Schema.Struct({ objectType: text, property: text, actionType: text }),
+                    ])
+                ),
                 pathPrefix: text,
                 methods: Schema.Array(Schema.Literals(egressMethods)),
                 webSocket: Schema.optional(Schema.Literal(true)),
@@ -292,10 +299,24 @@ export function verifyGraph(input: unknown, expectedId?: string): ReleaseGraph {
         const requirements = new Map(Object.entries(manifest?.imports ?? {}));
         const egressProperties =
             impl.kind === "owned" || impl.kind === "adapter" ? egressTargets(ir) : new Set<string>();
-        const destinations = fixedEgress(manifest && declaredEgress(manifest.implementation.functions));
+        const destinations = fixedEgress(
+            manifest && declaredEgress(manifest.implementation.functions),
+            manifest?.implementation.actions
+        );
         for (const [slot, binding] of Object.entries(node.egress ?? {})) {
             const byRow = egressProperties.delete(slot);
             const checked = egress(binding.destination, binding);
+            if (typeof binding.authorization === "object") {
+                const handler = manifest?.implementation.actions?.[binding.authorization.actionType];
+                if (
+                    !byRow ||
+                    handler?.kind !== "operation" ||
+                    handler.mode !== "effect" ||
+                    handler.runAs === undefined
+                )
+                    throw new TypeError("A credential action must be a service operation on a stored grant.");
+            } else if (binding.authorization && byRow)
+                throw new TypeError("A stored grant cannot accept caller credentials.");
             if (
                 (impl.kind !== "owned" && impl.kind !== "adapter") ||
                 Object.hasOwn(node.imports, slot) ||

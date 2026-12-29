@@ -68,7 +68,13 @@ export function makeSalesforceServiceConnector(
         displayName: "Salesforce",
         defaultOAuthScopes: ["api", "refresh_token", "openid"],
         oauth: Effect.fnUntraced(function* ({ application, serviceInstance, values }) {
-            const base = (options.loginUrl ?? serviceInstance.instanceUrl).replace(/\/+$/, "");
+            // Machine grants are specific to a My Domain host. Salesforce
+            // configures their scopes on the External Client App itself.
+            const machine = application.flow === "client-credentials";
+            const base = ((machine ? undefined : options.loginUrl) ?? serviceInstance.instanceUrl).replace(
+                /\/+$/,
+                ""
+            );
             const secret = application.clientSecret
                 ? yield* values.decrypt(Schema.String, application.clientSecret).pipe(
                       Effect.mapError(
@@ -88,7 +94,7 @@ export function makeSalesforceServiceConnector(
                 revocationEndpoint: `${base}/services/oauth2/revoke`,
                 clientId: application.clientId,
                 clientAuthentication: secret ? { method: "client_secret_post", secret } : { method: "none" },
-                scopes: application.scopes ?? ["api", "refresh_token", "openid"],
+                scopes: machine ? [] : (application.scopes ?? ["api", "refresh_token", "openid"]),
                 fetch: options.fetch,
                 resolveSubject: (token) => subject(base, token),
             });

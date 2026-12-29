@@ -197,6 +197,31 @@ export type LiveTypedOptions<Q> = [QueryInputs<Q>] extends [never]
     ? [options?: Omit<LiveQueryOptions, "inputs">]
     : [options: Omit<LiveQueryOptions, "inputs"> & { readonly inputs: QueryInputs<Q> }];
 
+type ParametersOf<
+    O extends OntologyDefinition,
+    A extends keyof O["actionTypes"],
+> = O["actionTypes"][A]["parameters"];
+type EncryptedFields<T> = {
+    [P in keyof T]-?: unknown extends T[P] ? P : NonNullable<T[P]> extends Encrypted ? P : never;
+}[keyof T] &
+    string;
+type Plaintext<T> = NonNullable<T> extends Encrypted<infer V> ? V : unknown;
+
+/** Seal online, then pass the returned handle to the action immediately
+ * or enqueue it offline. The plaintext never enters the replica. */
+export type EncryptActionInput<O extends OntologyDefinition, Mode extends "effect" | "promise"> = <
+    A extends keyof O["actionTypes"] & string,
+    P extends EncryptedFields<ParametersOf<O, A>>,
+    V extends Plaintext<ParametersOf<O, A>[P]>,
+>(
+    actionType: A,
+    parameter: P,
+    value: V,
+    ...options: Mode extends "promise" ? [options?: { signal?: AbortSignal }] : []
+) => Mode extends "promise"
+    ? Promise<Encrypted<V>>
+    : import("effect").Effect.Effect<Encrypted<V>, BackendError>;
+
 export type OntologyReplicaDecrypt = <A>(value: Encrypted<A>, options?: DecryptOptions) => Promise<A>;
 
 export type ReferencedReplica<O extends OntologyDefinition> = OntologyReplica<O> & {
@@ -266,6 +291,8 @@ export interface OntologyReplica<
         contract?: ReferenceContract<Id, Model>
     ) => Promise<ReferencedReplica<Model>>;
     attachments: OntologyReplicaAttachments<Ontology>;
+    /** Seal an encrypted action parameter online before enqueueing it. */
+    encrypt: EncryptActionInput<Ontology, "promise">;
     /** Explicit decryption of a top-level encrypted property handle. Ordinary queries never decrypt.
      * A provider that only decrypts the property's current value may return a newer value than this
      * handle; without identity evidence that response is never cached, even with cache:true.

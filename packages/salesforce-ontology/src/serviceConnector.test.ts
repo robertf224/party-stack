@@ -19,7 +19,7 @@ const oauthConnection = {
     value: { id: "saved", application: "app", title: "Alice", userId: "alice", status: "active" as const },
 };
 
-test("Salesforce OAuth uses the configured login host and encrypted client secret, then verifies identity", async () => {
+test("Salesforce machine OAuth uses My Domain with the encrypted client secret and no scope parameter", async () => {
     await Effect.runPromise(
         Effect.gen(function* () {
             const key = yield* Effect.promise(() =>
@@ -57,8 +57,20 @@ test("Salesforce OAuth uses the configured login host and encrypted client secre
                 },
                 values,
             });
+            const interactive = yield* connector.oauth!({
+                serviceInstance,
+                application: {
+                    id: "personal",
+                    title: "Interactive",
+                    serviceInstance: "org",
+                    flow: "authorization-code",
+                    clientId: "client",
+                    scopes: ["api"],
+                },
+                values,
+            });
             const url = new URL(
-                yield* oauth.authorizationUrl({
+                yield* interactive.authorizationUrl({
                     state: "state",
                     codeChallenge: "challenge",
                     redirectUrl: "https://app.test/callback",
@@ -66,16 +78,18 @@ test("Salesforce OAuth uses the configured login host and encrypted client secre
             );
             expect(url.origin).toBe("https://login.salesforce.com");
             expect(url.searchParams.get("scope")).toBe("api");
+
             expect(yield* oauth.clientCredentials).toMatchObject({
                 accessToken: "private-token",
                 userId: "alice",
             });
             expect(requests.map((request) => request.url)).toEqual([
-                "https://login.salesforce.com/services/oauth2/token",
-                "https://login.salesforce.com/services/oauth2/userinfo",
+                "https://org.my.salesforce.com/services/oauth2/token",
+                "https://org.my.salesforce.com/services/oauth2/userinfo",
             ]);
             const body = new URLSearchParams(yield* Effect.promise(() => requests[0]!.text()));
             expect(body.get("client_secret")).toBe("private-secret");
+            expect(body.has("scope")).toBe(false);
             expect(requests[1]!.headers.get("authorization")).toBe("Bearer private-token");
         })
     );
@@ -154,7 +168,7 @@ test("egress through a saved Salesforce connection renews a rejected service tok
         loginUrl: "https://login.example",
         fetch: async (input, init) => {
             const request = new Request(input, init);
-            if (request.url === "https://login.example/services/oauth2/token") {
+            if (request.url === "https://org.my.salesforce.com/services/oauth2/token") {
                 const body = new URLSearchParams(await request.text());
                 if (
                     body.get("grant_type") !== "client_credentials" ||
@@ -163,7 +177,7 @@ test("egress through a saved Salesforce connection renews a rejected service tok
                     throw new Error("Expected client credentials.");
                 return Response.json({ access_token: "access-" + ++tokens, token_type: "Bearer" });
             }
-            if (request.url !== "https://login.example/services/oauth2/userinfo")
+            if (request.url !== "https://org.my.salesforce.com/services/oauth2/userinfo")
                 throw new Error("Unexpected identity request.");
             return Response.json({ user_id: "service-account" });
         },

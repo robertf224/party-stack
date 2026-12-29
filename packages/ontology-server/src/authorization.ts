@@ -22,6 +22,7 @@ export const authorizePublic = (backend: OntologyBackendService) => (request: On
         "ExecuteFunction",
         "ReadAttachment",
         "AttachmentMetadata",
+        "Encrypt",
         "Decrypt",
     ].includes(request.operation)
         ? Effect.void

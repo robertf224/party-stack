@@ -1,0 +1,397 @@
+import { egressMethods, type OperationBinding, type ReleaseManifest } from "@party-stack/ontology-spec";
+import { handleTypes, userObjectName } from "@party-stack/ontology-spec/utils";
+import { QuerySchema } from "@party-stack/ontology-storage";
+import { moduleFingerprint, operationOwner, type OperationInput } from "@party-stack/ontology-storage/module";
+import { Table } from "@party-stack/ontology-storage/tables";
+import { Clock, Effect, Schema, Scope, Semaphore } from "effect";
+import { EncryptedValueSchema } from "./encrypted.js";
+import { BackendError } from "./errors.js";
+import { actionInputs } from "./inputEncryption.js";
+import { CurrentInvocation } from "./invocation.js";
+import {
+    CurrentUser,
+    CurrentExecutionContext,
+    CurrentActionAuthorization,
+    authorizeAction,
+    specializePolicy,
+} from "./policy.js";
+import type { ActionRequest } from "./index.js";
+import type {
+    ExternalAction,
+    OwnedReadTransaction,
+    OwnedStorageService,
+    OwnedStorageTransaction,
+} from "./owned.js";
+
+type Fields = Record<string, unknown>;
+const fields = Schema.Record(Schema.String, Schema.Unknown);
+const key = Schema.Union([Schema.String, Schema.Finite]);
+const type = Schema.NonEmptyString;
+const read = Schema.Union([Schema.Struct({ type, key }), Schema.Struct({ type, query: QuerySchema })]);
+const message = Schema.Union([
+    Schema.Struct({ kind: Schema.Literal("now") }),
+    Schema.Struct({ kind: Schema.Literal("read"), request: read }),
+    Schema.Struct({
+        kind: Schema.Literal("commit"),
+        reads: Schema.Array(Schema.Struct({ request: read, version: Schema.String })),
+        writes: Schema.Array(
+            Schema.Union([Schema.Struct({ type, key }), Schema.Struct({ type, value: fields })])
+        ),
+    }),
+    Schema.Struct({ kind: Schema.Literal("encrypt"), value: Schema.Unknown }),
+    Schema.Struct({ kind: Schema.Literal("decrypt"), handle: EncryptedValueSchema }),
+    Schema.Struct({
+        kind: Schema.Literal("fetch"),
+        slot: Schema.NonEmptyString,
+        path: Schema.String,
+        method: Schema.Literals(egressMethods),
+        headers: Schema.Record(Schema.String, Schema.String),
+        body: Schema.optional(Schema.String),
+    }),
+]);
+const output = Schema.Union([
+    Schema.Struct({ value: Schema.Unknown, cleanup: Schema.optional(Schema.Unknown) }),
+    Schema.Struct({
+        error: Schema.Literals([
+            "InvalidRequest",
+            "Unauthenticated",
+            "Forbidden",
+            "Conflict",
+            "NotFound",
+            "InvalidConfiguration",
+            "Unavailable",
+        ]),
+        retryable: Schema.Boolean,
+        outcome: Schema.optional(Schema.Literals(["unknown", "not-committed"])),
+    }),
+]);
+const wire = Table.make<unknown>({ name: "operation" });
+const failure = (
+    kind: BackendError["kind"] = "InvalidResponse",
+    actionOutcome: "unknown" | "not-committed" = "unknown"
+) =>
+    new BackendError({
+        operation: "applyAction",
+        kind,
+        actionOutcome,
+        retryable: false,
+        message: "Module operation failed.",
+    });
+const denied = () => failure("Forbidden");
+const conflict = () => failure("Conflict");
+const decode = <S extends Schema.Top>(schema: S, source: unknown) =>
+    Effect.try({
+        try: () => {
+            if (typeof source !== "string") throw new TypeError();
+            return Schema.decodeUnknownSync(schema as S & Schema.Decoder<S["Type"]>)(wire.decode(source), {
+                onExcessProperty: "error",
+            });
+        },
+        catch: () => failure(),
+    });
+const encode = (value: unknown) => Effect.try({ try: () => wire.encode(value), catch: () => failure() });
+const knownFields = (current: Fields, visible: Fields) =>
+    Object.keys(current).every((k) => Object.hasOwn(visible, k) || current[k] === undefined);
+
+/** This is an ordinary action implementation. Authorization of the public
+ * invocation happens in the owner. The actor entering the transaction here
+ * also needs a fresh grant. A service account never inherits caller claims. */
+export function operationAction(
+    manifest: ReleaseManifest,
+    name: string,
+    binding: OperationBinding,
+    run: (body: string, send: (body: string) => Promise<string | Response>) => unknown
+): ExternalAction {
+    const ir = manifest.ontology;
+    const owner = operationOwner(manifest, { actionType: name });
+    const inputs = actionInputs(manifest, name, owner.id);
+    const objects = new Map(owner.objectTypes.map((o) => [o.name, o]));
+    const named = new Map(ir.types.map((t) => [t.name, t.type]));
+    const handles = new Map(
+        owner.objectTypes.map((o) => [
+            o.name,
+            o.properties.flatMap((p) => {
+                const kinds = new Set(Array.from(handleTypes(p.type, named), (h) => h.kind));
+                return kinds.size
+                    ? [{ name: p.name, encrypted: kinds.size === 1 && kinds.has("encrypted") }]
+                    : [];
+            }),
+        ])
+    );
+    const account = userObjectName(ir);
+    const invoke = Effect.fn("Operation.invoke")(function* (
+        storage: OwnedStorageService | OwnedStorageTransaction,
+        request: ActionRequest,
+        phase: OperationInput["phase"]
+    ) {
+        const atomic = !("read" in storage);
+        const caller = yield* CurrentUser;
+        const user = binding.runAs ?? caller;
+        const current = yield* CurrentExecutionContext;
+        const context =
+            binding.runAs === undefined ? (current ?? (user === undefined ? {} : { user })) : { user };
+        const original = yield* CurrentActionAuthorization;
+        // An ambient username or a raw backend has no proof the caller was
+        // allowed to invoke this action. Only a successfully authorized
+        // atomic invocation can schedule its own in-memory cleanup.
+        if (binding.runAs !== undefined && !original && phase !== "cleanup") return yield* denied();
+        // Context specialization is invariant for this invocation. Only
+        // literal and caller conditions are folded. Recheck data-dependent
+        // conditions against the current transaction on every access.
+        let specialized: typeof ir | undefined;
+        const auth = Effect.fnUntraced(function* (tx: OwnedReadTransaction) {
+            if (account && user !== undefined && !(yield* tx.get(account, user))) return yield* denied();
+            if (!ir.policy) {
+                if (binding.runAs !== undefined) return yield* denied();
+                return original ? (yield* original.apply(tx, request)).read : tx;
+            }
+            if (original && phase !== "cleanup") {
+                const verified = yield* original.apply(tx, request);
+                if (moduleFingerprint(verified.parameters) !== moduleFingerprint(request.parameters))
+                    return yield* denied();
+                if (binding.runAs === undefined) return verified.read;
+            }
+            const reader = { ir, loadSubset: tx.loadSubset };
+            specialized ??= (yield* specializePolicy({ ir, reader, context })).specialized;
+            const result = yield* authorizeAction(
+                { ...reader, ir: specialized },
+                context,
+                name,
+                request.parameters
+            );
+            if (!result.check.certain || result.check.value !== true) return yield* denied();
+            return result.read;
+        });
+        const inspect = <A>(body: (view: OwnedReadTransaction) => Effect.Effect<A, BackendError>) => {
+            const read = (tx: OwnedReadTransaction) => Effect.flatMap(auth(tx), body);
+            return atomic ? read(storage) : storage.read(read);
+        };
+        const crypto = storage.encryptedValuesFor?.(owner.id);
+        const seen = new Map<string, { type: string; key: string | number; property: string }>();
+        const minted = new Set<string>();
+        const remember = (type: string, row: Fields | undefined) => {
+            if (!row) return;
+            for (const p of handles.get(type) ?? []) {
+                const handle = row[p.name];
+                if (
+                    !p.encrypted ||
+                    !handle ||
+                    typeof handle !== "object" ||
+                    !("ciphertext" in handle) ||
+                    typeof handle.ciphertext !== "string"
+                )
+                    continue;
+                seen.set(handle.ciphertext, {
+                    type,
+                    key: row[objects.get(type)!.primaryKey] as string | number,
+                    property: p.name,
+                });
+            }
+        };
+        const select = Effect.fnUntraced(function* (view: OwnedReadTransaction, req: typeof read.Type) {
+            if (!objects.has(req.type)) return yield* denied();
+            if ("key" in req) {
+                const row = yield* view.get(req.type, req.key);
+                remember(req.type, row);
+                return row;
+            }
+            const rows = yield* view.loadSubset(req.type, req.query);
+            for (const row of rows) remember(req.type, row.value);
+            return rows.map((r) => r.value);
+        });
+        const invocation = yield* CurrentInvocation;
+        const issued = phase === "atomic" ? [] : (binding.egress ?? []);
+        const scope = yield* Effect.scope;
+        yield* inspect(() => Effect.void);
+        const submitted =
+            phase === "cleanup"
+                ? new Map<string, unknown>()
+                : yield* inputs(storage.encryptedValuesFor, caller, request.parameters);
+        const dispatch = Effect.fnUntraced(function* (
+            input: string
+        ): Effect.fn.Return<string | Response, BackendError> {
+            const command = yield* decode(message, input);
+            const send = (value: unknown) => encode({ value });
+            switch (command.kind) {
+                case "now":
+                    return yield* send(yield* Clock.currentTimeMillis);
+                case "read": {
+                    const value = yield* inspect((view) => select(view, command.request));
+                    return yield* send({ version: moduleFingerprint(value), value });
+                }
+                case "encrypt": {
+                    if (!crypto) return yield* failure("InvalidConfiguration");
+                    yield* inspect(() => Effect.void);
+                    const value = yield* crypto
+                        .encrypt(Schema.Unknown, command.value)
+                        .pipe(Effect.mapError(() => failure()));
+                    minted.add(value.ciphertext);
+                    return yield* send(value);
+                }
+                case "decrypt": {
+                    if (!crypto) return yield* failure("InvalidConfiguration");
+                    const handle = command.handle;
+                    yield* inspect(
+                        Effect.fnUntraced(function* (view) {
+                            if (minted.has(handle.ciphertext) || submitted.has(handle.ciphertext)) return;
+                            const source = seen.get(handle.ciphertext);
+                            if (!source) return yield* denied();
+                            const row = yield* view.get(source.type, source.key);
+                            const current = row?.[source.property];
+                            if (
+                                !current ||
+                                typeof current !== "object" ||
+                                !("ciphertext" in current) ||
+                                current.ciphertext !== handle.ciphertext
+                            )
+                                return yield* denied();
+                        })
+                    );
+                    if (submitted.has(handle.ciphertext))
+                        return yield* send(submitted.get(handle.ciphertext));
+                    return yield* send(
+                        yield* crypto.decrypt(Schema.Unknown, handle).pipe(Effect.mapError(denied))
+                    );
+                }
+                case "fetch": {
+                    const slot = command.slot;
+                    if (
+                        atomic ||
+                        !issued.includes(slot) ||
+                        !invocation?.egress ||
+                        !Object.hasOwn(invocation.egress, slot)
+                    )
+                        return yield* denied();
+                    yield* inspect(() => Effect.void);
+                    const client = yield* invocation.egress[slot]!.pipe(
+                        Scope.provide(scope),
+                        Effect.provideService(CurrentUser, user)
+                    );
+                    return yield* client
+                        .fetch(command.path, {
+                            method: command.method,
+                            headers: command.headers,
+                            body: command.body,
+                        })
+                        .pipe(Effect.provideService(CurrentUser, user));
+                }
+                case "commit": {
+                    if (phase === "cleanup" && command.writes.length) return yield* denied();
+                    const commit = Effect.fnUntraced(function* (tx: OwnedStorageTransaction) {
+                        const view = yield* auth(tx);
+                        for (const check of command.reads) {
+                            if (moduleFingerprint(yield* select(view, check.request)) !== check.version)
+                                return yield* conflict();
+                        }
+                        for (const edit of command.writes) {
+                            const def = objects.get(edit.type);
+                            if (!def) return yield* denied();
+                            const id = "key" in edit ? edit.key : edit.value[def.primaryKey];
+                            if (typeof id !== "number" && typeof id !== "string") return yield* denied();
+                            const previous = yield* tx.get(edit.type, id, { forUpdate: true });
+                            if (previous) {
+                                const row = yield* view.get(edit.type, id);
+                                if (!row || !knownFields(previous, row)) return yield* denied();
+                            }
+                            if ("key" in edit) {
+                                if (previous) yield* tx.delete(edit.type, id);
+                                continue;
+                            }
+                            // New capabilities must come from their issuers. A regular
+                            // update can keep or clear existing grants on the same row.
+                            for (const field of handles.get(edit.type) ?? []) {
+                                const value = edit.value[field.name];
+                                if (
+                                    value === undefined ||
+                                    moduleFingerprint(value) === moduleFingerprint(previous?.[field.name])
+                                )
+                                    continue;
+                                if (
+                                    !field.encrypted ||
+                                    !value ||
+                                    typeof value !== "object" ||
+                                    !("ciphertext" in value) ||
+                                    typeof value.ciphertext !== "string" ||
+                                    !minted.has(value.ciphertext)
+                                )
+                                    return yield* denied();
+                            }
+                            if (previous) yield* tx.put(edit.type, edit.value);
+                            else yield* tx.append(edit.type, [edit.value]);
+                        }
+                    });
+                    if (atomic) yield* commit(storage);
+                    else yield* storage.transaction(commit);
+                    return yield* send(undefined);
+                }
+            }
+        });
+        const payload = yield* encode({
+            name,
+            id: request.id,
+            user,
+            caller,
+            parameters: request.parameters,
+            imports: issued,
+            phase,
+        } satisfies OperationInput);
+        const execute = Effect.runPromiseWith(yield* Effect.context<never>());
+        const gate = Semaphore.makeUnsafe(1);
+        const controller = new AbortController();
+        let failed: BackendError | undefined;
+        const send = (input: string) =>
+            execute(
+                gate
+                    .withPermits(1)(
+                        Effect.suspend(() =>
+                            controller.signal.aborted ? Effect.fail(denied()) : dispatch(input)
+                        )
+                    )
+                    .pipe(
+                        Effect.catch((err) => {
+                            if (atomic) failed = err;
+                            return encode({ error: err.kind });
+                        })
+                    ),
+                { signal: controller.signal }
+            );
+        const result = yield* Effect.gen(function* () {
+            const reply = yield* Effect.try({ try: () => run(payload, send), catch: () => failure() });
+            if (Effect.isEffect(reply))
+                return yield* (reply as Effect.Effect<unknown, unknown>).pipe(
+                    Effect.mapError(() => failure())
+                );
+            return yield* Effect.tryPromise({ try: () => Promise.resolve(reply), catch: () => failure() });
+        }).pipe(Effect.ensuring(Effect.sync(() => controller.abort())));
+        if (failed) return yield* failed;
+        const answer = yield* decode(output, result);
+        if ("error" in answer)
+            return yield* new BackendError({
+                operation: "applyAction",
+                kind: answer.error,
+                message: "Module operation failed.",
+                retryable: answer.retryable,
+                actionOutcome: atomic ? "not-committed" : (answer.outcome ?? "unknown"),
+            });
+        if (!atomic && answer.cleanup !== undefined) return yield* failure();
+        return answer;
+    });
+    if (binding.mode === "effect")
+        return {
+            run: (storage, request) => invoke(storage, request, "effect").pipe(Effect.map((x) => x.value)),
+        };
+    return {
+        mutate: (tx, request) =>
+            Effect.scoped(invoke(tx, request, "atomic")).pipe(
+                Effect.map(({ value, cleanup }) => ({
+                    result: value,
+                    ...(cleanup !== undefined && {
+                        afterCommit: (storage: OwnedStorageService) =>
+                            Effect.scoped(
+                                invoke(storage, { ...request, parameters: { data: cleanup } }, "cleanup")
+                            ).pipe(Effect.asVoid),
+                    }),
+                }))
+            ),
+    };
+}

@@ -164,7 +164,12 @@ export function planObjectAction(
         const implementation =
             handlers && Object.hasOwn(handlers, action.name) ? handlers[action.name] : undefined;
         if (implementation || action.logic.length !== 1) {
-            if (!declared || implementation?.kind === "component" || implementation?.kind === "external")
+            if (
+                !declared ||
+                implementation?.kind === "component" ||
+                implementation?.kind === "external" ||
+                implementation?.kind === "operation"
+            )
                 continue;
             // An opaque implementation explicitly opted into the lifecycle.
             // Properties map by name. A single reference supplies the key for

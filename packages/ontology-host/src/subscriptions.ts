@@ -20,7 +20,7 @@ import {
     prepareComponents,
     manageSubscriptions,
 } from "@party-stack/ontology-subscriptions/hosting";
-import { Effect, Stream, type Scope } from "effect";
+import { Effect, Stream } from "effect";
 import {
     projectOntologyBackend,
     makeHostProjector,
@@ -29,7 +29,7 @@ import {
 import { CurrentInvocation } from "./binding.js";
 import { attempt, failure, identity, protect, type Deployment } from "./deployments.js";
 import { reconcileObjects } from "./objects.js";
-import type { backgroundEgress, LocalEgress } from "./egress.js";
+import type { backgroundEgress, SignRequest } from "./egress.js";
 import type { ReleaseManifest, ModuleRelease, OntologyIR } from "@party-stack/ontology-spec";
 
 export const requiresPersistence = (manifest: ReleaseManifest) =>
@@ -40,6 +40,16 @@ export const checkInstallation = Effect.fnUntraced(function* (
     installedBy?: Deployment["installedBy"]
 ) {
     if (installedBy !== undefined) yield* attempt(() => userId(installedBy), "Invalid installer.");
+    for (const entry of Object.values(manifest.implementation?.actions ?? {})) {
+        if (entry.kind !== "operation" || entry.runAs === undefined) continue;
+        if (!manifest.ontology.policy || !manifest.ontology.user)
+            return yield* failure(
+                "InvalidConfiguration",
+                "Running as a service account requires a user and policy."
+            );
+        if (entry.runAs !== installedBy)
+            return yield* failure("Forbidden", "Install as the account that runs these operations.");
+    }
     const objects = moduleObjects(manifest);
     if (objects.some((object) => object.target))
         return yield* failure(
@@ -89,16 +99,7 @@ type ModuleOptions = Omit<DeployOptions, "mutators"> & {
     readonly installation: Installation;
     readonly guard?: OntologyProjectionOptions["guard"] & {
         readonly destinations?: Readonly<Record<string, string>>;
-        /** Trusted transports need the live owner. Their public destinations
-         * have already been pinned by the deployment before code is admitted. */
-        readonly bind?: (backend: OwnedBackendService) => Effect.Effect<
-            {
-                drivers?: LocalEgress;
-                egress?: ReturnType<typeof backgroundEgress>;
-            },
-            BackendError,
-            Scope.Scope
-        >;
+        readonly egress?: ReturnType<typeof backgroundEgress>;
     };
 };
 
@@ -117,15 +118,8 @@ export const activateModule = Effect.fn("Host.activateModule")(function* (
     );
     const installed = yield* deploy(release, { ...bindings, mutators: programs.mutators });
     const backend = yield* installed.open;
-    const outbound = yield* guard?.bind ? guard.bind(backend) : Effect.succeed(undefined);
-    const outputs = yield* activateSubscriptions(
-        release.manifest,
-        backend,
-        programs,
-        installation,
-        guard && { check: guard.check, run: guard.run, egress: outbound?.egress }
-    );
-    return { id: installed.id, backend, drivers: outbound?.drivers, outputs };
+    const active = yield* activateSubscriptions(release.manifest, backend, programs, installation, guard);
+    return { id: installed.id, backend, ...active };
 }, outsideSession);
 
 /** Attach once per activation. The scheduler has only invalidation hooks on
@@ -178,7 +172,7 @@ const activateSubscriptions = Effect.fn("Host.subscriptions")(function* (
                 },
                 "owned"
             );
-            const outbound = guard?.egress?.(user, verifyEgress);
+            const outbound = guard?.egress?.(user, verifyEgress, sign);
             if (outbound)
                 invocation = Object.freeze({
                     user,
@@ -249,6 +243,24 @@ const activateSubscriptions = Effect.fn("Host.subscriptions")(function* (
         sources.set(user, source);
         return source;
     };
+    const sign: SignRequest = (actionType, params) => {
+        const handler = manifest.implementation?.actions?.[actionType];
+        if (handler?.kind !== "operation" || handler.mode !== "effect" || handler.runAs === undefined)
+            return Effect.fail(failure("Forbidden", "Invalid credential action."));
+        return outsideSession(
+            sourceFor(handler.runAs).backend.applyAction({
+                id: crypto.randomUUID(),
+                name: actionType,
+                parameters: params,
+            })
+        ).pipe(
+            Effect.flatMap((receipt) =>
+                receipt.outcome === "committed"
+                    ? Effect.succeed(receipt.result)
+                    : Effect.fail(failure("Unavailable", "Credential action unavailable."))
+            )
+        );
+    };
     yield* protect(
         manageSubscriptions(owner, sourceFor, (user, request) => {
             if (resolved.has(request)) return Effect.succeed(request);
@@ -270,7 +282,7 @@ const activateSubscriptions = Effect.fn("Host.subscriptions")(function* (
             return yield* failure("InvalidConfiguration", "Missing or duplicate module export.");
         resources.set(id, output);
     }
-    return resources;
+    return { outputs: resources, sign };
 }, outsideSession);
 
 interface InstalledExport {

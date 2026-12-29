@@ -8,6 +8,7 @@ import { env } from "cloudflare:workers";
 import { Effect, Stream } from "effect";
 import { expect, it } from "vite-plus/test";
 import { workerExecutor } from "../src/executor.js";
+import account from "../temp/account.graph?raw";
 import directory from "../temp/directory.graph?raw";
 import source from "../temp/isolated.graph?raw";
 
@@ -133,3 +134,94 @@ it("isolated adapters scope registration, invalidate without exposing raw events
         )
     );
 }, 20000);
+
+it("Connect logs in and signs requests in an isolated worker with only the installed grants", async () => {
+    const calls: string[] = [];
+    await Effect.runPromise(
+        Effect.scoped(
+            Effect.gen(function* () {
+                const graph = decodeGraph(account);
+                const host = yield* makeHost({
+                    installation: {
+                        authenticate: (credential: string) =>
+                            Effect.succeed(credential === "test-only" ? "issuer" : undefined),
+                        authorize: () => Effect.succeed(true),
+                    },
+                    providers: [
+                        egressProvider("login", {
+                            version: "1",
+                            origin: "https://id.example",
+                            fetch: (req, grant) =>
+                                Effect.gen(function* () {
+                                    const { pathname } = new URL(req.url);
+                                    calls.push(pathname);
+                                    if (pathname === "/token") {
+                                        expect(grant.principal.user).toBe("issuer");
+                                        const body = new URLSearchParams(
+                                            new TextDecoder().decode(
+                                                yield* Effect.promise(() => req.arrayBuffer())
+                                            )
+                                        );
+                                        expect(body.get("code_verifier")).toBeTruthy();
+                                        expect(body.get("code")).toBe("once");
+                                        return Response.json({
+                                            token_type: "Bearer",
+                                            access_token: "hidden",
+                                        });
+                                    }
+                                    expect(req.headers.get("authorization")).toBe("Bearer hidden");
+                                    if (pathname === "/me") return Response.json({ sub: "external" });
+                                    expect(grant.principal.user).toBe("alice");
+                                    return new Response("signed");
+                                }),
+                        }),
+                    ],
+                });
+                yield* host.deploy("app", graph, { credential: "test-only" });
+                const binding = yield* host.bind("app", nodeContract(graph).ontology);
+                const alice = yield* binding.get({ user: "alice" });
+                const admin = yield* binding.get({ user: "operator" });
+                const redirectUrl = "https://portal.example/callback";
+                const begin = yield* alice.backend.applyAction({
+                    id: "one",
+                    name: "beginAuthorization",
+                    parameters: { applicationId: "portal", redirectUrl },
+                });
+                const state = (begin.result as { id: string }).id;
+                const finish = yield* alice.backend.applyAction({
+                    id: "two",
+                    name: "completeAuthorization",
+                    parameters: { callbackUrl: redirectUrl + "?code=once&state=" + state },
+                });
+                const key = (finish.result as { connectionId: string }).connectionId;
+                const ref = {
+                    egress: "userProfile",
+                    source: { objectType: "OAuthConnection", property: "access", primaryKey: key },
+                };
+                expect(yield* Effect.isFailure(alice.egress!.open(ref))).toBe(true);
+                yield* admin.backend.applyAction({
+                    id: "approve",
+                    name: "setOAuthAccess",
+                    parameters: { connection: key, allow: ["userProfile"] },
+                });
+                const api = yield* alice.egress!.open(ref);
+                expect(yield* Effect.isFailure(api.fetch("/token"))).toBe(true);
+                const response = yield* api.fetch("/profile");
+                expect(yield* Effect.promise(() => response.text())).toBe("signed");
+                yield* alice.backend.applyAction({
+                    id: "remove",
+                    name: "forgetConnection",
+                    parameters: { connectionId: key },
+                });
+                expect(yield* Effect.isFailure(api.fetch("/profile"))).toBe(true);
+                expect(calls).toEqual(["/token", "/me", "/profile"]);
+            })
+        ).pipe(
+            Effect.provide(
+                Platform.layer(MemoryRuntime.layer, {
+                    executor: workerExecutor({ loader: env.LOADER, compatibilityDate: "2026-08-27" }),
+                })
+            )
+        )
+    );
+}, 30000);

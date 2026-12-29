@@ -10,6 +10,7 @@ import type {
 import type { OntologyApplyActionResult } from "./actions/types.js";
 import type {
     CallInputs,
+    EncryptActionInput,
     LiveQuery,
     LiveQueryOptions,
     LiveTypedOptions,
@@ -73,6 +74,7 @@ export interface OntologyEffects<O extends OntologyDefinition = OntologyDefiniti
               ) => Stream.Stream<O["functions"][N]["returnType"], BackendError>
             : (parameters: CallInputs<O["functions"][N]>) => Operation<O["functions"][N]["returnType"]>;
     };
+    readonly encrypt: EncryptActionInput<O, "effect">;
     readonly decrypt: <A>(value: Encrypted<A>, options?: { cache?: boolean }) => Operation<A>;
     query<Q extends Typed>(query: Q, ...settings: LiveTypedOptions<Q>): Operation<QueryResult<Q>>;
     query(document: QueryDocument, settings?: LiveQueryOptions): Operation<Record<string, unknown>>;
@@ -225,6 +227,12 @@ export function makeOperations(
                         : owned(() => replica.executeFunction(name, parameters)),
             ])
         ) as OntologyEffects["functions"],
+        encrypt: (actionType, parameter, value) =>
+            owned(() =>
+                replica
+                    .encrypt({ actionType, parameter, value })
+                    .pipe(Effect.map(({ ciphertext }) => ({ ciphertext })))
+            ),
         decrypt: (value, options) =>
             owned(() => Effect.map(replica.decrypt(value, options), (result) => result.value as never)),
         query: ((query: Typed | QueryDocument, settings?: LiveQueryOptions) =>

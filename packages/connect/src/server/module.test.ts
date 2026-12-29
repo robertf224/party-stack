@@ -1,7 +1,8 @@
 import { CurrentUser } from "@party-stack/ontology-backend/policy";
 import { liveQuery, materializeQuery, objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
-import { makeHost, type HostOptions, type BoundOntology } from "@party-stack/ontology-host";
+import { egressProvider, makeHost, type HostOptions, type BoundOntology } from "@party-stack/ontology-host";
+import { loadTrustedJavaScript } from "@party-stack/ontology-host/node";
 import {
     type EgressReference,
     compose,
@@ -10,15 +11,14 @@ import {
     schema as s,
 } from "@party-stack/ontology-spec";
 import { deleteObject } from "@party-stack/ontology-spec/program";
-import { eq, field, selectField, sub, literal, user } from "@party-stack/ontology-spec/query/ir";
+import { or, eq, field, selectField, sub, literal, user } from "@party-stack/ontology-spec/query/ir";
 import { build, encodeGraph, decodeGraph } from "@party-stack/ontology-storage/module";
 import { MemoryRuntime, Platform } from "@party-stack/runtime";
 import { workflowOntology } from "@party-stack/workflows";
-import { Clock, Deferred, Effect, Option, Stream } from "effect";
+import { Deferred, Effect, Option, Stream } from "effect";
 import { TestClock } from "effect/testing";
 import { Temporal } from "temporal-polyfill";
 import { expect, test } from "vite-plus/test";
-import { connectError } from "../core/errors.js";
 import { connectModule } from "./index.js";
 
 const service = { id: "crm", title: "CRM", service: "test", instanceUrl: "https://crm.example.test" };
@@ -39,8 +39,16 @@ const robot = {
     flow: "client-credentials" as const,
     refreshBeforeMs: 1000,
 };
+const serviceUser = "worker";
+const config = {
+    ...service,
+    oauth: { authorize: "/auth", token: "/token", identity: { path: "/me" } },
+    apiKey: { identity: { path: "/key", expiresAt: "expires" } },
+    externalSession: { identity: { path: "/session" }, logout: "/logout" },
+};
 const options = {
-    instances: [service],
+    serviceUser,
+    instances: [config],
     applications: [oauth, robot],
     manage: eq(user(), literal("admin")),
     use: literal(true),
@@ -50,57 +58,63 @@ const install = { credential: Symbol() };
 const testHost = (providers: HostOptions["providers"]) =>
     makeHost({
         providers,
+        loadJavaScript: loadTrustedJavaScript,
         installation: {
             authenticate: (credential: symbol) =>
-                Effect.succeed(credential === install.credential ? caller.user : undefined),
+                Effect.succeed(credential === install.credential ? serviceUser : undefined),
             authorize: () => Effect.succeed(true),
         },
     });
 const tick = Temporal.Instant.fromEpochMilliseconds;
+const network = (fetch: Parameters<typeof egressProvider>[1]["fetch"]) => [
+    egressProvider(service.id, { origin: service.instanceUrl, version: "1", fetch }),
+];
+const tokenReply = (token: string, rotate = false) =>
+    Response.json({
+        token_type: "Bearer",
+        expires_in: 10,
+        access_token: token,
+        ...(rotate && { refresh_token: "sensitive-rotation" }),
+    });
 const start = Effect.fnUntraced(function* (
     lostReply = false,
     beforeRefresh: Effect.Effect<void> = Effect.void
 ) {
-    const { connections, providers } = connectModule(options);
+    const { connections } = connectModule(options);
     const graph = decodeGraph(encodeGraph(build(connections)));
     const requests: unknown[] = [];
-    const token = (grant: string) =>
-        Effect.gen(function* () {
-            const now = yield* Clock.currentTimeMillis;
-            requests.push({ user: yield* CurrentUser, grant });
-            if (grant === "refresh") yield* beforeRefresh;
-            if (lostReply && grant === "refresh") return yield* connectError("Provider", "Lost reply.", true);
-            return {
-                userId: "shared-provider-account",
-                accessToken: "sensitive-access",
-                accessTokenExpiresAt: tick(now + 10_000),
-                ...(grant !== "client" && { refreshToken: "sensitive-rotation" }),
-            };
-        });
     const loggedOut: string[] = [];
-    const bindings = yield* providers({
-        services: [
-            {
-                service: service.service,
-                apiKey: () => Effect.succeed({ userId: "remote-account", expiresAt: tick(300_000) }),
-                externalSession: () => Effect.succeed({ userId: "remote-account" }),
-                disconnectExternalSession: ({ sessionId }) =>
-                    Effect.sync(() => {
-                        loggedOut.push(sessionId);
-                    }),
-                acquire: () => Effect.die("unexpected egress"),
-            },
-        ],
-        oauth: () =>
-            Effect.succeed({
-                clientCredentials: token("client"),
-                refresh: (value) =>
-                    value === "sensitive-rotation" ? token("refresh") : Effect.die("Invalid renewal."),
-                authorizationUrl: ({ state }) => Effect.succeed("https://auth.example.test/?state=" + state),
-                exchange: () => token("exchange"),
-            }),
-    });
-    const host = yield* testHost(bindings);
+    const host = yield* testHost(
+        network((request) =>
+            Effect.gen(function* () {
+                const path = new URL(request.url).pathname;
+                if (path === "/key")
+                    return Response.json({ sub: "remote-account", expires: tick(300000).toString() });
+                if (path === "/session") return Response.json({ sub: "remote-account" });
+                if (path === "/logout") {
+                    loggedOut.push(request.headers.get("authorization")!.slice(7));
+                    return new Response();
+                }
+                if (path === "/me") return Response.json({ sub: "shared-provider-account" });
+                expect(path).toBe("/token");
+                const args = new URLSearchParams(yield* Effect.promise(() => request.text()));
+                const type = args.get("grant_type");
+                const grant =
+                    type === "client_credentials"
+                        ? "client"
+                        : type === "refresh_token"
+                          ? "refresh"
+                          : "exchange";
+                requests.push({ user: yield* CurrentUser, grant });
+                if (grant === "refresh") {
+                    expect(args.get("refresh_token")).toBe("sensitive-rotation");
+                    yield* beforeRefresh;
+                    if (lostReply) return Response.json({ error: "server_error" }, { status: 503 });
+                }
+                return tokenReply("sensitive-access", grant !== "client");
+            })
+        )
+    );
     const plan = yield* host.plan("crm", graph, install);
     yield* host.deploy("crm", graph, install);
     const binding = yield* host.bind("crm", connections.ontology);
@@ -149,23 +163,25 @@ test("a serialized installation provisions public client registrations and renew
                 );
                 expect(yield* Effect.isFailure(alice.applyAction(connect))).toBe(true);
                 yield* admin.applyAction(connect);
-                expect(requests).toEqual([{ user: "admin", grant: "client" }]);
+                expect(requests).toEqual([{ user: serviceUser, grant: "client" }]);
                 expect((yield* alice.query(objectSubset("OAuthConnection"))).rows).toEqual([]);
                 const list = admin.query(objectSubset("OAuthConnection"));
                 const first = (yield* list).rows[0]!.value;
-                expect(first).toMatchObject({ owner: "admin", renewAt: tick(9000) });
+                expect(first).toMatchObject({ owner: serviceUser, renewAt: tick(9000) });
                 expect(first).not.toHaveProperty("accessToken");
                 yield* TestClock.adjust(8999);
                 expect(requests).toHaveLength(1);
                 yield* TestClock.adjust(1);
-                expect(yield* renewal(yield* binding.get(caller))).toMatchObject([
-                    { status: "completed", action: "renewConnection", requestedBy: "admin" },
+                expect(yield* renewal(yield* binding.get({ user: serviceUser }))).toMatchObject([
+                    { status: "completed", action: "renewConnection", requestedBy: serviceUser },
                 ]);
                 expect(requests).toEqual([
-                    { user: "admin", grant: "client" },
-                    { user: "admin", grant: "client" },
+                    { user: serviceUser, grant: "client" },
+                    { user: serviceUser, grant: "client" },
                 ]);
-                const activity = yield* (yield* binding.get(caller)).openExport(workflowOntology);
+                const activity = yield* (yield* binding.get({ user: serviceUser })).openExport(
+                    workflowOntology
+                );
                 const log = yield* activity.backend.query(objectSubset("WorkflowRun"));
                 expect(log.rows).toHaveLength(1);
                 expect(JSON.stringify(log)).not.toContain("sensitive");
@@ -245,16 +261,16 @@ testHosted(
         yield* Deferred.await(requested);
         expect((yield* bob.query(list)).rows[0]?.value.renewAt).toEqual(tick(9000));
         yield* Deferred.succeed(reply, undefined);
-        expect(yield* renewal(yield* binding.get(caller))).toMatchObject([
-            { status: "completed", action: "renewConnection", requestedBy: "admin" },
+        expect(yield* renewal(yield* binding.get({ user: serviceUser }))).toMatchObject([
+            { status: "completed", action: "renewConnection", requestedBy: serviceUser },
         ]);
         expect((yield* admin.query(list)).rows.map((row) => row.value)).toMatchObject([
             { owner: "bob", renewAt: tick(18_000) },
         ]);
         expect(requests).toEqual([
-            { user: "alice", grant: "exchange" },
-            { user: "bob", grant: "exchange" },
-            { user: "admin", grant: "refresh" },
+            { user: serviceUser, grant: "exchange" },
+            { user: serviceUser, grant: "exchange" },
+            { user: serviceUser, grant: "refresh" },
         ]);
         const rows = (yield* bob.query(list)).rows;
         expect(rows[0]!.value.owner).toBe("bob");
@@ -287,7 +303,7 @@ const people = implementation({
                 select: [
                     sub("self", {
                         from: { source: { objectType: "Account" }, binding: "a" },
-                        where: eq(field("a", "id"), user()),
+                        where: or(eq(field("a", "id"), user()), eq(user(), literal("admin"))),
                         select: [selectField("id", field("a", "id"))],
                     }),
                 ],
@@ -304,29 +320,23 @@ for (const remove of [true, false])
         "a directory and Connect share an authority and check the installer on wake " +
             (remove ? "after removal" : "while active"),
         Effect.gen(function* () {
-            const { connections, providers } = connectModule(options);
+            const { connections } = connectModule(options);
             const workspace = owned(compose({ id: "workspace", imports: { people, connections } }));
             let calls = 0;
             const host = yield* testHost(
-                yield* providers({
-                    oauth: () =>
-                        Effect.succeed({
-                            clientCredentials: Effect.sync(() => ({
-                                userId: "crm",
-                                accessToken: "token-" + ++calls,
-                                accessTokenExpiresAt: tick(10000 * calls),
-                            })),
-                            authorizationUrl: () => Effect.die("unexpected"),
-                            exchange: () => Effect.die("unexpected"),
-                            refresh: () => Effect.die("unexpected"),
-                        }),
-                })
+                network((request) =>
+                    Effect.sync(() =>
+                        new URL(request.url).pathname === "/me"
+                            ? Response.json({ sub: "crm" })
+                            : tokenReply("token-" + ++calls)
+                    )
+                )
             );
             const { objects: _managed, ...bootstrap } = workspace;
             yield* host.deploy("workspace", build(bootstrap), install);
             const binding = yield* host.bind("workspace", workspace.ontology);
             const signup = yield* binding.get({});
-            for (const id of ["admin", "alice"])
+            for (const id of ["admin", "alice", serviceUser])
                 yield* signup.backend.applyAction({ id, name: "signup", parameters: { id } });
             yield* host.deploy("workspace", build(workspace), install);
             const anonymous = yield* binding.get({});
@@ -344,12 +354,15 @@ for (const remove of [true, false])
                 yield* admin.backend.applyAction({
                     id: "remove",
                     name: "closeAccount",
-                    parameters: { account: "admin" },
+                    parameters: { account: serviceUser },
                 });
-                expect(yield* Effect.isFailure(binding.get(caller))).toBe(true);
+                expect(yield* Effect.isFailure(binding.get({ user: serviceUser }))).toBe(true);
             }
             yield* TestClock.adjust(10000);
-            if (!remove) expect(yield* renewal(admin)).toMatchObject([{ status: "completed" }]);
+            if (!remove)
+                expect(yield* renewal(yield* binding.get({ user: serviceUser }))).toMatchObject([
+                    { status: "completed" },
+                ]);
             expect(calls).toBe(remove ? 1 : 2);
         })
     );
@@ -360,16 +373,16 @@ testHosted(
         const { alice, begin, complete, requests, binding } = yield* setup(true);
         yield* alice.applyAction(complete(yield* alice.applyAction(begin("login"))));
         yield* TestClock.adjust(9000);
-        const admin = yield* binding.get(caller);
+        const admin = yield* binding.get({ user: serviceUser });
         const activity = yield* admin.openExport(workflowOntology);
         const log = activity.backend.query(objectSubset("WorkflowRun"));
-        expect(yield* renewal(admin)).toMatchObject([
-            { status: "uncertain", attempts: 1, requestedBy: "admin", action: "renewConnection" },
+        expect(yield* renewal(yield* binding.get({ user: serviceUser }))).toMatchObject([
+            { status: "uncertain", attempts: 1, requestedBy: serviceUser, action: "renewConnection" },
         ]);
         yield* TestClock.adjust(2 * 60_000);
         expect(requests).toEqual([
-            { user: "alice", grant: "exchange" },
-            { user: "admin", grant: "refresh" },
+            { user: serviceUser, grant: "exchange" },
+            { user: serviceUser, grant: "refresh" },
         ]);
         expect(JSON.stringify(yield* log)).not.toContain("sensitive");
     })
@@ -377,14 +390,20 @@ testHosted(
 testHosted(
     "keys and external sessions stay private, reject account takeover and use ordinary receipts on detach",
     Effect.gen(function* () {
-        const { alice, bob, loggedOut } = yield* setup();
-        const login = (apiKey: string) => ({
+        const { alice, bob, loggedOut, binding } = yield* setup();
+        const login = (apiKey: unknown) => ({
             id: "connect",
             name: "connectApiKey",
             parameters: { serviceInstanceId: service.id, apiKey },
         });
-        const a = yield* alice.applyAction(login("sensitive-alice"));
-        const b = yield* bob.applyAction(login("sensitive-bob"));
+        const seal = (backend: typeof alice, value: string) =>
+            backend.encrypted!.encrypt!({ actionType: "connectApiKey", parameter: "apiKey", value });
+        const sealed = yield* seal(alice, "sensitive-alice");
+        expect(yield* Effect.isFailure(alice.applyAction(login("plaintext")))).toBe(true);
+        expect(yield* Effect.isFailure(bob.applyAction(login(sealed)))).toBe(true);
+        expect(yield* Effect.isFailure(alice.encrypted!.decrypt(sealed))).toBe(true);
+        const a = yield* alice.applyAction(login(sealed));
+        const b = yield* bob.applyAction(login(yield* seal(bob, "sensitive-bob")));
         expect(a.result).not.toEqual(b.result);
         const keys = alice.query(objectSubset("ApiKeyConnection"));
         const key = (yield* keys).rows[0]!.value;
@@ -402,11 +421,41 @@ testHosted(
         const attach = {
             id: "session",
             name: "attachExternalSession",
-            parameters: { serviceInstanceId: service.id, sessionId: "sensitive-session" },
+            parameters: {
+                serviceInstanceId: service.id,
+                sessionId: yield* alice.encrypted!.encrypt!({
+                    actionType: "attachExternalSession",
+                    parameter: "sessionId",
+                    value: "sensitive-session",
+                }),
+            },
         };
+        expect(
+            yield* Effect.isFailure(
+                alice.applyAction({ ...attach, parameters: { ...attach.parameters, sessionId: sealed } })
+            )
+        ).toBe(true);
         const session = yield* alice.applyAction(attach);
-        expect(yield* Effect.isFailure(bob.applyAction(attach))).toBe(true);
+        const sameCredential = yield* bob.encrypted!.encrypt!({
+            actionType: "attachExternalSession",
+            parameter: "sessionId",
+            value: "sensitive-session",
+        });
+        expect(
+            yield* Effect.isFailure(
+                bob.applyAction({
+                    ...attach,
+                    parameters: { ...attach.parameters, sessionId: sameCredential },
+                })
+            )
+        ).toBe(true);
         const list = yield* alice.query(objectSubset("ExternalSessionConnection"));
+        const issuer = (yield* binding.get({ user: serviceUser })).backend;
+        const privateRows = issuer.query(objectSubset("ExternalSessionConnection"));
+        const saved = (yield* privateRows).rows[0]!.value;
+        expect(JSON.stringify(saved)).not.toContain("sensitive-session");
+        expect(saved).not.toHaveProperty("sessionId");
+        expect(saved).not.toHaveProperty("credential");
         expect(JSON.stringify({ list, session, key })).not.toContain("sensitive");
         const close = {
             id: "logout",
@@ -414,6 +463,7 @@ testHosted(
             parameters: session.result as { connectionId: string },
         };
         yield* alice.applyAction(close);
+        expect((yield* privateRows).rows[0]?.value.credential).toBeUndefined();
         yield* alice.applyAction(close);
         expect(loggedOut).toEqual(["sensitive-session"]);
         yield* TestClock.adjust(600_000);
@@ -422,30 +472,24 @@ testHosted(
     })
 );
 
-testHosted(
-    "the credential host rejects an unconfigured connector and invalid origins at binding time",
-    Effect.gen(function* () {
-        for (const target of [
-            { ...service, service: "missing" },
-            { ...service, instanceUrl: "http://crm.example.test" },
-        ]) {
-            const { providers } = connectModule({
+test("a release rejects unconfigured protocols, bad origins and embedded secrets", () => {
+    for (const target of [
+        service,
+        { ...config, instanceUrl: "http://crm.example.test" },
+        { ...config, clientSecret: "unsafe" },
+    ]) {
+        expect(() =>
+            connectModule({
                 ...options,
                 instances: [target],
                 egress: {
-                    crm: { objectType: "ApiKeyConnection", version: "one", serviceInstance: target.id },
+                    crm: { objectType: "ApiKeyConnection", serviceInstance: target.id },
                 },
-            });
-            const result = yield* Effect.flip(
-                providers({
-                    services: [{ service: "test", acquire: () => Effect.die("must not run") }],
-                })
-            );
-            expect(result).toMatchObject({ kind: "InvalidConfiguration" });
-        }
-    })
-);
-const crm = { serviceInstance: service.id, objectType: "ApiKeyConnection", version: "1" } as const;
+            })
+        ).toThrow();
+    }
+});
+const crm = { serviceInstance: service.id, objectType: "ApiKeyConnection" } as const;
 test("a slot has a single destination, including after combination and release encoding", () => {
     expect(() =>
         connectModule({ ...options, egress: { crm: { ...crm, serviceInstance: "unknown" } } })
@@ -472,7 +516,7 @@ test("a slot has a single destination, including after combination and release e
     );
 });
 const accessDeployment = Effect.fnUntraced(function* () {
-    const { connections, providers } = connectModule({
+    const { connections } = connectModule({
         ...options,
         egress: { crm: { ...crm, pathPrefix: "/api", methods: ["GET"] } },
     });
@@ -494,23 +538,13 @@ const accessDeployment = Effect.fnUntraced(function* () {
     );
     const calls: { url: string; key: string }[] = [];
     const host = yield* testHost(
-        yield* providers({
-            services: [
-                {
-                    service: service.service,
-                    apiKey: () => Effect.succeed({ userId: "remote-account" }),
-                    acquire: ({ credential }) =>
-                        Effect.succeed({
-                            fetch: (request) =>
-                                Effect.gen(function* () {
-                                    calls.push({ url: request.url, key: yield* credential });
-                                    return new Response("OK");
-                                }),
-                            createWebSocket: () => Effect.die("Unexpected socket"),
-                        }),
-                },
-            ],
-        })
+        network((request) =>
+            Effect.sync(() => {
+                if (new URL(request.url).pathname === "/key") return Response.json({ sub: "remote-account" });
+                calls.push({ url: request.url, key: request.headers.get("authorization")!.slice(7) });
+                return new Response("OK");
+            })
+        )
     );
     yield* host.deploy("saved", decodeGraph(encodeGraph(build(assembly))), install);
     const binding = yield* host.bind("saved", assembly.ontology);
@@ -520,7 +554,14 @@ const accessDeployment = Effect.fnUntraced(function* () {
     const login = {
         id: "login",
         name: "connectApiKey",
-        parameters: { serviceInstanceId: service.id, apiKey: "sensitive-key" },
+        parameters: {
+            serviceInstanceId: service.id,
+            apiKey: yield* alice.backend.encrypted!.encrypt!({
+                actionType: "connectApiKey",
+                parameter: "apiKey",
+                value: "sensitive-key",
+            }),
+        },
     };
     const response = yield* alice.backend.applyAction(login);
     const connection = (response.result as { connectionId: string }).connectionId;
@@ -590,38 +631,22 @@ testHosted(
     "a hosted HTTP request can renew its own token but a new login must be approved again",
     Effect.gen(function* () {
         const egress = { crm: { ...crm, objectType: "OAuthConnection" } } as const;
-        const { connections, providers } = connectModule({ ...options, egress });
+        const { connections } = connectModule({ ...options, egress });
         const graph = build(connections);
         const calls: string[] = [];
         let issued = 0;
         const host = yield* testHost(
-            yield* providers({
-                services: [
-                    {
-                        service: service.service,
-                        oauth: () =>
-                            Effect.succeed({
-                                clientCredentials: Effect.sync(() => ({
-                                    accessToken: "token-" + ++issued,
-                                    accessTokenExpiresAt: tick(issued * 10_000),
-                                    userId: "provider",
-                                })),
-                                authorizationUrl: () => Effect.die("Unexpected login"),
-                                exchange: () => Effect.die("Unexpected exchange"),
-                                refresh: () => Effect.die("Unexpected refresh"),
-                            }),
-                        acquire: ({ credential }) =>
-                            Effect.succeed({
-                                fetch: () =>
-                                    Effect.gen(function* () {
-                                        calls.push(yield* credential);
-                                        return new Response("accepted");
-                                    }),
-                                createWebSocket: () => Effect.die("Unexpected socket"),
-                            }),
-                    },
-                ],
-            })
+            network((request) =>
+                Effect.sync(() => {
+                    const path = new URL(request.url).pathname;
+                    if (path === "/token") return tokenReply("token-" + ++issued);
+                    if (path === "/me") return Response.json({ sub: "provider" });
+                    const key = request.headers.get("authorization")!.slice(7);
+                    if (key === "token-1") return new Response(null, { status: 401 });
+                    calls.push(key);
+                    return new Response("accepted");
+                })
+            )
         );
         yield* host.deploy("crm", graph, install);
         const admin = yield* (yield* host.bind("crm", connections.ontology)).get(caller);
@@ -650,7 +675,7 @@ testHosted(
         // Renewal under the saved grant survives, even though it rotates the token.
         expect(issued).toBe(2);
         expect(calls).toEqual(["token-2"]);
-        yield* TestClock.adjust(9000);
+        yield* TestClock.adjust(8999);
         expect(issued).toBe(2);
         yield* admin.backend.applyAction({
             id: "revoke",
@@ -682,7 +707,14 @@ test("a maintained query returns the same actionable handles as a snapshot and d
             yield* alice.backend.applyAction({
                 ...login,
                 id: "change",
-                parameters: { ...login.parameters, apiKey: "replacement-key" },
+                parameters: {
+                    ...login.parameters,
+                    apiKey: yield* alice.backend.encrypted!.encrypt!({
+                        actionType: "connectApiKey",
+                        parameter: "apiKey",
+                        value: "replacement-key",
+                    }),
+                },
             });
             const changed = yield* pull;
             expect(changed).toEqual([yield* rows]);
@@ -694,3 +726,121 @@ test("a maintained query returns the same actionable handles as a snapshot and d
             Effect.timeout("4 seconds")
         )
     ));
+
+testHosted(
+    "a form can use an approved machine login without gaining access to personal accounts or secrets",
+    Effect.gen(function* () {
+        const { connections } = connectModule({
+            ...options,
+            useShared: eq(user(), literal("forms")),
+            instances: [{ ...config, oauth: { ...config.oauth, authentication: "client_secret_post" } }],
+            egress: {
+                crm: {
+                    objectType: "OAuthConnection",
+                    serviceInstance: service.id,
+                    pathPrefix: "/api",
+                    methods: ["GET", "POST"],
+                },
+            },
+        });
+        const calls: string[] = [];
+        const host = yield* testHost(
+            network((request) =>
+                Effect.gen(function* () {
+                    const path = new URL(request.url).pathname;
+                    if (path === "/token") {
+                        const args = new URLSearchParams(yield* Effect.promise(() => request.text()));
+                        expect(args.get("client_secret")).toBe("only-in-vault");
+                        return tokenReply(
+                            args.get("grant_type") === "client_credentials"
+                                ? "machine-token"
+                                : "personal-token"
+                        );
+                    }
+                    if (path === "/me") return Response.json({ sub: "remote-user" });
+                    calls.push(request.headers.get("authorization") ?? "");
+                    return Response.json({ ok: true });
+                })
+            )
+        );
+        const graph = encodeGraph(build(connections));
+        yield* host.deploy("teams", decodeGraph(graph), install);
+        expect(/only-in-vault|machine-token|personal-token/.test(graph)).toBe(false);
+        const binding = yield* host.bind("teams", connections.ontology);
+        const admin = (yield* binding.get(caller)).backend;
+        const forms = yield* binding.get({ user: "forms" });
+        const person = yield* binding.get({ user: "alice" });
+        const input = {
+            actionType: "configureOAuthSecret",
+            parameter: "clientSecret",
+            value: "only-in-vault",
+        };
+        expect(yield* Effect.isFailure(forms.backend.encrypted!.encrypt!(input))).toBe(true);
+        const clientSecret = yield* admin.encrypted!.encrypt!(input);
+        const secret = (applicationId: string) => ({
+            name: "configureOAuthSecret",
+            id: "secret-" + applicationId,
+            parameters: { applicationId, clientSecret },
+        });
+        expect(yield* Effect.isFailure(forms.backend.applyAction(secret(robot.id)))).toBe(true);
+        for (const app of [robot, oauth]) yield* admin.applyAction(secret(app.id));
+        const link = yield* admin.applyAction({
+            name: "connectClientCredentials",
+            id: "link",
+            parameters: { applicationId: robot.id },
+        });
+        const id = (link.result as { connectionId: string }).connectionId;
+        const privateLogin = yield* person.backend.applyAction({
+            name: "beginAuthorization",
+            id: "start",
+            parameters: { applicationId: oauth.id, redirectUrl: oauth.redirectUrl },
+        });
+        const completed = yield* person.backend.applyAction({
+            name: "completeAuthorization",
+            id: "finish",
+            parameters: {
+                callbackUrl:
+                    oauth.redirectUrl + "?code=example&state=" + (privateLogin.result as { id: string }).id,
+            },
+        });
+        const personalId = (completed.result as { connectionId: string }).connectionId;
+        const ref = (key: string) => ({
+            egress: "crm",
+            source: { objectType: "OAuthConnection", property: "access", primaryKey: key },
+        });
+        expect(yield* Effect.isFailure(forms.egress!.open(ref(id)))).toBe(true);
+        const manage = (connection: string, allow: string[]) =>
+            admin.applyAction({
+                name: "setOAuthAccess",
+                id: connection + ":" + allow.join(),
+                parameters: { connection, allow },
+            });
+        yield* manage(id, ["crm"]);
+        yield* manage(personalId, ["crm"]);
+        const rows = yield* forms.backend.query(objectSubset("OAuthConnection"));
+        expect(rows.rows.map((row) => row.key)).toEqual([id]);
+        expect(rows.rows[0]!.value.owner).toEqual(serviceUser);
+        expect(
+            JSON.stringify({ link, rows, apps: yield* admin.query(objectSubset("OAuthApplication")) })
+        ).not.toMatch(/only-in-vault|machine-token|personal-token|ciphertext/);
+        expect(
+            yield* Effect.isFailure(
+                forms.backend.applyAction({
+                    name: "authorizeEgress",
+                    id: "attack",
+                    parameters: { mode: "sign", key: id, slot: "crm" },
+                })
+            )
+        ).toBe(true);
+        expect(yield* Effect.isFailure(person.egress!.open(ref(id)))).toBe(true);
+        expect(yield* Effect.isFailure(forms.egress!.open(ref(personalId)))).toBe(true);
+        const client = yield* forms.egress!.open(ref(id));
+        expect(yield* Effect.isFailure(client.fetch("/token"))).toBe(true);
+        yield* client.fetch("/api/intake", { method: "POST", body: "{}" });
+        const personal = yield* person.egress!.open(ref(personalId));
+        yield* personal.fetch("/api/profile");
+        yield* manage(id, []);
+        expect(yield* Effect.isFailure(client.fetch("/api/intake"))).toBe(true);
+        expect(calls).toEqual(["Bearer machine-token", "Bearer personal-token"]);
+    })
+);

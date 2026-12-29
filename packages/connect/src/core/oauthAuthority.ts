@@ -1,4 +1,4 @@
-import { and, eq, field, gt, lte, ne, or } from "@party-stack/ontology-storage";
+import { and, eq, field, gt, lte, ne, or } from "@party-stack/ontology-storage/tables";
 import { Clock, Context, Effect, Layer, Schema, Redacted } from "effect";
 import * as oauth4webapi from "oauth4webapi";
 import { Temporal } from "temporal-polyfill";
@@ -88,6 +88,7 @@ export interface ConnectCredentialValues {
 }
 export interface OAuthAuthorityOptions {
     store: ConnectStore;
+    now?: Effect.Effect<number>;
     /** A shared inventory scopes saved accounts by local owner. Each application
      * can have many connections and remains immutable across sign-ins. */
     hosted?: boolean;
@@ -256,21 +257,26 @@ export function oauthOperations(options: OAuthAuthorityOptions) {
                 if (current && plaintext) return { application: current.application, plaintext };
             })
         );
-        return (source: ConnectStore) =>
-            Effect.gen(function* () {
-                if (!removed) return;
-                const { oauth } = yield* configured(removed.application, source);
-                if (oauth.revoke) yield* oauth.revoke(Redacted.value(removed.plaintext));
-            });
+        if (removed)
+            return {
+                kind: "revoke" as const,
+                application: removed.application,
+                plaintext: removed.plaintext,
+            };
     });
-    return { read, configured, decrypt, encrypt, evict, detach };
+    const revoke = Effect.fnUntraced(function* (removed: Effect.Success<ReturnType<typeof detach>>) {
+        if (!removed) return;
+        const { oauth } = yield* configured(removed.application);
+        if (oauth.revoke) yield* oauth.revoke(Redacted.value(removed.plaintext));
+    });
+    return { read, configured, decrypt, encrypt, evict, detach, revoke };
 }
 
 /** One credential authority, usable by both device and HTTP entry points. */
 export const makeOAuthAuthority = (options: OAuthAuthorityOptions): Effect.Effect<OAuthAuthorityService> =>
     Effect.sync(() => {
         const { store } = options;
-        const { read, configured, decrypt, encrypt, evict, detach } = oauthOperations(options);
+        const { read, configured, decrypt, encrypt, evict, detach, revoke } = oauthOperations(options);
         const saveTokens = Effect.fnUntraced(function* (record: OAuthConnectionRecord, tokens: OAuthTokens) {
             if (record.userId && record.userId !== tokens.userId)
                 return yield* connectError(
@@ -282,7 +288,7 @@ export const makeOAuthAuthority = (options: OAuthAuthorityOptions): Effect.Effec
                     ? yield* store.get("OAuthApplication", record.application)
                     : undefined;
             const before = options.beforeExpiryMs ?? application?.refreshBeforeMs;
-            const at = yield* Clock.currentTimeMillis;
+            const at = yield* options.now ?? Clock.currentTimeMillis;
             const renewAt =
                 before !== undefined &&
                 tokens.accessTokenExpiresAt &&
@@ -313,7 +319,7 @@ export const makeOAuthAuthority = (options: OAuthAuthorityOptions): Effect.Effec
         });
         const busy = Effect.fnUntraced(function* (record: OAuthConnectionRecord, recovery = false) {
             if (!record.operationId) return;
-            const now = yield* Clock.currentTimeMillis;
+            const now = yield* options.now ?? Clock.currentTimeMillis;
             if (!expired(record.operationExpiresAt, now))
                 return yield* connectError("Busy", "Connection operation is in progress.", true);
             if (recovery) return;
@@ -344,7 +350,7 @@ export const makeOAuthAuthority = (options: OAuthAuthorityOptions): Effect.Effec
                             ("expiresAt" in selected
                                 ? // A queued retry can outlive the setting or grant which scheduled it.
                                   !current.accessTokenExpiresAt?.equals(selected.expiresAt) ||
-                                  !expired(current.renewAt, yield* Clock.currentTimeMillis)
+                                  !expired(current.renewAt, yield* options.now ?? Clock.currentTimeMillis)
                                 : current.accessToken?.ciphertext !== selected.ciphertext))
                     )
                         return current;
@@ -352,7 +358,7 @@ export const makeOAuthAuthority = (options: OAuthAuthorityOptions): Effect.Effec
                     // renewal cannot assume a provider accepts a rotated token twice.
                     if (
                         current.operationId &&
-                        !expired(current.operationExpiresAt, yield* Clock.currentTimeMillis)
+                        !expired(current.operationExpiresAt, yield* options.now ?? Clock.currentTimeMillis)
                     )
                         return yield* connectError("Busy", "Connection operation is in progress.", true);
                     if (current.status !== "active")
@@ -371,7 +377,7 @@ export const makeOAuthAuthority = (options: OAuthAuthorityOptions): Effect.Effec
                     const next = {
                         ...current,
                         operationId,
-                        operationExpiresAt: instant((yield* Clock.currentTimeMillis) + 60_000),
+                        operationExpiresAt: instant((yield* options.now ?? Clock.currentTimeMillis) + 60_000),
                     };
                     yield* store.put("OAuthConnection", next);
                     return next;
@@ -386,7 +392,7 @@ export const makeOAuthAuthority = (options: OAuthAuthorityOptions): Effect.Effec
                 else {
                     if (
                         !record.refreshToken ||
-                        expired(record.refreshTokenExpiresAt, yield* Clock.currentTimeMillis)
+                        expired(record.refreshTokenExpiresAt, yield* options.now ?? Clock.currentTimeMillis)
                     )
                         return yield* connectError(
                             "NeedsAuthentication",
@@ -537,7 +543,7 @@ export const makeOAuthAuthority = (options: OAuthAuthorityOptions): Effect.Effec
                             redirectUrl: input.redirectUrl,
                             returnUrl: input.returnUrl,
                             codeVerifier: yield* encrypt(verifier),
-                            expiresAt: instant((yield* Clock.currentTimeMillis) + 600_000),
+                            expiresAt: instant((yield* options.now ?? Clock.currentTimeMillis) + 600_000),
                             status: "pending",
                         });
                     })
@@ -561,7 +567,7 @@ export const makeOAuthAuthority = (options: OAuthAuthorityOptions): Effect.Effec
                         if (
                             !current ||
                             current.principalId !== input.principalId ||
-                            expired(current.expiresAt, yield* Clock.currentTimeMillis)
+                            expired(current.expiresAt, yield* options.now ?? Clock.currentTimeMillis)
                         )
                             return yield* connectError(
                                 "InvalidAttempt",
@@ -753,8 +759,8 @@ export const makeOAuthAuthority = (options: OAuthAuthorityOptions): Effect.Effec
             }),
             refresh,
 
-            disconnect: (id) => Effect.flatMap(detach(id, false), (revoke) => revoke(store)),
-            forget: (id) => Effect.flatMap(detach(id, true), (revoke) => revoke(store)),
+            disconnect: (id) => Effect.flatMap(detach(id, false), revoke),
+            forget: (id) => Effect.flatMap(detach(id, true), revoke),
             releaseOperations: Effect.fn("Connect.releaseOperations")(function* () {
                 return yield* store.transaction(
                     Effect.gen(function* () {
@@ -777,7 +783,7 @@ export const makeOAuthAuthority = (options: OAuthAuthorityOptions): Effect.Effec
                     return yield* connectError("Configuration", "GC batch size must be between 1 and 1000.");
                 return yield* store.transaction(
                     Effect.gen(function* () {
-                        const now = instant(yield* Clock.currentTimeMillis);
+                        const now = instant(yield* options.now ?? Clock.currentTimeMillis);
                         const attempts = yield* store.load("OAuthAuthorizationAttempt", {
                             where: lte(field("expiresAt"), now),
                             orderBy: [{ field: field("expiresAt") }],

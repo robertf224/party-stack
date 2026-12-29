@@ -7,22 +7,28 @@ import { makeSalesforceMetadataBackend as makeMetadataBackend } from "./meta/bac
 import { toBackendError } from "./salesforceErrors.js";
 import type { SalesforceMetadataBackendOptions } from "./meta/backend.js";
 import type { ConnectionEgress } from "@party-stack/connect";
+import type { OpenedEgress } from "@party-stack/ontology-backend/owned";
 import type { OntologyIR } from "@party-stack/ontology-spec";
 
 export interface SalesforceConnectionClientOptions {
     instanceUrl: string;
     apiVersion: string;
-    egress: ConnectionEgress;
+    /** A device connection or a hosted grant opened in the form's authenticated view. */
+    egress: ConnectionEgress | OpenedEgress;
 }
 /** A Salesforce client whose requests go through a connection's egress, which authenticates them. */
 export const makeSalesforceConnectionClient = Effect.fnUntraced(function* (
     options: SalesforceConnectionClientOptions
 ) {
+    const client =
+        "webSocket" in options.egress
+            ? toHttpClient({ origin: options.instanceUrl.trim().replace(/\/+$/, ""), client: options.egress })
+            : toHttpClient(options.egress);
     return yield* SalesforceClient.make({
         instanceUrl: options.instanceUrl,
         apiVersion: options.apiVersion,
     }).pipe(
-        Effect.provideService(HttpClient.HttpClient, toHttpClient(options.egress)),
+        Effect.provideService(HttpClient.HttpClient, client),
         Effect.mapError(toBackendError("salesforce.connect"))
     );
 });

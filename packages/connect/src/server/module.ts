@@ -1,7 +1,7 @@
 import {
     implementation,
     router,
-    immutableDefinition,
+    operation,
     egress as route,
     onSchedule,
     projected,
@@ -14,11 +14,12 @@ import { caseWhen, contains, literal, type Expr } from "@party-stack/ontology-sp
 import * as q from "@party-stack/ontology-spec/query/ir";
 import { module } from "@party-stack/ontology-storage/module";
 import { workflowActivity } from "@party-stack/workflows";
-import { connectAction, connectionActions, inventory } from "../core/module.js";
+import { atomicActions } from "../core/actions.js";
+import { connectionActions, inventory } from "../core/module.js";
 import { taskType, taskActions, renewal, renewals, renewalTask } from "../core/tasks.js";
-import { connectSchema, type OAuthApplicationRecord, type ServiceInstanceRecord } from "../spec/index.js";
-import { connectionProviders, type ConnectionGrant } from "./bindings.js";
-import type { ProviderOptions } from "../core/backend.js";
+import { connectSchema, type OAuthApplicationRecord } from "../spec/index.js";
+import { endpoint, type ConnectInstance, type ConnectorConfiguration } from "./contract.js";
+import { guestSource } from "./guestSource.js";
 const types = connectSchema.objectTypes;
 const ownedFields = { owner: s.string() };
 const application = {
@@ -44,7 +45,12 @@ const accounts = {
 } as const;
 const instances = Object.keys(types.ServiceInstance.fields);
 const apps = Object.keys(serviceApplication);
-const grant = (objectType: string, fields: readonly string[], where: Expression, name = objectType) =>
+const grant = (
+    objectType: string,
+    fields: readonly string[],
+    where: Expression | undefined,
+    name = objectType
+) =>
     q.sub(name, {
         from: { source: { objectType }, binding: "o" },
         where,
@@ -59,9 +65,7 @@ type Destinations = Readonly<
             readonly objectType: Account;
             /** ID of a ServiceInstance declared by this module. Its URL and driver are pinned by the host. */
             readonly serviceInstance: string;
-            /** Version of the trusted implementation of this grant. */
-            readonly version: string;
-        } & NonNullable<Parameters<typeof route>[1]>
+        } & Omit<NonNullable<Parameters<typeof route>[1]>, "origin" | "authorization">
     >
 >;
 function accessField<E extends Destinations, T extends Account>(egress: E | undefined, type: T) {
@@ -97,8 +101,13 @@ export interface ConnectModuleOptions<E extends Destinations = Destinations> {
     readonly manage: Expression;
     /** Members may connect their own accounts. The default is administrators only. */
     readonly use?: Expression;
-    readonly instances?: readonly ServiceInstanceRecord[];
-    /** Client secrets are supplied by the credential provider, never the release. */
+    /** An ordinary authenticated account installs and runs this module. */
+    readonly serviceUser: string;
+    /** Who can see approved machine connections. Defaults to administrators.
+     * No personal login is made shared by this permission. */
+    readonly useShared?: Expression;
+    readonly instances?: readonly ConnectInstance[];
+    /** Use configureOAuthSecret after installation to provision the separate secret. */
     readonly applications?: readonly (Omit<
         OAuthApplicationRecord,
         "clientSecret" | "connection" | "serviceAppId"
@@ -109,6 +118,8 @@ export interface ConnectModuleOptions<E extends Destinations = Destinations> {
 
 function definition<const E extends Destinations>({
     manage: allowAdmin,
+    serviceUser,
+    useShared,
     use,
     egress,
 }: ConnectModuleOptions<E>) {
@@ -143,6 +154,8 @@ function definition<const E extends Destinations>({
             ...types.ExternalSessionConnection.options,
             properties: {
                 ...types.ExternalSessionConnection.fields,
+                // The hosted session ID is a non-reversible lookup key.
+                credential: s.optional(s.encrypted(s.string())),
                 ...(sessions && { access: sessions.property }),
                 ...ownedFields,
             },
@@ -153,11 +166,44 @@ function definition<const E extends Destinations>({
     // A directory in this authority may allow signup. Connect itself
     // never grants an anonymous user access to saved accounts.
     const authenticated = q.ne(q.user(), q.literal(undefined));
-    const manage = q.and(authenticated, allowAdmin);
-    const member = q.and(authenticated, use ? q.or(allowAdmin, use) : allowAdmin);
+    const service = q.eq(q.user(), q.literal(serviceUser));
+    const manage = q.and(authenticated, q.or(service, allowAdmin));
+    const member = use ? q.or(manage, q.and(authenticated, use)) : manage;
+    const shared = q.and(
+        authenticated,
+        useShared ?? allowAdmin,
+        q.eq(q.field("o", "owner"), q.literal(serviceUser)),
+        q.exists({
+            from: { source: { objectType: "OAuthApplication" }, binding: "app" },
+            where: q.and(
+                q.eq(q.field("app", "id"), q.field("o", "application")),
+                q.eq(q.field("app", "flow"), q.literal("client-credentials"))
+            ),
+        })
+    );
     const owner = q.and(member, q.eq(q.field("o", "owner"), q.user()));
     const mine = q.or(manage, owner);
-    const activeOwner = q.and(owner, q.eq(q.field("o", "status"), q.literal("active")));
+    const active = q.eq(q.field("o", "status"), q.literal("active"));
+    // Keep ciphertext and private attempts out of every regular query,
+    // including a service user's own reads. The additional projection is
+    // available only during a credential operation while acting as that user.
+    const sensitive = new Set([...connectionActions, "configureOAuthSecret", "authorizeEgress"]);
+    const privateObjects = {
+        select: [
+            q.selectCase({
+                branches: [
+                    {
+                        condition: service,
+                        select: Object.entries(objects)
+                            .filter(([type]) => type !== "ConnectTask")
+                            .map(([type, value]) =>
+                                grant(type, Object.keys(value.fields), undefined, "private" + type)
+                            ),
+                    },
+                ],
+            }),
+        ],
+    };
     const caller = [{ parameter: "principalId", expression: q.user() }];
     return s.ontology({
         id: "party-stack.connect",
@@ -165,6 +211,41 @@ function definition<const E extends Destinations>({
         objectTypes: objects,
         actionTypes: ({ createObject, objectReference }) => ({
             ...connectSchema.actionTypes,
+            // Encrypt before queueing. A receipt, a retry or a durable
+            // action submission must never retain a raw credential.
+            configureOAuthSecret: s.actionType({
+                parameters: {
+                    applicationId: objectReference("OAuthApplication"),
+                    clientSecret: s.encrypted(s.string()),
+                },
+            }),
+            connectApiKey: s.actionType({
+                parameters: {
+                    serviceInstanceId: objectReference("ServiceInstance"),
+                    apiKey: s.encrypted(s.string()),
+                },
+                returnType: s.struct({ connectionId: objectReference("ApiKeyConnection") }),
+            }),
+            attachExternalSession: s.actionType({
+                parameters: {
+                    serviceInstanceId: objectReference("ServiceInstance"),
+                    sessionId: s.encrypted(s.string()),
+                },
+                returnType: s.struct({ connectionId: objectReference("ExternalSessionConnection") }),
+            }),
+            ...(Object.keys(egress ?? {}).length
+                ? {
+                      authorizeEgress: s.actionType({
+                          parameters: {
+                              slot: s.string(),
+                              key: s.string(),
+                              mode: s.oneOf(["sign", "refresh", "check"]),
+                              version: s.optional(s.string()),
+                          },
+                          returnType: s.struct({ authorization: s.string(), version: s.string() }),
+                      }),
+                  }
+                : {}),
             ...(oauth && {
                 setOAuthAccess: s.actionType({
                     parameters: { connection: objectReference("OAuthConnection"), allow: oauth.allow },
@@ -218,6 +299,10 @@ function definition<const E extends Destinations>({
                     // Every grant must retain required fields such as application.
                     ...(Object.keys(accounts) as Account[]).flatMap((type) => {
                         const fields = accounts[type];
+                        const activeOwner = q.and(
+                            active,
+                            type === "OAuthConnection" ? q.or(owner, shared) : owner
+                        );
                         const base = grant(type, fields, mine);
                         return grants[type]
                             ? [base, grant(type, [...fields, "access"], activeOwner, type + "Access")]
@@ -227,7 +312,11 @@ function definition<const E extends Destinations>({
                 ],
             },
             actions: [
+                ...(Object.keys(egress ?? {}).length
+                    ? [{ actionType: "authorizeEgress", check: service }]
+                    : []),
                 ...[
+                    "configureOAuthSecret",
                     ...(oauth ? ["setOAuthAccess"] : []),
                     ...(keys ? ["setApiKeyAccess"] : []),
                     ...(sessions ? ["setExternalSessionAccess"] : []),
@@ -257,17 +346,33 @@ function definition<const E extends Destinations>({
                     ),
                 },
                 { actionType: "completeAuthorization", bind: caller, check: member },
-                ...[
-                    "connectApiKey",
-                    "attachExternalSession",
-                    "disconnectConnection",
-                    "forgetConnection",
-                    "disconnectApiKey",
-                    "forgetApiKey",
-                    "disconnectExternalSession",
-                    "forgetExternalSession",
-                ].map((actionType) => ({ actionType, check: member })),
-            ],
+                { actionType: "connectApiKey", check: member },
+                { actionType: "attachExternalSession", check: member },
+                ...Object.entries({
+                    Connection: "OAuthConnection",
+                    ApiKey: "ApiKeyConnection",
+                    ExternalSession: "ExternalSessionConnection",
+                }).flatMap(([suffix, objectType]) =>
+                    ["disconnect", "forget"].map((verb) => ({
+                        actionType: verb + suffix,
+                        check: q.or(
+                            manage,
+                            q.and(
+                                member,
+                                q.exists({
+                                    from: { source: { objectType }, binding: "c" },
+                                    where: q.and(
+                                        q.eq(q.field("c", "id"), q.input("connectionId")),
+                                        q.eq(q.field("c", "owner"), q.user())
+                                    ),
+                                })
+                            )
+                        ),
+                    }))
+                ),
+            ].map((rule) =>
+                sensitive.has(rule.actionType) ? { ...rule, additionalObjects: privateObjects } : rule
+            ),
         },
     });
 }
@@ -275,7 +380,10 @@ function definition<const E extends Destinations>({
 /** The package exports both the unplaced implementation for composition and
  * a narrow view of it. One deployment can use either or both exports. */
 export function connectModule<const E extends Destinations = {}>(options: ConnectModuleOptions<E>) {
+    const { serviceUser } = options;
+    if (!serviceUser?.trim()) throw new TypeError("Connect requires a service user.");
     const ontology = definition(options);
+    const endpoints = (options.instances ?? []).map(endpoint);
     const services =
         options.instances?.map(({ id, title, service, instanceUrl }) => ({
             id,
@@ -283,19 +391,70 @@ export function connectModule<const E extends Destinations = {}>(options: Connec
             service,
             instanceUrl,
         })) ?? [];
-    const targets = new Map(services.map((instance) => [instance.id, instance]));
+    const targets = new Map(endpoints.map(({ instance }) => [instance.id, instance]));
     if (targets.size !== services.length) throw new TypeError("Service instance IDs must be unique.");
-    const grants: Readonly<Record<string, ConnectionGrant>> = immutableDefinition(
-        Object.fromEntries(
-            Object.entries(options.egress ?? {}).map(([name, grant]) => {
-                const instance = targets.get(grant.serviceInstance);
-                if (!instance) throw new TypeError("Unknown service instance for egress " + name + ".");
-                const binding = route(name, grant);
-                return [name, { instance, objectType: grant.objectType, version: grant.version, binding }];
-            })
-        )
+    const entries = Object.entries(options.egress ?? {});
+    const imports = Object.fromEntries(
+        endpoints.map(({ slot, instance }) => {
+            const url = new URL(instance.instanceUrl);
+            return [
+                slot,
+                route(instance.destination ?? instance.id, {
+                    origin: url.origin,
+                    pathPrefix: url.pathname,
+                    authorization: "provided",
+                    methods: ["GET", "POST"],
+                }),
+            ];
+        })
     );
-    const bindings = Object.fromEntries(Object.entries(grants).map(([name, { binding }]) => [name, binding]));
+    const bindings = Object.fromEntries(
+        entries.map(([name, grant]) => {
+            if (Object.hasOwn(imports, name)) throw new TypeError("Duplicate egress slot.");
+            const instance = targets.get(grant.serviceInstance);
+            if (!instance) throw new TypeError("Unknown service instance for egress " + name + ".");
+            if (
+                !(grant.objectType === "OAuthConnection"
+                    ? instance.oauth
+                    : grant.objectType === "ApiKeyConnection"
+                      ? instance.apiKey
+                      : instance.externalSession)
+            )
+                throw new TypeError("Missing protocol for egress " + name + ".");
+            const url = new URL(instance.instanceUrl);
+            const pathPrefix = grant.pathPrefix ?? url.pathname;
+            if (
+                url.pathname !== "/" &&
+                pathPrefix !== url.pathname &&
+                !pathPrefix.startsWith(url.pathname + "/")
+            )
+                throw new TypeError("Egress path is outside the approved service.");
+            return [
+                name,
+                route(instance.destination ?? instance.id, {
+                    ...grant,
+                    origin: url.origin,
+                    pathPrefix,
+                    authorization: {
+                        actionType: "authorizeEgress",
+                        objectType: grant.objectType,
+                        property: "access",
+                    },
+                }),
+            ];
+        })
+    );
+    const config: ConnectorConfiguration = {
+        endpoints,
+        grants: Object.fromEntries(
+            entries.map(([slot, { serviceInstance, objectType }]) => [slot, { serviceInstance, objectType }])
+        ),
+    };
+    const javascript =
+        "const __partyConnectConfig=JSON.parse(" +
+        JSON.stringify(JSON.stringify(config)) +
+        ");\n" +
+        guestSource;
     const applications =
         options.applications?.map((row) => {
             if (Object.keys(row).some((key) => !apps.includes(key)))
@@ -309,7 +468,27 @@ export function connectModule<const E extends Destinations = {}>(options: Connec
                 throw new TypeError("An interactive client needs a registered redirect URL.");
             return { ...row };
         }) ?? [];
-    const actions = Object.fromEntries(connectionActions.map((name) => [name, connectAction(name, true)]));
+    const actions = Object.fromEntries(
+        [...connectionActions, "configureOAuthSecret", ...(entries.length ? ["authorizeEgress"] : [])].map(
+            (name) => [
+                name,
+                operation({
+                    mode: atomicActions.has(name) || name === "configureOAuthSecret" ? "atomic" : "effect",
+                    runAs: serviceUser,
+                    javascript,
+                    export: "run",
+                    ...(endpoints.length &&
+                        ![
+                            "expireCredentials",
+                            "configureOAuthSecret",
+                            "disconnectApiKey",
+                            "forgetApiKey",
+                            "beginAuthorization",
+                        ].includes(name) && { imports }),
+                }),
+            ]
+        )
+    );
     return module({
         build() {
             const connections = implementation({
@@ -333,7 +512,7 @@ export function connectModule<const E extends Destinations = {}>(options: Connec
             const state = {
                 ...connections,
                 indexes: [...inventory.indexes!, ...renewals.indexes!, ...connections.indexes!],
-                ...(Object.keys(bindings).length && { bindings }),
+                bindings: { ...imports, ...bindings },
             };
             return {
                 connections: state,
@@ -342,9 +521,6 @@ export function connectModule<const E extends Destinations = {}>(options: Connec
                 http: router(ontology, {
                     "/callback": { actionType: "completeAuthorization", callback: { url: "callbackUrl" } },
                 }),
-                // Build the driver's side of exactly these grants on the trusted
-                // host. Only the resource graph enters the portable release.
-                providers: (options: ProviderOptions) => connectionProviders(options, grants),
                 activity: workflowActivity(state),
                 accounts: projected(state, {
                     objectTypes: {

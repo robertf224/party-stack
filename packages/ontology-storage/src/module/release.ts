@@ -2,6 +2,7 @@ import {
     analyzeDelivery,
     validateComponentReceiver,
     declaredEgress,
+    operationEgress,
     exportedOntology,
     functionId,
     immutableDefinition,
@@ -19,10 +20,11 @@ import { digestBytesSync } from "../blobs/bytes.js";
 import { ontologyDefinitionContractSignature } from "../definition.js";
 import { decodeValue, encodeValue } from "../storage/values.js";
 import { named, requireKeys, typeIdentity } from "./fields.js";
-import { fingerprint } from "./identity.js";
+import { fingerprint, frozenData } from "./identity.js";
 import { moduleIdentity } from "./layout.js";
 import { revisionOf } from "./migration.js";
 import { canonicalObjects } from "./objects.js";
+import { operationOwner } from "./operation.js";
 import { compileUpgradePlan } from "./plan.js";
 import type {
     ModuleContract,
@@ -64,11 +66,21 @@ const text = Schema.NonEmptyString;
 const external = Schema.Struct({ external: text, version: text });
 const uses = Schema.Array(text);
 const egress = Schema.optional(uses);
+const runAs = Schema.optional(Schema.Union([text, Schema.Int]));
+const mode = Schema.Literals(["atomic", "effect"]);
 const source = Schema.Struct({ javascript: text, export: Schema.optional(text) });
 const actions = Schema.Record(
     Schema.String,
     Schema.Union([
         Schema.Struct({ artifact: text, export: text }),
+        Schema.Struct({
+            artifact: text,
+            export: text,
+            kind: Schema.Literal("operation"),
+            mode,
+            runAs,
+            egress,
+        }),
         Schema.Struct({ artifact: text, component: text, kind: Schema.Literal("component") }),
         Schema.Struct({ ...external.fields, kind: Schema.Literal("external") }),
     ])
@@ -107,16 +119,6 @@ export function satisfiesModuleVersion(version: string | undefined, range: strin
 // hashing a large schema dominates that check. Only reuse plain frozen data,
 // since caller-supplied contracts can have mutable children or live getters.
 const contracts = new WeakMap<OntologyIR, string>();
-function frozenData(value: unknown): boolean {
-    if (value === null || typeof value !== "object") return typeof value !== "function";
-    if (!Object.isFrozen(value)) return false;
-    const prototype = Object.getPrototypeOf(value);
-    if (prototype !== Object.prototype && prototype !== Array.prototype && prototype !== null) return false;
-    return Object.keys(value).every((key) => {
-        const property = Object.getOwnPropertyDescriptor(value, key);
-        return property !== undefined && "value" in property && frozenData(property.value);
-    });
-}
 export function contractId(contract: ModuleContract) {
     const ir = "ontology" in contract ? contract.ontology : contract;
     const known = contracts.get(ir);
@@ -264,7 +266,12 @@ const moduleSchema = Schema.Struct({
     actions: Schema.optional(
         Schema.Record(
             Schema.String,
-            Schema.Union([source, external, Schema.Struct({ component, ...entry.fields })])
+            Schema.Union([
+                source,
+                external,
+                Schema.Struct({ ...source.fields, mode, runAs, egress }),
+                Schema.Struct({ component, ...entry.fields }),
+            ])
         )
     ),
     functions: Schema.optional(Schema.Record(Schema.String, Schema.Union([external, source]))),
@@ -314,8 +321,13 @@ export function objectSelection(contract: ModuleContract) {
     };
 }
 
-function validateEgress(ir: OntologyIR, imports: object | undefined, permissions: FunctionEgress) {
-    const names = new Set(ir.functions.map((fn) => fn.name));
+function validateEgress(
+    ir: OntologyIR,
+    imports: object | undefined,
+    permissions: FunctionEgress,
+    actions = false
+) {
+    const names = new Set((actions ? ir.actionTypes : ir.functions).map((fn) => fn.name));
     const references = egressTargets(ir);
     const targets = referenceTargets(ir);
     const has = (slot: string) => targets.has(slot) || Object.hasOwn(imports ?? {}, slot);
@@ -431,9 +443,21 @@ export function buildModule<IR extends OntologyIR>(input: OntologyImplementation
     const objects = canonicalObjects(module);
     const sources = module.functions ?? {};
     validateEgress(ontology, module.imports, module.egress ?? {});
+    validateEgress(ontology, module.imports, operationEgress(module.actions), true);
     requireKeys(named(ontology.functions, "functions").names, Object.keys(sources), "function");
     const bindings = new Map<string, FunctionBinding>();
     const artifacts = new Map<string, string>();
+    const ids = new Map<string, string>();
+    // Several exports can point into one large bundle. Hash each source
+    // once per build without keeping the bytes alive after compilation.
+    const addSource = (source: string) => {
+        const known = ids.get(source);
+        if (known !== undefined) return known;
+        const id = contentId(source);
+        artifacts.set(id, source);
+        ids.set(source, id);
+        return id;
+    };
     for (const fn of ontology.functions) {
         const source = Object.hasOwn(sources, fn.name) ? sources[fn.name] : undefined;
         if (!source) throw new TypeError("Missing function binding " + fn.name + ".");
@@ -443,9 +467,8 @@ export function buildModule<IR extends OntologyIR>(input: OntologyImplementation
         if ("external" in source) {
             bindings.set(fn.name, { ...source, ...grants });
         } else {
-            const artifact = contentId(source.javascript);
+            const artifact = addSource(source.javascript);
             const entry = source.export ?? fn.name;
-            artifacts.set(artifact, source.javascript);
             bindings.set(fn.name, {
                 artifact,
                 export: entry,
@@ -462,14 +485,12 @@ export function buildModule<IR extends OntologyIR>(input: OntologyImplementation
                 const { component: state, ...receiver } = handler;
                 const privateSource = encodeValue(state);
                 const source = encodeValue(receiver);
-                const artifact = contentId(source);
-                const component = contentId(privateSource);
+                const artifact = addSource(source);
+                const component = addSource(privateSource);
                 entries.set(name, {
                     ...readEntry(ontology, name, source),
                     component: readComponent(privateSource),
                 });
-                artifacts.set(artifact, source);
-                artifacts.set(component, privateSource);
                 return [name, { artifact, kind: "component" as const, component }];
             }
             if ("external" in handler)
@@ -477,8 +498,21 @@ export function buildModule<IR extends OntologyIR>(input: OntologyImplementation
                     name,
                     { kind: "external" as const, external: handler.external, version: handler.version },
                 ];
-            const artifact = contentId(handler.javascript);
-            artifacts.set(artifact, handler.javascript);
+            const artifact = addSource(handler.javascript);
+            if ("mode" in handler) {
+                operationOwner({ ontology, components: module.components }, { actionType: name });
+                return [
+                    name,
+                    {
+                        kind: "operation" as const,
+                        mode: handler.mode,
+                        ...(handler.runAs !== undefined && { runAs: handler.runAs }),
+                        artifact,
+                        export: handler.export ?? name,
+                        ...(handler.egress?.length && { egress: handler.egress }),
+                    },
+                ];
+            }
             return [name, { artifact, export: handler.export ?? name }];
         })
     );
@@ -516,9 +550,20 @@ export function buildModule<IR extends OntologyIR>(input: OntologyImplementation
     });
 }
 
+// A deployment, its component preparation and the eventual handler loader
+// all verify a release. Reuse only a deeply immutable result we issued.
+// Never index this by caller-supplied digest or remember mutable inputs.
+const verifiedReleases = new WeakSet<ModuleRelease>();
+
 /** Validate every binding and byte before a host resolves the first function.
  * Content identity checks integrity. It does not grant permission to run code. */
 export function verifyRelease(value: unknown, expectedId?: string): ModuleRelease {
+    if (typeof value === "object" && value !== null && verifiedReleases.has(value as ModuleRelease)) {
+        const release = value as ModuleRelease;
+        if (expectedId !== undefined && release.id !== expectedId)
+            throw new TypeError("Unexpected release ID.");
+        return release;
+    }
     const decoded = decodeBundle(value);
     const { id, manifest, artifacts } = decoded;
     if (expectedId !== undefined && id !== expectedId) throw new TypeError("Unexpected release ID.");
@@ -541,9 +586,11 @@ export function verifyRelease(value: unknown, expectedId?: string): ModuleReleas
             throw new TypeError("Function version mismatch for " + fn.name + ".");
     }
     const actions = manifest.implementation.actions;
+    validateEgress(manifest.ontology, manifest.imports, operationEgress(actions), true);
     const entries = new Map<string, ComponentEntry>();
     for (const [name, binding] of Object.entries(actions ?? {})) {
         if ("external" in binding) continue;
+        if ("kind" in binding && binding.kind === "operation") operationOwner(manifest, { actionType: name });
         if (
             !Object.hasOwn(artifacts, binding.artifact) ||
             (!referenced.has(binding.artifact) &&
@@ -571,7 +618,13 @@ export function verifyRelease(value: unknown, expectedId?: string): ModuleReleas
     // verifies references, target types, determinism, identities and history.
     const checked = compileUpgradePlan(manifest as ReleaseManifest, manifest);
     if (moduleIdentity(checked.module).release !== id) throw new TypeError("Release digest mismatch.");
-    return immutableDefinition({ id, manifest: checked.module as ModuleRelease["manifest"], artifacts });
+    const release = immutableDefinition({
+        id,
+        manifest: checked.module as ModuleRelease["manifest"],
+        artifacts,
+    });
+    if (frozenData(release)) verifiedReleases.add(release);
+    return release;
 }
 
 export const encodeRelease = (release: ModuleRelease) => encodeValue(verifyRelease(release));

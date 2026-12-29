@@ -8,6 +8,7 @@ import {
     withFixedEgress,
 } from "./invocation.js";
 import { moduleAction } from "./moduleAction.js";
+import { operationAction } from "./operation.js";
 import type { OwnedModuleOptions } from "./owned.js";
 import type { ModuleRelease } from "@party-stack/ontology-spec";
 
@@ -23,7 +24,7 @@ export interface FunctionResolvers {
     /** Explicitly opt in to the host's JavaScript execution policy. Receives
      * only verified sources, once per distinct artifact in the bundle. */
     readonly loadJavaScript?: (artifact: {
-        readonly kind: "function" | "adapter";
+        readonly kind: "function" | "adapter" | "operation";
         readonly stream?: true;
         readonly id: string;
         readonly source: string;
@@ -96,15 +97,16 @@ export const resolveRelease = Effect.fn("Module.resolve")(function* (
     const load = Effect.fnUntraced(function* (
         name: string,
         ref: { artifact: string; export: string },
-        streaming: boolean
+        streaming: boolean,
+        kind: "operation" | "function" = "function"
     ) {
         if (!bindings.loadJavaScript)
             return yield* invalid("No JavaScript loader was supplied for " + name + ".");
-        const key = streaming ? "stream:" + ref.artifact : ref.artifact;
+        const key = (streaming ? "stream" : kind) + ":" + ref.artifact;
         let exports = loaded.get(key);
         if (!exports) {
             exports = yield* bindings.loadJavaScript({
-                kind: "function",
+                kind,
                 ...(streaming && { stream: true as const }),
                 id: ref.artifact,
                 source: artifacts[ref.artifact]!,
@@ -113,11 +115,18 @@ export const resolveRelease = Effect.fn("Module.resolve")(function* (
         }
         const run = Object.hasOwn(exports, ref.export) ? exports[ref.export] : undefined;
         if (typeof run !== "function") return yield* invalid("Missing JavaScript export for " + name + ".");
-        return (params: Record<string, unknown>, api: unknown) => run(params, api) as unknown;
+        return (params: unknown, api: unknown) => run(params, api) as unknown;
     });
     const actions = new Map<string, ReturnType<typeof moduleAction>>();
     for (const [name, ref] of Object.entries(manifest.implementation.actions ?? {})) {
         if (ref.kind === "component" || ref.kind === "external") continue;
+        if (ref.kind === "operation") {
+            externalActions.set(
+                name,
+                operationAction(manifest, name, ref, yield* load(name, ref, false, "operation"))
+            );
+            continue;
+        }
         const action = manifest.ontology.actionTypes.find((a) => a.name === name)!;
         actions.set(name, moduleAction(manifest, action, yield* load(name, ref, false)));
     }

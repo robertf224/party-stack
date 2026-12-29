@@ -9,7 +9,7 @@ import type { ActionRequest } from "./index.js";
 import type { OwnedReadTransaction } from "./owned.js";
 import type { PolicyViewOptions } from "./policy/view.js";
 import type { QueryReader } from "./query.js";
-import type { Expression } from "@party-stack/ontology-spec";
+import type { Expression, OntologyIR, QuerySelection } from "@party-stack/ontology-spec";
 import type { Uncertain } from "@party-stack/ontology-spec/utils";
 import type { Schema } from "effect";
 
@@ -192,4 +192,96 @@ export const authorizeAction = Effect.fn("Policy.authorizeAction")(function* (
             inputDefinitions: action.parameters,
         })).tx,
     };
+});
+
+/** Only immutable context/literal computations may specialize the public contract.
+ * Database-dependent checks continue to run for each request/transaction.
+ */
+function contextOnly(value: unknown): boolean {
+    if (!value || typeof value !== "object") return true;
+    if ("kind" in value) {
+        if (value.kind === "literal") return true;
+        if (
+            ["inputReference", "localReference", "exists", "lookup", "related", "now", "uuid"].includes(
+                String(value.kind)
+            )
+        )
+            return false;
+    }
+    return Object.values(value).every((v) => (Array.isArray(v) ? v.every(contextOnly) : contextOnly(v)));
+}
+
+export const specializePolicy = Effect.fnUntraced(function* (options: {
+    reader: QueryReader;
+    context: Record<string, unknown>;
+    ir: OntologyIR;
+}) {
+    const { ir, context } = options;
+    const evaluator = queryExecutor({ reader: options.reader, context, knownInputs: new Set() });
+    const condition = Effect.fnUntraced(function* (expression: Expression) {
+        if (!contextOnly(expression)) return undefined;
+        const value = yield* evaluator.evaluate(expression);
+        if (!value.certain) return undefined;
+        if (typeof value.value !== "boolean")
+            return yield* new BackendError({
+                operation: "policy",
+                kind: "InvalidConfiguration",
+                message: "A policy condition must return a boolean.",
+                retryable: false,
+            });
+        return value.value;
+    });
+    const specialize = Effect.fnUntraced(function* (
+        items: readonly QuerySelection[]
+    ): Effect.fn.Return<QuerySelection[], BackendError> {
+        const selected: QuerySelection[] = [];
+        for (const item of items) {
+            if (item.kind === "sub") {
+                selected.push({
+                    ...item,
+                    value: {
+                        ...item.value,
+                        query: { ...item.value.query, select: yield* specialize(item.value.query.select) },
+                    },
+                });
+            } else if (item.kind === "field") selected.push(item);
+            else {
+                const branches = [];
+                let fallback = item.value.else ?? [];
+                for (const branch of item.value.branches) {
+                    const test = yield* condition(branch.condition);
+                    if (test === false) continue;
+                    if (test === true) {
+                        fallback = branch.select;
+                        break;
+                    }
+                    branches.push({ ...branch, select: yield* specialize(branch.select) });
+                }
+                const otherwise = yield* specialize(fallback);
+                if (branches.length) selected.push({ ...item, value: { branches, else: otherwise } });
+                else selected.push(...otherwise);
+            }
+        }
+        return selected;
+    });
+    const policy = ir.policy!;
+    const objects = { ...policy.objects, select: yield* specialize(policy.objects.select) };
+    const additional = Effect.fnUntraced(function* (rule: {
+        additionalObjects?: import("@party-stack/ontology-spec").QueryDocument;
+    }) {
+        if (!rule.additionalObjects) return {};
+        const select = yield* specialize(rule.additionalObjects.select);
+        return { additionalObjects: select.length ? { ...rule.additionalObjects, select } : undefined };
+    });
+    const actions = [];
+    for (const rule of policy.actions ?? [])
+        if ((yield* condition(rule.check)) !== false) actions.push({ ...rule, ...(yield* additional(rule)) });
+    const queries = [];
+    for (const rule of policy.functions ?? [])
+        if ((yield* condition(rule.check)) !== false) queries.push({ ...rule, ...(yield* additional(rule)) });
+    const specialized: OntologyIR = {
+        ...ir,
+        policy: { ...policy, objects, actions, functions: queries },
+    };
+    return { specialized, actions, queries };
 });

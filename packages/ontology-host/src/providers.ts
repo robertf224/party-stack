@@ -1,11 +1,11 @@
 import { egress } from "@party-stack/ontology-spec";
-import { egressCatalog, type EgressProvider, type OwnedEgressProvider } from "./egress.js";
+import { egressCatalog, type EgressProvider } from "./egress.js";
 import type { BackendAdapter } from "./binding.js";
 import type { FunctionResolvers } from "@party-stack/ontology-backend/owned";
 
 type Action = NonNullable<FunctionResolvers["externalActions"]>[string];
 type Handler = NonNullable<FunctionResolvers["externalFunctions"]>[string];
-type Outbound = EgressProvider | OwnedEgressProvider;
+type Outbound = EgressProvider;
 
 /** One immutable roster of the target's trusted drivers. Only the public
  * binding (never its driver or credentials) belongs in a release. */
@@ -16,7 +16,7 @@ export const functionProvider = (name: string, driver: Handler) =>
     ({ kind: "function", name, driver }) as const;
 
 export function egressProvider(name: string, driver: Outbound) {
-    const webSocket = "bind" in driver ? driver.webSocket : !!driver.createWebSocket;
+    const webSocket = !!driver.createWebSocket;
     const binding = egress(name, { ...driver.limits, webSocket });
     return { kind: "egress", name, driver, binding } as const;
 }

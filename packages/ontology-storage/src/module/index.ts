@@ -1,3 +1,12 @@
+export {
+    operationHandler,
+    operationOwner,
+    OperationError,
+    type OperationContext,
+    type OperationFailure,
+    type OperationInput,
+    type OperationState,
+} from "./operation.js";
 export { moduleInventory, type ManagedObject } from "./inventory.js";
 export { fingerprint as moduleFingerprint } from "./identity.js";
 export { supportedRevision } from "./components.js";

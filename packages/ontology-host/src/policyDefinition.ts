@@ -1,6 +1,5 @@
 import { BackendError } from "@party-stack/ontology-backend";
-import { policyProperties } from "@party-stack/ontology-backend/policy";
-import { queryExecutor } from "@party-stack/ontology-backend/query";
+import { policyProperties, specializePolicy } from "@party-stack/ontology-backend/policy";
 import { validate } from "@party-stack/ontology-spec";
 import { compileEffectStruct } from "@party-stack/ontology-spec/effect";
 import { callerType } from "@party-stack/ontology-spec/utils";
@@ -9,24 +8,7 @@ import { Effect, Schema } from "effect";
 import { projectOntologyDefinition } from "./definitionProjection.js";
 import type { FixedActionParameterValues } from "./definitionProjection.js";
 import type { QueryReader } from "@party-stack/ontology-backend/query";
-import type { Expression, OntologyIR, QuerySelection } from "@party-stack/ontology-spec";
-
-/** Only immutable context/literal computations may specialize the public contract.
- * Database-dependent checks continue to run for each request/transaction.
- */
-function contextOnly(value: unknown): boolean {
-    if (!value || typeof value !== "object") return true;
-    if ("kind" in value) {
-        if (value.kind === "literal") return true;
-        if (
-            ["inputReference", "localReference", "exists", "lookup", "related", "now", "uuid"].includes(
-                String(value.kind)
-            )
-        )
-            return false;
-    }
-    return Object.values(value).every((v) => (Array.isArray(v) ? v.every(contextOnly) : contextOnly(v)));
-}
+import type { OntologyIR } from "@party-stack/ontology-spec";
 
 export const validateContext = Effect.fnUntraced(function* (
     ir: OntologyIR,
@@ -102,64 +84,7 @@ export const projectPolicyDefinition = Effect.fnUntraced(function* (options: {
     context: Record<string, unknown>;
 }) {
     const { ir, context } = options;
-    const evaluator = queryExecutor({ reader: options.reader, context, knownInputs: new Set() });
-    const condition = Effect.fnUntraced(function* (expression: Expression) {
-        if (!contextOnly(expression)) return undefined;
-        const value = yield* evaluator.evaluate(expression);
-        if (!value.certain) return undefined;
-        if (typeof value.value !== "boolean")
-            return yield* new BackendError({
-                operation: "policy",
-                kind: "InvalidConfiguration",
-                message: "A policy condition must return a boolean.",
-                retryable: false,
-            });
-        return value.value;
-    });
-    const specialize = Effect.fnUntraced(function* (
-        items: readonly QuerySelection[]
-    ): Effect.fn.Return<QuerySelection[], BackendError> {
-        const selected: QuerySelection[] = [];
-        for (const item of items) {
-            if (item.kind === "sub") {
-                selected.push({
-                    ...item,
-                    value: {
-                        ...item.value,
-                        query: { ...item.value.query, select: yield* specialize(item.value.query.select) },
-                    },
-                });
-            } else if (item.kind === "field") selected.push(item);
-            else {
-                const branches = [];
-                let fallback = item.value.else ?? [];
-                for (const branch of item.value.branches) {
-                    const test = yield* condition(branch.condition);
-                    if (test === false) continue;
-                    if (test === true) {
-                        fallback = branch.select;
-                        break;
-                    }
-                    branches.push({ ...branch, select: yield* specialize(branch.select) });
-                }
-                const otherwise = yield* specialize(fallback);
-                if (branches.length) selected.push({ ...item, value: { branches, else: otherwise } });
-                else selected.push(...otherwise);
-            }
-        }
-        return selected;
-    });
-    const policy = ir.policy!;
-    const objects = { ...policy.objects, select: yield* specialize(policy.objects.select) };
-    const actions = [];
-    for (const rule of policy.actions ?? []) if ((yield* condition(rule.check)) !== false) actions.push(rule);
-    const queries = [];
-    for (const rule of policy.functions ?? [])
-        if ((yield* condition(rule.check)) !== false) queries.push(rule);
-    const specialized: OntologyIR = {
-        ...ir,
-        policy: { ...policy, objects, actions, functions: queries },
-    };
+    const { specialized, actions, queries } = yield* specializePolicy(options);
     const properties = policyProperties(specialized);
     const fixed: FixedActionParameterValues = Object.fromEntries(
         actions.map((a) => [

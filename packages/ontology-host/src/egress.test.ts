@@ -22,6 +22,7 @@ import { user, eq, field, literal, selectField, sub } from "@party-stack/ontolog
 import {
     build,
     buildModule,
+    operationHandler,
     decodeGraph,
     encodeGraph,
     lockfile,
@@ -30,6 +31,7 @@ import {
 import { MemoryRuntime, Platform } from "@party-stack/runtime";
 import { Effect, Scope } from "effect";
 import { expect } from "vite-plus/test";
+import { authenticatedHost, session } from "./installation.fixture.js";
 import { adapterProvider, egressProvider, functionProvider } from "./index.js";
 import { makeHost, makeDeployments, type Host, type EgressProvider, type EgressGrant } from "./index.js";
 
@@ -683,71 +685,129 @@ it.live("a provider evaluates an outer host policy in its current read transacti
     }).pipe(Effect.scoped, Effect.provide(environment))
 );
 
-it.live("a driver bound to saved rows lives inside exactly one owned instance and stays out of grants", () =>
-    Effect.gen(function* () {
-        const { options, egress } = fixture();
-        let starts = 0;
-        let stops = 0;
-        const platform = yield* Platform;
-        const disk = yield* Effect.scope;
-        const retained = Platform.of({ acquire: (key) => Scope.provide(platform.acquire(key), disk) });
-        const host = yield* makeHost({
-            ...options,
-            providers: [
-                egressProvider("clock", egress.clock),
-                egressProvider("crm", {
-                    version: "2",
-                    origin: "https://api.example",
-                    source,
-                    bind: (owner) =>
-                        Effect.gen(function* () {
-                            const number = ++starts;
-                            yield* Effect.addFinalizer(() =>
-                                Effect.sync(() => {
-                                    stops++;
-                                })
-                            );
-                            return {
-                                fetch: (_request, grant) =>
-                                    Effect.gen(function* () {
-                                        expect(grant).not.toHaveProperty("backend");
-                                        expect(grant).not.toHaveProperty("storage");
-                                        const key = grant.source!.primaryKey;
-                                        const row = yield* owner.storage.read((tx) =>
-                                            tx.get("Connection", key)
-                                        );
-                                        return new Response(number + "/" + row?.id);
-                                    }),
-                            };
-                        }),
-                }),
-            ],
-            idleRetentionMs: 0,
-        }).pipe(Effect.provideService(Platform, retained));
-        for (const name of ["west", "east"]) {
-            const plan = yield* host.plan(name, deployment);
-            expect(plan.egress?.crm).toMatchObject({ owned: true, source });
-            yield* host.deploy(plan);
-        }
-        expect(starts).toBe(0);
-        const who = { user: "alice" };
-        const east = yield* host.bind("east", app);
-        yield* Effect.scoped(
-            Effect.gen(function* () {
-                const a = yield* east.get(who);
-                const again = yield* east.get(who);
-                const b = yield* (yield* host.bind("west", app)).get(who);
-                yield* a.backend.applyAction(create);
-                yield* b.backend.applyAction({ ...create, parameters: { ...create.parameters, id: "two" } });
-                expect(yield* a.backend.executeFunction("viaRecord", {})).toBe("1/one");
-                expect(yield* again.backend.executeFunction("viaRecord", {})).toBe("1/one");
-                expect(yield* b.backend.executeFunction("viaRecord", {})).toBe("2/two");
-                expect(starts).toBe(2);
-                expect(stops).toBe(0);
-            })
-        );
-        expect(stops).toBe(2);
-        const reopened = yield* east.get(who);
-        expect(yield* reopened.backend.executeFunction("viaRecord", {})).toBe("3/one");
-    }).pipe(Effect.scoped, Effect.provide(environment))
+it.live(
+    "a signing action reads the right instance across eviction. Transport has no backend privileges",
+    () =>
+        Effect.gen(function* () {
+            const { options, egress } = fixture();
+            const platform = yield* Platform;
+            const disk = yield* Effect.scope;
+            const retained = Platform.of({ acquire: (key) => Scope.provide(platform.acquire(key), disk) });
+            const service = session("bot");
+            const signature = s.ontology({
+                user: s.string(),
+                objectTypes: {},
+                actionTypes: {
+                    sign: s.actionType({
+                        parameters: {
+                            slot: s.string(),
+                            key: s.string(),
+                            mode: s.string(),
+                            version: s.optional(s.string()),
+                        },
+                        returnType: s.struct({ authorization: s.string(), version: s.string() }),
+                    }),
+                },
+            });
+            const ir = {
+                ...app,
+                actionTypes: [...app.actionTypes, ...signature.actionTypes],
+                policy: {
+                    ...app.policy!,
+                    actions: [
+                        ...app.policy!.actions!,
+                        {
+                            actionType: "sign",
+                            check: eq(user(), literal("bot")),
+                            additionalObjects: { select: [sub("all", all)] },
+                        },
+                    ],
+                },
+            };
+            const graph = build({
+                ...module,
+                ontology: ir,
+                actions: { sign: { javascript: "ops", mode: "effect", runAs: "bot" } },
+                bindings: {
+                    ...module.bindings,
+                    saved: destination("crm", {
+                        ...bounds,
+                        origin: "https://api.example",
+                        authorization: { ...source, actionType: "sign" },
+                    }),
+                },
+            });
+            const calls: string[] = [];
+            const host = yield* authenticatedHost({
+                loadJavaScript: ({ kind }) =>
+                    kind === "operation"
+                        ? Effect.succeed({
+                              sign: operationHandler(async ({ key }, ctx) => {
+                                  const row = await ctx.transaction((tx) =>
+                                      tx.get("Connection", String(key))
+                                  );
+                                  if (!row) throw new Error();
+                                  return { authorization: "Bearer " + String(row.id), version: "v" };
+                              }),
+                          })
+                        : options.loadJavaScript(),
+                providers: [
+                    egressProvider("clock", egress.clock),
+                    egressProvider("crm", {
+                        version: "2",
+                        origin: "https://api.example",
+                        fetch: (request, grant) =>
+                            Effect.sync(() => {
+                                expect(grant).not.toHaveProperty("backend");
+                                expect(grant).not.toHaveProperty("storage");
+                                calls.push(grant.deployment + "/" + request.headers.get("authorization"));
+                                return new Response("ok");
+                            }),
+                    }),
+                ],
+                idleRetentionMs: 0,
+            }).pipe(Effect.provideService(Platform, retained));
+            for (const name of ["west", "east"]) {
+                const plan = yield* host.plan(name, graph, service);
+                expect(plan.nodes[0]?.egress?.saved?.authorization).toMatchObject({
+                    ...source,
+                    actionType: "sign",
+                });
+                yield* host.deploy(plan, service);
+            }
+            expect(calls).toEqual([]);
+            const who = { user: "alice" };
+            const east = yield* host.bind("east", ir);
+            yield* Effect.scoped(
+                Effect.gen(function* () {
+                    const a = yield* east.get(who),
+                        again = yield* east.get(who),
+                        b = yield* (yield* host.bind("west", ir)).get(who);
+                    yield* a.backend.applyAction(create);
+                    yield* b.backend.applyAction({
+                        ...create,
+                        parameters: { ...create.parameters, id: "two" },
+                    });
+                    expect(
+                        yield* Effect.isFailure(
+                            a.backend.applyAction({
+                                id: "attempt",
+                                name: "sign",
+                                parameters: { slot: "saved", mode: "sign", key: "one" },
+                            })
+                        )
+                    ).toBe(true);
+                    for (const handle of [a, again, b])
+                        expect(yield* handle.backend.executeFunction("viaRecord", {})).toBe("ok");
+                })
+            );
+            const reopened = yield* east.get(who);
+            expect(yield* reopened.backend.executeFunction("viaRecord", {})).toBe("ok");
+            expect(calls).toEqual([
+                "east/Bearer one",
+                "east/Bearer one",
+                "west/Bearer two",
+                "east/Bearer one",
+            ]);
+        }).pipe(Effect.scoped, Effect.provide(environment))
 );

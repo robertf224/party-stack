@@ -6,6 +6,7 @@ import type { ConnectOAuthService, OAuthTokens } from "./oauthAuthority.js";
 
 export interface OAuthServiceOptions {
     issuer: string;
+    now?: Effect.Effect<number>;
     authorizationEndpoint: string;
     tokenEndpoint: string;
     revocationEndpoint?: string;
@@ -78,7 +79,7 @@ export function makeOAuthService(options: OAuthServiceOptions): ConnectOAuthServ
                               !(error instanceof oauth.ResponseBodyError) || error.status >= 500
                           ),
             });
-            const now = yield* Clock.currentTimeMillis;
+            const now = yield* options.now ?? Clock.currentTimeMillis;
             const userId = yield* options.resolveSubject(result.access_token).pipe(
                 // The refreshed tokens are dropped; the saved refresh token is tried again later.
                 Effect.mapError((error) =>
@@ -152,7 +153,7 @@ export function makeOAuthService(options: OAuthServiceOptions): ConnectOAuthServ
                 server,
                 client,
                 auth,
-                { scope: options.scopes.join(" ") },
+                options.scopes.length ? { scope: options.scopes.join(" ") } : {},
                 requestOptions(signal)
             );
             return oauth.processClientCredentialsResponse(server, client, response);

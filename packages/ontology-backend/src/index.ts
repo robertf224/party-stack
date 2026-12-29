@@ -259,11 +259,20 @@ export {
     EncryptedValueSchema,
     DecryptedValueSchema,
     encryptedPropertyCodec,
+    encryptedParameterCodec,
+    protectEncryption,
+    EncryptRequestSchema,
     makePropertyDecryption,
 } from "./encrypted.js";
-export type { DecryptedValue } from "./encrypted.js";
+export type { DecryptedValue, EncryptRequest } from "./encrypted.js";
 
 export interface BackendEncryptedValues {
+    /** Seal a value for this principal and parameter before submitting or
+     * queuing an action. A receipt never needs the original plaintext. */
+    readonly encrypt?: (
+        input: import("./encrypted.js").EncryptRequest
+    ) => Effect.Effect<Encrypted, BackendError>;
+
     /** Explicit operation. Ordinary record loads return handles and never decrypt them. */
     readonly decrypt: (
         value: Encrypted<unknown>

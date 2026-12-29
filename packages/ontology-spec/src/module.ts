@@ -112,8 +112,34 @@ export type FunctionSource =
 
 /** A host import pins the operation and version. The resolved provider
  * determines whether it uses an owned transaction or its own commit boundary. */
-export type ActionSource = FunctionSource | ComponentEntry;
+export interface OperationSource {
+    /** Atomic handlers commit with the caller's receipt. Effects can contact
+     * a granted service between short transactions. */
+    readonly mode: "atomic" | "effect";
+    /** Authenticate installation as this account. Its policy is evaluated
+     * independently from that of the caller who submits the action. */
+    readonly runAs?: string | number;
+    readonly javascript: string;
+    readonly export?: string;
+    readonly egress?: readonly string[];
+}
+export type ActionSource = FunctionSource | ComponentEntry | OperationSource;
+export type OperationBinding = {
+    readonly kind: "operation";
+    readonly mode: OperationSource["mode"];
+    readonly runAs?: string | number;
+    readonly artifact: string;
+    readonly export: string;
+    readonly egress?: readonly string[];
+};
+type OperationInput = Omit<OperationSource, "egress"> & { readonly imports?: Grants };
+/** The caller sees an ordinary action. The operation only owns the object
+ * types of the implementation declaring that action. */
+export function operation<const O extends OperationInput>(handler: O): O {
+    return immutableDefinition(handler);
+}
 export type ActionBinding =
+    | OperationBinding
     | { readonly kind: "external"; readonly external: string; readonly version: string }
     | { readonly artifact: string; readonly export: string; readonly kind?: never }
     | {
@@ -251,6 +277,7 @@ type Actions<IR extends OntologyIR> =
         ? {
               readonly [K in keyof O["actionTypes"]]?:
                   | ActionSource
+                  | OperationInput
                   | ActionHandlers<O>[K]
                   | {
                         readonly component: ActionBuilder<O["actionTypes"][K]["returnType"]>;
@@ -302,32 +329,46 @@ type ImportsOf<M> = M extends { functions: infer F }
               : never;
       }
     : {};
-type DefinedModule<M> = (keyof ImportsOf<M> extends never
+type OperationInputs<M> = M extends { actions: infer A }
+    ? {
+          [K in keyof A]: A[K] extends { mode: string; imports: infer G extends Grants }
+              ? keyof G & string
+              : never;
+      }[keyof A]
+    : never;
+type DefinedModule<M> = ([OperationInputs<M>] extends [never]
     ? {}
     : {
-          readonly bindings: Readonly<
-              Record<GrantNames<ImportsOf<M>>[keyof ImportsOf<M>][number], EgressBinding>
-          >;
-          readonly egress: GrantNames<ImportsOf<M>>;
-      }) & {
-    [K in keyof M]: K extends "objects"
-        ? M[K] extends ModuleObjects
-            ? M[K]
-            : ModuleObjects
-        : K extends "indexes"
-          ? readonly ModuleIndex[]
-          : K extends "functions"
-            ? {
-                  [F in keyof M[K]]: M[K][F] extends { run: infer R } ? R : M[K][F];
-              }
-            : K extends "actions"
-              ? {
-                    [A in keyof M[K]]: M[K][A] extends { component: { compile: unknown } }
-                        ? ComponentEntry
-                        : M[K][A];
-                }
-              : M[K];
-};
+          readonly bindings: Readonly<Record<OperationInputs<M>, EgressBinding>>;
+      }) &
+    (keyof ImportsOf<M> extends never
+        ? {}
+        : {
+              readonly bindings: Readonly<
+                  Record<GrantNames<ImportsOf<M>>[keyof ImportsOf<M>][number], EgressBinding>
+              >;
+              readonly egress: GrantNames<ImportsOf<M>>;
+          }) & {
+        [K in keyof M]: K extends "objects"
+            ? M[K] extends ModuleObjects
+                ? M[K]
+                : ModuleObjects
+            : K extends "indexes"
+              ? readonly ModuleIndex[]
+              : K extends "functions"
+                ? {
+                      [F in keyof M[K]]: M[K][F] extends { run: infer R } ? R : M[K][F];
+                  }
+                : K extends "actions"
+                  ? {
+                        [A in keyof M[K]]: M[K][A] extends { component: { compile: unknown } }
+                            ? ComponentEntry
+                            : M[K][A] extends { mode: string; imports: Grants }
+                              ? OperationSource
+                              : M[K][A];
+                    }
+                  : M[K];
+    };
 function declareObjects<IR extends OntologyIR>(ir: IR, build: (declare: DeclareObject<IR>) => void) {
     const keys = new Map(ir.objectTypes.map((t) => [t.name, t.primaryKey]));
     const rows: Record<string, Record<string, unknown>[]> = Object.create(null);
@@ -388,14 +429,17 @@ export function implementation<IR extends OntologyIR>(module: ModuleInput<IR>) {
         if (!spec || typeof spec !== "object" || !("imports" in spec)) continue;
         if (!spec.imports || typeof spec.imports !== "object" || !("run" in spec))
             throw new TypeError("Expected an implementation with function imports.");
-        const names = Object.keys(spec.imports).sort();
-        if (!names.length) throw new TypeError("Expected a function import.");
-        for (const [slot, grant] of Object.entries(checkedGrants(spec.imports as Grants))) {
+        permissions[name] = bind(spec.imports as Grants);
+    }
+    function bind(imports: Grants) {
+        const names = Object.keys(imports).sort();
+        if (!names.length) throw new TypeError("Expected an import.");
+        for (const [slot, grant] of Object.entries(checkedGrants(imports))) {
             if (bindings[slot] && JSON.stringify(bindings[slot]) !== JSON.stringify(grant))
                 throw new TypeError("Ambiguous function import " + slot);
             bindings[slot] = grant;
         }
-        permissions[name] = names;
+        return names;
     }
     const bound = Object.keys(permissions).length > 0;
     const objects =
@@ -404,6 +448,10 @@ export function implementation<IR extends OntologyIR>(module: ModuleInput<IR>) {
         actions &&
         Object.fromEntries(
             Object.entries(actions).map(([name, handler]) => {
+                if (handler && typeof handler === "object" && "mode" in handler && "imports" in handler) {
+                    const { imports, ...source } = handler;
+                    return [name, { ...source, egress: bind(imports as Grants) }];
+                }
                 if (!handler || typeof handler !== "object" || !("run" in handler)) return [name, handler];
                 const type = module.ontology.actionTypes.find((a) => a.name === name);
                 if (!type) throw new TypeError("Unknown durable action " + name + ".");
@@ -435,8 +483,8 @@ export function implementation<IR extends OntologyIR>(module: ModuleInput<IR>) {
                 ])
             ),
             egress: permissions,
-            bindings,
         }),
+        ...(Object.keys(bindings).length && { bindings }),
         ...(normalized && { indexes: normalized }),
         ...(objects && { objects }),
         ...(implementations && { actions: implementations }),

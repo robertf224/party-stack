@@ -11,12 +11,13 @@ registerHooks({
         return next(specifier, context);
     },
 });
-const { makeHost } = await import("@party-stack/ontology-host");
+const { loadTrustedJavaScript } = await import("@party-stack/ontology-host/node");
+const { makeHost, egressProvider } = await import("@party-stack/ontology-host");
 const { objectSubset } = await import("@party-stack/ontology-backend/subset");
-const { decodeGraph } = await import("@party-stack/ontology-storage/module");
+const { decodeGraph, nodeContract } = await import("@party-stack/ontology-storage/module");
 const { MemoryRuntime, Platform } = await import("@party-stack/runtime");
 const { Effect, Schedule } = await import("effect");
-const { graph, contract, activity } = JSON.parse(readFileSync(0, "utf8"));
+const { graph, contract, activity, connections } = JSON.parse(readFileSync(0, "utf8"));
 const run = Effect.gen(function* () {
     const host = yield* makeHost();
     yield* host.deploy("app", decodeGraph(graph));
@@ -44,5 +45,66 @@ const run = Effect.gen(function* () {
         (yield* alice.backend.query(objectSubset("Reminder"))).rows.map((r) => r.value.id),
         ["next"]
     );
+    const service = decodeGraph(connections);
+    const network = [];
+    const authorizations = [];
+    const otherHost = yield* makeHost({
+        installation: {
+            authenticate: (credential) =>
+                Effect.succeed(credential === "one-time-test" ? "issuer" : undefined),
+            authorize: () => Effect.succeed(true),
+        },
+        loadJavaScript: loadTrustedJavaScript,
+        providers: [
+            egressProvider("api", {
+                version: "1",
+                origin: "https://service.test",
+                fetch: (request) =>
+                    Effect.sync(() => {
+                        network.push(request.url);
+                        authorizations.push(request.headers.get("authorization"));
+                        if (request.url.endsWith("/token")) {
+                            return Response.json({ token_type: "Bearer", access_token: "secret-token" });
+                        }
+                        return new Response("OK");
+                    }),
+            }),
+        ],
+    });
+    yield* otherHost.deploy("services", service, { credential: "one-time-test" });
+    const sessions = yield* otherHost.bind("services", nodeContract(service).ontology);
+    const operator = (yield* sessions.get({ user: "alice" })).backend;
+    yield* operator.applyAction({
+        id: "provision",
+        name: "configureOAuthSecret",
+        parameters: {
+            applicationId: "service",
+            clientSecret: yield* operator.encrypted.encrypt({
+                actionType: "configureOAuthSecret",
+                parameter: "clientSecret",
+                value: "test-secret",
+            }),
+        },
+    });
+    const login = yield* operator.applyAction({
+        id: "sign-in",
+        name: "connectClientCredentials",
+        parameters: { applicationId: "service" },
+    });
+    const id = login.result.connectionId;
+    yield* operator.applyAction({
+        id: "approve",
+        name: "setOAuthAccess",
+        parameters: { connection: id, allow: ["data"] },
+    });
+    const allowed = yield* sessions.get({ user: "bob" });
+    const api = yield* allowed.egress.open({
+        egress: "data",
+        source: { objectType: "OAuthConnection", property: "access", primaryKey: id },
+    });
+    const response = yield* api.fetch("/records");
+    assert.equal(response.status, 200);
+    assert.deepEqual(authorizations, ["Basic " + btoa("test%2Dclient:test%2Dsecret"), "Bearer secret-token"]);
+    assert.deepEqual(network, ["https://service.test/token", "https://service.test/records"]);
 });
 await Effect.runPromise(run.pipe(Effect.scoped, Effect.provide(Platform.layer(MemoryRuntime.layer))));

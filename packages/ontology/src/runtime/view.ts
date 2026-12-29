@@ -208,6 +208,8 @@ export const makeReplicaOntologyView = Effect.fn("Ontology.view")(function* (
         effect,
         open: (ref, contract) => run(effect.open(ref, contract)).then((child) => child.view),
         attachments: options.attachments,
+        encrypt: (actionType, parameter, value, options) =>
+            execute(effect.encrypt(actionType, parameter, value), options),
         decrypt: (value, settings) => execute(effect.decrypt(value, settings), { signal: settings?.signal }),
         query: ((
             query: QueryDocument | AnyTypedQuery | Record<string, AnyTypedQuery>,

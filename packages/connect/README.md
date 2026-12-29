@@ -19,112 +19,105 @@ ACL schema in the core ontology.
 
 ## Hosted Connect
 
-Install a private inventory per deployment or tenant. The package exports an
-ontology implementation called `connections` and a read-only projection called
-`accounts`. Use `connections` by itself or include it in
-`owned(compose({ id, imports: { people, connections } }))` to keep the directory
-and credentials in one authority. Keep provider code and secrets on the host.
+Use `connectModule` for a server installation. It exports `connections`, a public account projection, an activity projection and an HTTP callback router. The release contains the OAuth implementation, registration data, actions, subscriptions and renewal workflow. Supply an encrypted-values keyring in the platform, a platform JavaScript executor, authenticated installation and a plain HTTPS transport. No host callback receives the credential store.
+
+### Share a service account and keep personal logins private
+
+Suppose a form accepts a new lead. The visitor submits the form to your application. Only the form service can call the chosen Salesforce endpoint. A team member who signs into Salesforce separately has a personal account with a different grant.
 
 ```ts
 import { connectModule } from "@party-stack/connect/server";
-import { makeHost } from "@party-stack/ontology-host";
+import { egressProvider, makeHost } from "@party-stack/ontology-host";
 import { eq, literal, user } from "@party-stack/ontology-spec/query/ir";
 import { build } from "@party-stack/ontology-storage/module";
-import { Effect } from "effect";
 
-const { connections, providers } = connectModule({
-    manage: eq(user(), literal("installer")),
-    use: literal(true), // All signed-in members can add their own accounts.
-    instances: [{ id: "crm", service: crm.service, title: "CRM", instanceUrl: "https://crm.example" }],
-    applications: [
+const origin = "https://example.my.salesforce.com";
+const { connections, http, activity } = connectModule({
+    serviceUser: "connect",
+    manage: eq(user(), literal("operator")),
+    use: eq(user(), literal("member")),
+    useShared: eq(user(), literal("forms")),
+    instances: [
         {
-            id: "personal",
-            title: "Member login",
-            serviceInstance: "crm",
-            flow: "authorization-code",
-            clientId: "public-client",
-            redirectUrl: "https://app.example/callback",
-            refreshBeforeMs: 60_000,
+            id: "org",
+            service: "salesforce",
+            title: "CRM",
+            instanceUrl: origin,
+            oauth: {
+                token: "/services/oauth2/token",
+                authentication: "client_secret_post",
+            },
         },
     ],
-});
-
-// In an Effect scope with a Platform and an owner encryption keyring.
-// crm is a trusted ServiceConnector supplied by the deployment.
-const openWorkspace = Effect.gen(function* () {
-    const host = yield* makeHost({ installation, providers: yield* providers({ services: [crm] }) });
-    yield* host.deploy("workspace", build(connections), { credential: request });
-    const workspace = yield* host.bind("workspace", connections.ontology);
-    return yield* workspace.get({ user: authenticatedUserId });
-});
-```
-
-Supply the host’s [installation policy](../ontology-host/README.md) to authenticate the request and approve this release. Derive the caller from authenticated application state. This implementation uses
-string user IDs. Anonymous access stays closed even when the containing ontology
-allows anonymous signup. Each saved account has a local owner distinct from the
-identity returned by the provider. Members see their own accounts. Administrators
-can register services, use service credentials and manage all accounts. Neither
-view exposes ciphertext, session selectors or authorization attempts. Restrict
-registrations and connector destinations to trusted services. A registration is
-created once. Changing a registration requires an explicit migration or a new ID.
-
-The installer creates two managed subscription handles. One runs expiry cleanup
-every ten minutes. The other starts a renewal workflow when an active account
-reaches its renewal time. Set `refreshBeforeMs` per application to opt in. The lead
-time is capped at half the token lifetime. The workflow runs under the installer's
-user ID and checks current permissions. Removing a directory account revokes that
-user's access when the directory supplies the authority's user reference. Review
-workflow status through the module's `activity` export. Each user sees only their own runs. A lost token exchange
-response can require a new sign-in. The workflow records only the connection,
-application and selected expiry, never the tokens.
-
-### Let code use a saved account
-
-Declare the destination, allowed methods and path once. The release contains the
-binding. The trusted host uses the same declaration to cap the driver and pin
-the service's HTTPS origin. A narrower grant can be deployed later. The host
-rejects a wider one until the provider approves that change. Each driver lives
-in the credential owner's scope.
-
-```ts
-const instance = { id: "crm", service: crm.service, title: "CRM", instanceUrl: "https://crm.example" };
-const { connections, providers } = connectModule({
-    manage: eq(user(), literal("installer")),
-    use: literal(true),
-    instances: [instance],
+    applications: [
+        {
+            id: "intake",
+            title: "Lead intake",
+            serviceInstance: "org",
+            clientId: consumerKey,
+            flow: "client-credentials",
+        },
+    ],
     egress: {
-        contacts: {
-            objectType: "ApiKeyConnection",
-            serviceInstance: instance.id,
-            version: "1",
-            pathPrefix: "/api",
-            methods: ["GET"],
+        submit: {
+            serviceInstance: "org",
+            objectType: "OAuthConnection",
+            methods: ["POST"],
+            pathPrefix: "/services/data/v65.0/sobjects/Lead",
         },
     },
 });
 
-const release = build(connections);
-const deployContacts = Effect.gen(function* () {
-    const host = yield* makeHost({ installation, providers: yield* providers({ services: [crm] }) });
-    yield* host.deploy("contacts", release, { credential: request });
-    return yield* host.bind("contacts", connections.ontology);
+const host =
+    yield *
+    makeHost({
+        installation,
+        providers: [egressProvider("org", { origin, version: "1", fetch: transport })],
+    });
+yield * host.deploy("crm", build(connections), { credential: installRequest });
+const crm = yield * host.bind("crm", connections.ontology);
+```
+
+Run the example in an Effect scope with the platform supplied. For a trusted, locally built release on Node without an isolated executor, pass `loadJavaScript: loadTrustedJavaScript` from `@party-stack/ontology-host/node`. That loader executes code in the host process. Never use it for untrusted modules.
+
+The [installation policy](../ontology-host/README.md) must authenticate `installRequest` as `connect` and permit this deployment. Use authenticated application identities for `crm.get`. The service user is an ordinary ID. A composed directory can additionally require an active account. `transport` forwards the host-created Request, including its abort signal and redirect policy. Never log the authorization header or token endpoint body.
+
+Configure the [Salesforce External Client App](https://help.salesforce.com/s/articleView?id=sf.meta_configure_client_credentials_flow_for_external_client_apps.htm&language=en_US) with a limited integration user. Use the org's [My Domain token endpoint](https://help.salesforce.com/s/articleView?id=sf.remoteaccess_oauth_client_credentials_flow.htm&language=en_US&type=5) and configure scopes on the app. Leave `scopes` out of the machine registration. The sample grants one method under one path. Choose an API version supported by the org.
+
+Use an authenticated operator's SDK view to provision the secret. The online `encrypt` call returns an opaque value bound to the user, action and parameter. Use a protected channel to the authority. Only the resulting handle goes into a queued action or its receipt.
+
+```ts
+const clientSecret = await operator.encrypt("configureOAuthSecret", "clientSecret", secret);
+await operator.actions.configureOAuthSecret({ applicationId: "intake", clientSecret });
+const { result } = await operator.actions.connectClientCredentials({ applicationId: "intake" });
+await operator.actions.setOAuthAccess({ connection: result.connectionId, allow: ["submit"] });
+```
+
+`useShared` controls access to active machine logins. It defaults to `manage`. Access also requires per-account approval. Query the approved `access.submit` property as the forms service, then open that reference inside trusted code.
+
+```ts
+const crm = await ontology.egress.open(account.access.submit);
+const response = await crm.fetch("/services/data/v65.0/sobjects/Lead", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ LastName: lastName, Company: company }),
 });
 ```
 
-A signed-in member can run `connectApiKey` for the configured instance. An
-administrator can then invoke `setApiKeyAccess` with
-`{ connection: connectionId, allow: ["contacts"] }`.
-The owner can query `ApiKeyConnection.access` and open `access.contacts`
-through `ontology.egress.open`. The metadata projection excludes these grants.
-Administrator access to account metadata alone never grants use of a
-member's credential.
+The [Salesforce adapter test](../salesforce-ontology/src/hosted.test.ts) exercises a full query and submission using an opened grant. Replacing a login clears its approvals. `setOAuthAccess({ connection, allow: [] })` stops further use, including by already-open clients. Credential rotation is checked on every request. A rejected GET or HEAD can be retried once after renewal. Writes require a new explicit attempt.
 
-`setOAuthAccess`, `setApiKeyAccess` and `setExternalSessionAccess` appear
-only for types with declared destinations. Each replaces the approved set.
-Pass `allow: []` to revoke all access for that connection. The host checks
-visibility and request bounds on every use, including through an open client.
-A new login or replacement key needs approval again. A routine token rotation
-keeps its existing grants.
+### Connect a personal account
+
+For an interactive provider, declare `oauth.authorize`, `oauth.token` and `oauth.identity` on the instance. The identity path returns an account ID (`sub` by default). Register an `authorization-code` application with a fixed `redirectUrl`, and provision its client secret if the provider requires one. Mount the module's `http` router under that callback prefix and resolve the actual application session on each request.
+
+```ts
+const { result } = await member.actions.beginAuthorization({
+    applicationId: "personal",
+    redirectUrl: "https://app.example/connect/callback",
+});
+```
+
+Redirect the member to the returned authorization URL. The callback checks the saved attempt, redirect and authenticated caller, exchanges the code with PKCE and returns the connection ID. Two members can connect the same external account independently. `useShared` never shares their sessions. Give code access to personal accounts explicitly with `setOAuthAccess` and the corresponding approved slot. A registered API key or external session uses `connectApiKey` or `attachExternalSession` with a sealed `apiKey` or `sessionId` input.
 
 ## Native owner
 
@@ -277,10 +270,11 @@ an OAuth connection. Neither variant requires forwarding a generic SDK over RPC.
 Read inventory reactively using the ordinary Connect ontology and the
 `authenticationQuery` builder from `@party-stack/ontology/authentication`.
 
-## Egress through a saved connection
+## Bridge an existing device manager
 
-Use `connectEgress` from `@party-stack/connect/server` when a hosted
-function needs authenticated HTTP for a readable saved account. Extend the
+Hosted Connect signs directly through the installed module. Use
+`connectEgress` from `@party-stack/connect/server` only when a hosted
+function needs authenticated HTTP through an existing device inventory. Extend the
 appropriate Connect object type with `egress: s.egressReference("saved")`.
 Store `{ egress: "saved" }` in that property for eligible rows. Keep credential
 fields private and control access to the property through the inventory policy.

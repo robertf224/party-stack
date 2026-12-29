@@ -5,6 +5,9 @@ import {
     BackendChangePageSchema,
     ValidationReportSchema,
     ActionReceiptSchema,
+    EncryptRequestSchema,
+    type BackendEncryptedValues,
+    protectEncryption,
     EncryptedValueSchema,
     DecryptedValueSchema,
     encryptedPropertyCodec,
@@ -121,6 +124,11 @@ const HelperRpcs = RpcGroup.make(
         success: ActionReceiptSchema,
         error: BackendError,
     }),
+    Rpc.make("Encrypt", {
+        payload: protocolValueCodec(EncryptRequestSchema),
+        success: EncryptedValueSchema,
+        error: BackendError,
+    }),
     Rpc.make("Decrypt", {
         payload: Schema.Struct({ value: EncryptedValueSchema, cache: Schema.optional(Schema.Boolean) }),
         success: protocolValueCodec(DecryptedValueSchema),
@@ -187,6 +195,11 @@ export type OntologyOperationRequest =
     | {
           readonly operation: "ApplyAction";
           readonly invocation: import("@party-stack/ontology-backend").ActionRequest;
+      }
+    | {
+          readonly operation: "Encrypt";
+          readonly actionType: string;
+          readonly parameter: string;
       }
     | {
           readonly operation: "Decrypt";
@@ -421,6 +434,26 @@ export const ontologyOperationHandlers = <R>(
                 if (!options.backend) return yield* missing("ApplyAction");
                 return yield* options.backend.applyAction(invocation);
             }),
+        Encrypt: (request, context) =>
+            protectEncryption(
+                Effect.gen(function* () {
+                    // Never hand a plaintext parameter to the request observer.
+                    yield* authorize(
+                        {
+                            operation: "Encrypt",
+                            actionType: request.actionType,
+                            parameter: request.parameter,
+                        },
+                        context.headers
+                    );
+                    yield* options.ready ?? Effect.void;
+                    const encrypt = options.backend
+                        ? options.backend.encrypted?.encrypt
+                        : options.replica?.encrypt;
+                    if (!encrypt) return yield* missing("Encrypt");
+                    return yield* encrypt(request);
+                })
+            ),
         Decrypt: (request, context) =>
             Effect.gen(function* () {
                 yield* authorize({ operation: "Decrypt", ...request }, context.headers);
@@ -600,6 +633,7 @@ export interface OntologyOperationsClient {
         document: import("@party-stack/ontology-spec").QueryDocument,
         inputs?: Record<string, unknown>
     ) => Effect.Effect<Record<string, unknown>, BackendError>;
+    readonly encrypt: NonNullable<BackendEncryptedValues["encrypt"]>;
     /** Portable plaintext; the view decodes it against its ontology definition. Cache policy runs at the owner. */
     readonly decrypt: (
         value: import("@party-stack/ontology-spec/values").Encrypted,
@@ -840,6 +874,7 @@ export const makeOntologyOperationsClient = Effect.fnUntraced(function* (
                     "value" in answer ? Effect.succeed(answer.value) : missing("Query")
                 )
             ),
+        encrypt: (request) => protectEncryption(Effect.suspend(() => client.Encrypt(request))),
         decrypt: (value, settings) =>
             client.Decrypt({ value, cache: settings?.cache }).pipe(
                 Effect.map((result) => result.value),

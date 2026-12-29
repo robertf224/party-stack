@@ -14,7 +14,7 @@ import { memoryRuntimeFixture } from "@party-stack/runtime/testing";
 import { Deferred, Effect, Fiber, Schema } from "effect";
 import { Temporal } from "temporal-polyfill";
 import { expect, test, vi } from "vite-plus/test";
-import { makeReplicaDecryption } from "../../../ontology-replica/lib/decrypt.js";
+import { makeReplicaEncryptedValues } from "../../../ontology-replica/lib/decrypt.js";
 import { replicaController } from "../../../ontology-replica/lib/internal.js";
 import { makeReplica } from "../../../ontology-replica/lib/service.js";
 import { createOntologyReplica } from "../live/OntologyReplica.js";
@@ -99,7 +99,7 @@ const fixture = Effect.fnUntraced(function* (settings?: { keys?: boolean; owner?
     );
     const open = (sourceId = "authority") =>
         Effect.sync(() =>
-            makeReplicaDecryption({
+            makeReplicaEncryptedValues({
                 ir,
                 cache: replicaController(replica).encryptedCache,
                 namespace: `${owner}:private`,

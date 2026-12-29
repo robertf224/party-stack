@@ -1373,6 +1373,9 @@ importers:
       '@party-stack/build-config':
         specifier: workspace:*
         version: link:../build-config
+      '@party-stack/connect':
+        specifier: workspace:*
+        version: link:../connect
       '@party-stack/ontology':
         specifier: workspace:*
         version: link:../ontology
@@ -2804,6 +2807,9 @@ importers:
       '@party-stack/build-config':
         specifier: workspace:*
         version: link:../build-config
+      '@party-stack/ontology-host':
+        specifier: workspace:*
+        version: link:../ontology-host
       typescript:
         specifier: ~7.0.2
         version: 7.0.2

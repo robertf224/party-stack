@@ -28,6 +28,7 @@ export { componentSchema } from "./combine.js";
 export {
     egress,
     egressMethods,
+    operationEgress,
     declaredEgress,
     fixedEgress,
     restrictEgress,

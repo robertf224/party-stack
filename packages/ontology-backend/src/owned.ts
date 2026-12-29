@@ -52,6 +52,7 @@ import { Temporal } from "temporal-polyfill";
 import { executeAction, resolveReadActionParameters } from "./actions.js";
 import { makeDeliveryManager, scanSelectedRows } from "./delivery.js";
 import { openHistory } from "./history.js";
+import { parameterEncryption, type EncryptionFor } from "./inputEncryption.js";
 import { subscriptionOwner, subscriptionDrafts } from "./subscriptions.js";
 export type { SubscriptionWriter } from "./subscriptions.js";
 export type { Projection } from "./ivm/authorized.js";
@@ -203,6 +204,8 @@ export interface OwnedWriteTransaction extends OwnedTransaction {
 export interface OwnedStorageTransaction extends OwnedWriteTransaction {
     /** A private capability for this authority. Its keys never cross the provider boundary. */
     readonly encryptedValues?: EncryptedValuesService;
+    /** The same platform keyring with an independent encryption domain per implementation. */
+    readonly encryptedValuesFor?: EncryptionFor;
     /** Declare write intent before reading a contended shared object. */
     get(
         objectType: string,
@@ -219,6 +222,8 @@ export interface OwnedStorageService {
     readonly namespace: string;
     /** A private capability for this authority. Its keys never cross the provider boundary. */
     readonly encryptedValues?: EncryptedValuesService;
+    /** The same platform keyring with an independent encryption domain per implementation. */
+    readonly encryptedValuesFor?: EncryptionFor;
     readonly manageSubscriptions?: NonNullable<ReturnType<typeof subscriptionOwner>>["attach"];
     /** Upper bound on how long a dispatched action can safely be replayed. */
     readonly resultRetentionMs: number;
@@ -287,6 +292,8 @@ export interface OwnedStoreAdapter
 interface OwnedCoreOptions {
     /** A private capability for this authority. Its keys never cross the provider boundary. */
     readonly encryptedValues?: EncryptedValuesService;
+    /** The same platform keyring with an independent encryption domain per implementation. */
+    readonly encryptedValuesFor?: EncryptionFor;
     readonly indexIdleMs?: number;
     /** Optional storage engine capabilities for this binding. */
     readonly store?: OwnedStoreAdapter;
@@ -568,6 +575,7 @@ const makeOwnedCore = Effect.fnUntraced(function* (
             );
         const tx: OwnedStorageTransaction = {
             encryptedValues: options.encryptedValues,
+            encryptedValuesFor: options.encryptedValuesFor,
             append: (name, values) =>
                 boundary(
                     Effect.gen(function* () {
@@ -733,6 +741,7 @@ const makeOwnedCore = Effect.fnUntraced(function* (
     const trustedStorage: OwnedStorageService = {
         namespace: options.namespace,
         encryptedValues: options.encryptedValues,
+        encryptedValuesFor: options.encryptedValuesFor,
         manageSubscriptions: subscriptions?.attach,
         inTransaction: (body) =>
             Effect.gen(function* () {
@@ -1659,6 +1668,7 @@ const makeOwnedCore = Effect.fnUntraced(function* (
 
 export interface OwnedBackendOptions extends Omit<
     OwnedCoreOptions,
+    | "encryptedValuesFor"
     | "revisions"
     | "customActions"
     | "retention"
@@ -1802,17 +1812,16 @@ const ownedBinding = Effect.fnUntraced(function* (request: OwnedBackendOptions |
             !options.ir.actionTypes.some((action) => action.name === name) ||
             !isExternalAction(options.externalActions![name]!) ||
             Object.hasOwn(options.mutators ?? {}, name) ||
-            (module && module.implementation?.actions?.[name]?.kind !== "external")
+            (module &&
+                module.implementation?.actions?.[name]?.kind !== "external" &&
+                module.implementation?.actions?.[name]?.kind !== "operation")
         )
             return yield* fault("module", "InvalidConfiguration", "Unexpected external action " + name + ".");
     }
     for (const [name, binding] of Object.entries(module?.implementation?.actions ?? {})) {
-        const handlers = binding.kind === "external" ? options.externalActions : options.mutators;
-        if (
-            !handlers ||
-            !Object.hasOwn(handlers, name) ||
-            (binding.kind !== "external" && typeof handlers[name] !== "function")
-        )
+        const bound = binding.kind === "external" || binding.kind === "operation";
+        const handlers = bound ? options.externalActions : options.mutators;
+        if (!handlers || !Object.hasOwn(handlers, name) || (!bound && typeof handlers[name] !== "function"))
             return yield* fault("module", "InvalidConfiguration", "Unresolved action binding " + name + ".");
     }
     if (module?.implementation)
@@ -2095,6 +2104,32 @@ export const makeOwnedBackend = Effect.fn("OwnedBackend.make")(function* (
     ]);
     const revisions = installation && revisionHistory(installation, customActions);
     const encryptedValues = encryptionKeyring ? makeEncryptedValues(namespace, encryptionKeyring) : undefined;
+    const domains = new Map<string, string>();
+    if ("module" in request) {
+        for (const part of Object.values(request.module.components ?? {}))
+            if (part.ontology.id)
+                for (const type of part.ontology.objectTypes) domains.set(type.name, part.ontology.id);
+    }
+    // Adding siblings to an existing authority preserves its original domain.
+    const encryptedValuesFor: EncryptionFor | undefined =
+        encryptedValues && encryptionKeyring
+            ? (id, input) =>
+                  input
+                      ? makeEncryptedValues(
+                            JSON.stringify([
+                                "action-input",
+                                namespace,
+                                id,
+                                input.user,
+                                input.actionType,
+                                input.parameter,
+                            ]),
+                            encryptionKeyring
+                        )
+                      : id === options.ir.id
+                        ? encryptedValues
+                        : makeEncryptedValues(JSON.stringify(["component", namespace, id]), encryptionKeyring)
+            : undefined;
     const core: OwnedCoreService = yield* makeOwnedCore({
         indexIdleMs: maintenancePolicy?.indexIdleMs,
         store: options.store,
@@ -2113,24 +2148,34 @@ export const makeOwnedBackend = Effect.fn("OwnedBackend.make")(function* (
         tables,
         blobs,
         encryptedValues,
+        encryptedValuesFor,
         encrypted:
             options.encrypted ??
             (encryptedValues
                 ? makePropertyDecryption({
                       ir: options.ir,
+                      encrypt:
+                          "module" in request && encryptedValuesFor
+                              ? parameterEncryption(request.module, encryptedValuesFor)
+                              : undefined,
                       get: (type, key) => core.storage.read((tx) => tx.get(type, key)),
                       decrypt: (handle) =>
-                          encryptedValues.decrypt(Schema.Unknown, handle).pipe(
-                              Effect.mapError(
-                                  () =>
-                                      new BackendError({
-                                          operation: "decrypt",
-                                          kind: "Unavailable",
-                                          retryable: false,
-                                          message: "Encrypted value is unavailable.",
-                                      })
-                              )
-                          ),
+                          (handle.source && domains.has(handle.source.objectType)
+                              ? encryptedValuesFor!(domains.get(handle.source.objectType)!)
+                              : encryptedValues
+                          )
+                              .decrypt(Schema.Unknown, handle)
+                              .pipe(
+                                  Effect.mapError(
+                                      () =>
+                                          new BackendError({
+                                              operation: "decrypt",
+                                              kind: "Unavailable",
+                                              retryable: false,
+                                              message: "Encrypted value is unavailable.",
+                                          })
+                                  )
+                              ),
                   })
                 : undefined),
         actionScope,

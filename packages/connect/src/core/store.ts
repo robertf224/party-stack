@@ -29,7 +29,7 @@ import type {
 import type { OntologyIR, ModuleRelease } from "@party-stack/ontology-spec";
 import type { Query } from "@party-stack/ontology-storage";
 
-type Records = {
+export type Records = {
     ServiceInstance: ServiceInstanceRecord;
     OAuthApplication: OAuthApplicationRecord & { refreshBeforeMs?: number };
     OAuthConnection: OAuthConnectionRecord & {
@@ -38,7 +38,10 @@ type Records = {
     };
     OAuthAuthorizationAttempt: OAuthAuthorizationAttemptRecord;
     ApiKeyConnection: ApiKeyConnectionRecord & { owner?: string };
-    ExternalSessionConnection: ExternalSessionConnectionRecord & { owner?: string };
+    ExternalSessionConnection: ExternalSessionConnectionRecord & {
+        owner?: string;
+        credential?: import("@party-stack/ontology-spec/values").Encrypted<string>;
+    };
 };
 /** Remote implementations may implement this boundary with trusted ontology actions.
  * transaction must atomically enforce the read/write decisions in its body.
