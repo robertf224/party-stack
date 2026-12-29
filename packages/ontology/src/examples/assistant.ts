@@ -1,13 +1,8 @@
-import {
-    bindWorkflow,
-    egress,
-    exportedOntology,
-    implementation,
-    schema as s,
-} from "@party-stack/ontology-spec";
+import { egress, exportedOntology, implementation, schema as s } from "@party-stack/ontology-spec";
 import { updateObject } from "@party-stack/ontology-spec/program";
 import { user, eq as equals, queryBuilder } from "@party-stack/ontology-spec/query";
 import { user as viewer, eq, field, literal, selectField, sub } from "@party-stack/ontology-spec/query/ir";
+import { bindWorkflow, workflowRun } from "@party-stack/workflows";
 
 // The agent owns its output. There is no client-facing action to append
 // arbitrary text on behalf of the assistant.
@@ -61,7 +56,7 @@ export const chat = s.ontology({
             parameters: { id, text: s.string() },
             program: (p) => [createObject("Article", { ...p, owner: user<string>() })],
         }),
-        ask: s.actionType({ parameters: question, returnType: s.workflowRun() }),
+        ask: s.actionType({ parameters: question, returnType: workflowRun() }),
     }),
     functions: {
         lookup: s.functionSignature({ parameters: { topic: id }, returnType: s.string() }),

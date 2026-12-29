@@ -3,10 +3,10 @@ import { analyzeDelivery, type DeliveryPlan } from "./delivery.js";
 import { checkArguments } from "./invocations.js";
 import { cloneDefinition } from "./ir/clone.js";
 import type { ModuleExports } from "./composition.js";
+import type { ProgramScope } from "./deliveryProgram.js";
 import type { OntologyIR, FieldDef } from "./ir/index.js";
 import type { OntologyDefinition } from "./model.js";
 import type { OntologyImplementation } from "./module.js";
-import type { ProgramScope } from "./workflow.js";
 
 /** Private state is an ordinary, independently versioned ontology. Only the
  * selected read contract is addressable. A callback can edit its own state

@@ -229,9 +229,6 @@ export const subscriptionDefinition = () =>
         }).ir
     );
 
-/** A committed start of a durable action. Read the final outcome separately. */
-export const workflowRun = () => struct({ runId: string() });
-
 type TypeOptions = Omit<NamedTypeDef, "name" | "type">;
 type Declaration = Value | (TypeOptions & { type: Value });
 type Types = Record<string, Declaration>;

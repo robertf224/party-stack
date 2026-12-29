@@ -21,8 +21,8 @@ import {
     sub,
 } from "@party-stack/ontology-spec/query/ir";
 import { build } from "@party-stack/ontology-storage/module";
-import { workflowAction, workflowOntology } from "@party-stack/ontology-subscriptions";
 import { MemoryRuntime, Platform, RuntimePartition } from "@party-stack/runtime";
+import { workflowAction, workflowOntology, workflowRun } from "@party-stack/workflows";
 import { Effect, Stream } from "effect";
 import { TestClock } from "effect/testing";
 import { Temporal } from "temporal-polyfill";
@@ -61,7 +61,7 @@ const ontology = s.ontology({
         }),
         schedule: s.actionType({
             parameters: { task: scope.objectReference("Task") },
-            returnType: s.workflowRun(),
+            returnType: workflowRun(),
         }),
         finish: s.actionType({
             parameters: { task: scope.objectReference("Task") },
@@ -657,7 +657,7 @@ it.effect(
                     label: s.functionSignature({ parameters: { id: s.string() }, returnType: s.string() }),
                 },
                 actionTypes: ({ createObject }) => ({
-                    print: s.actionType({ parameters: { id: s.string() }, returnType: s.workflowRun() }),
+                    print: s.actionType({ parameters: { id: s.string() }, returnType: workflowRun() }),
                     save: s.actionType({
                         parameters: { id: s.string(), label: s.string() },
                         program: (params) => [createObject("Shipment", params)],
@@ -740,7 +740,7 @@ const shipping = s.ontology({
             parameters: { source: scope.objectReference("Source") },
             program: ({ source }) => [deleteObject(source)],
         }),
-        send: s.actionType({ parameters: {}, returnType: s.workflowRun() }),
+        send: s.actionType({ parameters: {}, returnType: workflowRun() }),
     }),
     functions: {
         deliver: s.functionSignature({ parameters: {}, returnType: s.string() }),

@@ -1,4 +1,3 @@
-import { componentAction, type PrivateComponent } from "./component.js";
 import { analyzeDelivery, type DeliveryPlan, type DeliveryRequest } from "./delivery.js";
 import { actionParameters, inferredKey } from "./invocations.js";
 import { cloneDefinition } from "./ir/clone.js";
@@ -22,7 +21,7 @@ import type { timestamp } from "./utils/values.js";
 /** Serializable control flow. Each applyAction is one ordinary action transaction.
  * A wait observes current query membership. A forEach takes one snapshot and
  * performs one independently committed invocation per distinct key. */
-export type WorkflowStep =
+export type DeliveryStep =
     | DeliveryRequest
     | {
           readonly kind: "invoke";
@@ -31,9 +30,9 @@ export type WorkflowStep =
       };
 
 declare const input: unique symbol;
-export interface WorkflowProgram<P = Record<string, unknown>> {
+export interface DeliveryProgram<P = Record<string, unknown>> {
     readonly parameters: readonly FieldDef[];
-    readonly steps: readonly WorkflowStep[];
+    readonly steps: readonly DeliveryStep[];
     readonly result?: RecordExpression;
     readonly [input]?: P;
 }
@@ -56,7 +55,7 @@ export interface ProgramScope<O extends OntologyDefinition, P> {
     readonly query: QueryBuilder<O>;
     readonly parameters: Ref<P>;
     /** Submit an ordinary action. The binding is its committed receipt result.
-     * Invoking another workflow returns its run id as soon as it is accepted. */
+     * Invoking another program returns its run id as soon as it is accepted. */
     applyAction<A extends keyof Actions<O> & string>(
         this: void,
         action: A,
@@ -99,11 +98,11 @@ const document = (ir: OntologyIR, query: TypedQuery<unknown[]>) => compileQuery(
 
 /** The callback runs once when authoring. Its only output is portable data.
  * Step results are expressions and can flow into later queries and actions. */
-export function workflow<O extends OntologyDefinition, const F extends Record<string, Value>>(options: {
+export function program<O extends OntologyDefinition, const F extends Record<string, Value>>(options: {
     readonly ontology: TypedOntology<O>;
     readonly parameters: F;
     readonly steps: (scope: ProgramScope<O, Parameters<F>>) => Record<string, unknown> | void;
-}): WorkflowProgram<Parameters<F>> {
+}): DeliveryProgram<Parameters<F>> {
     const ir = options.ontology;
     const parameters = Object.entries(options.parameters).map(([name, value]) => ({
         name,
@@ -117,8 +116,8 @@ export function buildProgram<O extends OntologyDefinition, P>(
     ir: OntologyIR,
     parameters: FieldDef[],
     body: (scope: ProgramScope<O, P>) => Record<string, unknown> | void
-): WorkflowProgram<P> {
-    const steps: WorkflowStep[] = [];
+): DeliveryProgram<P> {
+    const steps: DeliveryStep[] = [];
     const result = body({
         parameters: inputReferences(parameters.map((p) => p.name)),
         query: queryBuilder<O>(),
@@ -159,7 +158,7 @@ export function buildProgram<O extends OntologyDefinition, P>(
         forEach(query, options) {
             const selected = document(ir, query);
             const key = options.key ?? inferredKey(ir, selected);
-            if (!key) throw new TypeError("Select a unique key for the workflow step.");
+            if (!key) throw new TypeError("Select a unique key for the program step.");
             steps.push({ kind: "forEach", query: selected, key, action: options.actionType });
         },
     });
@@ -168,15 +167,15 @@ export function buildProgram<O extends OntologyDefinition, P>(
         steps,
         ...(result === undefined ? {} : { result: projectRecord([], () => result) }),
     };
-    analyzeWorkflow(ir, program);
+    analyzeProgram(ir, program);
     return cloneDefinition(program);
 }
 
-/** A workflow is a source language for a chain of single deliveries. The
+/** A program is a source language for a chain of single deliveries. The
  * release contains only the callback edges and their ordinary expressions. */
-export function lowerWorkflow<P>(ir: OntologyIR, program: WorkflowProgram<P>): DeliveryPlan<P> {
+export function lowerProgram<P>(ir: OntologyIR, program: DeliveryProgram<P>): DeliveryPlan<P> {
     if (!program.steps.length || program.steps.length > 256)
-        throw new TypeError("A workflow needs between 1 and 256 steps.");
+        throw new TypeError("A program needs between 1 and 256 steps.");
     if (program.parameters.some((f) => f.name.startsWith("$step")))
         throw new TypeError("Choose parameter names outside the reserved $step prefix.");
     return {
@@ -202,17 +201,7 @@ export function lowerWorkflow<P>(ir: OntologyIR, program: WorkflowProgram<P>): D
         ),
     };
 }
-export function analyzeWorkflow(ir: OntologyIR, program: WorkflowProgram<unknown>) {
-    const receivers = analyzeDelivery(ir, lowerWorkflow(ir, program));
+export function analyzeProgram(ir: OntologyIR, program: DeliveryProgram<unknown>) {
+    const receivers = analyzeDelivery(ir, lowerProgram(ir, program));
     return { steps: receivers.map((r) => r.request), result: receivers.at(-1)?.output };
-}
-
-/** Bind the authoring language to an ordinary component. There is no
- * interpreter, progress schema or entry-point name baked into a release. */
-export function bindWorkflow(component: PrivateComponent) {
-    return componentAction(
-        component,
-        (ir, parameters, run) => lowerWorkflow(ir, buildProgram(ir, parameters, run)),
-        { receipt: "runId" }
-    );
 }

@@ -1,6 +1,6 @@
 import {
-    lowerWorkflow,
-    type WorkflowProgram,
+    lowerProgram,
+    type DeliveryProgram,
     type DeliveryPlan,
     type OntologyIR,
     schema as s,
@@ -16,8 +16,8 @@ import { properties } from "./events.js";
 // storage identifiers only and are never exported as an application ontology.
 /** Decode an already authenticated, immutable v1 definition without
  * changing its saved digest, step identities or idempotency keys. */
-export const decodeDelivery = (ir: OntologyIR, data: DeliveryPlan<unknown> | WorkflowProgram<unknown>) =>
-    "receivers" in data ? data : lowerWorkflow(ir, data);
+export const decodeDelivery = (ir: OntologyIR, data: DeliveryPlan<unknown> | DeliveryProgram<unknown>) =>
+    "receivers" in data ? data : lowerProgram(ir, data);
 const contract = { id: "party-stack.workflow", user: s.string() };
 export const records = {
     receipt: "WorkflowRun",

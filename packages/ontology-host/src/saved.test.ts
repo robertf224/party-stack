@@ -17,8 +17,8 @@ import {
     sub,
 } from "@party-stack/ontology-spec/query/ir";
 import { build, decodeGraph, encodeGraph } from "@party-stack/ontology-storage/module";
-import { workflowAction, workflowOntology } from "@party-stack/ontology-subscriptions";
 import { MemoryRuntime, Platform } from "@party-stack/runtime";
+import { workflowAction, workflowOntology, workflowRun } from "@party-stack/workflows";
 import { Effect, Stream } from "effect";
 import { TestClock } from "effect/testing";
 import { Temporal } from "temporal-polyfill";
@@ -75,7 +75,7 @@ const hiring = s.ontology({
         }),
         schedule: s.actionType({
             parameters: { candidate: scope.objectReference("Candidate") },
-            returnType: s.workflowRun(),
+            returnType: workflowRun(),
         }),
         expire: s.actionType({
             parameters: { candidate: scope.objectReference("Candidate") },

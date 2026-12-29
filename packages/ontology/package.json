@@ -108,6 +108,7 @@
         "@party-stack/ontology-subscriptions": "workspace:*",
         "@party-stack/runtime": "workspace:*",
         "@party-stack/sql-ontology-storage": "workspace:*",
+        "@party-stack/workflows": "workspace:*",
         "change-case": "^5.4.4",
         "effect": "^4.1.7",
         "esbuild": "^0.28.1",

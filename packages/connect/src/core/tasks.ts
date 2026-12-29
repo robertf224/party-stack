@@ -7,7 +7,7 @@ import {
     type ObjectParameter,
 } from "@party-stack/ontology-spec/program";
 import { and, eq, ne, lte, now, queryBuilder } from "@party-stack/ontology-spec/query";
-import { workflowAction } from "@party-stack/ontology-subscriptions";
+import { workflowAction, workflowRun } from "@party-stack/workflows";
 import { connectSchema } from "../spec/index.js";
 
 export const taskType = s.objectType({
@@ -35,7 +35,7 @@ export const taskActions = (task: s.Value<string> & ObjectParameter<typeof taskT
     }),
     expireCredentials: s.actionType({ parameters: {} }),
     renewCredential: s.actionType({ parameters: selected }),
-    renewConnection: s.actionType({ parameters: selected, returnType: s.workflowRun() }),
+    renewConnection: s.actionType({ parameters: selected, returnType: workflowRun() }),
 });
 const types = connectSchema.objectTypes;
 export const renewal = s.optional(s.timestamp());

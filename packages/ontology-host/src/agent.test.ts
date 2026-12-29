@@ -14,8 +14,8 @@ import {
     sub,
 } from "@party-stack/ontology-spec/query/ir";
 import { build, decodeGraph, encodeGraph, module } from "@party-stack/ontology-storage/module";
-import { workflowAction, workflowActivity, workflowOntology } from "@party-stack/ontology-subscriptions";
 import { MemoryRuntime, Platform, RuntimePartition } from "@party-stack/runtime";
+import { workflowAction, workflowActivity, workflowOntology, workflowRun } from "@party-stack/workflows";
 import { Effect, Stream } from "effect";
 import { TestClock } from "effect/testing";
 import { egressProvider } from "./index.js";
@@ -36,7 +36,7 @@ const chat = s.ontology({
     actionTypes: ({ createObject }) => ({
         ask: s.actionType({
             parameters: { id: s.string(), prompt: s.string() },
-            returnType: s.workflowRun(),
+            returnType: workflowRun(),
         }),
         save: s.actionType({
             parameters: { id: s.string(), text: s.string() },

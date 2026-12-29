@@ -12,8 +12,8 @@ import {
 import { deleteObject } from "@party-stack/ontology-spec/program";
 import { eq, field, selectField, sub, literal, user } from "@party-stack/ontology-spec/query/ir";
 import { build, encodeGraph, decodeGraph } from "@party-stack/ontology-storage/module";
-import { workflowOntology } from "@party-stack/ontology-subscriptions";
 import { MemoryRuntime, Platform } from "@party-stack/runtime";
+import { workflowOntology } from "@party-stack/workflows";
 import { Clock, Deferred, Effect, Option, Stream } from "effect";
 import { TestClock } from "effect/testing";
 import { Temporal } from "temporal-polyfill";

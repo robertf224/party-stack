@@ -1,5 +1,8 @@
 import {
-    bindWorkflow,
+    componentAction,
+    lowerProgram,
+    buildProgram,
+    type PrivateComponent,
     inputPath,
     Expression,
     implementation as makeImplementation,
@@ -10,6 +13,10 @@ import { expect, test } from "vite-plus/test";
 import { contentAndPins } from "../testing/notes.js";
 import { buildModule, verifyRelease, encodeRelease, decodeRelease } from "./index.js";
 
+const testAction = (component: PrivateComponent) =>
+    componentAction(component, (ir, fields, run) => lowerProgram(ir, buildProgram(ir, fields, run)), {
+        receipt: "runId",
+    });
 const ir = s.ontology({
     objectTypes: {
         Task: s.objectType({ properties: { id: s.string(), label: s.string() }, primaryKey: "id" }),
@@ -245,7 +252,9 @@ test("only a private receiver with matching item types can subscribe to function
     const input = s.ontology({
         id: "prompt",
         objectTypes: {},
-        actionTypes: () => ({ ask: s.actionType({ parameters: {}, returnType: s.workflowRun() }) }),
+        actionTypes: () => ({
+            ask: s.actionType({ parameters: {}, returnType: s.struct({ runId: s.string() }) }),
+        }),
         functions: { text: s.functionSignature({ parameters: {}, returnType: s.stream(s.string()) }) },
     });
     const fields = { id: s.string(), items: s.list(s.integer()) };
@@ -260,8 +269,8 @@ test("only a private receiver with matching item types can subscribe to function
         }),
     });
     for (const component of [
-        bindWorkflow({ name: "missing" }),
-        bindWorkflow({
+        testAction({ name: "missing" }),
+        testAction({
             name: "mismatch",
             state: makeImplementation({ ontology: target }),
             receive: { batch: "append" },

@@ -5,12 +5,12 @@ import { activateModule, openModuleOutput } from "@party-stack/ontology-host/pro
 import { schema as s, implementation } from "@party-stack/ontology-spec";
 import { and, eq } from "@party-stack/ontology-spec/query";
 import { buildModule } from "@party-stack/ontology-storage/module";
+import { Platform, Runtime, type MakeAlarm } from "@party-stack/runtime";
 /// <reference types="node" />
 // node bench/workflowWaits.ts [runs=1000] [distinct gates=1]
 // Measure activation and the work triggered by an unrelated edit, an
 // invalidation with no match, and a real match separately.
-import { workflowAction } from "@party-stack/ontology-subscriptions";
-import { Platform, Runtime, type MakeAlarm } from "@party-stack/runtime";
+import { workflowAction, workflowRun } from "@party-stack/workflows";
 import { Effect } from "effect";
 import { makePlatform, type StatementStats } from "./harness.ts";
 
@@ -34,7 +34,7 @@ const ontology = s.ontology({
         Gate: s.objectType({ primaryKey: "id", properties: { id: s.integer(), enabled: s.boolean() } }),
     },
     actionTypes: {
-        wait: s.actionType({ parameters: { gate: s.integer() }, returnType: s.workflowRun() }),
+        wait: s.actionType({ parameters: { gate: s.integer() }, returnType: workflowRun() }),
     },
 });
 const release = buildModule(

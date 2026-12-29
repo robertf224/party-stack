@@ -4,7 +4,7 @@ import { createOntology, updateObject, subscribe } from "@party-stack/ontology-s
 import { eq as equal, queryBuilder } from "@party-stack/ontology-spec/query";
 import { user, field, literal, selectField, sub, eq } from "@party-stack/ontology-spec/query/ir";
 import { buildModule } from "@party-stack/ontology-storage/module";
-import { workflowAction } from "@party-stack/ontology-subscriptions";
+import { workflowAction, workflowRun } from "@party-stack/workflows";
 
 const input = { id: s.string(), text: s.string() };
 const parameters = { ...input, author: s.string() };
@@ -49,7 +49,7 @@ export const contract = s.ontology({
     actionTypes: {
         register: s.actionType({ parameters: { id: s.string(), definition: s.subscriptionDefinition() } }),
         append: s.actionType({ parameters: input }),
-        review: s.actionType({ parameters: { run: s.objectReference("Run") }, returnType: s.workflowRun() }),
+        review: s.actionType({ parameters: { run: s.objectReference("Run") }, returnType: workflowRun() }),
         acknowledge: s.actionType({ parameters: { run: s.objectReference("Run") } }),
     },
 });
@@ -62,7 +62,7 @@ const owned = s.ontology({
                 scope.createObject("Automation", { id, subscription: subscribe(definition) }),
             ],
         }),
-        review: s.actionType({ parameters: { run: s.objectReference("Run") }, returnType: s.workflowRun() }),
+        review: s.actionType({ parameters: { run: s.objectReference("Run") }, returnType: workflowRun() }),
         acknowledge: s.actionType({
             parameters: { run: scope.objectReference("Run") },
             program: ({ run }) => [updateObject(run, { text: "acknowledged" })],

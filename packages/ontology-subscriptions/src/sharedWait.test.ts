@@ -5,7 +5,7 @@ import {
     type QueryMaintenance,
 } from "@party-stack/ontology-backend/owned";
 import { CurrentUser } from "@party-stack/ontology-backend/policy";
-import { schema as s, workflow } from "@party-stack/ontology-spec";
+import { schema as s, program as workflow } from "@party-stack/ontology-spec";
 import { and, eq, lte, now } from "@party-stack/ontology-spec/query";
 import { Runtime } from "@party-stack/runtime";
 import { Effect, Exit, Scope } from "effect";

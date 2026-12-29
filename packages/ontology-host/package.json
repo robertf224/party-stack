@@ -39,6 +39,7 @@
         "@effect/vitest": "^4.1.7",
         "@party-stack/build-config": "workspace:*",
         "@party-stack/ontology-seed": "workspace:*",
+        "@party-stack/workflows": "workspace:*",
         "@types/node": "^24.10.1",
         "temporal-polyfill": "^0.3.0",
         "typescript": "~7.0.2",

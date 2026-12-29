@@ -6,8 +6,8 @@ import { deleteObject, updateObject, subscribe } from "@party-stack/ontology-spe
 import { queryBuilder, eq as same } from "@party-stack/ontology-spec/query";
 import { eq, field, literal, selectField, sub, user } from "@party-stack/ontology-spec/query/ir";
 import { build } from "@party-stack/ontology-storage/module";
-import { workflowAction, workflowOntology } from "@party-stack/ontology-subscriptions";
 import { MemoryRuntime, Platform } from "@party-stack/runtime";
+import { workflowAction, workflowOntology, workflowRun } from "@party-stack/workflows";
 import { Effect, Stream } from "effect";
 import { TestClock } from "effect/testing";
 import { expect } from "vite-plus/test";
@@ -70,7 +70,7 @@ const tasks = s.ontology({
         }),
         schedule: s.actionType({
             parameters: { task: scope.objectReference("Task") },
-            returnType: s.workflowRun(),
+            returnType: workflowRun(),
         }),
     }),
     policy: {

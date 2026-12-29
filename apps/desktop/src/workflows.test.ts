@@ -8,8 +8,13 @@ import { onEnter } from "@party-stack/ontology-spec";
 import { schema as s } from "@party-stack/ontology-spec";
 import { subscribe } from "@party-stack/ontology-spec/program";
 import { eq, queryBuilder } from "@party-stack/ontology-spec/query";
-import { workflowAction, workflowOntology } from "@party-stack/ontology-subscriptions";
-import { build, implementation } from "@party-stack/ontology/module";
+import {
+    build,
+    implementation,
+    workflowAction,
+    workflowRun,
+    workflowOntology,
+} from "@party-stack/ontology/module";
 import { Effect, Schedule } from "effect";
 import { expect, test } from "vite-plus/test";
 import { testPostgres } from "./postgres.test-support";
@@ -43,7 +48,7 @@ const catalog = s.ontology({
             parameters: {},
             program: () => queued.map((item) => createObject("Queued", item)),
         }),
-        request: s.actionType({ parameters: install, returnType: s.workflowRun() }),
+        request: s.actionType({ parameters: install, returnType: workflowRun() }),
         approve: s.actionType({ parameters: approval, program: (args) => [createObject("Approval", args)] }),
         install: s.actionType({ parameters: install, program: (args) => [createObject("Install", args)] }),
     }),

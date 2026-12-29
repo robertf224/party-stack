@@ -1,9 +1,27 @@
-import { bindWorkflow, implementation, schema as s } from "@party-stack/ontology-spec";
+import {
+    deliveryFields as properties,
+    componentAction,
+    buildProgram,
+    lowerProgram,
+    type PrivateComponent,
+    implementation,
+    schema as s,
+} from "@party-stack/ontology-spec";
 import { updateObject } from "@party-stack/ontology-spec/program";
 import { user, eq, field, selectField, sub } from "@party-stack/ontology-spec/query/ir";
 import { module } from "@party-stack/ontology-storage/module";
-import { properties } from "./events.js";
 import { contract, workflowActivity } from "./workflowOntology.js";
+
+export function bindWorkflow(component: PrivateComponent) {
+    return componentAction(
+        component,
+        (ir, parameters, run) => lowerProgram(ir, buildProgram(ir, parameters, run)),
+        { receipt: "runId" }
+    );
+}
+
+/** A committed start. Query the activity export for the outcome. */
+export const workflowRun = () => s.struct({ runId: s.string() });
 
 // The application decides which fields and which viewers get an activity
 // feed. Neither the host nor the delivery queue knows about WorkflowRun.

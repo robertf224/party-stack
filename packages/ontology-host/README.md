@@ -172,14 +172,14 @@ An incompatible definition stays dormant until replaced or compatible again.
 ## Workflows
 
 An action can acknowledge a durable run. Give it the return type
-`s.workflowRun()` (a record with a string `runId`) and implement it in
+`workflowRun()` (a record with a string `runId`) and implement it in
 the module. Here `process`, `assign` and `archive` each accept `{ ticket }`.
 `process` gets its parameter types from the action declaration.
 
 ```ts
 import { implementation } from "@party-stack/ontology-spec";
 import { and, eq } from "@party-stack/ontology-spec/query";
-import { workflows } from "@party-stack/ontology-subscriptions";
+import { workflows } from "@party-stack/workflows";
 
 const jobs = workflows();
 const support = implementation({
@@ -257,7 +257,7 @@ installation, even after serializing the deployment graph.
 ```ts
 import { compose } from "@party-stack/ontology-spec";
 import { compileQuery, count, queryBuilder } from "@party-stack/ontology-spec/query";
-import { workflowActivity, workflowOntology } from "@party-stack/ontology-subscriptions";
+import { workflowActivity, workflowOntology } from "@party-stack/workflows";
 
 const app = compose({ id: "desk", imports: { tickets, activity: workflowActivity(tickets) } });
 ```

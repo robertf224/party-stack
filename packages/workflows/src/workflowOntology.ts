@@ -1,5 +1,10 @@
-import { moduleOutput, schema as s, type ModuleProvider, type ObjectOf } from "@party-stack/ontology-spec";
-import { properties } from "./events.js";
+import {
+    deliveryFields as properties,
+    moduleOutput,
+    schema as s,
+    type ModuleProvider,
+    type ObjectOf,
+} from "@party-stack/ontology-spec";
 
 export const contract = {
     id: "party-stack.workflow",

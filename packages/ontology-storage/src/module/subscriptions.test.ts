@@ -1,11 +1,15 @@
-import { bindWorkflow } from "@party-stack/ontology-spec";
+import { componentAction, lowerProgram, buildProgram } from "@party-stack/ontology-spec";
 import { compose, implementation, onEnter, onSchedule, owned, schema as s } from "@party-stack/ontology-spec";
 import { and, eq, lte, now, queryBuilder } from "@party-stack/ontology-spec/query";
 import { expect, test } from "vite-plus/test";
 import { moduleObjects } from "./objects.js";
 import { buildModule, decodeRelease, encodeRelease, verifyRelease, verifyGraph, build } from "./index.js";
 
-const workflowAction = bindWorkflow({ name: "test" });
+const workflowAction = componentAction(
+    { name: "test" },
+    (ir, fields, run) => lowerProgram(ir, buildProgram(ir, fields, run)),
+    { receipt: "runId" }
+);
 const ontology = s.ontology({
     id: "queue",
     objectTypes: {
@@ -23,8 +27,14 @@ const ontology = s.ontology({
         assign: s.actionType({ parameters: { ticket: objectReference("Ticket") } }),
         archive: s.actionType({ parameters: { ticket: objectReference("Ticket") } }),
         toggle: s.actionType({ parameters: { enabled: s.boolean() } }),
-        verify: s.actionType({ parameters: { ticket: s.string() }, returnType: s.workflowRun() }),
-        process: s.actionType({ parameters: { ticket: s.string() }, returnType: s.workflowRun() }),
+        verify: s.actionType({
+            parameters: { ticket: s.string() },
+            returnType: s.struct({ runId: s.string() }),
+        }),
+        process: s.actionType({
+            parameters: { ticket: s.string() },
+            returnType: s.struct({ runId: s.string() }),
+        }),
     }),
 });
 const tickets = queryBuilder<typeof ontology.Type>().from({ t: "Ticket" });

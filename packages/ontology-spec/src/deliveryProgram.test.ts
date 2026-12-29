@@ -1,9 +1,9 @@
 import { expect, test } from "vite-plus/test";
 import * as s from "./author.js";
 import { analyzeDelivery } from "./delivery.js";
+import { analyzeProgram, lowerProgram, program as build } from "./deliveryProgram.js";
 import { eq } from "./query/typed.js";
 import { inputPath, recordExpression } from "./records.js";
-import { analyzeWorkflow, lowerWorkflow, workflow } from "./workflow.js";
 
 const ontology = s.ontology({
     id: "shipping",
@@ -22,7 +22,7 @@ const ontology = s.ontology({
         ship: s.actionType({ parameters: { box: s.string(), reservation: s.string() } }),
     }),
 });
-const definition = workflow({
+const definition = build({
     ontology,
     parameters: { order: s.string(), privateNote: s.string() },
     steps: ({ query, parameters, applyAction, waitFor, forEach }) => {
@@ -36,10 +36,10 @@ const definition = workflow({
         return { reservation };
     },
 });
-test("workflows close over parameters and prior receipts without capturing unrelated input", () => {
+test("programs close over parameters and prior receipts without capturing unrelated input", () => {
     const parsed = JSON.parse(JSON.stringify(definition)) as typeof definition;
     expect(parsed).toEqual(definition);
-    const { steps, result } = analyzeWorkflow(ontology, parsed);
+    const { steps, result } = analyzeProgram(ontology, parsed);
     const [start, hold, batch] = steps;
     if (start?.kind !== "applyAction" || hold?.kind !== "waitFor" || batch?.kind !== "forEach")
         throw new Error("Missing steps.");
@@ -50,21 +50,21 @@ test("workflows close over parameters and prior receipts without capturing unrel
     expect(result?.({ [start.result!]: "value" })).toEqual({ reservation: "value" });
 });
 test("a resumed program cannot reference future receipts or a removed action", () => {
+    expect(() => analyzeProgram(ontology, { ...definition, steps: [...definition.steps].reverse() })).toThrow(
+        /input/
+    );
+    expect(() => analyzeProgram({ ...ontology, actionTypes: [] }, definition)).toThrow(/action/);
     expect(() =>
-        analyzeWorkflow(ontology, { ...definition, steps: [...definition.steps].reverse() })
-    ).toThrow(/input/);
-    expect(() => analyzeWorkflow({ ...ontology, actionTypes: [] }, definition)).toThrow(/action/);
-    expect(() =>
-        analyzeWorkflow(ontology, {
+        analyzeProgram(ontology, {
             ...definition,
             result: recordExpression({ missing: inputPath("missing") }),
         })
     ).toThrow(/input/);
-    expect(() => analyzeWorkflow(ontology, { ...definition, steps: [] })).toThrow(/steps/);
+    expect(() => analyzeProgram(ontology, { ...definition, steps: [] })).toThrow(/steps/);
 });
 test("type checking protects the program author and validation checks imported data", () => {
     expect(() =>
-        workflow({
+        build({
             ontology,
             parameters: { id: s.integer() },
             steps: ({ applyAction, parameters }) => {
@@ -74,7 +74,7 @@ test("type checking protects the program author and validation checks imported d
         })
     ).toThrow(/incompatible/);
     expect(() =>
-        workflow({
+        build({
             ontology,
             parameters: {},
             steps: ({ applyAction }) => {
@@ -86,7 +86,7 @@ test("type checking protects the program author and validation checks imported d
 });
 
 test("sleeps have typed, deterministic deadlines", () => {
-    const program = workflow({
+    const program = build({
         ontology,
         parameters: { delay: s.integer(), wake: s.timestamp() },
         steps: ({ parameters, sleep, sleepUntil }) => {
@@ -95,17 +95,17 @@ test("sleeps have typed, deterministic deadlines", () => {
             sleepUntil(parameters.wake);
         },
     });
-    const [first, next] = analyzeWorkflow(ontology, program).steps;
+    const [first, next] = analyzeProgram(ontology, program).steps;
     if (first?.kind !== "sleep" || next?.kind !== "sleep") throw new Error("Expected a sleep");
     expect(first.deadline({}, 40)).toBe(60);
     expect(next.deadline({ delay: 30 }, 60)).toBe(90);
     for (const delay of [-1, 0.1, Number.NaN, Number.MAX_SAFE_INTEGER])
         expect(() => next.deadline({ delay }, 60)).toThrow();
-    expect(() => workflow({ ontology, parameters: {}, steps: ({ sleep }) => sleep(-1) })).toThrow(
+    expect(() => build({ ontology, parameters: {}, steps: ({ sleep }) => sleep(-1) })).toThrow(
         /milliseconds/
     );
     expect(() =>
-        workflow({
+        build({
             ontology,
             parameters: { id: s.string() },
             steps: ({ parameters, sleep }) => {
@@ -115,7 +115,7 @@ test("sleeps have typed, deterministic deadlines", () => {
         })
     ).toThrow(/milliseconds/);
     expect(() =>
-        workflow({
+        build({
             ontology,
             parameters: {},
             steps: ({ sleepUntil }) => {
@@ -126,8 +126,8 @@ test("sleeps have typed, deterministic deadlines", () => {
     ).toThrow(/timestamp/);
 });
 
-test("a workflow call flows through the same typed expressions as action results", () => {
-    const program = workflow({
+test("a program call flows through the same typed expressions as action results", () => {
+    const program = build({
         ontology,
         parameters: { order: s.string() },
         steps: ({ parameters, applyAction, call }) => {
@@ -139,7 +139,7 @@ test("a workflow call flows through the same typed expressions as action results
     });
     const parsed = JSON.parse(JSON.stringify(program)) as typeof program;
     expect(parsed.steps[1]).toMatchObject({ kind: "call", function: "label" });
-    const { steps, result } = analyzeWorkflow(ontology, parsed);
+    const { steps, result } = analyzeProgram(ontology, parsed);
     const [start, print, finish] = steps;
     if (start?.kind !== "applyAction" || print?.kind !== "call" || finish?.kind !== "applyAction")
         throw new Error("Missing steps.");
@@ -147,9 +147,9 @@ test("a workflow call flows through the same typed expressions as action results
     expect(print.parameters(state)).toEqual({ reservation: "reserved" });
     expect(finish.parameters(state)).toEqual({ reservation: "reserved", box: "parcel-1" });
     expect(result?.(state)).toEqual({ box: "parcel-1" });
-    expect(() => analyzeWorkflow({ ...ontology, functions: [] }, parsed)).toThrow(/function/);
+    expect(() => analyzeProgram({ ...ontology, functions: [] }, parsed)).toThrow(/function/);
     expect(() =>
-        analyzeWorkflow(ontology, {
+        analyzeProgram(ontology, {
             ...program,
             steps: program.steps.map((step) =>
                 step.kind === "call" ? { ...step, function: "subscribe" } : step
@@ -159,7 +159,7 @@ test("a workflow call flows through the same typed expressions as action results
 });
 test("the program rejects invalid arguments and forbids unbounded calls", () => {
     expect(() =>
-        workflow({
+        build({
             ontology,
             parameters: {},
             steps: ({ call }) => {
@@ -169,7 +169,7 @@ test("the program rejects invalid arguments and forbids unbounded calls", () => 
         })
     ).toThrow(/reservation/);
     expect(() =>
-        workflow({
+        build({
             ontology,
             parameters: {},
             steps: ({ call }) => {
@@ -181,7 +181,7 @@ test("the program rejects invalid arguments and forbids unbounded calls", () => 
 });
 
 test("durable receiver graphs check joins, cycles, reachability and deadlines before activation", () => {
-    const plan = lowerWorkflow(ontology, definition);
+    const plan = lowerProgram(ontology, definition);
     const [start, wait] = Object.values(plan.receivers);
     const first = plan.entry;
     const second = start!.then!;
@@ -204,14 +204,14 @@ test("durable receiver graphs check joins, cycles, reachability and deadlines be
 });
 
 test("streams bound batch size and latency without becoming checkpoint variables", () => {
-    const source = workflow({
+    const source = build({
         ontology,
         parameters: {},
         steps: ({ stream }) => stream("subscribe", {}, { batchSize: 32, flushMs: 10 }),
     });
     const first = source.steps[0]!;
     if (first.kind !== "stream") throw new Error("Missing stream.");
-    expect(analyzeWorkflow(ontology, source).steps[0]).toMatchObject({ batchSize: 32, flushMs: 10 });
+    expect(analyzeProgram(ontology, source).steps[0]).toMatchObject({ batchSize: 32, flushMs: 10 });
     for (const bad of [
         { batchSize: -1 },
         { batchSize: 257 },
@@ -219,8 +219,6 @@ test("streams bound batch size and latency without becoming checkpoint variables
         { flushMs: 0 },
         { flushMs: 1001 },
     ]) {
-        expect(() => analyzeWorkflow(ontology, { ...source, steps: [{ ...first, ...bad }] })).toThrow(
-            /batch/
-        );
+        expect(() => analyzeProgram(ontology, { ...source, steps: [{ ...first, ...bad }] })).toThrow(/batch/);
     }
 });

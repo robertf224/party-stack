@@ -32,6 +32,7 @@
         "@party-stack/ontology-storage": "workspace:*",
         "@party-stack/ontology-subscriptions": "workspace:*",
         "@party-stack/runtime": "workspace:*",
+        "@party-stack/workflows": "workspace:*",
         "effect": "^4.1.7",
         "oauth4webapi": "^3.8.7",
         "temporal-polyfill": "^0.3.0"

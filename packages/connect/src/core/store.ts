@@ -2,9 +2,9 @@ import { activateModule, openModuleOutput } from "@party-stack/ontology-host/pro
 import { compileEffectSchemas } from "@party-stack/ontology-spec/effect";
 import { buildModule, revisionOf } from "@party-stack/ontology-storage/module";
 import { Table } from "@party-stack/ontology-storage/tables";
-import { workflowOntology } from "@party-stack/ontology-subscriptions";
 import { takeLocalSubscription } from "@party-stack/ontology-subscriptions/hosting";
 import { Runtime, type RuntimeService } from "@party-stack/runtime";
+import { workflowOntology } from "@party-stack/workflows";
 import { Clock, Context, Effect } from "effect";
 import { Temporal } from "temporal-polyfill";
 import { connectOntology } from "../spec/index.js";

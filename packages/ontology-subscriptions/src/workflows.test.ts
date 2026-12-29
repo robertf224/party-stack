@@ -3,7 +3,7 @@ import { BackendError, type ActionRequest, type OntologyBackendService } from "@
 import { queryHandler } from "@party-stack/ontology-backend";
 import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
 import { CurrentUser } from "@party-stack/ontology-backend/policy";
-import { schema as s, workflow } from "@party-stack/ontology-spec";
+import { schema as s, program as workflow } from "@party-stack/ontology-spec";
 import { and, eq, lte, now } from "@party-stack/ontology-spec/query";
 import { readModuleState } from "@party-stack/ontology-storage/module";
 import { Runtime } from "@party-stack/runtime";
@@ -19,7 +19,6 @@ import { fingerprint } from "./identity.js";
 import { legacyExecution, executionRelease } from "./ledger.js";
 import { deliveryScope as workflowScope } from "./receivers.js";
 import { useProgram as activateWorkflows } from "./testProgram.js";
-import { workflowOntology } from "./workflowOntology.js";
 
 const ontology = s.ontology({
     id: "recruiting",
@@ -790,10 +789,6 @@ it.effect(
                         expect((yield* store.state(id))?.deadline).toBe(30_000);
                     expect((yield* readModuleState(runtime.tables, namespace))?.revision).toBe(
                         executionRelease.manifest.revision
-                    );
-                    expect(workflowOntology.objectTypes.map((t) => t.name)).toEqual(["WorkflowRun"]);
-                    expect(workflowOntology.objectTypes[0]!.properties.map((p) => p.name)).not.toContain(
-                        "continuation"
                     );
                 })
             );

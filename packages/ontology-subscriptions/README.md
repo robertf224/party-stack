@@ -143,7 +143,7 @@ query, sleep, call a function or apply more actions. Its durable run belongs
 to the submitting user. The read-only `workflowOntology` exposes that user's
 own progress.
 
-The workflow module uses the same component interface as the
+The [workflows package](../workflows/README.md) uses the same component interface as the
 [approval example](../ontology-host/src/components.test.ts). Each component
 selects an acceptance action, an optional progress action and a read projection.
 A private action edits only its own state. Admission, the receipt and the first

@@ -1,6 +1,6 @@
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { providerEnvironment } from "@party-stack/ontology-host/projection";
-import { workflowOntology } from "@party-stack/ontology-subscriptions";
+import { workflowOntology } from "@party-stack/workflows";
 import { DurableObject } from "cloudflare:workers";
 import { Effect, Scope } from "effect";
 import { makeDurableObjectEndpoint, type ObjectInvocation } from "../src/hosting.js";

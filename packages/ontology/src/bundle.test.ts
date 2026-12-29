@@ -264,10 +264,10 @@ test("bundleDeployment compiles workflows, inline actions and pinned provider im
         await writeFile(
             path,
             [
-                'import {implementation,workflowAction} from "@party-stack/ontology/module";',
+                'import {implementation,workflowAction,workflowRun} from "@party-stack/ontology/module";',
                 'import * as s from "@party-stack/ontology/schema";',
                 "const parameters={ticket:s.string()};",
-                'const ontology=s.ontology({id:"queue",actionTypes:{process:s.actionType({parameters, returnType:s.workflowRun()}),assign:s.actionType({parameters}),notify:s.actionType({parameters})}});',
+                'const ontology=s.ontology({id:"queue",actionTypes:{process:s.actionType({parameters, returnType:workflowRun()}),assign:s.actionType({parameters}),notify:s.actionType({parameters})}});',
                 'export default implementation({ontology,actions:{assign:()=>({edits:[]}),notify:{external:"messages",version:"v2"},process:{component:workflowAction,run:({parameters,applyAction})=>{applyAction("assign",parameters)}}}});',
             ].join("\n")
         );
