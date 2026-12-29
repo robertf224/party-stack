@@ -1,5 +1,6 @@
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
+import { egressProvider } from "@party-stack/ontology-host";
 import { makeHost } from "@party-stack/ontology-host";
 import { schema as s } from "@party-stack/ontology-spec";
 import { MemoryRuntime, Platform } from "@party-stack/runtime";
@@ -208,8 +209,8 @@ test("a packaged app resolves each nested module's inline functions from their o
                 'const prefix="public-";',
                 'const books=queryBuilder<typeof catalog.ontology.Type>().from({b:"Book"});',
                 'const ontology=s.ontology({id:"reader",user:s.string(),functions:{label:s.functionSignature({parameters:{},returnType:s.string()})}});',
-                'const app=implementation({ontology,imports:{library:catalog.ontology},egress:{label:["api"]},functions:{label:async (_,{env,context,ontology})=>{const lib=await ontology.open(env.library);const api=await ontology.egress.open(env.api);return prefix+context.user+(await lib.query(books)).length+await (await api.fetch("/status")).text()}}});',
-                'export default provide(app,()=>{const local=catalog;return {library:local,api:egress("health",{pathPrefix:"/status"})}});',
+                'const app=implementation({ontology,imports:{library:catalog.ontology},functions:{label:{imports:{api:egress("health",{pathPrefix:"/status"})},run:async (_,{env,context,ontology})=>{const lib=await ontology.open(env.library);const api=await ontology.egress.open(env.api);return prefix+context.user+(await lib.query(books)).length+await (await api.fetch("/status")).text()}}}});',
+                "export default provide(app,()=>{const local=catalog;return {library:local}});",
             ].join("\n")
         );
         const graph = await Effect.runPromise(bundleDeployment(entry));
@@ -225,8 +226,8 @@ test("a packaged app resolves each nested module's inline functions from their o
                 Effect.gen(function* () {
                     const host = yield* makeHost({
                         loadJavaScript: loadTrustedJavaScript,
-                        egress: {
-                            health: {
+                        providers: [
+                            egressProvider("health", {
                                 version: "1",
                                 origin: "https://health.example",
                                 fetch: (request) =>
@@ -237,8 +238,8 @@ test("a packaged app resolves each nested module's inline functions from their o
                                                 : "-wrong"
                                         )
                                     ),
-                            },
-                        },
+                            }),
+                        ],
                     });
                     yield* host.deploy("public", graph);
                     const view = yield* (yield* host.bind("public", parent.manifest.ontology)).get({

@@ -2,6 +2,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { makeOntologyBackend } from "@party-stack/ontology-backend";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
+import { egressProvider } from "@party-stack/ontology-host";
 import { makeHost } from "@party-stack/ontology-host";
 import { schema as s } from "@party-stack/ontology-spec";
 import { MemoryRuntime, Platform } from "@party-stack/runtime";
@@ -114,7 +115,10 @@ test("a graph verifies and pins a self-contained adapter, then opens it against 
                                 }),
                         },
                     };
-                    const host = yield* makeHost({ loadJavaScript: load, egress: destinations });
+                    const host = yield* makeHost({
+                        loadJavaScript: load,
+                        providers: [egressProvider("clock", destinations.clock)],
+                    });
                     const plan = yield* host.plan("directory", decodeGraph(serialized));
                     expect(loads).toEqual([]);
                     expect(plan.nodes.find((n) => n.adapter)?.adapter).toEqual({
@@ -138,7 +142,10 @@ test("a graph verifies and pins a self-contained adapter, then opens it against 
                     });
                     expect(yield* Effect.isFailure(host.deploy("directory", build(invalid)))).toBe(true);
                     expect((yield* host.current("directory"))?.release).toBe(graph.id);
-                    const restarted = yield* makeHost({ loadJavaScript: load, egress: destinations });
+                    const restarted = yield* makeHost({
+                        loadJavaScript: load,
+                        providers: [egressProvider("clock", destinations.clock)],
+                    });
                     const reader = yield* (yield* restarted.bind("directory", directory)).get({
                         user: "lin",
                     });

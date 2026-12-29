@@ -28,42 +28,38 @@ and credentials in one authority. Keep provider code and secrets on the host.
 ```ts
 import { connectModule } from "@party-stack/connect/server";
 import { makeHost } from "@party-stack/ontology-host";
-import { provide } from "@party-stack/ontology-spec";
 import { eq, literal, user } from "@party-stack/ontology-spec/query/ir";
 import { build } from "@party-stack/ontology-storage/module";
 import { Effect } from "effect";
 
-const { connections, providers } = provide(
-    connectModule({
-        manage: eq(user(), literal("installer")),
-        use: literal(true), // All signed-in members can add their own accounts.
-        instances: [{ id: "crm", service: crm.service, title: "CRM", instanceUrl: "https://crm.example" }],
-        applications: [
-            {
-                id: "personal",
-                title: "Member login",
-                serviceInstance: "crm",
-                flow: "authorization-code",
-                clientId: "public-client",
-                redirectUrl: "https://app.example/callback",
-                refreshBeforeMs: 60_000,
-            },
-        ],
-    }),
-    {}
-);
+const { connections, providers } = connectModule({
+    manage: eq(user(), literal("installer")),
+    use: literal(true), // All signed-in members can add their own accounts.
+    instances: [{ id: "crm", service: crm.service, title: "CRM", instanceUrl: "https://crm.example" }],
+    applications: [
+        {
+            id: "personal",
+            title: "Member login",
+            serviceInstance: "crm",
+            flow: "authorization-code",
+            clientId: "public-client",
+            redirectUrl: "https://app.example/callback",
+            refreshBeforeMs: 60_000,
+        },
+    ],
+});
 
 // In an Effect scope with a Platform and an owner encryption keyring.
 // crm is a trusted ServiceConnector supplied by the deployment.
 const openWorkspace = Effect.gen(function* () {
-    const host = yield* makeHost(yield* providers({ services: [crm] }));
-    yield* host.deploy("workspace", build(connections), { user: "installer" });
+    const host = yield* makeHost({ installation, ...(yield* providers({ services: [crm] })) });
+    yield* host.deploy("workspace", build(connections), { credential: request });
     const workspace = yield* host.bind("workspace", connections.ontology);
     return yield* workspace.get({ user: authenticatedUserId });
 });
 ```
 
-Derive the caller from authenticated application state. This implementation uses
+Supply the host’s [installation policy](../ontology-host/README.md) to authenticate the request and approve this release. Derive the caller from authenticated application state. This implementation uses
 string user IDs. Anonymous access stays closed even when the containing ontology
 allows anonymous signup. Each saved account has a local owner distinct from the
 identity returned by the provider. Members see their own accounts. Administrators
@@ -92,35 +88,32 @@ in the credential owner's scope.
 
 ```ts
 const instance = { id: "crm", service: crm.service, title: "CRM", instanceUrl: "https://crm.example" };
-const { connections, providers } = provide(
-    connectModule({
-        manage: eq(user(), literal("installer")),
-        use: literal(true),
-        instances: [instance],
-        egress: {
-            contacts: {
-                objectType: "ApiKeyConnection",
-                serviceInstance: instance.id,
-                version: "1",
-                pathPrefix: "/api",
-                methods: ["GET"],
-            },
+const { connections, providers } = connectModule({
+    manage: eq(user(), literal("installer")),
+    use: literal(true),
+    instances: [instance],
+    egress: {
+        contacts: {
+            objectType: "ApiKeyConnection",
+            serviceInstance: instance.id,
+            version: "1",
+            pathPrefix: "/api",
+            methods: ["GET"],
         },
-    }),
-    {}
-);
+    },
+});
 
 const release = build(connections);
 const deployContacts = Effect.gen(function* () {
-    const host = yield* makeHost(yield* providers({ services: [crm] }));
-    yield* host.deploy("contacts", release, { user: "installer" });
+    const host = yield* makeHost({ installation, ...(yield* providers({ services: [crm] })) });
+    yield* host.deploy("contacts", release, { credential: request });
     return yield* host.bind("contacts", connections.ontology);
 });
 ```
 
 A signed-in member can run `connectApiKey` for the configured instance. An
 administrator can then invoke `setApiKeyAccess` with
-`{ connection: connectionId, access: { contacts: { egress: "contacts" } } }`.
+`{ connection: connectionId, allow: ["contacts"] }`.
 The owner can query `ApiKeyConnection.access` and open `access.contacts`
 through `ontology.egress.open`. The metadata projection excludes these grants.
 Administrator access to account metadata alone never grants use of a
@@ -128,7 +121,7 @@ member's credential.
 
 `setOAuthAccess`, `setApiKeyAccess` and `setExternalSessionAccess` appear
 only for types with declared destinations. Each replaces the approved set.
-Pass `access: {}` to revoke all access for that connection. The host checks
+Pass `allow: []` to revoke all access for that connection. The host checks
 visibility and request bounds on every use, including through an open client.
 A new login or replacement key needs approval again. A routine token rotation
 keeps its existing grants.
@@ -303,7 +296,7 @@ const directory = connectEgress({
 });
 ```
 
-Register the driver under `makeHost({ egress: { directory } })`. Bind
+Register the driver under `makeHost({ providers: [egressProvider("directory", directory)] })`. Bind
 `saved` to `egress("directory", { pathPrefix: "/api" })` on the
 inventory module. Use the same trusted inventory resolver for the backend and
 the egress driver. The resolver returns a scoped Connect manager. The

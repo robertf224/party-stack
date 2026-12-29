@@ -18,6 +18,7 @@ import { MemoryRuntime, Runtime, Platform } from "@party-stack/runtime";
 import { Effect, Layer, Stream, Fiber, Scope, Exit } from "effect";
 import { TestClock } from "effect/testing";
 import { expect } from "vite-plus/test";
+import { functionProvider, adapterProvider } from "./index.js";
 import { makeHost, makeDeployments } from "./index.js";
 
 const principal = { tenant: "a", user: "alice" };
@@ -304,16 +305,16 @@ it.effect("the same authority rechecks function access per principal and snapsho
         );
         let calls = 0;
         const host = yield* makeHost({
-            externalFunctions: {
-                report: {
+            providers: [
+                functionProvider("report", {
                     version: "1",
                     run: () =>
                         Effect.sync(() => {
                             calls++;
                             return "private";
                         }),
-                },
-            },
+                }),
+            ],
         });
         yield* host.deploy("team", graph);
         const team = yield* host.bind("team", ontology);
@@ -364,8 +365,8 @@ it.effect("malformed untyped callers never reach a provider, even with an empty 
         let checks = 0;
         const welcome = s.ontology({ id: "welcome" });
         const host = yield* makeHost({
-            adapters: {
-                welcome: {
+            providers: [
+                adapterProvider("welcome", {
                     version: "1",
                     open: () =>
                         Effect.sync(() => {
@@ -380,8 +381,8 @@ it.effect("malformed untyped callers never reach a provider, even with an empty 
                                 executeFunction: () => Effect.die("unexpected function"),
                             });
                         }),
-                },
-            },
+                }),
+            ],
         });
         yield* host.deploy("site", build(adapter(welcome, "welcome")));
         const site = yield* host.bind("site", welcome);
@@ -416,8 +417,8 @@ it.effect("pins the driver on the deployment independently of the portable relea
         const start = (version: string) =>
             makeHost({
                 deployments: catalog,
-                adapters: {
-                    directory: {
+                providers: [
+                    adapterProvider("directory", {
                         version,
                         open: () =>
                             Effect.sync(() => {
@@ -432,8 +433,8 @@ it.effect("pins the driver on the deployment independently of the portable relea
                                     executeFunction: () => Effect.die("unexpected function"),
                                 });
                             }),
-                    },
-                },
+                    }),
+                ],
             });
         const one = yield* start("driver-1");
         const initial = yield* one.deploy("site", graph);
@@ -498,7 +499,10 @@ it.live(
                     }),
             });
             const host = yield* makeHost({
-                adapters: { remote: source("public"), local: source("member") },
+                providers: [
+                    adapterProvider("remote", source("public")),
+                    adapterProvider("local", source("member")),
+                ],
                 loadJavaScript: () =>
                     Effect.sync(() => {
                         loads++;

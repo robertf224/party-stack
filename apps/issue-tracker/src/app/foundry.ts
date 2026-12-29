@@ -1,6 +1,6 @@
 import { makeFoundryBackend } from "@party-stack/foundry-ontology";
 import { projectFoundryUsers } from "@party-stack/foundry-ontology/admin";
-import { makeHost } from "@party-stack/ontology-host";
+import { makeHost, adapterProvider } from "@party-stack/ontology-host";
 import { adapter, compose, schema as s } from "@party-stack/ontology-spec";
 import { build } from "@party-stack/ontology-storage/module";
 import { Effect } from "effect";
@@ -33,13 +33,16 @@ export const openFoundryTracker = Effect.fn("Tracker.foundry")(function* (
     }
 ) {
     const host = yield* makeHost({
-        adapters: {
-            issues: { version: "1", open: () => makeFoundryBackend({ ...options, ir: issues }) },
-            directory: {
+        providers: [
+            adapterProvider("issues", {
+                version: "1",
+                open: () => makeFoundryBackend({ ...options, ir: issues }),
+            }),
+            adapterProvider("directory", {
                 version: "1",
                 open: () => directory.open(options).pipe(Effect.map((view) => view.backend)),
-            },
-        },
+            }),
+        ],
     });
     yield* host.deploy("tracker", tracker);
     const binding = yield* host.bind("tracker", contract);

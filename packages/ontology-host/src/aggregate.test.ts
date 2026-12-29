@@ -14,6 +14,7 @@ import { Platform, MemoryRuntime } from "@party-stack/runtime";
 import { Effect } from "effect";
 import { expect, test } from "vite-plus/test";
 import { projectOntologyBackend } from "./authorization.js";
+import { adapterProvider } from "./index.js";
 import { makeHost } from "./index.js";
 
 const Task = s.objectType({ primaryKey: "id", properties: { id: s.string() } });
@@ -83,7 +84,9 @@ test.each(["none", "child", "composition"])(
             Effect.scoped(
                 Effect.gen(function* () {
                     const host = yield* makeHost({
-                        adapters: { events: { version: "1", open: () => Effect.succeed(backend) } },
+                        providers: [
+                            adapterProvider("events", { version: "1", open: () => Effect.succeed(backend) }),
+                        ],
                     });
                     yield* host.deploy("test", build(app));
                     const site = yield* host.bind("test", surface);
@@ -221,7 +224,9 @@ test("forward a native group through a nested composition, proxy, and cache with
         Effect.scoped(
             Effect.gen(function* () {
                 const host = yield* makeHost({
-                    adapters: { source: { version: "1", open: () => Effect.succeed(backing) } },
+                    providers: [
+                        adapterProvider("source", { version: "1", open: () => Effect.succeed(backing) }),
+                    ],
                 });
                 yield* host.deploy("nested", build(root));
                 const access = yield* host.bind("nested", root.ontology);

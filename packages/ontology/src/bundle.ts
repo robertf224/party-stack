@@ -137,8 +137,7 @@ function entries(path: string, route: readonly string[]) {
         records[key] && literal(source, initializer(records[key]));
     const functions = handlers("functions"),
         actions = handlers("actions");
-    for (const record of [module, functions, actions]) {
-        if (!record) continue;
+    const validateRecord = (record: NonNullable<typeof functions>) => {
         const names = new Set<string>();
         for (const property of record.getProperties()) {
             if (!Node.isPropertyAssignment(property) && !Node.isShorthandPropertyAssignment(property))
@@ -150,14 +149,19 @@ function entries(path: string, route: readonly string[]) {
             if (names.has(name)) throw new Error("Duplicate module property " + name);
             names.add(name);
         }
-    }
+    };
+    for (const record of [module, functions, actions]) if (record) validateRecord(record);
     const render = (name?: string, kind: "functions" | "actions" = "functions") => {
         const property = (kind === "functions" ? functions : actions)?.getProperties().find((p) => {
             if (!Node.isPropertyAssignment(p) && !Node.isShorthandPropertyAssignment(p)) return false;
             const key = p.getNameNode();
             return (Node.isStringLiteral(key) ? key.getLiteralText() : key.getText()) === name;
         });
-        const root = name === undefined ? adapter : initializer(property);
+        let root = name === undefined ? adapter : initializer(property);
+        if (kind === "functions" && root && Node.isObjectLiteralExpression(root)) {
+            validateRecord(root);
+            root = initializer(root.getProperty("run"));
+        }
         if (
             !root ||
             !(Node.isIdentifier(root) || Node.isArrowFunction(root) || Node.isFunctionExpression(root))

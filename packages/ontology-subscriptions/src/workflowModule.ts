@@ -3,7 +3,6 @@ import {
     implementation,
     projected,
     providerOntology,
-    provide,
     type ObjectOf,
 } from "@party-stack/ontology-spec";
 import { caseWhen, eq as equal, and } from "@party-stack/ontology-spec/query";
@@ -149,6 +148,6 @@ const workflows = module({
         return { state, activity: projected(state, { objectTypes: { WorkflowRun: fields } }) };
     },
 });
-const component = provide(workflows, {});
+const component = workflows();
 export const executionRelease = buildModule(component.state);
 export const activitySurface = providerOntology(component.activity);

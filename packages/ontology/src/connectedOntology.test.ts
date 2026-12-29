@@ -1,6 +1,7 @@
 import { connectSchema } from "@party-stack/connect/spec";
 import { makeOntologyBackend } from "@party-stack/ontology-backend";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
+import { adapterProvider } from "@party-stack/ontology-host";
 import { makeHost, type BackendAdapter } from "@party-stack/ontology-host";
 import { makeOntologyServer } from "@party-stack/ontology-server";
 import { schema as s } from "@party-stack/ontology-spec";
@@ -155,7 +156,7 @@ test.each([
             Effect.gen(function* () {
                 const platform = yield* Layer.build(Platform.layer(MemoryRuntime.layer));
                 const host = yield* makeHost({
-                    adapters: { workspace: provider, crm: provider },
+                    providers: [adapterProvider("workspace", provider), adapterProvider("crm", provider)],
                 }).pipe(Effect.provideContext(platform));
                 yield* host.deploy("app", build(module));
                 const app = yield* host.bind("app", workspace);

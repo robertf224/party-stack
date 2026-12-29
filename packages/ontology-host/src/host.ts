@@ -43,24 +43,22 @@ import {
     functionDestinations,
     localEgress,
     egressPins,
-    egressCatalog,
     type LocalEgress,
     type EgressCheck,
-    type EgressProvider,
-    type OwnedEgressProvider,
 } from "./egress.js";
 import { makeInstances } from "./instances.js";
 import { isolatedJavaScript } from "./isolated.js";
 import { makeParentObject, type ReferenceGrant } from "./parentObject.js";
 import { describePlan, type DeploymentPlan } from "./plan.js";
 import { validateContext } from "./policyDefinition.js";
+import { indexProviders, type HostProvider } from "./providers.js";
 import { replicaBackend } from "./replica.js";
 import { activateModule, openModuleOutput, checkInstallation, requiresPersistence } from "./subscriptions.js";
 import type {
     BoundOntology,
+    BackendAdapter,
     Invocation,
     OntologyBinding,
-    BackendAdapter,
     InstanceRequest,
     ReferenceSnapshot,
 } from "./binding.js";
@@ -68,18 +66,28 @@ import type { BackendError, OntologyBackendService } from "@party-stack/ontology
 import type { ModuleContract, EgressReference, OntologyIR } from "@party-stack/ontology-spec";
 
 type Values = Record<string, unknown>;
-export interface HostOptions extends FunctionResolvers {
+/** Only the credential verifier can supply an installer identity. This service
+ * lives outside the candidate release and must also work for a first install. */
+export interface InstallationPolicy<C> {
+    readonly authenticate: (credential: C, name: string) => Effect.Effect<UserId | undefined, BackendError>;
+    /** Decide against the exact release, target, generation and provider grants. */
+    readonly authorize: (
+        user: UserId,
+        plan: DeploymentPlan,
+        operation: "plan" | "deploy"
+    ) => Effect.Effect<boolean, BackendError>;
+}
+export interface HostOptions<C = never> extends Pick<FunctionResolvers, "loadJavaScript"> {
+    /** Without a policy only local bootstrap without a user is possible. */
+    readonly installation?: InstallationPolicy<C>;
     readonly deployments?: Deployments;
-    /** Target-local drivers keyed by adapter binding name. The same ontology can use several. */
-    readonly adapters?: Readonly<Record<string, BackendAdapter>>;
-    readonly egress?: Readonly<Record<string, EgressProvider | OwnedEgressProvider>>;
+    readonly providers?: readonly HostProvider[];
     readonly idleRetentionMs?: number;
 }
-/** Trusted input from authentication, never from a release or RPC argument. */
-interface Installer {
-    readonly user: UserId;
+interface Install<C> {
+    readonly credential?: C;
 }
-export interface Host {
+export interface Host<C = never> {
     /** Store immutable build output without changing a running deployment. */
     readonly publish: Deployments["publish"];
     readonly current: Deployments["current"];
@@ -87,15 +95,15 @@ export interface Host {
     readonly plan: (
         name: string,
         release: ReleaseGraph | string,
-        installer?: Installer
+        options?: Install<C>
     ) => Effect.Effect<DeploymentPlan, BackendError>;
     readonly deploy: (
         ...args:
-            | [plan: DeploymentPlan, installer?: Installer]
+            | [plan: DeploymentPlan, options?: Install<C>]
             | [
                   name: string,
                   release: ReleaseGraph | string,
-                  options?: { readonly expected?: number | null; readonly user?: UserId },
+                  options?: Install<C> & { readonly expected?: number | null },
               ]
     ) => Effect.Effect<Deployment & { readonly changed: boolean }, BackendError>;
     readonly bind: <const C extends ModuleContract>(
@@ -212,22 +220,12 @@ function makeAdapterLoader(load: FunctionResolvers["loadJavaScript"]) {
     });
 }
 
-export const makeHost = Effect.fn("Host.make")(function* (
-    options: HostOptions = {}
-): Effect.fn.Return<Host, BackendError, Scope.Scope | Platform> {
+export const makeHost = Effect.fn("Host.make")(function* <C = never>(
+    options: HostOptions<C> = {}
+): Effect.fn.Return<Host<C>, BackendError, Scope.Scope | Platform> {
     // Reject stale JavaScript callers rather than silently ignoring an admission policy.
     for (const key of Object.keys(options))
-        if (
-            ![
-                "deployments",
-                "adapters",
-                "egress",
-                "loadJavaScript",
-                "externalFunctions",
-                "externalActions",
-                "idleRetentionMs",
-            ].includes(key)
-        )
+        if (!["deployments", "installation", "providers", "loadJavaScript", "idleRetentionMs"].includes(key))
             return yield* failure("InvalidConfiguration", "Unknown host option " + key + ".");
     const ttl = options.idleRetentionMs ?? 60_000;
     if (!Number.isSafeInteger(ttl) || ttl < 0)
@@ -248,10 +246,9 @@ export const makeHost = Effect.fn("Host.make")(function* (
             running = false;
         })
     );
-    const adapters = new Map(
-        Object.entries(options.adapters ?? {}).map(
-            ([name, driver]) => [name, { open: driver.open.bind(driver), version: driver.version }] as const
-        )
+    const { adapters, registry, externalFunctions, externalActions } = yield* attempt(
+        () => indexProviders(options.providers),
+        "Invalid host providers."
     );
     if (platform.executor && options.loadJavaScript)
         return yield* failure(
@@ -260,11 +257,10 @@ export const makeHost = Effect.fn("Host.make")(function* (
         );
     const execution: FunctionResolvers = {
         loadJavaScript: platform.executor ? isolatedJavaScript(platform.executor) : options.loadJavaScript,
-        externalFunctions: options.externalFunctions,
-        externalActions: options.externalActions,
+        externalFunctions,
+        externalActions,
     };
     const loadAdapter = makeAdapterLoader(execution.loadJavaScript);
-    const registry = yield* attempt(() => egressCatalog(options.egress), "Invalid egress provider.");
     const planned = new WeakMap<DeploymentPlan, ReleaseGraph>();
     const prepare = Effect.fnUntraced(function* (
         input: ReleaseGraph | string,
@@ -315,19 +311,51 @@ export const makeHost = Effect.fn("Host.make")(function* (
     });
     // A plan describes the identity that reviewed it. Possession of the plan
     // does not grant authority to deploy under that identity.
-    const installer = (user?: UserId) =>
-        user === undefined ? Effect.succeed(undefined) : attempt(() => userId(user), "Invalid installer.");
-    const plan: Host["plan"] = Effect.fn("Host.plan")(function* (name, input, actor) {
-        const installedBy = yield* installer(actor?.user);
+    const installation = options.installation;
+    const authenticate = Effect.fnUntraced(function* (name: string, settings?: Install<C>) {
+        if (settings && "user" in settings)
+            return yield* failure(
+                "Unauthenticated",
+                "Caller-supplied installer identities are not accepted."
+            );
+        const credential = settings?.credential;
+        if (!installation && credential === undefined) return;
+        if (!installation || credential === undefined)
+            return yield* failure("Unauthenticated", "An installation credential is required.");
+        const user = yield* installation.authenticate(credential, name);
+        if (user === undefined) return yield* failure("Unauthenticated", "Sign in to install.");
+        return yield* attempt(() => userId(user), "Invalid authenticated identity.");
+    });
+    const authorize = Effect.fnUntraced(function* (review: DeploymentPlan, operation: "plan" | "deploy") {
+        if (
+            installation &&
+            (review.installedBy === undefined ||
+                (yield* installation.authorize(review.installedBy, review, operation)) !== true)
+        )
+            return yield* failure("Forbidden", "Installation is not allowed.");
+    });
+    const review = Effect.fnUntraced(function* (
+        name: string,
+        input: ReleaseGraph | string,
+        installedBy?: UserId
+    ) {
         const { graph, pins, egress } = yield* prepare(input, installedBy);
         for (const release of Object.values(graph.releases)) yield* preflightRelease(release, execution);
         const { previous, result } = yield* catalog.preview(name, graph, pins, egress, installedBy);
         const old = previous ? yield* catalog.resolve(previous.release) : undefined;
         const output = describePlan(result, graph, previous, old);
+        return { output, graph };
+    });
+    const plan: Host<C>["plan"] = Effect.fn("Host.plan")(function* (name, input, settings) {
+        const installedBy = yield* authenticate(name, settings);
+        const { output, graph } = yield* review(name, input, installedBy);
+        yield* authorize(output, "plan");
         planned.set(output, graph);
         return output;
     });
-    const deploy: Host["deploy"] = Effect.fn("Host.deploy")(function* (...args: Parameters<Host["deploy"]>) {
+    const deploy: Host<C>["deploy"] = Effect.fn("Host.deploy")(function* (
+        ...args: Parameters<Host<C>["deploy"]>
+    ) {
         const [first, releaseOrId, settings] = args;
         const reviewed = typeof first === "string" ? undefined : first;
         const input = reviewed
@@ -338,27 +366,40 @@ export const makeHost = Effect.fn("Host.make")(function* (
         if (input === undefined)
             return yield* failure("InvalidConfiguration", "Expected a deployment plan from this host.");
         const name = typeof first === "string" ? first : first.name;
-        const expected = reviewed ? reviewed.expected : settings?.expected;
-        const installedBy = yield* installer(
-            !reviewed
-                ? settings?.user
-                : typeof releaseOrId === "object" && "user" in releaseOrId
-                  ? releaseOrId.user
-                  : undefined
-        );
+        const credentials = !reviewed
+            ? settings
+            : typeof releaseOrId === "object" && !("nodes" in releaseOrId)
+              ? releaseOrId
+              : undefined;
+        const installedBy = yield* authenticate(name, credentials);
         if (reviewed && reviewed.installedBy !== installedBy)
             return yield* failure("Forbidden", "Deploy a reviewed plan as the user who planned it.");
-        const { graph, pins, egress } = yield* prepare(input, installedBy);
+        const direct = !reviewed && installation ? yield* review(name, input, installedBy) : undefined;
+        const candidate = reviewed ?? direct?.output;
+        const expected = reviewed
+            ? reviewed.expected
+            : settings?.expected !== undefined
+              ? settings.expected
+              : candidate?.expected;
+        if (candidate && expected !== candidate.expected)
+            return yield* failure("ViewReplaced", "The target changed.");
+        if (candidate) yield* authorize(candidate, "deploy");
+        const { graph, pins, egress } = yield* prepare(direct?.graph ?? input, installedBy);
         for (const bundle of Object.values(graph.releases)) yield* resolveRelease(bundle, execution);
         for (const { implementation } of Object.values(graph.nodes))
             if (implementation.kind === "adapter" && "artifact" in implementation)
                 yield* loadAdapter(graph, implementation);
-        const release = yield* catalog.publish(graph);
-        return yield* Effect.scoped(
-            Effect.flatMap(RcMap.get(locks, name), (lock) =>
-                lock.write(catalog.activate(name, release, expected, pins, egress, installedBy))
-            )
-        );
+        const commit = Effect.gen(function* () {
+            // A queued writer can outlive a session or an administrator grant.
+            if (installation && candidate) {
+                if (installedBy !== (yield* authenticate(name, credentials)))
+                    return yield* failure("Forbidden", "The installing account changed.");
+                yield* authorize(candidate, "deploy");
+            }
+            const release = yield* catalog.publish(graph);
+            return yield* catalog.activate(name, release, expected, pins, egress, installedBy);
+        });
+        return yield* Effect.scoped(Effect.flatMap(RcMap.get(locks, name), (lock) => lock.write(commit)));
     });
 
     const open = Effect.fn("Host.get")(function* (path: Path): Effect.fn.Return<

@@ -11,6 +11,7 @@ import { MemoryRuntime, Platform } from "@party-stack/runtime";
 import { Effect, Stream } from "effect";
 import { TestClock } from "effect/testing";
 import { expect } from "vite-plus/test";
+import { authenticatedHost, session } from "./installation.fixture.js";
 import { makeHost } from "./index.js";
 
 const id = s.string();
@@ -188,7 +189,7 @@ it.effect.each([true, false])(
 
 it.effect("an unprovisioned installer cannot create managed objects on first open", () =>
     Effect.gen(function* () {
-        const host = yield* makeHost();
+        const host = yield* authenticatedHost();
         const trigger = onEnter(
             queryBuilder<typeof app.Type>()
                 .from({ t: "Task" })
@@ -199,7 +200,7 @@ it.effect("an unprovisioned installer cannot create managed objects on first ope
         const install = build(
             implementation({ ontology: app, objects: { Rule: [{ id: "installed", trigger }] } })
         );
-        const installer = { user: "alice" };
+        const installer = session("alice");
         yield* host.deploy("tenant", install, installer);
         const binding = yield* host.bind("tenant", app);
         expect(yield* Effect.isFailure(binding.get({}))).toBe(true);

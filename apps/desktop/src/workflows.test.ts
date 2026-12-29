@@ -92,8 +92,15 @@ test.each(["manual", "automatic"])(
                 ? expected.map((parameters, i) => ({ id: "accept-" + i, name: "request", parameters }))
                 : [{ id: "queue", name: "enqueue", parameters: {} }];
         const boot = Effect.gen(function* () {
-            const host = yield* makeHost();
-            yield* host.deploy("apps", release, { user: "installer" });
+            const credential = Symbol();
+            const host = yield* makeHost({
+                installation: {
+                    authenticate: (token: symbol) =>
+                        Effect.succeed(token === credential ? "installer" : undefined),
+                    authorize: (user, plan) => Effect.succeed(user === "installer" && plan.name === "apps"),
+                },
+            });
+            yield* host.deploy("apps", release, { credential });
             const view = yield* (yield* host.bind("apps", catalog)).get({ user: "editor" });
             const worker = yield* (yield* host.bind("apps", catalog)).get({ user: "installer" });
             const dashboard = yield* (mode === "manual" ? view : worker).openExport(workflowOntology);

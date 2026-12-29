@@ -1,4 +1,5 @@
 import { BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
+import { adapterProvider } from "@party-stack/ontology-host";
 import { makeHost } from "@party-stack/ontology-host";
 import { adapter, implementation, provide, cachedProxy, schema as s } from "@party-stack/ontology-spec";
 import { selectField, field, sub } from "@party-stack/ontology-spec/query/ir";
@@ -164,8 +165,8 @@ test("a chunked function upload remains bound to the same view across independen
                 });
                 let binds = 0;
                 const host = yield* makeHost({
-                    adapters: {
-                        media: {
+                    providers: [
+                        adapterProvider("media", {
                             version: "1",
                             open: ({ partition }) =>
                                 Effect.succeed(
@@ -183,8 +184,8 @@ test("a chunked function upload remains bound to the same view across independen
                                             ),
                                     })
                                 ),
-                        },
-                    },
+                        }),
+                    ],
                 });
                 yield* host.deploy("images", build(adapter(media, "media")));
                 const files = yield* host.bind("images", media);

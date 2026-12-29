@@ -7,8 +7,7 @@ import * as NodeRuntime from "@party-stack/node-runtime";
 import { CurrentUser } from "@party-stack/ontology-backend/policy";
 import { liveQuery, materializeQuery, objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
-import { makeHost } from "@party-stack/ontology-host";
-import { provide } from "@party-stack/ontology-spec";
+import { makeHost, type HostOptions } from "@party-stack/ontology-host";
 import { eq, literal, user } from "@party-stack/ontology-spec/query/ir";
 import { build } from "@party-stack/ontology-storage/module";
 import { makeMemoryEncryptionKeyring, Platform, Runtime } from "@party-stack/runtime";
@@ -17,28 +16,35 @@ import { TestClock } from "effect/testing";
 import { Temporal } from "temporal-polyfill";
 
 const installer = { user: "installer" };
+const session = { credential: Symbol() };
+const testHost = (options: Omit<HostOptions, "installation">) =>
+    makeHost({
+        ...options,
+        installation: {
+            authenticate: (credential: symbol) =>
+                Effect.succeed(credential === session.credential ? installer.user : undefined),
+            authorize: () => Effect.succeed(true),
+        },
+    });
 const {
     connections,
     providers,
     activity: runHistory,
-} = provide(
-    connectModule({
-        manage: eq(user(), literal(installer.user)),
-        use: literal(true),
-        instances: [{ id: "crm", title: "Demo", service: "demo", instanceUrl: "https://crm.example.test" }],
-        applications: [
-            {
-                id: "sync",
-                title: "Service",
-                serviceInstance: "crm",
-                clientId: "demo",
-                flow: "client-credentials",
-                refreshBeforeMs: 1000,
-            },
-        ],
-    }),
-    {}
-);
+} = connectModule({
+    manage: eq(user(), literal(installer.user)),
+    use: literal(true),
+    instances: [{ id: "crm", title: "Demo", service: "demo", instanceUrl: "https://crm.example.test" }],
+    applications: [
+        {
+            id: "sync",
+            title: "Service",
+            serviceInstance: "crm",
+            clientId: "demo",
+            flow: "client-credentials",
+            refreshBeforeMs: 1000,
+        },
+    ],
+});
 
 it.effect(
     "a cold SQLite host renews under the installer when a different account opens it after the deadline",
@@ -63,7 +69,7 @@ it.effect(
             const open = (at: number) =>
                 Effect.gen(function* () {
                     yield* TestClock.setTime(at);
-                    const host = yield* makeHost(
+                    const host = yield* testHost(
                         yield* providers({
                             oauth: () =>
                                 Effect.succeed({
@@ -85,7 +91,7 @@ it.effect(
                                 }),
                         })
                     );
-                    if (!at) yield* host.deploy("crm", build(connections), installer);
+                    if (!at) yield* host.deploy("crm", build(connections), session);
                     const binding = yield* host.bind("crm", connections.ontology);
                     if (at) {
                         const other = yield* binding.get({ user: "member" });

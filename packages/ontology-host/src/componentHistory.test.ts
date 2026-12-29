@@ -13,6 +13,7 @@ import {
 } from "@party-stack/ontology-storage/module";
 import { MemoryRuntime, Platform, Runtime } from "@party-stack/runtime";
 import { Effect } from "effect";
+import { authenticatedHost, session } from "./installation.fixture.js";
 import { activateModule } from "./subscriptions.js";
 import { makeHost } from "./index.js";
 
@@ -111,16 +112,16 @@ const releaseWith = (points?: number) =>
     owned(compose({ id: "game", imports: { game: scoreRelease(points), levels } }));
 it.effect("a managed row can migrate, update and retire when a sibling is installed", ({ expect }) =>
     Effect.gen(function* () {
-        const site = yield* makeHost();
+        const site = yield* authenticatedHost();
         const user = { user: "installer" };
-        yield* site.deploy("game", build(configured), user);
+        yield* site.deploy("game", build(configured), session(user.user));
         const old = yield* (yield* site.bind("game", scores)).get(user);
         expect((yield* old.backend.query(objectSubset("Score"))).rows).toMatchObject([
             { value: { points: "31" } },
         ]);
         for (const points of [31, 42, undefined]) {
             const bundle = releaseWith(points);
-            yield* site.deploy("game", build(bundle), user);
+            yield* site.deploy("game", build(bundle), session(user.user));
             const current = yield* (yield* site.bind("game", bundle.ontology)).get(user);
             const rows = (yield* current.backend.query(objectSubset("Score"))).rows;
             expect(rows.map((r) => r.value)).toEqual(points === undefined ? [] : [{ id: "one", points }]);

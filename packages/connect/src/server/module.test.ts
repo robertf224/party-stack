@@ -1,14 +1,13 @@
 import { CurrentUser } from "@party-stack/ontology-backend/policy";
 import { liveQuery, materializeQuery, objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
-import { makeHost, type BoundOntology } from "@party-stack/ontology-host";
+import { makeHost, type HostOptions, type BoundOntology } from "@party-stack/ontology-host";
 import {
     type EgressReference,
     compose,
     owned,
     implementation,
     schema as s,
-    provide,
 } from "@party-stack/ontology-spec";
 import { deleteObject } from "@party-stack/ontology-spec/program";
 import { eq, field, selectField, sub, literal, user } from "@party-stack/ontology-spec/query/ir";
@@ -47,12 +46,22 @@ const options = {
     use: literal(true),
 };
 const caller = { user: "admin" };
+const install = { credential: Symbol() };
+const testHost = (options: Omit<HostOptions, "installation">) =>
+    makeHost({
+        ...options,
+        installation: {
+            authenticate: (credential: symbol) =>
+                Effect.succeed(credential === install.credential ? caller.user : undefined),
+            authorize: () => Effect.succeed(true),
+        },
+    });
 const tick = Temporal.Instant.fromEpochMilliseconds;
 const start = Effect.fnUntraced(function* (
     lostReply = false,
     beforeRefresh: Effect.Effect<void> = Effect.void
 ) {
-    const { connections, providers } = provide(connectModule(options), {});
+    const { connections, providers } = connectModule(options);
     const graph = decodeGraph(encodeGraph(build(connections)));
     const requests: unknown[] = [];
     const token = (grant: string) =>
@@ -91,9 +100,9 @@ const start = Effect.fnUntraced(function* (
                 exchange: () => token("exchange"),
             }),
     });
-    const host = yield* makeHost(bindings);
-    const plan = yield* host.plan("crm", graph, caller);
-    yield* host.deploy("crm", graph, caller);
+    const host = yield* testHost(bindings);
+    const plan = yield* host.plan("crm", graph, install);
+    yield* host.deploy("crm", graph, install);
     const binding = yield* host.bind("crm", connections.ontology);
     const admin = (yield* binding.get(caller)).backend;
     const session = Effect.fnUntraced(function* (id: string) {
@@ -295,10 +304,10 @@ for (const remove of [true, false])
         "a directory and Connect share an authority and check the installer on wake " +
             (remove ? "after removal" : "while active"),
         Effect.gen(function* () {
-            const { connections, providers } = provide(connectModule(options), {});
+            const { connections, providers } = connectModule(options);
             const workspace = owned(compose({ id: "workspace", imports: { people, connections } }));
             let calls = 0;
-            const host = yield* makeHost(
+            const host = yield* testHost(
                 yield* providers({
                     oauth: () =>
                         Effect.succeed({
@@ -314,12 +323,12 @@ for (const remove of [true, false])
                 })
             );
             const { objects: _managed, ...bootstrap } = workspace;
-            yield* host.deploy("workspace", build(bootstrap));
+            yield* host.deploy("workspace", build(bootstrap), install);
             const binding = yield* host.bind("workspace", workspace.ontology);
             const signup = yield* binding.get({});
             for (const id of ["admin", "alice"])
                 yield* signup.backend.applyAction({ id, name: "signup", parameters: { id } });
-            yield* host.deploy("workspace", build(workspace), caller);
+            yield* host.deploy("workspace", build(workspace), install);
             const anonymous = yield* binding.get({});
             expect(
                 yield* Effect.result(anonymous.backend.query(objectSubset("OAuthApplication")))
@@ -420,16 +429,13 @@ testHosted(
             { ...service, service: "missing" },
             { ...service, instanceUrl: "http://crm.example.test" },
         ]) {
-            const { providers } = provide(
-                connectModule({
-                    ...options,
-                    instances: [target],
-                    egress: {
-                        crm: { objectType: "ApiKeyConnection", version: "one", serviceInstance: target.id },
-                    },
-                }),
-                {}
-            );
+            const { providers } = connectModule({
+                ...options,
+                instances: [target],
+                egress: {
+                    crm: { objectType: "ApiKeyConnection", version: "one", serviceInstance: target.id },
+                },
+            });
             const result = yield* Effect.flip(
                 providers({
                     services: [{ service: "test", acquire: () => Effect.die("must not run") }],
@@ -447,7 +453,7 @@ test("a slot has a single destination, including after combination and release e
     const mutable = { ...crm, pathPrefix: "/api" };
     const declaration = connectModule({ ...options, egress: { crm: mutable } });
     mutable.pathPrefix = "/";
-    const { connections } = provide(declaration, {});
+    const { connections } = declaration;
     const graph = decodeGraph(encodeGraph(build(connections)));
     expect(graph.nodes[graph.root]!.egress?.crm).toMatchObject({ pathPrefix: "/api", methods: ["GET"] });
     const another = implementation({
@@ -466,10 +472,10 @@ test("a slot has a single destination, including after combination and release e
     );
 });
 const accessDeployment = Effect.fnUntraced(function* () {
-    const { connections, providers } = provide(
-        connectModule({ ...options, egress: { crm: { ...crm, pathPrefix: "/api", methods: ["GET"] } } }),
-        {}
-    );
+    const { connections, providers } = connectModule({
+        ...options,
+        egress: { crm: { ...crm, pathPrefix: "/api", methods: ["GET"] } },
+    });
     const assembly = owned(
         compose({
             id: "directory",
@@ -487,7 +493,7 @@ const accessDeployment = Effect.fnUntraced(function* () {
         })
     );
     const calls: { url: string; key: string }[] = [];
-    const host = yield* makeHost(
+    const host = yield* testHost(
         yield* providers({
             services: [
                 {
@@ -506,7 +512,7 @@ const accessDeployment = Effect.fnUntraced(function* () {
             ],
         })
     );
-    yield* host.deploy("saved", decodeGraph(encodeGraph(build(assembly))), caller);
+    yield* host.deploy("saved", decodeGraph(encodeGraph(build(assembly))), install);
     const binding = yield* host.bind("saved", assembly.ontology);
     const admin = yield* binding.get(caller);
     const alice = yield* binding.get({ user: "alice" });
@@ -523,7 +529,7 @@ const accessDeployment = Effect.fnUntraced(function* () {
         name: "setApiKeyAccess",
         parameters: {
             connection,
-            access: allow ? { crm: { egress: "crm" } } : {},
+            allow: allow ? ["crm"] : [],
         },
     });
     const document = {
@@ -550,6 +556,16 @@ testHosted(
         };
         expect(yield* Effect.isFailure(alice.egress!.open(forged))).toBe(true);
         expect(yield* Effect.isFailure(alice.backend.applyAction(approve("self")))).toBe(true);
+        for (const allow of [["other"], [{ egress: "crm" }], null]) {
+            expect(
+                yield* Effect.isFailure(
+                    admin.backend.applyAction({
+                        ...approve("unregistered"),
+                        parameters: { connection, allow },
+                    })
+                )
+            ).toBe(true);
+        }
         yield* admin.backend.applyAction(approve("grant"));
         const [result] = (yield* rows).rows as [{ access: { crm: EgressReference } }];
         expect(JSON.stringify(result)).not.toContain("sensitive");
@@ -574,11 +590,11 @@ testHosted(
     "a hosted HTTP request can renew its own token but a new login must be approved again",
     Effect.gen(function* () {
         const egress = { crm: { ...crm, objectType: "OAuthConnection" } } as const;
-        const { connections, providers } = provide(connectModule({ ...options, egress }), {});
+        const { connections, providers } = connectModule({ ...options, egress });
         const graph = build(connections);
         const calls: string[] = [];
         let issued = 0;
-        const host = yield* makeHost(
+        const host = yield* testHost(
             yield* providers({
                 services: [
                     {
@@ -607,7 +623,7 @@ testHosted(
                 ],
             })
         );
-        yield* host.deploy("crm", graph, caller);
+        yield* host.deploy("crm", graph, install);
         const admin = yield* (yield* host.bind("crm", connections.ontology)).get(caller);
         const login = (id: string) =>
             admin.backend.applyAction({
@@ -622,7 +638,7 @@ testHosted(
             name: "setOAuthAccess",
             parameters: {
                 connection: connectionId,
-                access: { crm: { egress: "crm" } },
+                allow: ["crm"],
             },
         });
         const handle = {

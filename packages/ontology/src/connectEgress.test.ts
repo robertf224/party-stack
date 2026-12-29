@@ -3,6 +3,7 @@ import { makeConnectManager } from "@party-stack/connect";
 import { connectEgress } from "@party-stack/connect/server";
 import { connectSchema } from "@party-stack/connect/spec";
 import { BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
+import { adapterProvider, egressProvider } from "@party-stack/ontology-host";
 import { makeHost } from "@party-stack/ontology-host";
 import { schema as s } from "@party-stack/ontology-spec";
 import { SourcedEgressReference } from "@party-stack/ontology-spec/effect";
@@ -228,14 +229,18 @@ for (const kind of ["function", "adapter"] as const)
                                     })
                                 );
                     const host = yield* makeHost({
-                        adapters: {
-                            inventory: {
+                        providers: [
+                            adapterProvider("inventory", {
                                 version: "1",
                                 open: ({ deployment }) =>
                                     Effect.map(resolve({ deployment: deployment.name }), (m) => m.backend),
-                            },
-                        },
-                        egress: { directory: connectEgress({ version: "1", source, instance, resolve }) },
+                            }),
+                            egressProvider(
+                                "directory",
+                                connectEgress({ version: "1", source, instance, resolve })
+                            ),
+                        ],
+
                         loadJavaScript: (artifact) =>
                             Effect.succeed(
                                 artifact.kind === "adapter" ? { default: driver.adapter } : handlers.functions
@@ -334,19 +339,25 @@ for (const change of [
                 },
             };
             const host = yield* makeHost({
-                adapters: { inventory: { version: "1", open: () => Effect.succeed(tenant.backend) } },
-                egress: {
-                    directory: connectEgress({
+                providers: [
+                    adapterProvider("inventory", {
                         version: "1",
-                        source,
-                        instance,
-                        resolve: () =>
-                            Effect.succeed({
-                                store: tenant.store,
-                                connections: { acquire: () => Effect.succeed(delayed) },
-                            }),
+                        open: () => Effect.succeed(tenant.backend),
                     }),
-                },
+                    egressProvider(
+                        "directory",
+                        connectEgress({
+                            version: "1",
+                            source,
+                            instance,
+                            resolve: () =>
+                                Effect.succeed({
+                                    store: tenant.store,
+                                    connections: { acquire: () => Effect.succeed(delayed) },
+                                }),
+                        })
+                    ),
+                ],
             });
             yield* host.deploy("live", build(combined));
             const view = yield* (yield* host.bind("live", inventory)).get({ user: "alice" });

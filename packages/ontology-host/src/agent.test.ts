@@ -2,7 +2,7 @@ import { it } from "@effect/vitest";
 import { materializeQuery } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { makeReplica } from "@party-stack/ontology-replica";
-import { compose, implementation, provide, egress, schema as s } from "@party-stack/ontology-spec";
+import { compose, implementation, egress, schema as s } from "@party-stack/ontology-spec";
 import { user, compileQuery, queryBuilder, count, eq as equals } from "@party-stack/ontology-spec/query";
 import {
     user as principal,
@@ -18,6 +18,7 @@ import { workflowActivity, workflowOntology } from "@party-stack/ontology-subscr
 import { MemoryRuntime, Platform, RuntimePartition } from "@party-stack/runtime";
 import { Effect, Stream } from "effect";
 import { TestClock } from "effect/testing";
+import { egressProvider } from "./index.js";
 import { makeHost } from "./index.js";
 
 const chat = s.ontology({
@@ -56,64 +57,58 @@ const chat = s.ontology({
         actions: ["ask", "save"].map((actionType) => ({ actionType, check: literal(true) })),
     },
 });
-const access = { respond: ["model"] } as const;
 const agent = module({
-    imports: { model: "egress" },
+    imports: { model: egress({ methods: ["POST"] }) },
     build({ model }) {
-        const messages = provide(
-            implementation({
-                ontology: chat,
-                egress: access,
-                functions: { respond: { javascript: "respond" } },
-                actions: {
-                    ask: {
-                        workflow: ({ parameters, call, applyAction }) => {
-                            const text = call("respond", { prompt: parameters.prompt });
-                            applyAction("save", { id: parameters.id, text });
-                        },
+        const messages = implementation({
+            ontology: chat,
+            functions: { respond: { imports: { model }, run: { javascript: "respond" } } },
+            actions: {
+                ask: {
+                    workflow: ({ parameters, call, applyAction }) => {
+                        const text = call("respond", { prompt: parameters.prompt });
+                        applyAction("save", { id: parameters.id, text });
                     },
                 },
-            }),
-            { model }
-        );
+            },
+        });
         return { messages, activity: workflowActivity(messages) };
     },
 });
-const code = implementation({
-    ontology: chat,
-    egress: access,
-    functions: {
-        respond: ({ prompt }, { ontology, env }) =>
-            Effect.gen(function* () {
-                const model = yield* ontology.effect.egress.open(env.model);
-                const result = yield* model.fetch("/reply", { method: "POST", body: prompt });
-                return yield* Effect.promise(() => result.text());
-            }),
-    },
-});
-
-const launch = Effect.gen(function* () {
-    const bindings = provide(agent, { model: egress("inference", { methods: ["POST"] }) });
-    const app = compose({ id: "assistant", imports: bindings });
-    const graph = decodeGraph(encodeGraph(build(app)));
-    const calls: unknown[] = [];
-    const host = yield* makeHost({
-        loadJavaScript: () => Effect.succeed(code.functions),
-        egress: {
-            inference: {
-                version: "one",
-                origin: "https://model.example",
-                fetch: (request, grant) =>
+const modelHandler = (model: import("@party-stack/ontology-spec").EgressBinding) =>
+    implementation({
+        ontology: chat,
+        functions: {
+            respond: {
+                imports: { model },
+                run: ({ prompt }, { ontology, env }) =>
                     Effect.gen(function* () {
-                        calls.push([
-                            request.url,
-                            grant.principal,
-                            yield* Effect.promise(() => request.text()),
-                        ]);
-                        return new Response("Hello");
+                        const target = yield* ontology.effect.egress.open(env.model);
+                        const result = yield* target.fetch("/reply", { method: "POST", body: prompt });
+                        return yield* Effect.promise(() => result.text());
                     }),
             },
         },
+    });
+
+const launch = Effect.gen(function* () {
+    const calls: unknown[] = [];
+    const model = egressProvider("inference", {
+        version: "one",
+        limits: { methods: ["POST"], pathPrefix: "/reply" },
+        origin: "https://model.example",
+        fetch: (request, grant) =>
+            Effect.gen(function* () {
+                calls.push([request.url, grant.principal, yield* Effect.promise(() => request.text())]);
+                return new Response("Hello");
+            }),
+    });
+    const bindings = agent({ model: model.binding });
+    const app = compose({ id: "assistant", imports: bindings });
+    const graph = decodeGraph(encodeGraph(build(app)));
+    const host = yield* makeHost({
+        loadJavaScript: () => Effect.succeed(modelHandler(model.binding).functions),
+        providers: [model],
     });
     yield* host.deploy("agent", graph);
     const binding = yield* host.bind("agent", app.ontology);

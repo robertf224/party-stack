@@ -1,8 +1,15 @@
+export {
+    adapterProvider,
+    actionProvider,
+    functionProvider,
+    egressProvider,
+    type HostProvider,
+} from "./providers.js";
 export type { EgressProvider, OwnedEgressProvider, EgressTarget, EgressGrant } from "./egress.js";
 export type { DeploymentPlan, PlannedModule } from "./plan.js";
 export type { UserId } from "@party-stack/ontology-spec/utils";
 export { bindingReader } from "./authorization.js";
-export { makeHost, type Host, type HostOptions } from "./host.js";
+export { makeHost, type Host, type HostOptions, type InstallationPolicy } from "./host.js";
 export {
     type BoundOntology,
     type Invocation,

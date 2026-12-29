@@ -1,5 +1,5 @@
 import { combineImplementations } from "./combine.js";
-import { declaredEgress, fixedEgress, type EgressBinding } from "./egress.js";
+import { declaredEgress, fixedEgress, type EgressBinding, type EgressRequirement } from "./egress.js";
 import { linkTypeId, validate, type OntologyIR, type TypeDef } from "./ir/index.js";
 import { immutableDefinition, type OntologyImplementation, type ModuleRelease } from "./module.js";
 import { aliasSurface, type ContractAliases } from "./utils/aliases.js";
@@ -244,19 +244,18 @@ export function alias<
  * chosen at deployment and its reachable dependencies enter a release. */
 declare const expectedOntology: unique symbol;
 /** Type witness for a contract checked by the module assembler. */
-export type ModuleRequirements = Readonly<Record<string, ModuleContract | "egress">>;
+export type ModuleRequirements = Readonly<Record<string, ModuleContract | EgressRequirement>>;
 export type ModuleArguments<I extends ModuleRequirements> = {
-    readonly [K in keyof I]: I[K] extends "egress" ? EgressBinding : ModuleProvider;
+    readonly [K in keyof I]: I[K] extends EgressRequirement ? EgressBinding : ModuleProvider;
 };
 export type ModuleInputs<I extends ModuleRequirements> = {
     readonly [K in keyof I]: I[K] extends ModuleContract
         ? ModuleProvider & { readonly [expectedOntology]: ContractIR<I[K]> }
         : EgressBinding;
 };
-export interface Module<I extends ModuleRequirements, Out> {
-    readonly imports: I;
-    readonly assemble: (inputs: ModuleArguments<I>) => Out;
-}
+export type Module<I extends ModuleRequirements, Out> = { readonly imports: I } & (keyof I extends never
+    ? () => Out
+    : <const B extends ModuleArguments<I>>(inputs: B & Record<Exclude<keyof B, keyof I>, never>) => Out);
 
 export function providerOntology(provider: ModuleProvider): OntologyIR {
     if ("manifest" in provider) return exportedOntology(provider.manifest.ontology);
@@ -675,12 +674,6 @@ function capture(module: ModuleNode, self: ModuleSelf, supplied: Readonly<Record
     return { bindings, locals };
 }
 
-/** Assemble a package with all of its inputs. Its exports are ordinary
- * resources. There is no implicitly installed or privileged root. */
-export function provide<const I extends ModuleRequirements, Out, const B extends ModuleArguments<I>>(
-    module: Module<I, Out>,
-    bindings: B & Record<Exclude<keyof B, keyof I>, never>
-): Out;
 /** Fill any subset of the named imports. A callback also introduces a lexical
  * scope. A plain map continues to instantiate each occurrence independently. */
 export function provide<const M extends ModuleNode, const B extends Readonly<Record<string, ModuleBinding>>>(
@@ -692,15 +685,11 @@ export function provide<const M extends ModuleNode, const B extends Readonly<Rec
     assemble: (scope: { readonly self: ModuleSelf<SelectionFor<M>> }) => CheckedBindings<M, B>
 ): Provided<M, B>;
 export function provide(
-    module: ModuleNode | Module<ModuleRequirements, unknown>,
+    module: ModuleNode,
     input:
         | Readonly<Record<string, ModuleBinding>>
         | ((scope: { readonly self: ModuleSelf }) => Readonly<Record<string, ModuleBinding>>)
 ): unknown {
-    if ("assemble" in module) {
-        if (typeof input === "function") throw new TypeError("Expected module inputs.");
-        return module.assemble(input as ModuleArguments<ModuleRequirements>);
-    }
     const scope = Symbol();
     const ir = "release" in module ? module.release.manifest.ontology : module.ontology;
     const self = Object.freeze({

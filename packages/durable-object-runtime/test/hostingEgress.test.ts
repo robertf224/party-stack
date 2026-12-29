@@ -1,4 +1,5 @@
 import { BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
+import { egressProvider, adapterProvider } from "@party-stack/ontology-host";
 import { makeHost, type EgressProvider } from "@party-stack/ontology-host";
 import { adapter, implementation as makeImplementation, provide, egress } from "@party-stack/ontology-spec";
 import { eq, field, literal, selectField, sub } from "@party-stack/ontology-spec/query/ir";
@@ -84,13 +85,14 @@ it("a hosted function uses private and projected grants without trusting the obj
     await Effect.runPromise(
         Effect.gen(function* () {
             const host = yield* makeHost({
-                egress: {
-                    directory: service,
-                    saved: { ...service, source: { objectType: "Account", property: "egress" } },
-                },
-                adapters: {
-                    reader: durableObjectProvider(namespace, release.id),
-                    inventory: {
+                providers: [
+                    egressProvider("directory", service),
+                    egressProvider("saved", {
+                        ...service,
+                        source: { objectType: "Account", property: "egress" },
+                    }),
+                    adapterProvider("reader", durableObjectProvider(namespace, release.id)),
+                    adapterProvider("inventory", {
                         version: "1",
                         open: ({ partition, ontology: ir }) =>
                             Effect.succeed(
@@ -111,8 +113,8 @@ it("a hosted function uses private and projected grants without trusting the obj
                                     executeFunction: () => Effect.die("no functions"),
                                 })
                             ),
-                    },
-                },
+                    }),
+                ],
             });
             const name = crypto.randomUUID();
             yield* host.deploy(name, graph);

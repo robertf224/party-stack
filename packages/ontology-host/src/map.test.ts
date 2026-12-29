@@ -16,6 +16,7 @@ import { MemoryRuntime, Platform } from "@party-stack/runtime";
 import { Effect } from "effect";
 import { expect } from "vite-plus/test";
 import { providerEnvironment } from "./projection.js";
+import { adapterProvider, functionProvider } from "./index.js";
 import { makeHost, type BackendAdapter } from "./index.js";
 
 const coordinates = { x: s.integer(), y: s.integer(), zoom: s.integer() };
@@ -116,9 +117,10 @@ it.live(
                     }),
             };
             const host = yield* makeHost({
-                adapters: { tile: terrain, atlas: directory },
-                externalFunctions: {
-                    around: {
+                providers: [
+                    adapterProvider("tile", terrain),
+                    adapterProvider("atlas", directory),
+                    functionProvider("around", {
                         version: "1",
                         run: (_tx, params) =>
                             Effect.scoped(
@@ -175,8 +177,8 @@ it.live(
                                     );
                                 })
                             ),
-                    },
-                },
+                    }),
+                ],
             });
             for (const tenant of ["red", "blue"]) yield* host.deploy(tenant, graph);
             const visit = (tenant: string, player: string, x: number) =>

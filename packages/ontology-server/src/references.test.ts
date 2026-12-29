@@ -3,6 +3,7 @@ import * as BrowserWorkerRunner from "@effect/platform-browser/BrowserWorkerRunn
 import { makeOntologyBackend } from "@party-stack/ontology-backend";
 import { objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
+import { adapterProvider } from "@party-stack/ontology-host";
 import { makeHost, makeReplicaHost } from "@party-stack/ontology-host";
 import {
     adapter,
@@ -96,8 +97,8 @@ test.each(["http", "local", "worker"])(
                 Effect.gen(function* () {
                     const calls: unknown[] = [];
                     const host = yield* makeHost({
-                        adapters: {
-                            media: {
+                        providers: [
+                            adapterProvider("media", {
                                 version: "1",
                                 open: ({ partition, reference, principal }) =>
                                     Effect.sync(() => {
@@ -116,8 +117,8 @@ test.each(["http", "local", "worker"])(
                                                 ),
                                         });
                                     }),
-                            },
-                        },
+                            }),
+                        ],
                     });
                     yield* host.deploy("files", build(app));
                     const binding = yield* host.bind("files", library);
@@ -232,12 +233,12 @@ test("identical public contexts cannot cross hidden accounts, even on a shared s
         Effect.scoped(
             Effect.gen(function* () {
                 const host = yield* makeHost({
-                    adapters: {
-                        media: {
+                    providers: [
+                        adapterProvider("media", {
                             version: "1",
                             open: () => Effect.die("stale account must not activate the child"),
-                        },
-                    },
+                        }),
+                    ],
                 });
                 yield* host.deploy("empty", build(albums));
                 const binding = yield* host.bind("empty", album);
@@ -272,7 +273,12 @@ test("a device reopens offline and may change its authorized route without chang
             Effect.gen(function* () {
                 const account = { tenant: "red", user: "alice" };
                 const host = yield* makeHost({
-                    adapters: { media: { version: "1", open: () => Effect.die("no media should open") } },
+                    providers: [
+                        adapterProvider("media", {
+                            version: "1",
+                            open: () => Effect.die("no media should open"),
+                        }),
+                    ],
                 });
                 yield* host.deploy("photos", build(app));
                 const binding = yield* host.bind("photos", library);

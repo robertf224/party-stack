@@ -8,6 +8,7 @@ import { build } from "@party-stack/ontology-storage/module";
 import { MemoryRuntime, Platform } from "@party-stack/runtime";
 import { Effect, Stream } from "effect";
 import { expect } from "vite-plus/test";
+import { egressProvider, functionProvider } from "./index.js";
 import { makeHost } from "./index.js";
 
 const signature = s.functionSignature({ parameters: {}, returnType: s.stream(s.string()) });
@@ -94,8 +95,8 @@ it.live(
                 },
             });
             const host = yield* makeHost({
-                egress: {
-                    model: {
+                providers: [
+                    egressProvider("model", {
                         version: "1",
                         origin: "https://model.example",
                         fetch: (req) =>
@@ -103,8 +104,8 @@ it.live(
                                 calls.push(new URL(req.url).pathname);
                                 return new Response("token");
                             }),
-                    },
-                },
+                    }),
+                ],
                 loadJavaScript: () => Effect.succeed(handlers.functions),
             });
             yield* host.deploy("assistant", graph);
@@ -148,9 +149,12 @@ it.effect("external streams see the bound account, including when consumed from 
     Effect.gen(function* () {
         const service = s.ontology({ id: "identity", user: s.string(), functions: { who: signature } });
         const host = yield* makeHost({
-            externalFunctions: {
-                account: { version: "1", run: () => Stream.fromEffect(Effect.map(CurrentUser, String)) },
-            },
+            providers: [
+                functionProvider("account", {
+                    version: "1",
+                    run: () => Stream.fromEffect(Effect.map(CurrentUser, String)),
+                }),
+            ],
         });
         yield* host.deploy(
             "account",

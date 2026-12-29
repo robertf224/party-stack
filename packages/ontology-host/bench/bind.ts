@@ -5,6 +5,7 @@ import { adapter, implementation, provide, schema as s } from "@party-stack/onto
 import { build } from "@party-stack/ontology-storage/module";
 import { MemoryRuntime, Platform } from "@party-stack/runtime";
 import { Effect } from "effect";
+import { functionProvider, adapterProvider } from "../src/index.js";
 
 // Type-check against source before the first build. Measure the same compiled entry as consumers.
 const { providerEnvironment }: typeof import("../src/projection.js") = await import(
@@ -71,8 +72,10 @@ for (const [types, fields] of [
         Effect.scoped(
             Effect.gen(function* () {
                 const host = yield* makeHost({
-                    externalFunctions: { inspect: { version: "1", run: inspect } },
-                    adapters: { catalog: { version: "1", open: () => Effect.succeed(backend) } },
+                    providers: [
+                        functionProvider("inspect", { version: "1", run: inspect }),
+                        adapterProvider("catalog", { version: "1", open: () => Effect.succeed(backend) }),
+                    ],
                 });
                 yield* host.deploy("catalog", release);
                 const catalog = yield* host.bind("catalog", ontology);

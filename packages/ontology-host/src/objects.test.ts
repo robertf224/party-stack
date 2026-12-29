@@ -7,7 +7,7 @@ import { build, generateMigration } from "@party-stack/ontology-storage/module";
 import { MemoryRuntime, Platform } from "@party-stack/runtime";
 import { Effect } from "effect";
 import { TestClock } from "effect/testing";
-import { makeHost } from "./index.js";
+import { authenticatedHost, session } from "./installation.fixture.js";
 
 const fields = { id: s.string(), label: s.string() };
 const ontology = s.ontology({
@@ -80,8 +80,8 @@ const configuration = (label: string, minutes = 10) =>
     );
 const empty = build(implementation({ ontology }));
 const platform = Platform.layer(MemoryRuntime.layer);
-const installer = { user: "publisher" };
-const host = makeHost();
+const installer = session("publisher");
+const host = authenticatedHost();
 const output = { id: "output", name: "add", parameters: { id: "output", label: "idle" } };
 
 it.effect("deployment owns individual objects and slots, independent of their names", ({ expect }) =>
@@ -169,7 +169,7 @@ it.effect(
         Effect.gen(function* () {
             const site = yield* host;
             yield* site.deploy("timers", empty, installer);
-            const first = yield* (yield* site.bind("timers", ontology)).get(installer);
+            const first = yield* (yield* site.bind("timers", ontology)).get({ user: "publisher" });
             yield* first.backend.applyAction(output);
             const start = (label: string, minutes: number) => ({
                 id: label,
@@ -219,7 +219,7 @@ it.effect(
                 build(implementation({ ontology: after, migrations: [migration] })),
                 installer
             );
-            const second = yield* (yield* site.bind("timers", after)).get(installer);
+            const second = yield* (yield* site.bind("timers", after)).get({ user: "publisher" });
             yield* second.backend.applyAction(start("current", 2));
             const label = Effect.map(
                 second.backend.query(objectSubset("Preference")),
@@ -272,7 +272,7 @@ it.effect(
         Effect.gen(function* () {
             const site = yield* host;
             yield* site.deploy("people", employees(true), installer);
-            const open = (yield* site.bind("people", directory)).get(installer);
+            const open = (yield* site.bind("people", directory)).get({ user: "publisher" });
             expect(yield* Effect.flip(open)).toMatchObject({
                 message: "Cannot install cyclic or dangling managed object references.",
             });
@@ -293,23 +293,23 @@ it.effect(
         Effect.gen(function* () {
             const staff = implementation({
                 ontology: directory,
-                objects(add) {
-                    const manager = add("Employee", { id: "a", managers: [] });
-                    add("Employee", { id: "z", managers: [{ account: manager }] });
+                objects(object) {
+                    const manager = object("Employee", { id: "a", managers: [] });
+                    object("Employee", { id: "z", managers: [{ account: manager }] });
                     if (false) {
                         // @ts-expect-error References use the declared key type.
                         const wrong: number = manager;
                         // @ts-expect-error Required fields come from the destination type.
-                        add("Employee", { id: "broken" });
+                        object("Employee", { id: "broken" });
                         // @ts-expect-error The destination must exist.
-                        add("Typo", { id: "no" });
+                        object("Typo", { id: "no" });
                         expect(wrong).toBe(1);
                     }
                 },
             });
             const site = yield* host;
             yield* site.deploy("staff", build(staff), installer);
-            const open = (yield* site.bind("staff", directory)).get(installer);
+            const open = (yield* site.bind("staff", directory)).get({ user: "publisher" });
             const query = Effect.flatMap(open, ({ backend }) => backend.query(objectSubset("Employee")));
             expect((yield* query).rows).toHaveLength(2);
             const dangling = implementation({
@@ -331,7 +331,7 @@ it.effect(
         Effect.gen(function* () {
             const site = yield* host;
             yield* site.deploy("jobs", configuration("first", 1), installer);
-            const initial = yield* (yield* site.bind("jobs", ontology)).get(installer);
+            const initial = yield* (yield* site.bind("jobs", ontology)).get({ user: "publisher" });
             yield* initial.backend.applyAction(output);
             const prior = (yield* initial.backend.query(objectSubset("Job"))).rows[0]!.value.timer;
             yield* TestClock.adjust(20_000);
@@ -386,7 +386,7 @@ it.effect(
                 ),
                 installer
             );
-            const current = yield* (yield* site.bind("jobs", after)).get(installer);
+            const current = yield* (yield* site.bind("jobs", after)).get({ user: "publisher" });
             expect((yield* current.backend.query(objectSubset("Timer"))).rows[0]!.value.wake).toEqual(prior);
             const outputLabel = current.backend
                 .query(objectSubset("Preference"))

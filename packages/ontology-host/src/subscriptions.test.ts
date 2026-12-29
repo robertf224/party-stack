@@ -26,6 +26,8 @@ import { MemoryRuntime, Platform, RuntimePartition } from "@party-stack/runtime"
 import { Effect, Stream } from "effect";
 import { TestClock } from "effect/testing";
 import { Temporal } from "temporal-polyfill";
+import { authenticatedHost, session } from "./installation.fixture.js";
+import { functionProvider, egressProvider } from "./index.js";
 import { makeHost, type EgressGrant } from "./index.js";
 
 const fields = { id: s.string(), owner: s.string(), at: s.timestamp(), sent: s.boolean() };
@@ -130,7 +132,7 @@ const scheduled = implementation({
     },
 });
 const platform = Platform.layer(MemoryRuntime.layer);
-const installer = { user: "robot" };
+const installer = session("robot");
 // The process alarm forks work. Advancing its clock makes it eligible but
 // does not guarantee that the last storage transaction has committed.
 const settled = <A, E, R>(read: Effect.Effect<A, E, R>, ready: (value: A) => boolean) =>
@@ -147,13 +149,13 @@ it.effect(
     "a managed subscription requires an authenticated installer, but no external lookup for optional session fields",
     ({ expect }) =>
         Effect.gen(function* () {
-            const host = yield* makeHost();
+            const host = yield* authenticatedHost();
             expect(yield* Effect.isFailure(host.plan("tasks", graph))).toBe(true);
             expect(yield* Effect.isFailure(host.deploy("tasks", graph))).toBe(true);
             expect(yield* Effect.isFailure(host.current("tasks"))).toBe(true);
             expect((yield* host.plan("tasks", graph, installer)).installedBy).toBe("robot");
-            const configured = yield* makeHost();
-            expect(yield* Effect.isFailure(configured.plan("tasks", graph, { user: "  " }))).toBe(true);
+            const configured = yield* authenticatedHost();
+            expect(yield* Effect.isFailure(configured.plan("tasks", graph, session("  ")))).toBe(true);
             expect(yield* Effect.isFailure(configured.plan("tasks", graph))).toBe(true);
             expect(
                 yield* Effect.isFailure(
@@ -167,7 +169,7 @@ it.effect(
     "a session invitation stays on the request while the creator's own tasks continue to run",
     ({ expect }) =>
         Effect.gen(function* () {
-            const host = yield* makeHost();
+            const host = yield* authenticatedHost();
             yield* host.deploy("limited", build(implementation({ ontology })), installer);
             const binding = yield* host.bind("limited", ontology);
             const robot = yield* binding.get({ user: "robot", invitation: "all" });
@@ -205,7 +207,7 @@ it.effect(
     "the baseline uses durable permissions even when a scoped session hides existing rows",
     ({ expect }) =>
         Effect.gen(function* () {
-            const host = yield* makeHost();
+            const host = yield* authenticatedHost();
             yield* host.deploy("scoped", build(implementation({ ontology })), installer);
             const binding = yield* host.bind("scoped", ontology);
             const limited = yield* binding.get({ user: "robot", invitation: "hide" });
@@ -231,7 +233,7 @@ it.effect(
     "registration binds the verified user once and replays a retained receipt without new work",
     ({ expect }) =>
         Effect.gen(function* () {
-            const host = yield* makeHost();
+            const host = yield* authenticatedHost();
             yield* host.deploy("directory", build(implementation({ ontology })), installer);
             const binding = yield* host.bind("directory", ontology);
             const { backend } = yield* binding.get({ user: "robot", invitation: "all" });
@@ -257,7 +259,7 @@ it.effect("durable work cannot require inputs from a live session", ({ expect })
             },
         };
         const graph = build(implementation({ ontology: contract }));
-        const host = yield* makeHost();
+        const host = yield* authenticatedHost();
         expect(yield* Effect.flip(host.plan("restricted", graph, installer))).toMatchObject({
             kind: "InvalidConfiguration",
         });
@@ -267,7 +269,7 @@ it.effect("durable work cannot require inputs from a live session", ({ expect })
 
 it.effect("time wakes an idle automation with its own authority and respects a rollout", ({ expect }) =>
     Effect.gen(function* () {
-        const host = yield* makeHost();
+        const host = yield* authenticatedHost();
         const plan = yield* host.plan("tasks", graph, installer);
         expect(plan.installedBy).toBe("robot");
         expect(plan.nodes[0]?.subscriptions).toEqual([
@@ -310,7 +312,7 @@ it.effect(
     "the service finishes accepted work after removing the trigger and ignores new rows",
     ({ expect }) =>
         Effect.gen(function* () {
-            const host = yield* makeHost();
+            const host = yield* authenticatedHost();
             const selection = queryBuilder<typeof ontology.Type>()
                 .from({ t: "Task" })
                 .where(({ t }) => eq(t.sent, false))
@@ -379,7 +381,7 @@ it.effect("a manual submission is authorized and deduplicated before work starts
         const input = build(scheduled);
         const unconfigured = yield* makeHost();
         expect((yield* unconfigured.plan("pending", input)).installedBy).toBeUndefined();
-        const host = yield* makeHost();
+        const host = yield* authenticatedHost();
         const plan = yield* host.plan("manual", input, installer);
         expect(plan.nodes[0]?.subscriptions).toBeUndefined();
         expect(plan.nodes[0]?.workflows).toEqual(["schedule"]);
@@ -452,16 +454,16 @@ const schedule = (task: string) => ({ id: "run-" + task, name: "schedule", param
 
 it.effect("installation identity cannot replace the caller who submitted the action", ({ expect }) =>
     Effect.gen(function* () {
-        const host = yield* makeHost();
+        const host = yield* authenticatedHost();
         const plan = yield* host.plan("accounts", delayed, installer);
-        expect(yield* Effect.flip(host.deploy(plan))).toMatchObject({ kind: "Forbidden" });
-        expect(yield* Effect.flip(host.deploy(plan, { user: "other" }))).toMatchObject({ kind: "Forbidden" });
+        expect(yield* Effect.flip(host.deploy(plan))).toMatchObject({ kind: "Unauthenticated" });
+        expect(yield* Effect.flip(host.deploy(plan, session("other")))).toMatchObject({ kind: "Forbidden" });
         expect(yield* Effect.isFailure(host.current("accounts"))).toBe(true);
         yield* host.deploy(plan, installer);
-        expect(yield* Effect.isFailure(host.deploy("accounts", delayed, { user: "other" }))).toBe(true);
-        expect(yield* Effect.isFailure(host.plan("accounts", delayed, { user: "other" }))).toBe(true);
+        expect(yield* Effect.isFailure(host.deploy("accounts", delayed, session("other")))).toBe(true);
+        expect(yield* Effect.isFailure(host.plan("accounts", delayed, session("other")))).toBe(true);
         expect(yield* host.deploy("accounts", delayed, installer)).toMatchObject({ changed: false });
-        expect(yield* host.deploy("independent", delayed, { user: "other" })).toMatchObject({
+        expect(yield* host.deploy("independent", delayed, session("other"))).toMatchObject({
             installedBy: "other",
             release: plan.release,
         });
@@ -567,7 +569,7 @@ it.effect(
     "a replica follows the execution ontology and exposes only public, committed results",
     ({ expect }) =>
         Effect.gen(function* () {
-            const host = yield* makeHost();
+            const host = yield* authenticatedHost();
             yield* host.deploy("support", delayed, installer);
             const binding = yield* host.bind("support", ontology);
             const editor = yield* binding.get({ user: "editor" });
@@ -619,18 +621,18 @@ it.effect(
     "a privileged first visitor cannot create managed objects for a less privileged installer",
     ({ expect }) =>
         Effect.gen(function* () {
-            const host = yield* makeHost();
+            const host = yield* authenticatedHost();
             // Only the robot may register a subscription. The editor can add
             // tasks but cannot use its deployment to borrow the first visitor.
-            yield* host.deploy("borrow", graph, { user: "editor" });
+            yield* host.deploy("borrow", graph, session("editor"));
             const binding = yield* host.bind("borrow", ontology);
             expect(yield* Effect.flip(binding.get({ user: "robot" }))).toMatchObject({ kind: "NotFound" });
             expect(
                 yield* Effect.flip(host.deploy("borrow", build(implementation({ ontology }))))
             ).toMatchObject({
-                kind: "Forbidden",
+                kind: "Unauthenticated",
             });
-            yield* host.deploy("borrow", build(implementation({ ontology })), { user: "editor" });
+            yield* host.deploy("borrow", build(implementation({ ontology })), session("editor"));
             const current = yield* binding.get({ user: "robot" });
             expect((yield* current.backend.query(objectSubset("Automation"))).rows).toEqual([]);
         }).pipe(Effect.provide(platform))
@@ -687,9 +689,9 @@ it.effect(
                 })
             );
             const calls: unknown[] = [];
-            const host = yield* makeHost({
-                externalFunctions: {
-                    printer: {
+            const host = yield* authenticatedHost({
+                providers: [
+                    functionProvider("printer", {
                         version: "one",
                         run: (_tx, params) =>
                             Effect.gen(function* () {
@@ -697,8 +699,8 @@ it.effect(
                                 calls.push({ user: yield* CurrentUser, context, id: params.id });
                                 return "printed";
                             }),
-                    },
-                },
+                    }),
+                ],
             });
             yield* host.deploy("shipping", graph, installer);
             const binding = yield* host.bind("shipping", jobs);
@@ -809,11 +811,14 @@ it.effect.each(["granted", "revoked", "redeployed", "restricted", "unrelated"] a
                     }),
             };
             const host = yield* makeHost({
-                egress: {
-                    tracking: driver,
-                    other: { ...driver, origin: "https://elsewhere.example" },
-                    contacts: { ...driver, source: { objectType: "Source", property: "account" } },
-                },
+                providers: [
+                    egressProvider("tracking", driver),
+                    egressProvider("other", { ...driver, origin: "https://elsewhere.example" }),
+                    egressProvider("contacts", {
+                        ...driver,
+                        source: { objectType: "Source", property: "account" },
+                    }),
+                ],
                 loadJavaScript: () => Effect.succeed(shippingHandlers.functions),
             });
             yield* host.deploy("shipping", shippingGraph());

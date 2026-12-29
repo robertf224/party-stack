@@ -1,4 +1,5 @@
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
+import { adapterProvider } from "@party-stack/ontology-host";
 import { makeHost } from "@party-stack/ontology-host";
 import {
     adapter,
@@ -122,16 +123,16 @@ test("one published form binding follows the verified preview identity and revoc
                 );
                 let opens = 0;
                 const host = yield* makeHost({
-                    adapters: {
-                        catalog: {
+                    providers: [
+                        adapterProvider("catalog", {
                             version: "1",
                             open: () =>
                                 Effect.sync(() => {
                                     opens++;
                                     return source;
                                 }),
-                        },
-                    },
+                        }),
+                    ],
                 });
                 const graph = build(app);
                 yield* host.deploy("published", graph);

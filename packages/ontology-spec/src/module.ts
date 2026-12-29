@@ -1,3 +1,4 @@
+import { egress, type FunctionEgress, type EgressBinding } from "./egress.js";
 import { cloneDefinition } from "./ir/clone.js";
 import { inputReferences, exprIr, type Expr, type Ref } from "./query/typed.js";
 import {
@@ -10,7 +11,6 @@ import { buildProgram, type ProgramScope, type WorkflowProgram } from "./workflo
 import type { TypedOntology } from "./author.js";
 import type { FunctionContext, OntologyClient, EffectOntologyClient } from "./client.js";
 import type { ModuleComposition, ModuleImports, PackagedModule } from "./composition.js";
-import type { FunctionEgress } from "./egress.js";
 import type { OntologyIR, Expression } from "./ir/index.js";
 import type { OntologyDefinition, ObjectOf, PrimaryKeyOf } from "./model.js";
 import type { RecordExpression } from "./records.js";
@@ -257,12 +257,26 @@ type Actions<IR extends OntologyIR> =
           }
         : Readonly<Record<string, ActionSource>>;
 
-type Sources<IR extends OntologyIR, I extends ModuleImports, E extends FunctionEgress> =
+type Grants = Readonly<Record<string, EgressBinding>>;
+type FunctionImports = Readonly<Record<string, unknown>>;
+type GrantNames<G extends FunctionImports> = { [K in keyof G]: readonly (keyof G[K] & string)[] };
+type Sources<
+    IR extends OntologyIR,
+    I extends ModuleImports,
+    E extends FunctionEgress,
+    G extends FunctionImports,
+> =
     IR extends TypedOntology<infer O extends OntologyDefinition>
         ? {
               readonly [K in keyof O["functions"]]:
                   | FunctionSource
-                  | FunctionHandlers<TypedOntology<O>, I, E>[K];
+                  | FunctionHandlers<TypedOntology<O>, I, E>[K]
+                  | {
+                        readonly imports: K extends keyof G ? G[K] & Grants : Grants;
+                        readonly run:
+                            | FunctionSource
+                            | FunctionHandlers<TypedOntology<O>, I, GrantNames<G>>[K];
+                    };
           }
         : Readonly<Record<string, FunctionSource>>;
 
@@ -271,36 +285,57 @@ type SourceModule<
     IR extends OntologyIR,
     I extends ModuleImports = ModuleImports,
     E extends FunctionEgress = FunctionEgress,
+    G extends FunctionImports = FunctionImports,
 > = ModuleComposition<IR> &
     Omit<OntologyImplementation<IR>, "functions" | "actions" | "indexes" | "objects"> & {
         readonly release?: never;
         readonly indexes?: readonly ModuleIndex[] | IndexFactory<IR>;
         readonly objects?: ObjectDeclarations<IR>;
-        readonly functions?: Sources<IR, I, E>;
+        readonly functions?: Sources<IR, I, E, G>;
         readonly actions?: Actions<IR>;
     };
 
 export type ModuleInput<IR extends OntologyIR> = SourceModule<IR> | PackagedModule<IR>;
 
-type DefinedModule<M> = {
+type ImportsOf<M> = M extends { functions: infer F }
+    ? {
+          [K in keyof F as F[K] extends { imports: Grants } ? K : never]: F[K] extends {
+              imports: infer G extends Grants;
+          }
+              ? G
+              : never;
+      }
+    : {};
+type DefinedModule<M> = (keyof ImportsOf<M> extends never
+    ? {}
+    : {
+          readonly bindings: Readonly<
+              Record<GrantNames<ImportsOf<M>>[keyof ImportsOf<M>][number], EgressBinding>
+          >;
+          readonly egress: GrantNames<ImportsOf<M>>;
+      }) & {
     [K in keyof M]: K extends "objects"
         ? M[K] extends ModuleObjects
             ? M[K]
             : ModuleObjects
         : K extends "indexes"
           ? readonly ModuleIndex[]
-          : K extends "actions"
+          : K extends "functions"
             ? {
-                  [A in keyof M[K]]: M[K][A] extends { workflow: unknown }
-                      ? { readonly program: WorkflowProgram }
-                      : M[K][A];
+                  [F in keyof M[K]]: M[K][F] extends { run: infer R } ? R : M[K][F];
               }
-            : M[K];
+            : K extends "actions"
+              ? {
+                    [A in keyof M[K]]: M[K][A] extends { workflow: unknown }
+                        ? { readonly program: WorkflowProgram }
+                        : M[K][A];
+                }
+              : M[K];
 };
 function declareObjects<IR extends OntologyIR>(ir: IR, build: (declare: DeclareObject<IR>) => void) {
     const keys = new Map(ir.objectTypes.map((t) => [t.name, t.primaryKey]));
     const rows: Record<string, Record<string, unknown>[]> = Object.create(null);
-    const add = (type: string, value: Record<string, unknown>) => {
+    const object = (type: string, value: Record<string, unknown>) => {
         const key = keys.get(type);
         if (!key) throw new TypeError("Unknown managed object type " + type);
         const id = value[key];
@@ -309,7 +344,7 @@ function declareObjects<IR extends OntologyIR>(ir: IR, build: (declare: DeclareO
         (rows[type] ??= []).push(value);
         return id;
     };
-    const result: unknown = build(add as DeclareObject<IR>);
+    const result: unknown = build(object as DeclareObject<IR>);
     if (result && typeof result === "object" && "then" in result)
         throw new TypeError("Managed declarations must run synchronously during assembly.");
     return rows;
@@ -324,16 +359,24 @@ export function implementation<
     const IR extends OntologyIR,
     const I extends ModuleImports = {},
     const E extends FunctionEgress = {},
-    const M extends SourceModule<NoInfer<IR>, NoInfer<I>, NoInfer<E>> = SourceModule<
+    const G extends FunctionImports = {},
+    const M extends SourceModule<NoInfer<IR>, NoInfer<I>, NoInfer<E>, NoInfer<G>> = SourceModule<
         NoInfer<IR>,
         NoInfer<I>,
-        NoInfer<E>
+        NoInfer<E>,
+        NoInfer<G>
     >,
 >(
     module: {
         readonly ontology: IR;
         readonly imports?: I;
         readonly objects?: CheckObjectGroups<NoInfer<M["objects"]>>;
+        readonly functions?: {
+            [K in keyof G]:
+                | { readonly imports: G[K]; readonly run: unknown }
+                | FunctionSource
+                | CallableFunction;
+        };
         readonly actions?: IR extends TypedOntology
             ? Record<Exclude<keyof NonNullable<M["actions"]>, keyof IR["Type"]["actionTypes"]>, never>
             : unknown;
@@ -347,6 +390,27 @@ export function implementation<
 export function implementation<IR extends OntologyIR>(module: ModuleInput<IR>) {
     if ("release" in module) return immutableDefinition(module);
     const { indexes, objects: declarations, actions, ...rest } = module;
+    const bindings: Record<string, EgressBinding> = Object.create(null);
+    const permissions: Record<string, readonly string[]> = Object.create(null);
+    for (const [name, spec] of Object.entries(module.functions ?? {})) {
+        if (!spec || typeof spec !== "object" || !("imports" in spec)) continue;
+        if (module.egress)
+            throw new TypeError("Use either per-function imports or a legacy egress declaration.");
+        if (!spec.imports || typeof spec.imports !== "object" || !("run" in spec))
+            throw new TypeError("Expected an implementation with function imports.");
+        const names = Object.keys(spec.imports).sort();
+        if (!names.length) throw new TypeError("Expected a function import.");
+        for (const [slot, input] of Object.entries(spec.imports as Grants)) {
+            if (!slot.trim() || !input || typeof input.destination !== "string")
+                throw new TypeError("Invalid function import.");
+            const grant = egress(input.destination, input);
+            if (bindings[slot] && JSON.stringify(bindings[slot]) !== JSON.stringify(grant))
+                throw new TypeError("Ambiguous function import " + slot);
+            bindings[slot] = grant;
+        }
+        permissions[name] = names;
+    }
+    const bound = Object.keys(permissions).length > 0;
     const objects =
         typeof declarations === "function" ? declareObjects(module.ontology, declarations) : declarations;
     const implementations =
@@ -384,6 +448,16 @@ export function implementation<IR extends OntologyIR>(module: ModuleInput<IR>) {
             : indexes;
     return immutableDefinition({
         ...rest,
+        ...(bound && {
+            functions: Object.fromEntries(
+                Object.entries(module.functions ?? {}).map(([name, spec]) => [
+                    name,
+                    typeof spec === "object" && "run" in spec ? spec.run : spec,
+                ])
+            ),
+            egress: permissions,
+            bindings,
+        }),
         ...(normalized && { indexes: normalized }),
         ...(objects && { objects }),
         ...(implementations && { actions: implementations }),

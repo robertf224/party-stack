@@ -17,6 +17,7 @@ import { MemoryRuntime, Platform } from "@party-stack/runtime";
 import { Effect } from "effect";
 import { expect } from "vite-plus/test";
 import { providerEnvironment } from "./projection.js";
+import { adapterProvider } from "./index.js";
 import { makeHost, type BackendAdapter } from "./index.js";
 
 const parameters = { id: s.string(), text: s.string() };
@@ -113,7 +114,7 @@ it.live(
         Effect.gen(function* () {
             const platform = yield* Platform;
             const acquired = new Set<string>();
-            const host = yield* makeHost({ adapters: { editor: provider } }).pipe(
+            const host = yield* makeHost({ providers: [adapterProvider("editor", provider)] }).pipe(
                 Effect.provideService(Platform, {
                     acquire: (partition) => {
                         acquired.add(partition.namespace);

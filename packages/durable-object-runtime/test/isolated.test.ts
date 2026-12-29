@@ -1,5 +1,6 @@
 import { objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
+import { egressProvider } from "@party-stack/ontology-host";
 import { makeHost } from "@party-stack/ontology-host";
 import { nodeContract, decodeGraph } from "@party-stack/ontology-storage/module";
 import { MemoryRuntime, Platform } from "@party-stack/runtime";
@@ -19,8 +20,8 @@ it("a packaged function can query a packaged adapter with a separate worker for 
             Effect.gen(function* () {
                 const graph = decodeGraph(source);
                 const host = yield* makeHost({
-                    egress: {
-                        directory: {
+                    providers: [
+                        egressProvider("directory", {
                             origin: "https://directory.example",
                             version: "1",
                             fetch: (request, grant) =>
@@ -43,8 +44,8 @@ it("a packaged function can query a packaged adapter with a separate worker for 
                                     seen.push(name);
                                     return new Response("profile-" + name);
                                 }),
-                        },
-                    },
+                        }),
+                    ],
                 });
                 yield* host.deploy("team", graph);
                 const binding = yield* host.bind("team", nodeContract(graph).ontology);
@@ -96,8 +97,8 @@ it("isolated adapters scope registration, invalidate without exposing raw events
             Effect.gen(function* () {
                 const graph = decodeGraph(directory);
                 const host = yield* makeHost({
-                    egress: {
-                        api: {
+                    providers: [
+                        egressProvider("api", {
                             version: "1",
                             origin: "https://external.example",
                             fetch: (request) =>
@@ -105,8 +106,8 @@ it("isolated adapters scope registration, invalidate without exposing raw events
                                     requests.push(new URL(request.url).pathname);
                                     return new Response("ok");
                                 }),
-                        },
-                    },
+                        }),
+                    ],
                 });
                 yield* host.deploy("external", graph);
                 const binding = yield* host.bind("external", nodeContract(graph).ontology);

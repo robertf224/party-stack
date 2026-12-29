@@ -9,6 +9,7 @@ import {
     type Expression,
 } from "@party-stack/ontology-spec";
 import { updateObject } from "@party-stack/ontology-spec/program";
+import { caseWhen, contains, literal, type Expr } from "@party-stack/ontology-spec/query";
 import * as q from "@party-stack/ontology-spec/query/ir";
 import { module } from "@party-stack/ontology-storage/module";
 import { workflowActivity } from "@party-stack/ontology-subscriptions";
@@ -70,7 +71,20 @@ function accessField<E extends Destinations, T extends Account>(egress: E | unde
         [K in keyof E & string as T extends E[K]["objectType"] ? K : never]?: EgressReference<K>;
     };
     const fields = Object.fromEntries(entries.map(([name]) => [name, s.optional(s.egressReference(name))]));
-    return s.optional(s.struct(fields) as s.Value<Access>);
+    type Slot = keyof Access & string;
+    const names = entries.map(([name]) => name) as [Slot, ...Slot[]];
+    return {
+        property: s.optional(s.struct(fields) as s.Value<Access>),
+        allow: s.list(s.oneOf(names)),
+        // Only the program can mint grants, always for its own row and declared slots.
+        select: (allow: Expr<Slot[], "row">) =>
+            Object.fromEntries(
+                names.map((egress) => [
+                    egress,
+                    caseWhen({ when: contains(allow, egress), then: literal({ egress }) }),
+                ])
+            ),
+    };
 }
 
 export interface ConnectModuleOptions<E extends Destinations = Destinations> {
@@ -111,7 +125,7 @@ function definition<const E extends Destinations>({
             ...types.OAuthConnection.options,
             properties: {
                 ...types.OAuthConnection.fields,
-                ...(oauth && { access: oauth }),
+                ...(oauth && { access: oauth.property }),
                 ...ownedFields,
                 renewAt: renewal,
             },
@@ -120,7 +134,7 @@ function definition<const E extends Destinations>({
             ...types.ApiKeyConnection.options,
             properties: {
                 ...types.ApiKeyConnection.fields,
-                ...(keys && { access: keys }),
+                ...(keys && { access: keys.property }),
                 ...ownedFields,
             },
         }),
@@ -128,7 +142,7 @@ function definition<const E extends Destinations>({
             ...types.ExternalSessionConnection.options,
             properties: {
                 ...types.ExternalSessionConnection.fields,
-                ...(sessions && { access: sessions }),
+                ...(sessions && { access: sessions.property }),
                 ...ownedFields,
             },
         }),
@@ -152,23 +166,29 @@ function definition<const E extends Destinations>({
             ...connectSchema.actionTypes,
             ...(oauth && {
                 setOAuthAccess: s.actionType({
-                    parameters: { connection: objectReference("OAuthConnection"), access: oauth },
-                    program: ({ connection, access }) => [updateObject(connection, { access })],
+                    parameters: { connection: objectReference("OAuthConnection"), allow: oauth.allow },
+                    program: ({ connection, allow }) => [
+                        updateObject(connection, { access: oauth.select(allow) }),
+                    ],
                 }),
             }),
             ...(keys && {
                 setApiKeyAccess: s.actionType({
-                    parameters: { connection: objectReference("ApiKeyConnection"), access: keys },
-                    program: ({ connection, access }) => [updateObject(connection, { access })],
+                    parameters: { connection: objectReference("ApiKeyConnection"), allow: keys.allow },
+                    program: ({ connection, allow }) => [
+                        updateObject(connection, { access: keys.select(allow) }),
+                    ],
                 }),
             }),
             ...(sessions && {
                 setExternalSessionAccess: s.actionType({
                     parameters: {
                         connection: objectReference("ExternalSessionConnection"),
-                        access: sessions,
+                        allow: sessions.allow,
                     },
-                    program: ({ connection, access }) => [updateObject(connection, { access })],
+                    program: ({ connection, allow }) => [
+                        updateObject(connection, { access: sessions.select(allow) }),
+                    ],
                 }),
             }),
             registerServiceInstance: s.actionType({
@@ -329,5 +349,5 @@ export function connectModule<const E extends Destinations = {}>(options: Connec
                 }),
             };
         },
-    });
+    })();
 }

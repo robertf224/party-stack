@@ -27,6 +27,7 @@ import { MemoryRuntime, Platform } from "@party-stack/runtime";
 import { Effect, Stream, Queue, type Cause } from "effect";
 import { expect } from "vite-plus/test";
 import { providerEnvironment } from "./projection.js";
+import { adapterProvider, functionProvider } from "./index.js";
 import { type BoundOntology, bindingReader, makeHost, type BackendAdapter } from "./index.js";
 
 const context = { type: s.struct({ tenant: s.string() }) };
@@ -190,8 +191,8 @@ it.live(
                     })
                 );
             const host = yield* makeHost({
-                adapters: {
-                    match: {
+                providers: [
+                    adapterProvider("match", {
                         ...games,
                         open: (input) =>
                             Effect.gen(function* () {
@@ -199,9 +200,9 @@ it.live(
                                 ids.push(env.board.id);
                                 return yield* games.open(input);
                             }),
-                    },
-                },
-                externalFunctions: { totals: { version: "1", run: totals } },
+                    }),
+                    functionProvider("totals", { version: "1", run: totals }),
+                ],
             });
             yield* host.deploy("play", build(application));
             const binding = yield* host.bind("play", lobby);
@@ -270,8 +271,10 @@ it.live(
                     })
                 );
             const host = yield* makeHost({
-                adapters: { match: games },
-                externalFunctions: { totals: { version: "1", run: totals } },
+                providers: [
+                    adapterProvider("match", games),
+                    functionProvider("totals", { version: "1", run: totals }),
+                ],
             });
             yield* host.deploy("league", graph);
             const binding = yield* host.bind("league", lobby);
@@ -357,17 +360,15 @@ it.live(
                 ],
             };
             const host = yield* makeHost({
-                adapters: {
-                    scores: {
+                providers: [
+                    adapterProvider("scores", {
                         version: "1",
                         open: (request) =>
                             siteProvider(
                                 request.node === graph.nodes[graph.root]!.imports.east!.target ? 12 : 40
                             ).open(request),
-                    },
-                },
-                externalFunctions: {
-                    compare: {
+                    }),
+                    functionProvider("compare", {
                         version: "1",
                         run: () =>
                             Effect.scoped(
@@ -399,8 +400,8 @@ it.live(
                                     return planned.value;
                                 })
                             ),
-                    },
-                },
+                    }),
+                ],
             });
             yield* host.deploy("compare", graph);
             const binding = yield* host.bind("compare", directory);
@@ -493,7 +494,7 @@ it.live("children import their own enclosing instance, its projections and a wor
                 })
             );
         const host = yield* makeHost({
-            externalFunctions: { read: { version: "1", run: read } },
+            providers: [functionProvider("read", { version: "1", run: read })],
         });
         yield* host.deploy("docs", assembly);
         const directory = yield* (yield* host.bind("docs", catalog)).get({ user: "a" });
@@ -657,7 +658,7 @@ it.effect("views from one module share a private store without installing its ot
                 };
             },
         });
-        const { read, write } = provide(scoring, {});
+        const { read, write } = scoring();
         const app = compose({ id: "app", imports: { read, write } });
         const graph = decodeGraph(encodeGraph(build(app)));
         const nodes = Object.values(graph.nodes);
@@ -669,7 +670,7 @@ it.effect("views from one module share a private store without installing its ot
         const client = yield* (yield* host.bind("app", app.ontology)).get({});
         yield* client.backend.applyAction({ name: "score", id: "first", parameters: { id: "a", points: 3 } });
         expect(yield* points(client.backend)).toEqual([3]);
-        const isolated = compose({ id: "separate", imports: { read, write: provide(scoring, {}).write } });
+        const isolated = compose({ id: "separate", imports: { read, write: scoring().write } });
         expect(
             Object.values(build(isolated).nodes).filter((n) => n.implementation.kind === "owned")
         ).toHaveLength(2);
@@ -697,8 +698,8 @@ it.live(
             let name = "Alice";
             const batches: string[][] = [];
             const host = yield* makeHost({
-                adapters: {
-                    roster: {
+                providers: [
+                    adapterProvider("roster", {
                         version: "1",
                         open: () =>
                             Effect.succeed(
@@ -728,8 +729,8 @@ it.live(
                                     executeFunction: () => Effect.die("Unexpected function"),
                                 })
                             ),
-                    },
-                },
+                    }),
+                ],
             });
             yield* host.deploy("app", build(league));
             const { backend } = yield* (yield* host.bind("app", league.ontology)).get({});

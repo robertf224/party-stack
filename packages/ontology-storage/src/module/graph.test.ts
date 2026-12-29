@@ -303,14 +303,14 @@ test("assembly checks contracts and package versions before invoking trusted bui
     });
     if (false) {
         // @ts-expect-error Module inputs are exhaustive.
-        provide(client, {});
+        client({});
         // @ts-expect-error Unknown inputs cannot be injected.
-        provide(client, { accounts: directory, unknown: app });
+        client({ accounts: directory, unknown: app });
     }
-    expect(() => provide(client, { accounts: app })).toThrow(/Incompatible/);
-    expect(() => provide(client, { accounts: directory })).toThrow(/Unsatisfied/);
+    expect(() => client({ accounts: app })).toThrow(/Incompatible/);
+    expect(() => client({ accounts: directory })).toThrow(/Unsatisfied/);
     expect(builds).toBe(0);
-    const valid = provide(client, { accounts: implementation({ ...directory, version: "2.4.0" }) });
+    const valid = client({ accounts: implementation({ ...directory, version: "2.4.0" }) });
     const graph = build(valid.client);
     expect(Object.keys(graph.nodes)).toHaveLength(2);
     expect(builds).toBe(1);
@@ -343,7 +343,7 @@ test("assembly inputs preserve the typed contract across a composed export", () 
             return { home: compose({ id: "app", imports: { source } }) };
         },
     });
-    const assembled = provide(consumer, {
+    const assembled = consumer({
         source: implementation({ ontology: data, functions: directory.functions }),
     });
     type Model = typeof assembled.home.ontology.Type;
@@ -367,7 +367,7 @@ test("a module can project a supplied implementation, release or placed release 
     const release = buildModule(local);
     const expected = projected(data, fields);
     for (const source of [local, release, { release }]) {
-        const { preview } = provide(pkg, { source });
+        const { preview } = pkg({ source });
         const app = compose({ id: "preview", imports: { preview } });
         type Model = typeof app.ontology.Type;
         expectTypeOf<keyof Model["objectTypes"]["Entry"]["properties"]>().toEqualTypeOf<"id" | "text">();
@@ -384,7 +384,7 @@ test("a module can project a supplied implementation, release or placed release 
 test("assembly checks egress and ontology requirements before constructing exports", () => {
     let built = 0;
     const importer = module({
-        imports: { network: "egress", directory: api },
+        imports: { network: egress(), directory: api },
         build({ network, directory }) {
             expectTypeOf(network).toEqualTypeOf<EgressBinding>();
             built++;
@@ -397,18 +397,70 @@ test("assembly checks egress and ontology requirements before constructing expor
     const network = egress("service", { methods: ["POST"], pathPrefix: "/api" });
     if (false) {
         // @ts-expect-error An ontology cannot discharge an egress requirement.
-        provide(importer, { network: directory, directory });
+        importer({ network: directory, directory });
         // @ts-expect-error An egress binding cannot discharge an ontology requirement.
-        provide(importer, { network, directory: network });
+        importer({ network, directory: network });
     }
-    const assemble = (inputs: unknown) => provide(importer, inputs as never);
+    const assemble = (inputs: unknown) => importer(inputs as never);
     expect(() => assemble({ network: directory, directory })).toThrow(/egress input/);
     expect(() => assemble({ network, directory: network })).toThrow(/ontology input/);
     expect(() => assemble({ network: { ...network, pathPrefix: "../other" }, directory })).toThrow(/prefix/);
     expect(() => assemble({ network, directory, extra: directory })).toThrow(/Unknown/);
     expect(built).toBe(0);
-    const linked = provide(importer, { network, directory });
+    const linked = importer({ network, directory });
     expect(built).toBe(1);
     const graph = decodeGraph(encodeGraph(build(linked.adapter)));
     expect(graph.nodes[graph.root]!.egress?.rpc).toEqual(network);
+});
+
+test("only a handler that imports an outbound grant receives it, bounded to its requested path", () => {
+    const search = s.ontology({
+        id: "search",
+        functions: {
+            find: s.functionSignature({ parameters: { name: s.string() }, returnType: s.string() }),
+            other: s.functionSignature({ parameters: {}, returnType: s.string() }),
+        },
+    });
+    const service = module({
+        imports: { lookup: egress({ methods: ["GET"], pathPrefix: "/api/search" }) },
+        build({ lookup }) {
+            const config = implementation({
+                ontology: search,
+                functions: {
+                    find: { imports: { lookup }, run: { javascript: "export default () => 'ok'" } },
+                    other: { javascript: "export default () => 'a'" },
+                },
+            });
+            implementation({
+                ontology: search,
+                functions: {
+                    find: {
+                        imports: { lookup },
+                        run: async ({ name }, { env, ontology }) => {
+                            expectTypeOf<keyof typeof env>().toEqualTypeOf<"lookup">();
+                            // @ts-expect-error Cannot open an undeclared sibling grant.
+                            await ontology.egress.open(env.other);
+                            const http = await ontology.egress.open(env.lookup);
+                            return (await http.fetch("/api/search?name=" + name)).text();
+                        },
+                    },
+                    other: (_, { env }) => {
+                        // @ts-expect-error Only find has this grant.
+                        return env.lookup;
+                    },
+                },
+            });
+            return { config };
+        },
+    });
+    const { config } = service({
+        lookup: egress("directory", { methods: ["GET", "POST"], pathPrefix: "/api", webSocket: true }),
+    });
+    const g = decodeGraph(encodeGraph(build(config)));
+    expect(g.nodes[g.root]?.egress?.lookup).toEqual(egress("directory", { pathPrefix: "/api/search" }));
+    const release = Object.values(g.releases)[0]!.manifest;
+    expect(release.implementation.functions.find?.egress).toEqual(["lookup"]);
+    expect(release.implementation.functions.other?.egress).toBeUndefined();
+    expect(() => service({ lookup: egress("directory", { pathPrefix: "/api/s" }) })).toThrow(/exceeds/);
+    expect(() => service({ lookup: egress("directory", { methods: ["POST"] }) })).toThrow(/exceeds/);
 });

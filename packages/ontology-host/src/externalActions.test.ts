@@ -10,6 +10,7 @@ import { MemoryRuntime, Platform, Runtime } from "@party-stack/runtime";
 import { makeTestRuntime, memoryRuntimeFixture } from "@party-stack/runtime/testing";
 import { Effect } from "effect";
 import { expect } from "vite-plus/test";
+import { actionProvider } from "./index.js";
 import { makeHost } from "./index.js";
 
 const orders = s.ontology({
@@ -58,13 +59,13 @@ it.effect("a host resolves external actions before deployment and keeps each act
         const missing = yield* makeHost();
         expect(yield* Effect.isFailure(missing.deploy("shipping", graph))).toBe(true);
         const wrong = yield* makeHost({
-            externalActions: { carrier: { version: "2", run: () => Effect.die("wrong") } },
+            providers: [actionProvider("carrier", { version: "2", run: () => Effect.die("wrong") })],
         });
         expect(yield* Effect.isFailure(wrong.deploy("shipping", graph))).toBe(true);
         const calls: unknown[] = [];
         const host = yield* makeHost({
-            externalActions: {
-                carrier: {
+            providers: [
+                actionProvider("carrier", {
                     version: "1",
                     run: (_storage, request) =>
                         Effect.gen(function* () {
@@ -75,8 +76,8 @@ it.effect("a host resolves external actions before deployment and keeps each act
                             });
                             return "tracking";
                         }),
-                },
-            },
+                }),
+            ],
         });
         yield* host.deploy("shipping", graph);
         const binding = yield* host.bind("shipping", orders);

@@ -22,7 +22,7 @@ import { MemoryRuntime, Platform } from "@party-stack/runtime";
 import { Effect, Stream } from "effect";
 import { TestClock } from "effect/testing";
 import { Temporal } from "temporal-polyfill";
-import { makeHost } from "./index.js";
+import { authenticatedHost, session } from "./installation.fixture.js";
 
 const saved = { id: s.string(), definition: s.subscriptionDefinition() };
 const ruleFields = { ...saved, subscription: s.optional(s.subscription()) };
@@ -158,9 +158,9 @@ const expiry = onEnter(
 );
 
 const install = Effect.fnUntraced(function* (installer: string) {
-    const host = yield* makeHost();
-    const plan = yield* host.plan("tenant", graph, { user: installer });
-    yield* host.deploy(plan, { user: installer });
+    const host = yield* authenticatedHost();
+    const plan = yield* host.plan("tenant", graph, session(installer));
+    yield* host.deploy(plan, session(installer));
     const app = yield* host.bind("tenant", hiring);
     const publicView = yield* app.get({});
     for (const id of ["editor", "admin", "robot"])

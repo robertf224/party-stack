@@ -28,14 +28,41 @@ export interface EgressBinding {
     readonly webSocket?: true;
 }
 
+export interface EgressOptions {
+    readonly methods?: readonly EgressMethod[];
+    readonly pathPrefix?: string;
+    readonly webSocket?: boolean;
+}
+export interface EgressRequirement {
+    readonly kind: "egress";
+    readonly limits: EgressOptions;
+}
+
+/** The no-name form is a requirement, just as an ontology definition is.
+ * The host supplies a destination. Modules may only narrow that grant. */
+export function egress(limits?: EgressOptions): EgressRequirement;
+export function egress(destination: string, options?: EgressOptions): EgressBinding;
 export function egress(
-    destination: string,
-    options: {
-        readonly methods?: readonly EgressMethod[];
-        readonly pathPrefix?: string;
-        readonly webSocket?: boolean;
-    } = {}
-): EgressBinding {
+    destination: string | EgressOptions = {},
+    options: EgressOptions = {}
+): EgressRequirement | EgressBinding {
+    if (typeof destination !== "string") {
+        if (
+            arguments.length > 1 ||
+            !destination ||
+            typeof destination !== "object" ||
+            Object.keys(destination).some((key) => !["methods", "pathPrefix", "webSocket"].includes(key)) ||
+            (destination.webSocket !== undefined && typeof destination.webSocket !== "boolean")
+        )
+            throw new TypeError("Invalid egress requirement.");
+        const checked = egress("requirement", destination);
+        const limits = {
+            ...(destination.methods !== undefined && { methods: checked.methods }),
+            ...(destination.pathPrefix !== undefined && { pathPrefix: checked.pathPrefix }),
+            ...(destination.webSocket !== undefined && { webSocket: destination.webSocket }),
+        };
+        return Object.freeze({ kind: "egress", limits: Object.freeze(limits) });
+    }
     const { methods = ["GET"], pathPrefix = "/" } = options;
     if (!destination || destination !== destination.trim())
         throw new TypeError("Expected an egress binding name.");
@@ -57,4 +84,26 @@ export function egress(
         pathPrefix,
         ...(options.webSocket && { webSocket: true as const }),
     });
+}
+
+/** Narrow by whole path segments. A provider granting /a/b cannot discharge
+ * a requirement for /a or /a/beta. Do not widen unspecified permissions. */
+export function restrictEgress(input: EgressBinding, limits: EgressOptions) {
+    if (typeof input.destination !== "string") throw new TypeError("Missing egress destination.");
+    const grant = egress(input.destination, input);
+    // Asking for HTTP operations alone never opts a handler into sockets.
+    const bound = egress(grant.destination, {
+        ...grant,
+        ...limits,
+        webSocket: limits.webSocket ?? (Object.keys(limits).length === 0 && !!grant.webSocket),
+    });
+    const prefix = grant.pathPrefix;
+    if (
+        bound.methods.some((m) => !grant.methods.includes(m)) ||
+        (bound.webSocket && !grant.webSocket) ||
+        (bound.pathPrefix !== prefix &&
+            !bound.pathPrefix.startsWith(prefix.endsWith("/") ? prefix : prefix + "/"))
+    )
+        throw new TypeError("Required egress exceeds the supplied grant.");
+    return bound;
 }

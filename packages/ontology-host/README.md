@@ -122,17 +122,30 @@ the same actions for installation and ordinary writes. For example, the
 declares a `Job` with a ten-minute timer.
 
 ```ts
-const host = yield * makeHost();
-const installer = { user: authenticatedUser.id };
-const plan = yield * host.plan("support", build(app), installer);
-yield * host.deploy(plan, installer);
+const host =
+    yield *
+    makeHost({
+        installation: {
+            // Use the control plane's existing login, independent of the module.
+            authenticate: (request: Request) => sessions.verify(request),
+            authorize: (user, plan, operation) => catalog.canInstall(user, plan, operation),
+        },
+    });
+const plan = yield * host.plan("support", build(app), { credential: reviewRequest });
+yield * host.deploy(plan, { credential: approvalRequest });
 ```
 
-The caller authenticates the installer before planning and deploying.
-Verify the caller again when deploying a plan from a previous request. A
-plan grants no credentials. The deployment keeps the installer ID and
-rejects updates from another account. For trusted one-step installation
-use `yield* host.deploy("support", build(app), installer)`.
+The verifier returns a durable user ID or undefined. The policy reviews the
+exact target, release and outbound grants. It runs before code loads and again
+at activation, so check permission without side effects. Use a separate control
+plane for this check. Opening the installation under review can deadlock its
+exclusive activation. A plan carries no credentials. Only the reviewer can
+apply it. The host can also plan and install in one call with
+`yield* host.deploy("support", build(app), { credential: request })`.
+
+Keep the host itself private to trusted deployment code. A host without
+`installation` supports local bootstrap without an installer identity. It
+rejects credentials, caller-supplied IDs and installs that need an owner.
 
 The installer owns subscriptions created by the module. A subscription
 created through a later action belongs to the user who ran that action.
@@ -345,64 +358,55 @@ actions. It grants no access to replica administration. See the
 
 ## Egress in a trusted function
 
-Keep ontology dependencies in `imports`. Declare outbound access under
-`egress`, keyed by the function that uses it. Only that function receives
-the named handles. Assembly chooses the driver, allowed paths and methods.
-The deployment pins its version, HTTPS origin and any source property.
-Inspect `plan.nodes[i].functionEgress` before deploying.
+The target supplies a versioned HTTPS driver. Its binding describes public
+limits. Only pass the binding into the module. The driver and credentials
+stay on the host. In this example the host allows GET under `/api` and
+the module narrows that to `/api/status`.
 
 ```ts
-import { egress } from "@party-stack/ontology/module";
+import { makeHost, egressProvider } from "@party-stack/ontology-host";
+import { egress, module, implementation } from "@party-stack/ontology/module";
 
-const reader = implementation({
-    ontology: s.ontology({
-        id: "reader",
-        functions: { status: s.functionSignature({ parameters: {}, returnType: s.string() }) },
-    }),
-    egress: { status: ["service"] },
-    functions: {
-        status: async (_, { ontology, env }) => {
-            const service = await ontology.egress.open(env.service);
-            return (await service.fetch("/api/status")).text();
-        },
-    },
-});
-
-export default provide(reader, {
-    service: egress("directory", { pathPrefix: "/api" }),
-});
-```
-
-An adapter can ask for the same destination with
-`adapter(directory, "provider", { egress: ["service"] })`. Bind `service` with
-`provide` as above. The provider uses `yield* providerEnvironment(driver)`
-to obtain its `env` and `egress` from the current invocation.
-
-Bundle this source module as usual. In trusted deployment code, configure a
-driver with `makeHost({ egress: { directory }, functions })`. This example
-has no credentials. A driver that adds authentication must preserve the
-request destination, cancellation signal and redirect policy.
-
-```ts
-import { BackendError } from "@party-stack/ontology-backend";
-import type { EgressProvider } from "@party-stack/ontology-host";
-
-const directory: EgressProvider = {
+const directory = egressProvider("directory", {
     version: "1",
     origin: "https://directory.example",
-    fetch: (request) =>
-        Effect.tryPromise({
-            try: () => fetch(request),
-            catch: () =>
-                new BackendError({
-                    operation: "directory",
-                    kind: "Unavailable",
-                    message: "Directory unavailable.",
-                    retryable: true,
-                }),
-        }),
-};
+    limits: { methods: ["GET"], pathPrefix: "/api" },
+    fetch: sendDirectoryRequest,
+});
+const host = yield * makeHost({ providers: [directory] });
+
+const reader = module({
+    imports: { service: egress({ methods: ["GET"], pathPrefix: "/api/status" }) },
+    build({ service }) {
+        return {
+            reader: implementation({
+                ontology: statusContract,
+                functions: {
+                    status: {
+                        imports: { service },
+                        run: async (_, { ontology, env }) => {
+                            const http = await ontology.egress.open(env.service);
+                            return (await http.fetch("/api/status")).text();
+                        },
+                    },
+                },
+            }),
+        };
+    },
+});
+const app = reader({ service: directory.binding });
 ```
+
+Bundle the handler before deployment. Give the target a compatible code
+loader or isolated executor. Only `status` receives `env.service`. A
+trusted HTTP driver must preserve destination, cancellation and redirect
+policy. Review `plan.nodes[i].functionEgress` and the target pins before
+granting installation. For a fixed release, `egress("directory", limits)`
+binds the driver by name without parameterizing the module.
+
+An adapter can consume the same binding through
+`provide(adapter(books, "catalog", { egress: ["service"] }), { service: directory.binding })`.
+A trusted adapter uses `yield* providerEnvironment(driver)` inside an invocation.
 
 A property such as `egress: s.egressReference("saved")` declares a row-selected
 slot. Bind it on the module that owns the property, for example
@@ -491,7 +495,7 @@ For example, an issue tracker can share its task data with a read-only view.
 
 ```ts
 import { schema as s } from "@party-stack/ontology-spec";
-import { build, implementation, module, projected, provide } from "@party-stack/ontology/module";
+import { build, implementation, module, projected } from "@party-stack/ontology/module";
 
 const tasks = s.ontology({
     id: "tasks",
@@ -510,15 +514,15 @@ const tracker = module({
     },
 });
 
-const installed = provide(tracker, { source: implementation({ ontology: tasks }) });
+const installed = tracker({ source: implementation({ ontology: tasks }) });
 const graph = build(installed.preview);
 ```
 
-`provide` checks the contract before calling the builder. An import can also
+Calling the module checks the contract before calling the builder. An import can also
 require a package version using `{ ontology: tasks, range: "^1.0.0" }`.
 Building the preview includes its dependency but exposes only the projected
 fields. Deploying two graphs separately creates separate installations.
-Use `imports: { source: tasks, http: "egress" }` to require a network
+Use `imports: { source: tasks, http: egress() }` to require a network
 destination too. Supply the concrete `egress(...)` once at assembly and
 pass it to the specific implementations or adapters that use it.
 
@@ -527,9 +531,9 @@ A managed declaration can refer to previously declared objects by key.
 ```ts
 const team = implementation({
     ontology: directory,
-    objects(add) {
-        const manager = add("Employee", { id: "lead", managers: [] });
-        add("Employee", { id: "dev", managers: [{ account: manager }] });
+    objects(object) {
+        const manager = object("Employee", { id: "lead", managers: [] });
+        object("Employee", { id: "dev", managers: [{ account: manager }] });
     },
 });
 ```
@@ -682,7 +686,7 @@ between layouts requires an explicit transfer.
   records them in `ontology.lock`. For programmatic builds, use `lockfile(graph)`
   and `build(app, { lock })`. Deployment uses the exact verified graph.
 - Select a driver with `adapter(ontology, "billing")` or `adapter(module, "billing")`.
-  Install it with `makeHost({ adapters: { billing: driver } })`. Names identify
+  Install it with `makeHost({ providers: [adapterProvider("billing", driver)] })`. Names identify
   bindings, so two contracts with the same ontology ID can use independent
   credentials. A deployment pins the driver version. Register the same name
   and version after restarting the host.

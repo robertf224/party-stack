@@ -30,6 +30,7 @@ import {
 import { MemoryRuntime, Platform } from "@party-stack/runtime";
 import { Effect, Scope } from "effect";
 import { expect } from "vite-plus/test";
+import { adapterProvider, egressProvider, functionProvider } from "./index.js";
 import { makeHost, makeDeployments, type Host, type EgressProvider, type EgressGrant } from "./index.js";
 
 const properties = { id: s.string(), egress: s.egressReference("saved") };
@@ -161,10 +162,10 @@ const fixture = () => {
     const clock = { version: "1", origin: "https://time.example", fetch };
     const crm = { version: "2", origin: "https://api.example", source, fetch };
     const options = {
-        egress: { clock, crm },
+        providers: [egressProvider("clock", clock), egressProvider("crm", crm)],
         loadJavaScript: () => Effect.succeed(handlers.functions),
     };
-    return { calls, options, leaked: () => leaked!, copied: () => copied };
+    return { calls, options, egress: { clock, crm }, leaked: () => leaked!, copied: () => copied };
 };
 
 it.live("fixed and row handles use one scoped function API. Extra read permission never grants HTTP", () =>
@@ -292,9 +293,9 @@ it.live(
             const directory = s.ontology({ id: "directory", functions: { time: fn } });
             const driver = adapter(directory, "directory", { egress: ["service"] });
             const host = yield* makeHost({
-                egress: f.options.egress,
-                adapters: {
-                    directory: {
+                providers: [
+                    ...f.options.providers,
+                    adapterProvider("directory", {
                         version: "1",
                         open: ({ ontology, partition, env, egress }) =>
                             Effect.succeed(
@@ -319,8 +320,8 @@ it.live(
                                         ),
                                 })
                             ),
-                    },
-                },
+                    }),
+                ],
             });
             const application = provide(driver, { service: destination("clock", { pathPrefix: "/clock" }) });
             yield* host.deploy("app", decodeGraph(encodeGraph(build(application))));
@@ -394,10 +395,15 @@ it.live("a row pointer is rechecked on use. Only allowed paths, methods and head
 
 it.live("declaring another route can narrow a driver grant but cannot widen it", () =>
     Effect.gen(function* () {
-        const { options } = fixture();
-        const { egress } = options;
+        const { options, egress } = fixture();
         const limits = { pathPrefix: "/api", methods: ["GET"] as const };
-        const host = yield* makeHost({ ...options, egress: { ...egress, crm: { ...egress.crm, limits } } });
+        const host = yield* makeHost({
+            ...options,
+            providers: [
+                egressProvider("clock", egress.clock),
+                egressProvider("crm", { ...egress.crm, limits }),
+            ],
+        });
         limits.pathPrefix = "/";
         const plan = (saved: ReturnType<typeof destination>) =>
             host.plan("docs", build(provide(module, { ...provideEgress, saved })));
@@ -422,7 +428,10 @@ it.live(
             const platform = yield* Platform;
             const store = yield* platform.acquire({ owner: "test", namespace: "egress-deployment" });
             const deployments = makeDeployments(store.tables);
-            const { egress, loadJavaScript } = f.options;
+            const {
+                egress,
+                options: { loadJavaScript },
+            } = f;
             for (const origin of [
                 "http://time.example",
                 "https://a:b@time.example",
@@ -430,11 +439,17 @@ it.live(
                 "https://time.example?token=secret",
             ]) {
                 expect(
-                    yield* Effect.isFailure(makeHost({ egress: { clock: { ...egress.clock, origin } } }))
+                    yield* Effect.isFailure(
+                        makeHost({ providers: [egressProvider("clock", { ...egress.clock, origin })] })
+                    )
                 ).toBe(true);
             }
             for (const crm of [egress.clock, { ...egress.crm, source: { ...source, property: "id" } }]) {
-                const invalid = yield* makeHost({ deployments, loadJavaScript, egress: { ...egress, crm } });
+                const invalid = yield* makeHost({
+                    deployments,
+                    loadJavaScript,
+                    providers: [egressProvider("clock", egress.clock), egressProvider("crm", crm)],
+                });
                 expect(yield* Effect.isFailure(invalid.plan("docs", deployment))).toBe(true);
             }
             // A restart retires the previous scheduler and preserves only storage.
@@ -447,7 +462,10 @@ it.live(
                     const host = yield* makeHost({
                         deployments,
                         loadJavaScript,
-                        egress: { ...egress, crm: { ...egress.crm, ...change } },
+                        providers: [
+                            egressProvider("clock", egress.clock),
+                            egressProvider("crm", { ...egress.crm, ...change }),
+                        ],
                     });
                     const view = yield* session(host);
                     expect((yield* Effect.flip(view.egress!.open(handle))).kind).toBe("InvalidConfiguration");
@@ -608,8 +626,9 @@ it.live("a provider evaluates an outer host policy in its current read transacti
         const f = fixture();
         const host = yield* makeHost({
             ...f.options,
-            externalFunctions: {
-                probe: {
+            providers: [
+                ...f.options.providers,
+                functionProvider("probe", {
                     version: "1",
                     run: (tx) =>
                         Effect.gen(function* () {
@@ -629,8 +648,8 @@ it.live("a provider evaluates an outer host policy in its current read transacti
                             const no = yield* read(false);
                             return JSON.stringify([!!yes, !!no]);
                         }),
-                },
-            },
+                }),
+            ],
         });
         const nested = makeImplementation({
             ...module,
@@ -648,7 +667,7 @@ it.live("a provider evaluates an outer host policy in its current read transacti
 
 it.live("a driver bound to saved rows lives inside exactly one owned instance and stays out of grants", () =>
     Effect.gen(function* () {
-        const { options } = fixture();
+        const { options, egress } = fixture();
         let starts = 0;
         let stops = 0;
         const platform = yield* Platform;
@@ -656,9 +675,9 @@ it.live("a driver bound to saved rows lives inside exactly one owned instance an
         const retained = Platform.of({ acquire: (key) => Scope.provide(platform.acquire(key), disk) });
         const host = yield* makeHost({
             ...options,
-            egress: {
-                ...options.egress,
-                crm: {
+            providers: [
+                egressProvider("clock", egress.clock),
+                egressProvider("crm", {
                     version: "2",
                     origin: "https://api.example",
                     source,
@@ -683,8 +702,8 @@ it.live("a driver bound to saved rows lives inside exactly one owned instance an
                                     }),
                             };
                         }),
-                },
-            },
+                }),
+            ],
             idleRetentionMs: 0,
         }).pipe(Effect.provideService(Platform, retained));
         for (const name of ["west", "east"]) {
