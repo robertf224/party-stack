@@ -1,4 +1,5 @@
 import { egressRequest, egressResponse, egressUrl } from "@party-stack/ontology-backend/egress";
+import { egress } from "@party-stack/ontology-spec";
 import { SourcedEgressReference } from "@party-stack/ontology-spec/effect";
 import { handleTypes } from "@party-stack/ontology-spec/utils";
 import { nodeOntology } from "@party-stack/ontology-storage/module";
@@ -54,11 +55,16 @@ export function egressCatalog(input: Readonly<Record<string, EgressProvider | Ow
                 (source && (!source.objectType.trim() || !source.property.trim()))
             )
                 throw new TypeError("Invalid egress target.");
+            const webSocket = !!("bind" in provider ? provider.webSocket : provider.createWebSocket);
+            const bounds = provider.limits && egress(name, { ...provider.limits, webSocket });
             const pin: EgressTarget = Object.freeze({
+                ...(bounds && {
+                    limits: Object.freeze({ methods: bounds.methods, pathPrefix: bounds.pathPrefix }),
+                }),
                 version,
                 origin,
                 ...("bind" in provider && { owned: true as const }),
-                ...(("bind" in provider ? provider.webSocket : provider.createWebSocket) && {
+                ...(webSocket && {
                     webSocket: true as const,
                 }),
                 ...(source && {
@@ -110,6 +116,13 @@ export function egressPins(graph: ReleaseGraph, providers: Registry) {
                 (edge.webSocket && !pin.webSocket)
             )
                 throw new TypeError("Missing egress provider or mismatched source for " + slot + ".");
+            if (pin.limits) {
+                // Check the complete prefix with the same segment rules as the request path.
+                const { methods } = pin.limits;
+                egressUrl(pin.origin, pin.limits, edge.pathPrefix);
+                if (!edge.methods.every((method) => methods.includes(method)))
+                    throw new TypeError("Egress methods exceed the provider's grant for " + slot + ".");
+            }
             const source = pin.source;
             if (source) {
                 const ir = nodeOntology(graph, node);

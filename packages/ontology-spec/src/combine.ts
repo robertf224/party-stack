@@ -1,4 +1,4 @@
-import { exportedOntology, type ComposedModule, type ModuleNode } from "./composition.js";
+import { exportedOntology, moduleSlots, type ComposedModule, type ModuleNode } from "./composition.js";
 import { validate, type OntologyIR, type PolicyDef, type QuerySelection } from "./ir/index.js";
 import { grants } from "./query/ir.js";
 import { validatePolicy } from "./query/policy.js";
@@ -16,6 +16,7 @@ function localParts(composition: ModuleNode & ComposedModule) {
         throw new TypeError("Compose unprojected local implementations before selecting a public view.");
     const slots = Object.keys(composition.imports ?? {}).sort();
     if (!slots.length) throw new TypeError("Expected local implementations.");
+    const destinations = new Set<string>();
     return slots.map((slot): Source => {
         const input = composition.bindings?.[slot];
         if (
@@ -29,10 +30,27 @@ function localParts(composition: ModuleNode & ComposedModule) {
             "history" in input
         )
             throw new TypeError("Expected an unplaced local implementation at " + slot + ".");
-        if (input.exports || input.imports || input.bindings || input.locals || input.scopes)
+        // Named egress can move with an implementation. Ontology dependencies
+        // have their own instance identity and must be resolved on the parent.
+        const { egress } = moduleSlots(input);
+        if (
+            input.exports ||
+            input.imports ||
+            input.locals ||
+            input.scopes ||
+            Object.entries(input.bindings ?? {}).some(
+                ([key, binding]) => !egress.has(key) || !("destination" in binding)
+            )
+        )
             throw new TypeError(
-                "Bind imports and project exports on the combined implementation, not " + slot + "."
+                "Resolve ontology imports and project exports on the combined implementation at " + slot + "."
             );
+        for (const key of egress) {
+            // Even an unfilled dependency could accidentally inherit another
+            // component's credential when the two slot maps are merged.
+            if (destinations.has(key)) throw new TypeError("Ambiguous component egress " + key + ".");
+            destinations.add(key);
+        }
         if (input.components)
             throw new TypeError("Combine local components in one assembly, including " + slot + ".");
         if (
@@ -105,6 +123,7 @@ export function combineImplementations(composition: ModuleNode & ComposedModule)
     const actions = map((p) => p.actions);
     const functions = map((p) => p.functions);
     const egress = map((p) => p.egress);
+    const bindings = map((p) => p.bindings);
     // Keep whole groups until the packager checks keys across every contributor.
     const objects: ObjectGroup[] = [];
     for (const { objects: declarations } of parts) {
@@ -121,6 +140,7 @@ export function combineImplementations(composition: ModuleNode & ComposedModule)
         ...(actions && { actions }),
         ...(functions && { functions }),
         ...(egress && { egress }),
+        ...(bindings && { bindings }),
         ...(indexes.length && { indexes }),
         ...(objects.length && { objects }),
     };

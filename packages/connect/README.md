@@ -26,14 +26,14 @@ ontology implementation called `connections` and a read-only projection called
 and credentials in one authority. Keep provider code and secrets on the host.
 
 ```ts
-import { connectModule, makeConnectBindings } from "@party-stack/connect/server";
+import { connectModule } from "@party-stack/connect/server";
 import { makeHost } from "@party-stack/ontology-host";
 import { provide } from "@party-stack/ontology-spec";
 import { eq, literal, user } from "@party-stack/ontology-spec/query/ir";
 import { build } from "@party-stack/ontology-storage/module";
 import { Effect } from "effect";
 
-const { connections } = provide(
+const { connections, providers } = provide(
     connectModule({
         manage: eq(user(), literal("installer")),
         use: literal(true), // All signed-in members can add their own accounts.
@@ -56,7 +56,7 @@ const { connections } = provide(
 // In an Effect scope with a Platform and an owner encryption keyring.
 // crm is a trusted ServiceConnector supplied by the deployment.
 const openWorkspace = Effect.gen(function* () {
-    const host = yield* makeHost(yield* makeConnectBindings({ services: [crm] }));
+    const host = yield* makeHost(yield* providers({ services: [crm] }));
     yield* host.deploy("workspace", build(connections), { user: "installer" });
     const workspace = yield* host.bind("workspace", connections.ontology);
     return yield* workspace.get({ user: authenticatedUserId });
@@ -78,41 +78,41 @@ reaches its renewal time. Set `refreshBeforeMs` per application to opt in. The l
 time is capped at half the token lifetime. The workflow runs under the installer's
 user ID and checks current permissions. Removing a directory account revokes that
 user's access when the directory supplies the authority's user reference. Review
-workflow status through the installer's `workflows` view. A lost token exchange
+workflow status through the module's `activity` export. Each user sees only their own runs. A lost token exchange
 response can require a new sign-in. The workflow records only the connection,
 application and selected expiry, never the tokens.
 
 ### Let code use a saved account
 
-Declare destinations on the account type. Supply the trusted connector to the
-host and bind public paths and methods on the implementation. The host creates
-one driver per destination in the credential owner's scope. No second manager
-or inventory lookup is needed.
+Declare the destination, allowed methods and path once. The release contains the
+binding. The trusted host uses the same declaration to cap the driver and pin
+the service's HTTPS origin. A narrower grant can be deployed later. The host
+rejects a wider one until the provider approves that change. Each driver lives
+in the credential owner's scope.
 
 ```ts
-import { egress as destination } from "@party-stack/ontology-spec";
-
 const instance = { id: "crm", service: crm.service, title: "CRM", instanceUrl: "https://crm.example" };
-const egress = { contacts: { objectType: "ApiKeyConnection", instance, version: "1" } } as const;
-const { connections } = provide(
+const { connections, providers } = provide(
     connectModule({
         manage: eq(user(), literal("installer")),
         use: literal(true),
         instances: [instance],
-        egress,
+        egress: {
+            contacts: {
+                objectType: "ApiKeyConnection",
+                serviceInstance: instance.id,
+                version: "1",
+                pathPrefix: "/api",
+                methods: ["GET"],
+            },
+        },
     }),
     {}
 );
 
-const release = build(
-    provide(connections, {
-        contacts: destination("contacts", { pathPrefix: "/api", methods: ["GET"] }),
-    })
-);
-
+const release = build(connections);
 const deployContacts = Effect.gen(function* () {
-    const bindings = yield* makeConnectBindings({ services: [crm], egress });
-    const host = yield* makeHost(bindings);
+    const host = yield* makeHost(yield* providers({ services: [crm] }));
     yield* host.deploy("contacts", release, { user: "installer" });
     return yield* host.bind("contacts", connections.ontology);
 });

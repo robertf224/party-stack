@@ -13,6 +13,7 @@ import type {
     OntologyIR,
     ParentObject,
     EgressReference,
+    EgressBinding,
     EgressMessage,
     EgressClient,
     EffectEgressSocket,
@@ -31,6 +32,8 @@ export interface EgressTarget {
     readonly version: string;
     readonly origin: string;
     readonly webSocket?: true;
+    /** The host can cap every release bound to this driver. A release can narrow these limits. */
+    readonly limits?: Pick<EgressBinding, "methods" | "pathPrefix">;
     /** A row-bound driver must never be available through an ambient import. */
     readonly source?: Pick<Source, "objectType" | "property">;
 }

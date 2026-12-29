@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { it } from "@effect/vitest";
-import { connectModule, makeConnectBindings } from "@party-stack/connect/server";
+import { connectModule } from "@party-stack/connect/server";
 import * as NodeRuntime from "@party-stack/node-runtime";
 import { CurrentUser } from "@party-stack/ontology-backend/policy";
 import { liveQuery, materializeQuery, objectDocument } from "@party-stack/ontology-backend/query";
@@ -17,7 +17,11 @@ import { TestClock } from "effect/testing";
 import { Temporal } from "temporal-polyfill";
 
 const installer = { user: "installer" };
-const { connections, activity: runHistory } = provide(
+const {
+    connections,
+    providers,
+    activity: runHistory,
+} = provide(
     connectModule({
         manage: eq(user(), literal(installer.user)),
         use: literal(true),
@@ -60,7 +64,7 @@ it.effect(
                 Effect.gen(function* () {
                     yield* TestClock.setTime(at);
                     const host = yield* makeHost(
-                        yield* makeConnectBindings({
+                        yield* providers({
                             oauth: () =>
                                 Effect.succeed({
                                     clientCredentials: Effect.gen(function* () {

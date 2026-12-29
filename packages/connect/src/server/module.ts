@@ -1,5 +1,7 @@
 import {
     implementation,
+    immutableDefinition,
+    egress as route,
     onEnter,
     onSchedule,
     projected,
@@ -14,6 +16,8 @@ import { module } from "@party-stack/ontology-storage/module";
 import { workflowActivity } from "@party-stack/ontology-subscriptions";
 import { connectAction, hostedActions, inventory } from "../core/module.js";
 import { connectSchema, type OAuthApplicationRecord, type ServiceInstanceRecord } from "../spec/index.js";
+import { connectionProviders, type ConnectionGrant } from "./bindings.js";
+import type { ProviderOptions } from "../core/backend.js";
 const types = connectSchema.objectTypes;
 const ownedFields = { owner: s.string() };
 const application = {
@@ -47,7 +51,18 @@ const grant = (objectType: string, fields: readonly string[], where: Expression,
     });
 
 type Account = keyof typeof accounts;
-type Destinations = Readonly<Record<string, { readonly objectType: Account }>>;
+type Destinations = Readonly<
+    Record<
+        string,
+        {
+            readonly objectType: Account;
+            /** ID of a ServiceInstance declared by this module. Its URL and driver are pinned by the host. */
+            readonly serviceInstance: string;
+            /** Version of the trusted implementation of this grant. */
+            readonly version: string;
+        } & NonNullable<Parameters<typeof route>[1]>
+    >
+>;
 function accessField<E extends Destinations, T extends Account>(egress: E | undefined, type: T) {
     const entries = Object.entries(egress ?? {}).filter(([, slot]) => slot.objectType === type);
     if (!entries.length) return;
@@ -270,6 +285,19 @@ export function connectModule<const E extends Destinations = {}>(options: Connec
             service,
             instanceUrl,
         })) ?? [];
+    const targets = new Map(services.map((instance) => [instance.id, instance]));
+    if (targets.size !== services.length) throw new TypeError("Service instance IDs must be unique.");
+    const grants: Readonly<Record<string, ConnectionGrant>> = immutableDefinition(
+        Object.fromEntries(
+            Object.entries(options.egress ?? {}).map(([name, grant]) => {
+                const instance = targets.get(grant.serviceInstance);
+                if (!instance) throw new TypeError("Unknown service instance for egress " + name + ".");
+                const binding = route(name, grant);
+                return [name, { instance, objectType: grant.objectType, version: grant.version, binding }];
+            })
+        )
+    );
+    const bindings = Object.fromEntries(Object.entries(grants).map(([name, { binding }]) => [name, binding]));
     const applications =
         options.applications?.map((row) => {
             if (Object.keys(row).some((key) => !apps.includes(key)))
@@ -318,14 +346,25 @@ export function connectModule<const E extends Destinations = {}>(options: Connec
                         },
                         {
                             id: "renew",
-                            work: onEnter(due, { actionType: "renewConnection", concurrency: 4 }),
+                            work: onEnter(due, {
+                                actionType: "renewConnection",
+                                includeExisting: true,
+                                concurrency: 4,
+                            }),
                         },
                     ],
                 },
             });
-            const state = { ...connections, indexes: [...inventory.indexes!, ...connections.indexes!] };
+            const state = {
+                ...connections,
+                indexes: [...inventory.indexes!, ...connections.indexes!],
+                ...(Object.keys(bindings).length && { bindings }),
+            };
             return {
                 connections: state,
+                // Build the driver's side of exactly these grants on the trusted
+                // host. Only the resource graph enters the portable release.
+                providers: (options: ProviderOptions) => connectionProviders(options, grants),
                 activity: workflowActivity(state),
                 accounts: projected(state, {
                     objectTypes: {

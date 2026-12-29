@@ -6,29 +6,24 @@ import { makeServiceConnections } from "../serviceConnections.js";
 import { connectionTarget, connectEgress, type ConnectEgressOptions } from "./egress.js";
 import type { ConnectionRef } from "../ServiceConnector.js";
 import type { OwnedEgressProvider } from "@party-stack/ontology-host";
-
-export interface ConnectBindingsOptions extends ProviderOptions {
-    /** Pin the connector, instance and origin for each named outbound grant.
-     * A module can expose a subset and further restrict methods and paths. */
-    readonly egress?: Readonly<
-        Record<
-            string,
-            Pick<ConnectEgressOptions, "instance" | "version"> & {
-                readonly objectType: ConnectionRef["objectType"];
-            }
-        >
-    >;
-}
+import type { EgressBinding } from "@party-stack/ontology-spec";
+export type ConnectionGrant = Pick<ConnectEgressOptions, "instance" | "version"> & {
+    readonly objectType: ConnectionRef["objectType"];
+    readonly binding: EgressBinding;
+};
 
 /** A release names versioned operations. The host binds them to trusted code,
  * using the actual installed credential owner for each instance. */
-export const makeConnectBindings = Effect.fn("Connect.bindings")(function* (options: ConnectBindingsOptions) {
+export const connectionProviders = Effect.fn("Connect.providers")(function* (
+    options: ProviderOptions,
+    grants: Readonly<Record<string, ConnectionGrant>>
+) {
     const { externalActions, open } = yield* makeOperations(options);
-    if (!options.egress) return { externalActions };
+    if (!Object.keys(grants).length) return { externalActions };
     const services = [...(options.services ?? [])];
     const egress: Record<string, OwnedEgressProvider> = Object.create(null);
-    for (const [name, entry] of Object.entries(options.egress)) {
-        const { version, objectType } = entry;
+    for (const [name, entry] of Object.entries(grants)) {
+        const { version, objectType, binding } = entry;
         const instance = Object.freeze({ ...entry.instance });
         if (!services.some((s) => s.service === instance.service))
             return yield* new BackendError({
@@ -51,8 +46,9 @@ export const makeConnectBindings = Effect.fn("Connect.bindings")(function* (opti
         egress[name] = {
             source,
             version: pin.version,
+            limits: binding,
             origin: pin.url.origin,
-            webSocket: true,
+            ...(binding.webSocket && { webSocket: true as const }),
             bind: Effect.fnUntraced(function* (backend) {
                 const store = connectStore(backend.storage);
                 const { connect } = yield* open(backend.storage);
@@ -70,12 +66,16 @@ export const makeConnectBindings = Effect.fn("Connect.bindings")(function* (opti
                             })
                             .pipe(Effect.asVoid, Effect.mapError(connectBackendError)),
                 });
-                return connectEgress({
+                const driver = connectEgress({
                     instance,
                     version,
                     source,
                     resolve: () => Effect.succeed({ store, connections }),
                 });
+                return {
+                    fetch: driver.fetch,
+                    ...(binding.webSocket && { createWebSocket: driver.createWebSocket }),
+                };
             }),
         };
     }

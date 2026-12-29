@@ -10,7 +10,7 @@ const responseHeaders = [
     "last-modified",
     "retry-after",
 ];
-export function egressUrl(origin: string, edge: EgressBinding, path: string) {
+export function egressUrl(origin: string, edge: Pick<EgressBinding, "pathPrefix">, path: string) {
     // The application supplies an absolute path, never a URL. Admit a small
     // portable path alphabet. Keep escapes and user data in the query string.
     const route = typeof path === "string" && path.split("?", 1)[0];

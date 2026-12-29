@@ -392,6 +392,28 @@ it.live("a row pointer is rechecked on use. Only allowed paths, methods and head
     }).pipe(Effect.scoped, Effect.provide(environment))
 );
 
+it.live("declaring another route can narrow a driver grant but cannot widen it", () =>
+    Effect.gen(function* () {
+        const { options } = fixture();
+        const { egress } = options;
+        const limits = { pathPrefix: "/api", methods: ["GET"] as const };
+        const host = yield* makeHost({ ...options, egress: { ...egress, crm: { ...egress.crm, limits } } });
+        limits.pathPrefix = "/";
+        const plan = (saved: ReturnType<typeof destination>) =>
+            host.plan("docs", build(provide(module, { ...provideEgress, saved })));
+        for (const target of [
+            destination("crm", { pathPrefix: "/api2" }),
+            destination("crm", { pathPrefix: "/api-private" }),
+            destination("crm", { pathPrefix: "/api", methods: ["GET", "POST"] }),
+            destination("crm"),
+        ])
+            expect(yield* Effect.isFailure(plan(target))).toBe(true);
+        for (const pathPrefix of ["/api", "/api/contacts"]) {
+            const result = yield* plan(destination("crm", { pathPrefix }));
+            expect(result.egress?.crm?.limits).toEqual({ pathPrefix: "/api", methods: ["GET"] });
+        }
+    }).pipe(Effect.scoped, Effect.provide(environment))
+);
 it.live(
     "a deployment pins origin and provider version across restarts and fences old handles at cutover",
     () =>
