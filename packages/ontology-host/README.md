@@ -171,8 +171,8 @@ const support = implementation({
     ontology,
     actions: {
         process: {
-            workflow: ({ query, parameters, invoke, waitFor, sleep }) => {
-                invoke("assign", parameters);
+            workflow: ({ query, parameters, applyAction, waitFor, sleep }) => {
+                applyAction("assign", parameters);
                 sleep(60_000);
                 waitFor(
                     query
@@ -181,7 +181,7 @@ const support = implementation({
                         .select(({ t }) => ({ id: t.id })),
                     { timeoutMs: 86_400_000 }
                 );
-                invoke("archive", parameters);
+                applyAction("archive", parameters);
             },
         },
     },
@@ -199,7 +199,7 @@ action key returns the same `result.runId`. Use the ticket itself to track
 business progress. The private checkpoint can contain action inputs and
 intermediate results.
 
-Each `invoke` calls a normal action and commits independently. A later step
+Each `applyAction` calls a normal action and commits independently. A later step
 can use its result. Calling another workflow returns that run's acceptance.
 A cycle of workflow submissions is rejected when packaging.
 
@@ -216,7 +216,7 @@ takes a timestamp and rounds up to the next millisecond if needed. Both
 support parameters and earlier action results. `waitFor` checks
 current query membership, including on entry, then sleeps until a write,
 time boundary or timeout. Recheck critical preconditions inside the action.
-`forEach(selection, { action: "archive" })` freezes one keyed selection before
+`forEach(selection, { actionType: "archive" })` freezes one keyed selection before
 the first call. A retry continues with the saved items. No transaction stays
 open during a wait.
 

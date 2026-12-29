@@ -22,7 +22,7 @@ const ontology = s.ontology({
     },
     actionTypes: (scope) => ({
         register: s.actionType({
-            parameters: { id: s.string(), label: s.string(), definition: s.unknown() },
+            parameters: { id: s.string(), label: s.string(), definition: s.subscriptionDefinition() },
             program: ({ id, label, definition }) => [
                 scope.createObject("Job", { id, label, timer: subscribe(definition) }),
             ],
@@ -32,7 +32,11 @@ const ontology = s.ontology({
             program: ({ job, caption }) => [updateObject(job, { label: caption })],
         }),
         replace: s.actionType({
-            parameters: { job: scope.objectReference("Job"), label: s.string(), definition: s.unknown() },
+            parameters: {
+                job: scope.objectReference("Job"),
+                label: s.string(),
+                definition: s.subscriptionDefinition(),
+            },
             program: ({ job, label, definition }) => [
                 updateObject(job, { label, timer: subscribe(definition) }),
             ],
@@ -191,7 +195,11 @@ it.effect(
                 },
                 actionTypes: (scope) => ({
                     register: s.actionType({
-                        parameters: { id: s.string(), label: s.string(), definition: s.unknown() },
+                        parameters: {
+                            id: s.string(),
+                            label: s.string(),
+                            definition: s.subscriptionDefinition(),
+                        },
                         program: ({ id, label, definition }) => [
                             scope.createObject("Reminder", { id, label, timer: subscribe(definition) }),
                         ],

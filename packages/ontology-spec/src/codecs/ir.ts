@@ -13,14 +13,20 @@ export const QueryDocumentSchema = Schema.toEncoded(schemas.QueryDocument!) as S
 export const ExpressionSchema = Schema.toEncoded(schemas.Expression!) as Schema.Codec<Expression>;
 export const TypeDefSchema = Schema.toEncoded(schemas.TypeDef!) as Schema.Codec<TypeDef>;
 
+const rowTrigger = {
+    query: QueryDocumentSchema,
+    key: Schema.optional(Schema.NonEmptyString),
+    actionType: Schema.NonEmptyString,
+    concurrency: Schema.optional(Schema.Int),
+};
 export const SubscriptionDefinitionSchema = Schema.Union([
     Schema.Struct({
         kind: Schema.Literal("onEnter"),
-        query: QueryDocumentSchema,
-        key: Schema.optional(Schema.NonEmptyString),
-        actionType: Schema.NonEmptyString,
-        concurrency: Schema.optional(Schema.Int),
+        ...rowTrigger,
+        includeExisting: Schema.optional(Schema.Boolean),
     }),
+    Schema.Struct({ kind: Schema.Literal("onChange"), ...rowTrigger }),
+    Schema.Struct({ kind: Schema.Literal("onExit"), ...rowTrigger }),
     Schema.Struct({
         kind: Schema.Literal("onSchedule"),
         intervalMs: Schema.Int,

@@ -1,4 +1,4 @@
-import { onEnter, onSchedule } from "@party-stack/ontology-spec";
+import { onEnter, onChange, onExit, onSchedule } from "@party-stack/ontology-spec";
 import { implementation, schema as s } from "@party-stack/ontology-spec";
 import { and, eq, lte, now, queryBuilder } from "@party-stack/ontology-spec/query";
 import { buildModule } from "@party-stack/ontology-storage/module";
@@ -90,6 +90,17 @@ const batch = implementation({
                         title: "unbound",
                         subscription: onEnter(ready, { actionType: "legacy" }),
                     },
+                    {
+                        id: "initial",
+                        title: "initial",
+                        subscription: onEnter(ready, { actionType: "assign", includeExisting: true }),
+                    },
+                    {
+                        id: "change",
+                        title: "change",
+                        subscription: onChange(ready, { actionType: "assign" }),
+                    },
+                    { id: "exit", title: "exit", subscription: onExit(ready, { actionType: "assign" }) },
                     { id: "string", title: "string", subscription: onEnter(ready, { actionType: "byName" }) },
                 ],
             },
@@ -111,6 +122,9 @@ test("only an exact per-object trigger can become a monitor", async () => {
         late: "clock",
         unbound: "identity",
         string: "action",
+        initial: "shape",
+        change: "shape",
+        exit: "shape",
     });
     const filtered = plans.find((p) => p.name === "dispatch");
     expect(filtered).toMatchObject({

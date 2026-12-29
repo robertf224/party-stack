@@ -2,7 +2,7 @@ import { it } from "@effect/vitest";
 import { BackendError, type ActionRequest } from "@party-stack/ontology-backend";
 import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
 import { CurrentActionAuthorization, CurrentUser } from "@party-stack/ontology-backend/policy";
-import { onEnter, onSchedule } from "@party-stack/ontology-spec";
+import { onEnter, onChange, onExit, onSchedule } from "@party-stack/ontology-spec";
 import { schema as s } from "@party-stack/ontology-spec";
 import { compileEffectSchemas } from "@party-stack/ontology-spec/effect";
 import { subscribe, updateObject } from "@party-stack/ontology-spec/program";
@@ -24,12 +24,16 @@ const assignment = s.ontology({
     },
     actionTypes: ({ createObject, objectReference }) => ({
         follow: s.actionType({
-            parameters: { id: s.string(), definition: s.unknown() },
+            parameters: { id: s.string(), definition: s.subscriptionDefinition() },
             program: ({ id, definition }) => [createObject("Rule", { id, listener: subscribe(definition) })],
         }),
         replace: s.actionType({
-            parameters: { rule: objectReference("Rule"), definition: s.unknown() },
+            parameters: { rule: objectReference("Rule"), definition: s.subscriptionDefinition() },
             program: ({ rule, definition }) => [updateObject(rule, { listener: subscribe(definition) })],
+        }),
+        changed: s.actionType({
+            parameters: { ticket: s.string(), stage: s.string() },
+            program: ({ ticket }) => [createObject("Notice", { ticket })],
         }),
         notify: s.actionType({
             parameters: { ticket: s.string() },
@@ -136,6 +140,109 @@ const setup = Effect.gen(function* () {
         },
     };
 });
+
+const tickets = queryBuilder<typeof assignment.Type>().from({ t: "Ticket" });
+
+it.effect("initial entry is opt-in, survives shutdown and uses current membership", ({ expect }) =>
+    Effect.gen(function* () {
+        const { session, calls } = yield* setup;
+        const scope = yield* Scope.fork(yield* Effect.scope);
+        const first = yield* Scope.provide(session, scope);
+        yield* first.put("kept");
+        yield* first.put("gone");
+        yield* first.follow(
+            "initial",
+            onEnter(
+                tickets.select(({ t }) => ({ ticket: t.id })),
+                { actionType: "notify", includeExisting: true }
+            )
+        );
+        expect(calls).toEqual([]);
+        yield* first.owner.storage.transaction((tx) => tx.delete("Ticket", "gone"));
+        yield* Scope.close(scope, Exit.void);
+        const next = yield* session;
+        yield* next.wake;
+        yield* next.put("kept", "other");
+        yield* next.wake;
+        expect(calls.map((c) => c.request.parameters)).toEqual([{ ticket: "kept" }]);
+    })
+);
+
+it.effect("a change requires continuous membership and a different projection", ({ expect }) =>
+    Effect.gen(function* () {
+        const { session, calls } = yield* setup;
+        const scope = yield* Scope.fork(yield* Effect.scope);
+        const first = yield* Scope.provide(session, scope);
+        yield* first.put("keep");
+        yield* first.follow(
+            "changes",
+            onChange(
+                tickets.select(({ t }) => ({ ticket: t.id, stage: t.stage })),
+                { actionType: "changed" }
+            )
+        );
+        yield* first.put("added");
+        yield* first.put("keep");
+        yield* first.wake;
+        yield* first.owner.storage.transaction((tx) => tx.delete("Ticket", "added"));
+        yield* first.wake;
+        expect(calls).toEqual([]);
+        yield* Scope.close(scope, Exit.void);
+        const next = yield* session;
+        yield* next.put("keep", "changed");
+        yield* next.put("added", "again");
+        yield* next.wake;
+        yield* next.put("keep", "changed");
+        yield* next.wake;
+        expect(calls.map((c) => c.request.parameters)).toEqual([{ ticket: "keep", stage: "changed" }]);
+    })
+);
+
+it.effect("exit delivers only the key, including on retry after deletion", ({ expect }) =>
+    Effect.gen(function* () {
+        const { session, calls, lose } = yield* setup;
+        const { follow, put, owner, wake } = yield* session;
+        const selected = tickets.where(({ t }) => eq(t.stage, "new"));
+        expect(
+            yield* Effect.isFailure(
+                follow(
+                    "bad",
+                    onExit(
+                        selected.select(({ t }) => ({ ticket: t.id, stage: t.stage })),
+                        { actionType: "changed" }
+                    )
+                )
+            )
+        ).toBe(true);
+        yield* put("removed");
+        yield* follow(
+            "exits",
+            onExit(
+                selected.select(({ t }) => ({ ticket: t.id })),
+                { actionType: "notify" }
+            )
+        );
+        yield* put("left");
+        yield* wake;
+        expect(calls).toEqual([]);
+        lose();
+        yield* owner.storage.transaction((tx) => tx.delete("Ticket", "removed"));
+        yield* wake;
+        expect(calls.map((c) => c.request.parameters)).toEqual([{ ticket: "removed" }]);
+        yield* TestClock.adjust(1000);
+        yield* wake;
+        expect(calls[1]?.request.id).toBe(calls[0]?.request.id);
+        yield* put("left", "other");
+        yield* wake;
+        yield* put("left", "later");
+        yield* wake;
+        expect(calls.map((c) => c.request.parameters)).toEqual([
+            { ticket: "removed" },
+            { ticket: "removed" },
+            { ticket: "left" },
+        ]);
+    })
+);
 
 it.effect("baseline, receipt and registration survive closing before the first wake", ({ expect }) =>
     Effect.gen(function* () {

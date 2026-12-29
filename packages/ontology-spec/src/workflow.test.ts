@@ -24,14 +24,14 @@ const ontology = s.ontology({
 const definition = workflow({
     ontology,
     parameters: { order: s.string(), privateNote: s.string() },
-    steps: ({ query, parameters, invoke, waitFor, forEach }) => {
-        const reservation = invoke("reserve", { order: parameters.order });
+    steps: ({ query, parameters, applyAction, waitFor, forEach }) => {
+        const reservation = applyAction("reserve", { order: parameters.order });
         const packages = query
             .from({ p: "Package" })
             .where(({ p }) => eq(p.reservation, reservation))
             .select(({ p }) => ({ box: p.id, reservation }));
         waitFor(packages, { timeoutMs: 60_000 });
-        forEach(packages, { action: "ship" });
+        forEach(packages, { actionType: "ship" });
         return { reservation };
     },
 });
@@ -40,7 +40,7 @@ test("workflows close over parameters and prior receipts without capturing unrel
     expect(parsed).toEqual(definition);
     const { steps, result } = analyzeWorkflow(ontology, parsed);
     const [start, hold, batch] = steps;
-    if (start?.kind !== "invoke" || hold?.kind !== "waitFor" || batch?.kind !== "forEach")
+    if (start?.kind !== "applyAction" || hold?.kind !== "waitFor" || batch?.kind !== "forEach")
         throw new Error("Missing steps.");
     expect(start.parameters({ order: "a", privateNote: "hidden" })).toEqual({ order: "a" });
     expect(hold.query.inputs?.map((f) => f.name)).toEqual([start.result]);
@@ -66,9 +66,9 @@ test("type checking protects the program author and validation checks imported d
         workflow({
             ontology,
             parameters: { id: s.integer() },
-            steps: ({ invoke, parameters }) => {
+            steps: ({ applyAction, parameters }) => {
                 // @ts-expect-error The order is a string.
-                invoke("reserve", { order: parameters.id });
+                applyAction("reserve", { order: parameters.id });
             },
         })
     ).toThrow(/incompatible/);
@@ -76,9 +76,9 @@ test("type checking protects the program author and validation checks imported d
         workflow({
             ontology,
             parameters: {},
-            steps: ({ invoke }) => {
+            steps: ({ applyAction }) => {
                 // @ts-expect-error No such action.
-                invoke("deposit", {});
+                applyAction("deposit", {});
             },
         })
     ).toThrow(/action/);
@@ -129,10 +129,10 @@ test("a workflow call flows through the same typed expressions as action results
     const program = workflow({
         ontology,
         parameters: { order: s.string() },
-        steps: ({ parameters, invoke, call }) => {
-            const reservation = invoke("reserve", parameters);
+        steps: ({ parameters, applyAction, call }) => {
+            const reservation = applyAction("reserve", parameters);
             const label = call("label", { reservation });
-            invoke("ship", { box: label.id, reservation });
+            applyAction("ship", { box: label.id, reservation });
             return { box: label.id };
         },
     });
@@ -140,7 +140,7 @@ test("a workflow call flows through the same typed expressions as action results
     expect(parsed.steps[1]).toMatchObject({ kind: "call", function: "label" });
     const { steps, result } = analyzeWorkflow(ontology, parsed);
     const [start, print, finish] = steps;
-    if (start?.kind !== "invoke" || print?.kind !== "call" || finish?.kind !== "invoke")
+    if (start?.kind !== "applyAction" || print?.kind !== "call" || finish?.kind !== "applyAction")
         throw new Error("Missing steps.");
     const state = { [start.result!]: "reserved", [print.result]: { id: "parcel-1" } };
     expect(print.parameters(state)).toEqual({ reservation: "reserved" });

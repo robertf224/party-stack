@@ -55,7 +55,7 @@ const tasks = s.ontology({
     },
     actionTypes: (scope) => ({
         register: s.actionType({
-            parameters: { id, rule: s.unknown() },
+            parameters: { id, rule: s.subscriptionDefinition() },
             program: ({ id, rule }) => [scope.createObject("Rule", { id, trigger: subscribe(rule) })],
         }),
         add: s.actionType({
@@ -101,9 +101,9 @@ const membership = owned(
                 ontology: tasks,
                 actions: {
                     schedule: {
-                        workflow: ({ sleep, invoke, parameters }) => {
+                        workflow: ({ sleep, applyAction, parameters }) => {
                             sleep(100);
-                            invoke("finish", parameters);
+                            applyAction("finish", parameters);
                         },
                     },
                 },

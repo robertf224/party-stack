@@ -74,6 +74,9 @@ export const retireRule = (tables: TablesService, name: string) =>
 export const installRule = Effect.fn("Subscription.install")(function* <Row, E>(
     definition: Omit<Subscriber<Row, E>, "key" | "run"> & {
         readonly key: (keyof Row & string) | ((row: Row) => string);
+        /** Reconstruct just a missing identity, without saving the old projection. */
+        readonly exit?: (key: string) => Row;
+        readonly changesOnly?: boolean;
         readonly run: (row: Row, occurrence: Occurrence, replay?: Dispatch) => Effect.Effect<unknown, E>;
     },
     // A release calls a keyed action. Never retry one idempotency key with
@@ -142,7 +145,14 @@ export const installRule = Effect.fn("Subscription.install")(function* <Row, E>(
         const put = (value: Membership) =>
             tables.withTransaction(
                 Effect.flatMap(observer.locked, (signal) =>
-                    signal?.lease === lease ? Effect.as(save(value), true) : Effect.succeed(false)
+                    signal?.lease === lease
+                        ? Effect.as(
+                              definition.exit && value.status === "completed"
+                                  ? tables.delete(members, member(name, value.key))
+                                  : save(value),
+                              true
+                          )
+                        : Effect.succeed(false)
                 )
             );
         const digest = action?.signature(row);
@@ -303,12 +313,22 @@ export const installRule = Effect.fn("Subscription.install")(function* <Row, E>(
                 const pending: Progress[] = [];
                 const changes: ReturnType<typeof scoped>[] = [];
                 const exited: string[] = [];
-                for (const key of states.keys()) if (!desired.has(key)) exited.push(member(name, key));
+                for (const key of states.keys()) {
+                    if (desired.has(key)) continue;
+                    if (definition.exit) desired.set(key, { row: definition.exit(key), revision: "exit" });
+                    else exited.push(member(name, key));
+                }
                 if (exited.length && tx.deleteMany) yield* tx.deleteMany(members, exited);
                 else for (const key of exited) yield* tx.delete(members, key);
                 for (const [key, { row, revision }] of desired) {
                     const previous = states.get(key);
                     if (previous?.status === "baseline" && previous.revision === revision) continue;
+                    // A new member seeds a change trigger. An exit arms on
+                    // presence, and disarms again after dispatch or reentry.
+                    if ((definition.changesOnly && !previous) || (definition.exit && revision === "")) {
+                        changes.push(scoped({ key, revision, status: "baseline" }));
+                        continue;
+                    }
                     const last = previous?.status === "baseline" ? undefined : previous;
                     const enteredAt = last?.revision === revision ? last.enteredAt : now;
                     const at = definition.at?.(row, enteredAt) ?? enteredAt;

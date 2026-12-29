@@ -44,7 +44,7 @@ const ontology = s.ontology({
     },
     actionTypes: (scope) => ({
         register: s.actionType({
-            parameters: { id: s.string(), definition: s.unknown() },
+            parameters: { id: s.string(), definition: s.subscriptionDefinition() },
             program: ({ id, definition }) => [
                 scope.createObject("Automation", { id, subscription: subscribe(definition) }),
             ],
@@ -117,14 +117,14 @@ const scheduled = implementation({
     ontology,
     actions: {
         schedule: {
-            workflow: ({ parameters, waitFor, invoke, query }) => {
+            workflow: ({ parameters, waitFor, applyAction, query }) => {
                 waitFor(
                     query
                         .from({ t: "Task" })
                         .where(({ t }) => and(eq(t.id, parameters.task), lte(t.at, now())))
                         .select(({ t }) => ({ id: t.id }))
                 );
-                invoke("finish", parameters);
+                applyAction("finish", parameters);
             },
         },
     },
@@ -435,9 +435,9 @@ const delayed = build(
         ontology,
         actions: {
             schedule: {
-                workflow: ({ invoke, sleep, parameters }) => {
+                workflow: ({ applyAction, sleep, parameters }) => {
                     sleep(100);
-                    invoke("finish", parameters);
+                    applyAction("finish", parameters);
                 },
             },
         },
@@ -665,9 +665,9 @@ it.effect(
                     functions: { label: { external: "printer", version: "one" } },
                     actions: {
                         print: {
-                            workflow: ({ parameters, call, invoke }) => {
+                            workflow: ({ parameters, call, applyAction }) => {
                                 const label = call("label", parameters);
-                                invoke("save", { id: parameters.id, label });
+                                applyAction("save", { id: parameters.id, label });
                             },
                         },
                     },

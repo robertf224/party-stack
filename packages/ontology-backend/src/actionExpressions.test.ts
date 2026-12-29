@@ -795,7 +795,7 @@ test("an executing action reads its own earlier writes through the transaction",
                 yield* backend.applyAction({
                     id: "rename",
                     name: "test",
-                    parameters: { n: 0, text: "", flag: false, project: "one", other: "two" },
+                    parameters: { project: "one", other: "two" },
                 });
                 const rows = (yield* backend.query(objectSubset("Project"))).rows.map((row) => row.value);
                 expect(rows).toEqual([

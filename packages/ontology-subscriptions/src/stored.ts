@@ -20,6 +20,7 @@ import { and, eq, field, gte, lte, ontologyDefinitionHash } from "@party-stack/o
 import { afterCommit, Table } from "@party-stack/ontology-storage/tables";
 import { Runtime } from "@party-stack/runtime";
 import { Clock, Effect, Schema } from "effect";
+import { fingerprint } from "./identity.js";
 import { interestsIndex, observeInterests } from "./interests.js";
 import { checkpoints, markObservation, writeCheckpoint } from "./observation.js";
 import { subscriptionScope, subscriptionState } from "./owned.js";
@@ -204,6 +205,12 @@ export const manageSubscriptions = Effect.fn("Subscription.manage")(function* (
                         definition,
                         interests,
                     });
+                    if (plan.kind === "onEnter" && plan.includeExisting) {
+                        // The first authorized snapshot supplies the initial work.
+                        // Commit its wake alongside the object, never dispatch inline.
+                        yield* write(id)({ at: 0, pending: null });
+                        continue;
+                    }
                     const key = entryKey(plan);
                     const read: Pick<ObservedQuery<Record<string, unknown>>, "read"> = plan.kind ===
                     "onSchedule"
@@ -231,7 +238,7 @@ export const manageSubscriptions = Effect.fn("Subscription.manage")(function* (
                     // Prime the same plan used for subsequent deliveries. The
                     // initial action still owns this snapshot and its rollback.
                     const baseline =
-                        plan.kind === "onEnter" && !owner.readLimits
+                        plan.kind !== "onSchedule" && !owner.readLimits
                             ? yield* maintainAuthorizedQuery({ read: (body) => body(tx) }, projection)(
                                   plan.query,
                                   durableSelection(plan.query, undefined, {
@@ -251,7 +258,7 @@ export const manageSubscriptions = Effect.fn("Subscription.manage")(function* (
                     for (const row of snapshot.rows) {
                         const identity = key(row);
                         if (!identity || entries.has(identity)) return yield* rejected();
-                        entries.set(identity, { revision: "" });
+                        entries.set(identity, { revision: plan.kind === "onChange" ? fingerprint(row) : "" });
                     }
                     if (entries.size) yield* saveBaseline(tables, id, entries);
                     yield* write(id)({ at: snapshot.next ?? null });

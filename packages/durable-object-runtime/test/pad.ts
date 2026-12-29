@@ -46,7 +46,7 @@ const schema = {
 export const contract = s.ontology({
     ...schema,
     actionTypes: {
-        register: s.actionType({ parameters: { id: s.string(), definition: s.unknown() } }),
+        register: s.actionType({ parameters: { id: s.string(), definition: s.subscriptionDefinition() } }),
         append: s.actionType({ parameters: input }),
         review: s.actionType({ parameters: { run: s.objectReference("Run") }, returnType: s.workflowRun() }),
         acknowledge: s.actionType({ parameters: { run: s.objectReference("Run") } }),
@@ -56,7 +56,7 @@ const owned = s.ontology({
     ...schema,
     actionTypes: (scope) => ({
         register: s.actionType({
-            parameters: { id: s.string(), definition: s.unknown() },
+            parameters: { id: s.string(), definition: s.subscriptionDefinition() },
             program: ({ id, definition }) => [
                 scope.createObject("Automation", { id, subscription: subscribe(definition) }),
             ],
@@ -118,14 +118,14 @@ export const release = buildModule(
         ontology: owned,
         actions: {
             review: {
-                workflow: ({ query, waitFor, invoke, parameters }) => {
+                workflow: ({ query, waitFor, applyAction, parameters }) => {
                     waitFor(
                         query
                             .from({ c: "Credit" })
                             .where(({ c }) => equal(c.id, "approval"))
                             .select(({ c }) => ({ id: c.id }))
                     );
-                    invoke("acknowledge", parameters);
+                    applyAction("acknowledge", parameters);
                 },
             },
         },

@@ -202,8 +202,8 @@ test("a durable program backs a regular action and ships as one verified artifac
         ontology,
         actions: {
             process: {
-                workflow: ({ query, parameters, invoke, waitFor, sleep }) => {
-                    invoke("assign", parameters);
+                workflow: ({ query, parameters, applyAction, waitFor, sleep }) => {
+                    applyAction("assign", parameters);
                     sleep(100);
                     waitFor(
                         query
@@ -212,7 +212,7 @@ test("a durable program backs a regular action and ships as one verified artifac
                             .select(({ t }) => ({ id: t.id })),
                         { timeoutMs: 5_000 }
                     );
-                    invoke("archive", parameters);
+                    applyAction("archive", parameters);
                 },
             },
         },
@@ -238,13 +238,13 @@ test("a durable program backs a regular action and ships as one verified artifac
     expect(() => verifyRelease({ ...copy, artifacts: { [binding.artifact]: "{}" } })).toThrow(/artifact/);
 });
 
-test("durable submissions cannot recurse through invoke or through a selected batch", () => {
+test("durable submissions cannot recurse through applyAction or through a selected batch", () => {
     const verify = implementation({
         ontology,
         actions: {
             verify: {
-                workflow: ({ parameters, invoke }) => {
-                    invoke("process", parameters);
+                workflow: ({ parameters, applyAction }) => {
+                    applyAction("process", parameters);
                 },
             },
         },
@@ -254,7 +254,7 @@ test("durable submissions cannot recurse through invoke or through a selected ba
         actions: {
             process: {
                 workflow: ({ forEach }) => {
-                    forEach(pending, { action: "verify" });
+                    forEach(pending, { actionType: "verify" });
                 },
             },
         },

@@ -33,7 +33,7 @@ export interface PlannedModule {
         readonly objectType: string;
         readonly key: string | number;
         readonly property: string;
-        readonly kind: "onEnter" | "onSchedule";
+        readonly kind: "onEnter" | "onChange" | "onExit" | "onSchedule";
     }[];
     readonly workflows?: readonly string[];
     readonly imports: Readonly<

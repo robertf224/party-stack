@@ -65,14 +65,14 @@ const release = build(
         },
         actions: {
             request: {
-                workflow: ({ query, waitFor, parameters, invoke }) => {
+                workflow: ({ query, waitFor, parameters, applyAction }) => {
                     waitFor(
                         query
                             .from({ a: "Approval" })
                             .where(({ a }) => eq(a.id, parameters.release))
                             .select(({ a }) => ({ id: a.id }))
                     );
-                    invoke("install", parameters);
+                    applyAction("install", parameters);
                 },
             },
         },

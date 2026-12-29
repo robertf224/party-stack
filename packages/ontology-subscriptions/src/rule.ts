@@ -100,7 +100,13 @@ export function prepareRule(
                 name,
                 query,
                 key,
-                concurrency: plan.kind === "onEnter" ? plan.concurrency : undefined,
+                concurrency: plan.kind === "onSchedule" ? undefined : plan.concurrency,
+                changesOnly: plan.kind === "onChange",
+                revision: plan.kind === "onChange" ? fingerprint : undefined,
+                exit:
+                    plan.kind === "onExit"
+                        ? (id) => ({ [plan.key]: plan.keyType === "integer" ? Number(id) : id })
+                        : undefined,
                 run: (row, { id }, replay) =>
                     dispatchAction(
                         backend,

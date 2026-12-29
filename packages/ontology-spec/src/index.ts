@@ -7,6 +7,10 @@ export * from "./workflow.js";
 export {
     onSchedule,
     onEnter,
+    onChange,
+    onExit,
+    type ChangeSubscription,
+    type ExitSubscription,
     analyzeSubscription,
     type EntrySubscription,
     type ScheduleSubscription,

@@ -608,7 +608,8 @@ const project = Effect.fnUntraced(function* (
                               Effect.fnUntraced(function* (source) {
                                   const result = yield* authorized(source, request.name, request.parameters);
                                   const parsed = yield* Schema.decodeUnknownEffect(
-                                      Schema.toEncoded(schemas.actionParameterSchemas[request.name]!)
+                                      Schema.toEncoded(schemas.actionParameterSchemas[request.name]!),
+                                      { onExcessProperty: "error" }
                                   )(result.parameters).pipe(
                                       Effect.mapError(
                                           (error) =>
@@ -688,7 +689,9 @@ const project = Effect.fnUntraced(function* (
                                       actionTypes: [{ ...action, parameters: fields }],
                                   }).actionParameterSchemas[name]!;
                         const parsed = yield* Effect.result(
-                            Schema.decodeUnknownEffect(Schema.toEncoded(schema))(result.parameters)
+                            Schema.decodeUnknownEffect(Schema.toEncoded(schema), {
+                                onExcessProperty: "error",
+                            })(result.parameters)
                         );
                         if (parsed._tag === "Failure")
                             return projectValidationReport(

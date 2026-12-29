@@ -8,13 +8,23 @@ import type { Subscription } from "./utils/values.js";
 
 /** Each row of the selected relation is one invocation. The selected field
  * names are the action parameters. Only the identity can be extra. */
-export interface EntrySubscription<A extends string = string, R = unknown> {
-    readonly kind: "onEnter";
+interface RowSubscription<A extends string, R> {
     readonly query: QueryDocument & TypedQuery<R[]>;
     readonly key?: string;
     readonly actionType: A;
     /** Maximum simultaneous invocations of independent entries. Defaults to one. */
     readonly concurrency?: number;
+}
+export interface EntrySubscription<A extends string = string, R = unknown> extends RowSubscription<A, R> {
+    readonly kind: "onEnter";
+    /** Dispatch existing matches on the first authorized read. Off by default. */
+    readonly includeExisting?: boolean;
+}
+export interface ChangeSubscription<A extends string = string, R = unknown> extends RowSubscription<A, R> {
+    readonly kind: "onChange";
+}
+export interface ExitSubscription<A extends string = string, R = unknown> extends RowSubscription<A, R> {
+    readonly kind: "onExit";
 }
 /** Fixed UTC intervals, aligned to the Unix epoch. Each interval contributes
  * one current row. After downtime only the latest elapsed tick enters. */
@@ -27,7 +37,11 @@ export interface ScheduleSubscription<
     readonly actionType: A;
     readonly parameters: P;
 }
-export type SubscriptionDefinition = EntrySubscription | ScheduleSubscription;
+export type SubscriptionDefinition =
+    | EntrySubscription
+    | ChangeSubscription
+    | ExitSubscription
+    | ScheduleSubscription;
 type Period = number | Pick<Temporal.DurationLike, "hours" | "minutes" | "seconds" | "milliseconds">;
 function periodMs(period: Period) {
     if (typeof period === "number") return period;
@@ -57,6 +71,8 @@ export type ModuleObjects = ObjectValues | readonly ObjectGroup[];
 type Trigger<O extends OntologyDefinition> = {
     [A in keyof O["actionTypes"] & string]:
         | EntrySubscription<A, O["actionTypes"][A]["parameters"]>
+        | ChangeSubscription<A, O["actionTypes"][A]["parameters"]>
+        | ExitSubscription<A, O["actionTypes"][A]["parameters"]>
         | ScheduleSubscription<A, O["actionTypes"][A]["parameters"]>;
 }[keyof O["actionTypes"] & string];
 type Initial<S, T> = T extends Subscription ? S : T;
@@ -98,18 +114,41 @@ export type CheckObjectGroups<G> = G extends readonly unknown[]
 
 type Keys<R> = { [K in keyof R & string]: R[K] extends string | number ? K : never }[keyof R & string];
 
+type Target<A extends string, R> = {
+    readonly key?: Keys<NoInfer<R>>;
+    readonly actionType: A;
+    readonly concurrency?: number;
+};
 /** The typed query carries its selected parameters. Check them against
  * the receiving ontology at module construction and again on deployment.
  * Infer identity from that ontology, never just from a field called id. */
 export function onEnter<R, const A extends string>(
     query: TypedQuery<R[]>,
-    effect: { readonly key?: Keys<NoInfer<R>>; readonly actionType: A; readonly concurrency?: number },
+    effect: Target<A, R> & { readonly includeExisting?: boolean },
     options?: { readonly ir: OntologyIR }
 ): EntrySubscription<A, R> {
     const { document } = compileQuery(query, options);
     return { kind: "onEnter", query: document, ...effect };
 }
 
+/** Emit the new projection only for keys present in both observations. */
+export function onChange<R, const A extends string>(
+    query: TypedQuery<R[]>,
+    effect: Target<A, R>,
+    options?: { readonly ir: OntologyIR }
+): ChangeSubscription<A, R> {
+    return { kind: "onChange", query: compileQuery(query, options).document, ...effect };
+}
+
+/** An exit supplies just the previously visible identity. No historical
+ * projection survives a deletion or a change in the reader's grants. */
+export function onExit<R, const A extends string>(
+    query: TypedQuery<R[]>,
+    effect: Target<A, R>,
+    options?: { readonly ir: OntologyIR }
+): ExitSubscription<A, R> {
+    return { kind: "onExit", query: compileQuery(query, options).document, ...effect };
+}
 type Schedule = { readonly every: Period };
 export function onSchedule<const A extends string, P extends Record<string, unknown>>(
     schedule: Schedule,
@@ -141,7 +180,7 @@ export function analyzeSubscription(ir: OntologyIR, rule: SubscriptionDefinition
             parameters: rule.parameters,
         } as const;
     }
-    if (rule.kind !== "onEnter" || rule.query.inputs?.length)
+    if (!["onEnter", "onChange", "onExit"].includes(rule.kind) || rule.query.inputs?.length)
         throw new TypeError("An entry trigger needs one many-row query without inputs.");
     if (
         rule.concurrency !== undefined &&
@@ -151,9 +190,13 @@ export function analyzeSubscription(ir: OntologyIR, rule: SubscriptionDefinition
     const action = actionParameters(ir, rule.actionType);
     const key = rule.key ?? inferredKey(ir, rule.query);
     if (!key) throw new TypeError("Select a unique key for the subscription.");
+    const rows = analyzeRows(ir, rule.query, key, action.parameters);
+    if (rule.kind === "onExit" && rows.root.query.select.length !== 1)
+        throw new TypeError("Select only the identity for an exit trigger.");
     return {
         kind: rule.kind,
-        ...analyzeRows(ir, rule.query, key, action.parameters),
+        includeExisting: rule.kind === "onEnter" && rule.includeExisting === true,
+        ...rows,
         query: rule.query,
         key,
         action,

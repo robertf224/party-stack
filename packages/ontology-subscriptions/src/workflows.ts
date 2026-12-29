@@ -50,7 +50,7 @@ type Plan = ReturnType<typeof analyzeWorkflow> & Pick<Definition, "functions">;
 type Step = Plan["steps"][number];
 type Waiting = Extract<Step, { kind: "waitFor" }>;
 type Batch = Extract<Step, { kind: "forEach" }>;
-type DispatchStep = Extract<Step, { kind: "invoke" | "call" }> | Batch;
+type DispatchStep = Extract<Step, { kind: "applyAction" | "call" }> | Batch;
 type PlanRow = Record<string, unknown>;
 
 export type WorkflowOptions = SubscriptionSource & {
@@ -393,7 +393,7 @@ export const activateWorkflows = Effect.fn("Workflow.activate")(function* (
                 deadline: yield* Clock.currentTimeMillis,
             });
         const values =
-            step.kind === "invoke" && step.result
+            step.kind === "applyAction" && step.result
                 ? { ...run.values, [step.result]: receipt.result }
                 : run.values;
         return yield* advance(plan, running, values);

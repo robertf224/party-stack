@@ -853,9 +853,22 @@ const makeOwnedCore = Effect.fnUntraced(function* (
             );
         if (!invocation.id)
             return yield* fault("applyAction", "InvalidRequest", "Actions require a stable invocation ID.");
+        // A gateway can forward materialized bindings. Receipt identity covers
+        // only caller input. Authorization binds these fields inside the write.
+        const bound = authorization?.projection?.ir.policy?.actions?.find(
+            (a) => a.actionType === invocation.name
+        )?.bind;
+        const supplied = bound?.length
+            ? Object.fromEntries(
+                  Object.entries(invocation.parameters).filter(
+                      ([key]) => !bound.some((b) => b.parameter === key)
+                  )
+              )
+            : invocation.parameters;
         const encodedParameters = yield* Schema.encodeEffect(
-            Schema.toCodecJson(Schema.toEncoded(parameterSchema))
-        )(invocation.parameters).pipe(
+            Schema.toCodecJson(Schema.toEncoded(parameterSchema)),
+            { onExcessProperty: "error" }
+        )(supplied).pipe(
             Effect.mapError(
                 (error) =>
                     new BackendError({
@@ -962,7 +975,8 @@ const makeOwnedCore = Effect.fnUntraced(function* (
         const authorization = authorize ? yield* authorize.apply(reader, invocation) : undefined;
         const permittedRead = authorization?.read ?? reader;
         const parameters = yield* Schema.decodeUnknownEffect(
-            Schema.toEncoded(schemas.actionParameterSchemas[invocation.name]!)
+            Schema.toEncoded(schemas.actionParameterSchemas[invocation.name]!),
+            { onExcessProperty: "error" }
         )(authorization?.parameters ?? invocation.parameters).pipe(
             Effect.mapError(
                 (error) =>
@@ -1573,7 +1587,9 @@ const makeOwnedCore = Effect.fnUntraced(function* (
                         : compileEffectSchemas({ ...options.ir, actionTypes: [definition] })
                               .actionParameterSchemas[name]!;
                 const result = yield* Effect.result(
-                    Schema.decodeUnknownEffect(Schema.toEncoded(schema))(parameters)
+                    Schema.decodeUnknownEffect(Schema.toEncoded(schema), { onExcessProperty: "error" })(
+                        parameters
+                    )
                 );
                 if (result._tag === "Failure")
                     return {

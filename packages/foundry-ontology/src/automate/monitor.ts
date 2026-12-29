@@ -96,6 +96,8 @@ export const compileMonitor = Effect.fn("Foundry.compileMonitor")(function* (
     // must still stand on its own outside the interactive session.
     if (ir.context || (ir.user && resolveType(ir, ir.user).kind !== "string")) return unsupported("policy");
     const rule = analyzeSubscription(ir, definition);
+    if (rule.kind !== "onSchedule" && (rule.kind !== "onEnter" || rule.includeExisting))
+        return unsupported("shape");
     const { action } = rule;
     if (manifest.implementation.actions?.[action.name]?.kind === "workflow") return unsupported("workflow");
     if (Object.hasOwn(manifest.implementation.actions ?? {}, action.name)) return unsupported("action");

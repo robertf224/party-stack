@@ -124,7 +124,11 @@ const workflow = Schema.Struct({
         Schema.Union([
             Schema.Struct({ kind: Schema.Literal("sleep"), milliseconds: ExpressionSchema }),
             Schema.Struct({ kind: Schema.Literal("sleepUntil"), timestamp: ExpressionSchema }),
-            Schema.Struct({ kind: Schema.Literal("invoke"), action: text, parameters: ExpressionSchema }),
+            Schema.Struct({
+                kind: Schema.Literals(["applyAction", "invoke"]),
+                action: text,
+                parameters: ExpressionSchema,
+            }),
             Schema.Struct({ kind: Schema.Literal("call"), function: text, parameters: ExpressionSchema }),
             Schema.Struct({
                 kind: Schema.Literal("waitFor"),

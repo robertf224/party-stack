@@ -23,7 +23,7 @@ import { TestClock } from "effect/testing";
 import { Temporal } from "temporal-polyfill";
 import { makeHost } from "./index.js";
 
-const saved = { id: s.string(), definition: s.unknown() };
+const saved = { id: s.string(), definition: s.subscriptionDefinition() };
 const ruleFields = { ...saved, subscription: s.optional(s.subscription()) };
 const fields = { id: s.string(), reviewer: s.string(), due: s.timestamp() };
 const accessFields = { id: s.string(), reviewer: s.string() };
@@ -138,9 +138,9 @@ const graph = decodeGraph(
                 ontology: hiring,
                 actions: {
                     schedule: {
-                        workflow: ({ sleep, invoke, parameters }) => {
+                        workflow: ({ sleep, applyAction, parameters }) => {
                             sleep(150);
-                            invoke("expire", parameters);
+                            applyAction("expire", parameters);
                         },
                     },
                 },

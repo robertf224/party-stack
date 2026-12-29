@@ -21,11 +21,15 @@ import type { Expression, FieldDef, OntologyIR, QueryDocument } from "./ir/index
 import type { OntologyDefinition } from "./model.js";
 import type { timestamp } from "./utils/values.js";
 
-/** Serializable control flow. Each invoke is one ordinary action transaction.
+/** Serializable control flow. Each applyAction is one ordinary action transaction.
  * A wait observes current query membership. A forEach takes one snapshot and
  * performs one independently committed invocation per distinct key. */
 export type WorkflowStep =
-    | { readonly kind: "invoke"; readonly action: string; readonly parameters: RecordExpression }
+    | {
+          readonly kind: "applyAction" | "invoke";
+          readonly action: string;
+          readonly parameters: RecordExpression;
+      }
     | { readonly kind: "call"; readonly function: string; readonly parameters: RecordExpression }
     | { readonly kind: "sleep"; readonly milliseconds: Expression }
     | { readonly kind: "sleepUntil"; readonly timestamp: Expression }
@@ -60,7 +64,7 @@ export interface ProgramScope<O extends OntologyDefinition, P> {
     readonly parameters: Ref<P>;
     /** Submit an ordinary action. The binding is its committed receipt result.
      * Invoking another workflow returns its run id as soon as it is accepted. */
-    invoke<A extends keyof Actions<O> & string>(
+    applyAction<A extends keyof Actions<O> & string>(
         this: void,
         action: A,
         parameters: Args<Actions<O>[NoInfer<A>]["parameters"]>
@@ -83,7 +87,7 @@ export interface ProgramScope<O extends OntologyDefinition, P> {
         query: TypedQuery<R[]>,
         options: {
             readonly key?: keyof R & string;
-            readonly action: A;
+            readonly actionType: A;
         } & (R extends Actions<O>[A]["parameters"] ? unknown : never)
     ): void;
 }
@@ -116,10 +120,10 @@ export function buildProgram<O extends OntologyDefinition, P>(
     const result = body({
         parameters: inputReferences(parameters.map((p) => p.name)),
         query: queryBuilder<O>(),
-        invoke(action, args) {
+        applyAction(action, args) {
             const index = steps.length;
             const name = binding(index);
-            steps.push({ kind: "invoke", action, parameters: projectRecord([], () => args) });
+            steps.push({ kind: "applyAction", action, parameters: projectRecord([], () => args) });
             return (
                 actionParameters(ir, action).returnType
                     ? inputReferences<Record<string, unknown>>([name])[name]
@@ -146,7 +150,7 @@ export function buildProgram<O extends OntologyDefinition, P>(
             const selected = document(ir, query);
             const key = options.key ?? inferredKey(ir, selected);
             if (!key) throw new TypeError("Select a unique key for the workflow step.");
-            steps.push({ kind: "forEach", query: selected, key, action: options.action });
+            steps.push({ kind: "forEach", query: selected, key, action: options.actionType });
         },
     });
     const program = {
@@ -208,14 +212,15 @@ export function analyzeWorkflow(ir: OntologyIR, program: WorkflowProgram<unknown
         throw new TypeError("Choose distinct workflow parameter names outside the reserved $step prefix.");
     const steps = program.steps.map((step, index) => {
         switch (step.kind) {
-            case "invoke": {
+            case "invoke": // Stored programs from before the authoring rename.
+            case "applyAction": {
                 const action = actionParameters(ir, step.action);
                 const { types, evaluate } = projection(ir, fields, step.parameters);
                 checkArguments(ir, action.parameters, types);
                 const name = binding(index);
                 if (action.returnType) fields.push({ name, displayName: name, type: action.returnType });
                 return {
-                    kind: step.kind,
+                    kind: "applyAction" as const,
                     action: action.name,
                     parameters: evaluate,
                     result: action.returnType ? name : undefined,

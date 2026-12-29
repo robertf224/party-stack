@@ -17,7 +17,7 @@ export const foundryAutomateOntology = s.ontology({
     actionTypes: {
         createAutomation: s.actionType({
             id: "party-stack.foundry.createAutomation",
-            parameters: { title: s.string(), definition: s.unknown() },
+            parameters: { title: s.string(), definition: s.subscriptionDefinition() },
             returnType: s.string(),
         }),
     },

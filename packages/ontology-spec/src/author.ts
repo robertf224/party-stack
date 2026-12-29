@@ -213,6 +213,22 @@ export function struct<const F extends Entries>(members: F & Checked<NoInfer<F>>
     );
 }
 
+/** Portable trigger data. Query selections are decoded against the query
+ * schema and the target ontology before a handle can be issued. */
+export const subscriptionDefinition = () =>
+    value<import("./subscriptions.js").SubscriptionDefinition>(
+        struct({
+            kind: oneOf(["onEnter", "onChange", "onExit", "onSchedule"]),
+            actionType: string(),
+            query: optional(struct({ select: list(unknown()), inputs: optional(list(unknown())) })),
+            key: optional(string()),
+            concurrency: optional(integer()),
+            includeExisting: optional(boolean()),
+            intervalMs: optional(double()),
+            parameters: optional(map(unknown())),
+        }).ir
+    );
+
 /** A committed start of a durable action. Read the final outcome separately. */
 export const workflowRun = () => struct({ runId: string() });
 

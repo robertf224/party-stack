@@ -26,7 +26,7 @@ const tasks = s.ontology({
     },
     actionTypes: (scope) => ({
         register: s.actionType({
-            parameters: { id: s.string(), definition: s.unknown() },
+            parameters: { id: s.string(), definition: s.subscriptionDefinition() },
             program: ({ id, definition }) => [
                 scope.createObject("Job", { id, timer: subscribe(definition) }),
             ],
@@ -86,6 +86,15 @@ single selected primary key or grouping key. Otherwise supply `key` next to
 An extra identity field is omitted from the action arguments.
 
 The initial authorized result establishes membership, even when empty.
+Set `includeExisting: true` on `onEnter` to treat the first authorized read as
+entries. Use `onChange(query, { actionType })` to dispatch the new projection
+when selected fields change for a continuously present key. Use
+`onExit(query, { actionType })` with a key-only selection to deliver the last
+visible identity when the key disappears. Losing access can cause an exit.
+The destination action must authorize its inputs against current state.
+An exit never stores a copy of previously visible fields.
+
+By default, an `onEnter` trigger ignores existing matches.
 An existing key must exit and reenter to fire again. For a threshold per
 team, use the team as the grouping key and filter the groups. For every
 occurrence of a short-lived event, store an event object with a unique ID.

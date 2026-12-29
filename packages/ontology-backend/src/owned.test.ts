@@ -1,4 +1,11 @@
-import { compose, implementation, owned, Type, type OntologyIR } from "@party-stack/ontology-spec";
+import {
+    schema as s,
+    compose,
+    implementation,
+    owned,
+    Type,
+    type OntologyIR,
+} from "@party-stack/ontology-spec";
 import { OntologyStorageError, SchemaMismatch } from "@party-stack/ontology-storage";
 import { byteSource } from "@party-stack/ontology-storage/blobs";
 import { collectByteBlob } from "@party-stack/ontology-storage/blobs";
@@ -45,6 +52,49 @@ const rejected = () =>
         message: "Expected rejection",
         retryable: false,
     });
+
+test("a nested input cannot lose unknown fields before subscription authorization", async () => {
+    const ir = s.ontology({
+        id: "registry",
+        objectTypes: {},
+        actionTypes: { register: s.actionType({ parameters: { definition: s.subscriptionDefinition() } }) },
+    });
+    await Effect.runPromise(
+        Effect.scoped(
+            Effect.gen(function* () {
+                let invoked = false;
+                const backend = yield* ownedFixture({
+                    namespace: "validation",
+                    ir,
+                    tables: yield* Memory.make(),
+                    mutators: {
+                        register: () =>
+                            Effect.sync(() => {
+                                invoked = true;
+                            }),
+                    },
+                });
+                const parameters = {
+                    definition: {
+                        kind: "onSchedule",
+                        actionType: "run",
+                        intervalMs: 100,
+                        parameters: {},
+                        user: "other",
+                    },
+                };
+                expect(
+                    yield* Effect.result(backend.applyAction({ name: "register", id: "a", parameters }))
+                ).toMatchObject({ _tag: "Failure", failure: { kind: "ValidationFailed" } });
+                expect(invoked).toBe(false);
+                expect(yield* backend.validateAction!("register", parameters)).toMatchObject({
+                    certain: true,
+                    value: { kind: "err" },
+                });
+            })
+        )
+    );
+});
 
 test("closing an owned backend releases watches opened by independent request scopes", async () => {
     await Effect.runPromise(

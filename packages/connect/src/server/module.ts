@@ -174,11 +174,11 @@ function definition<const E extends Destinations>({
                 program: (args) => [createObject("OAuthApplication", args)],
             }),
             createConnectTask: s.actionType({
-                parameters: { id: s.string(), rule: s.unknown() },
+                parameters: { id: s.string(), rule: s.subscriptionDefinition() },
                 program: ({ id, rule }) => [createObject("ConnectTask", { id, work: subscribe(rule) })],
             }),
             updateConnectTask: s.actionType({
-                parameters: { task: objectReference("ConnectTask"), rule: s.unknown() },
+                parameters: { task: objectReference("ConnectTask"), rule: s.subscriptionDefinition() },
                 program: ({ task, rule }) => [updateObject(task, { work: subscribe(rule) })],
             }),
             removeConnectTask: s.actionType({
@@ -303,8 +303,8 @@ export function connectModule<const E extends Destinations = {}>(options: Connec
                 actions: {
                     ...actions,
                     renewConnection: {
-                        workflow: ({ parameters, invoke }) => {
-                            invoke("renewCredential", parameters);
+                        workflow: ({ parameters, applyAction }) => {
+                            applyAction("renewCredential", parameters);
                         },
                     },
                 },

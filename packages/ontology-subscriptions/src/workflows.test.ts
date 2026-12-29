@@ -54,8 +54,8 @@ const review = (message: string, timeoutMs?: number) =>
     workflow({
         ontology,
         parameters: { candidate: s.string() },
-        steps: ({ parameters, invoke, waitFor, forEach, query }) => {
-            const clearance = invoke("request", parameters);
+        steps: ({ parameters, applyAction, waitFor, forEach, query }) => {
+            const clearance = applyAction("request", parameters);
             const verified = query
                 .from({ c: "Clearance" })
                 .where(({ c }) => and(eq(c.id, clearance), eq(c.verified, true), lte(c.effective, now())))
@@ -65,8 +65,8 @@ const review = (message: string, timeoutMs?: number) =>
                 .from({ a: "Application" })
                 .where(({ a }) => and(eq(a.candidate, parameters.candidate), eq(a.eligible, true)))
                 .select(({ a }) => ({ application: a.id, clearance }));
-            forEach(applications, { action: "credit" });
-            invoke("close", { candidate: parameters.candidate, message });
+            forEach(applications, { actionType: "credit" });
+            applyAction("close", { candidate: parameters.candidate, message });
             return { clearance };
         },
     });
@@ -468,12 +468,12 @@ it.effect(
             const program = workflow({
                 ontology,
                 parameters: { delay: s.integer(), at: s.timestamp() },
-                steps: ({ parameters, sleep, sleepUntil, invoke }) => {
+                steps: ({ parameters, sleep, sleepUntil, applyAction }) => {
                     sleep(parameters.delay);
                     sleepUntil(parameters.at);
                     sleep(0);
                     sleepUntil(Temporal.Instant.fromEpochMilliseconds(0));
-                    invoke("close", { candidate: "ada", message: "done" });
+                    applyAction("close", { candidate: "ada", message: "done" });
                 },
             });
             const first = yield* Scope.fork(yield* Effect.scope);
@@ -525,9 +525,9 @@ it.effect("bad dynamic delays stop the run, and never fire the next action", ({ 
             workflow({
                 ontology,
                 parameters: { delay: s.integer() },
-                steps: ({ sleep, parameters, invoke }) => {
+                steps: ({ sleep, parameters, applyAction }) => {
                     sleep(parameters.delay);
-                    invoke("close", { candidate: "ada", message: "bad" });
+                    applyAction("close", { candidate: "ada", message: "bad" });
                 },
             }),
             { id: "negative", parameters: { delay: -1 } }
