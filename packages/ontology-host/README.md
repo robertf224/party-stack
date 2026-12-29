@@ -553,6 +553,13 @@ can adopt components if its ID and revision identify a single retained
 schema. [This upgrade test](src/componentHistory.test.ts) adds an independent
 component to a running app, then changes the original component's schema.
 
+Managed objects keep their installation proof through a migration. During
+cutover the owner checks the old row against the recorded fingerprint,
+then runs the same conversion on that verified value. An intervening edit
+to a row being migrated causes a conflict. Restore the intended value
+before retrying the same upgrade. Subscription owners use stable type IDs,
+so a rename can preserve the existing handle and original deadline.
+
 Combine disjoint schemas first,
 then choose storage and project the public surface. Use plain `compose` to
 query separately placed stores. A join across those stores has no common

@@ -1,20 +1,16 @@
 import { collectReferences, type Key } from "@party-stack/ontology-storage";
-import { moduleObjects, planObjectAction, type ModuleObject } from "@party-stack/ontology-storage/module";
-import { Table } from "@party-stack/ontology-storage/tables";
+import {
+    moduleInventory,
+    moduleObjects,
+    planObjectAction,
+    type ModuleObject,
+} from "@party-stack/ontology-storage/module";
 import { Runtime } from "@party-stack/runtime";
 import { Effect } from "effect";
 import { attempt, failure, identity } from "./deployments.js";
 import type { BackendError, OntologyBackendService } from "@party-stack/ontology-backend";
 import type { OwnedBackendService } from "@party-stack/ontology-backend/owned";
 import type { ReleaseManifest } from "@party-stack/ontology-spec";
-
-interface Managed {
-    readonly objectType: string;
-    readonly key: Key;
-    readonly desired: string;
-    readonly installed: string;
-    readonly definitions: Record<string, string>;
-}
 
 const conflict = () =>
     failure(
@@ -77,10 +73,7 @@ export const reconcileObjects = Effect.fn("Host.objects")(function* (
     installer?: Effect.Effect<{ backend: OntologyBackendService }, BackendError>
 ) {
     const { tables, namespace } = yield* Runtime;
-    const name = "party-stack:module:objects";
-    const inventory = Table.make<Managed>({
-        name: owner.storage.namespace === namespace ? name : JSON.stringify([name, owner.storage.namespace]),
-    });
+    const { table: inventory } = moduleInventory(owner.storage.namespace, namespace);
     const wanted = new Map(
         moduleObjects(manifest).map((object) => {
             const { objectType, key, properties, subscriptions } = object;

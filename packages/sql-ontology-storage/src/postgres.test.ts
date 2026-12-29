@@ -24,6 +24,8 @@ import {
     buildModule,
     generateMigration,
     previewMigration,
+    moduleInventory,
+    moduleFingerprint,
     compileUpgradePlan,
     revisionGuard,
     columnLayouts,
@@ -998,6 +1000,18 @@ test.each(["journal", "pgoutput"])(
                         yield* tx.put("Note", { id: "0", body: "missed prefix" });
                     })
                 );
+                // Deployment ownership is set while the copy is running.
+                // Cutover has to move it with the row even on a new connection.
+                const inventory = moduleInventory(namespace, namespace).table;
+                const item = JSON.stringify(["Note", "0"]);
+                const managed = { id: "0", body: "missed prefix" };
+                yield* tables.put(inventory, item, {
+                    objectType: "Note",
+                    key: "0",
+                    definitions: {},
+                    desired: moduleFingerprint([managed, {}]),
+                    installed: moduleFingerprint(managed),
+                });
                 yield* source.storage.transaction((tx) => tx.put("Note", { id: "b", body: "edit" }));
                 yield* source.maintenance!;
                 const fresh = yield* make({ prefix: id });
@@ -1048,6 +1062,11 @@ test.each(["journal", "pgoutput"])(
                 expect(progress.phase).toBe("active");
                 const current = yield* ownedFixture({ ...options, tables: fresh, module: contentAndPins });
                 const after = yield* current.query(all);
+                const migrated = { id: "0", content: "missed prefix", pinned: false };
+                expect(yield* fresh.get(inventory, item)).toMatchObject({
+                    installed: moduleFingerprint(migrated),
+                    desired: moduleFingerprint([migrated, {}]),
+                });
                 expect(after.rows.map((r) => r.value.content)).toEqual([
                     "missed prefix",
                     "edit",

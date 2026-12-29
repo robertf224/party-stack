@@ -30,6 +30,7 @@ import { configurationError, compiledModel } from "@party-stack/ontology-storage
 import { makeEncryptedValues, type EncryptedValuesService } from "@party-stack/ontology-storage/encrypted";
 import {
     installModuleIn,
+    moduleInventory,
     readModuleState,
     revisionGuard,
     type Installation,
@@ -1838,6 +1839,7 @@ const ownedBinding = Effect.fnUntraced(function* (request: OwnedBackendOptions |
         rowRetention,
         maxCommits,
         resultRetentionMs,
+        inventory: moduleInventory(namespace, runtime.namespace),
         tables,
         encryptionKeyring,
         scheduler,
@@ -1867,7 +1869,7 @@ export const prepareOwnedUpgrade = Effect.fn("OwnedBackend.prepareUpgrade")(func
 ) {
     if (request.history?.maxCommits === 0)
         return yield* fault("upgrade", "InvalidConfiguration", "An online upgrade requires change history.");
-    const { module, tables, namespace, blobs, history, scheduler } = yield* ownedBinding(request);
+    const { module, tables, namespace, blobs, history, scheduler, inventory } = yield* ownedBinding(request);
     const bind = (model: StorageModel, state: Installation["state"]) =>
         history(model, state.dataGeneration).pipe(
             Effect.catchTag("BackendError", (cause) =>
@@ -1885,7 +1887,10 @@ export const prepareOwnedUpgrade = Effect.fn("OwnedBackend.prepareUpgrade")(func
             blobs,
             migrations: request.store?.migrations,
             capture: ({ model, state }) => Effect.map(bind(model, state), (log) => log.upgrade),
-            activate: (_tx, { model, state }) => Effect.asVoid(bind(model, state)),
+            activate: (tx, installed, source) =>
+                inventory
+                    .activate(tx, installed, source)
+                    .pipe(Effect.andThen(Effect.asVoid(bind(installed.model, installed.state)))),
         })
     );
     return {
@@ -1906,6 +1911,7 @@ const installOwned = (
                     namespace,
                     blobs,
                     module: module!,
+                    activate: binding.inventory.activate,
                     adopt: request.adopt,
                     expected: request.expected,
                     rewriteRenames: request.rewriteRenames,

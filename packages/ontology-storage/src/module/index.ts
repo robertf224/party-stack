@@ -1,3 +1,5 @@
+export { moduleInventory, type ManagedObject } from "./inventory.js";
+export { fingerprint as moduleFingerprint } from "./identity.js";
 export { supportedRevision } from "./components.js";
 export { module } from "./assembly.js";
 export { planObjectAction, moduleObjects, moduleSubscriptions, type ModuleObject } from "./objects.js";

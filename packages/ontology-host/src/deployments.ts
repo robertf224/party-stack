@@ -1,11 +1,11 @@
 import { BackendError, classifyBackendFailure } from "@party-stack/ontology-backend";
 import { immutableDefinition } from "@party-stack/ontology-spec";
-import { digestBytesSync } from "@party-stack/ontology-storage/blobs";
 import {
     compositionPlan,
     supportedRevision,
     compileUpgradePlan,
     moduleIdentity,
+    moduleFingerprint as identity,
     moduleLineage,
     decodeGraph,
     encodeGraph,
@@ -57,9 +57,7 @@ interface History {
 const histories = Table.make<History>({ name: "ontology-host.history" });
 const graphs = Table.make<string>({ name: "ontology-host.releases" });
 const heads = Table.make<Deployment>({ name: "ontology-host.deployments" });
-const values = Table.make<unknown>({ name: "ontology-host.identity" });
-const bytes = new TextEncoder();
-export const identity = (value: unknown) => digestBytesSync(bytes.encode(values.encode(value)));
+export { identity };
 const stale = () => failure("ViewReplaced", "The deployment changed. Resolve the binding again.");
 
 /** Persistent, exact-digest release registry and deployment heads on the host's bootstrap store.

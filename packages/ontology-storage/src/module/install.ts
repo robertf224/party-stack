@@ -41,7 +41,9 @@ export interface ModuleInstallationOptions extends ModuleRequest {
     /** Joins the activation transaction. No external IO here: a SQL transaction can retry. */
     readonly activate?: (
         tx: Transaction,
-        installation: Installation
+        installation: Installation,
+        /** Previous physical reader, still valid inside this cutover. */
+        source?: StorageModel
     ) => Effect.Effect<void, OntologyStorageError>;
 }
 
@@ -222,7 +224,7 @@ export const publish = Effect.fnUntraced(function* (
     yield* installIndexes(tx, prepared);
     yield* tx.put(compiled.stamp, "definition", { signature: compiled.signature });
     yield* tx.put(catalog(namespace), "active", state);
-    if (options.activate) yield* options.activate(tx, installationOf(prepared));
+    if (options.activate) yield* options.activate(tx, installationOf(prepared), source);
 });
 
 /** Offline installation. The copy, access paths, layout switch and owner bookkeeping

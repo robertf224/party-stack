@@ -248,7 +248,7 @@ export function classifyBackendFailure(operation: string, cause: unknown): Backe
                   ? "InvalidConfiguration"
                   : reason._tag === "DefinitionMismatch" || reason._tag === "SchemaMismatch"
                     ? "SchemaMismatch"
-                    : reason._tag === "UniqueConstraint"
+                    : reason._tag === "UniqueConstraint" || reason._tag === "ManagedObjectConflict"
                       ? "Conflict"
                       : reason._tag === "StorageError" ||
                           (reason._tag === "TransactionError" && reason.kind === "Backend")
@@ -262,7 +262,9 @@ export function classifyBackendFailure(operation: string, cause: unknown): Backe
                     ? "Invalid storage query."
                     : kind === "SchemaMismatch"
                       ? "Storage schema changed; migrate or reset explicitly."
-                      : "Storage operation failed.",
+                      : reason._tag === "ManagedObjectConflict"
+                        ? "A managed object was edited outside this deployment."
+                        : "Storage operation failed.",
             retryable: cause.isRetryable,
             cause: Redacted.make(cause),
         });

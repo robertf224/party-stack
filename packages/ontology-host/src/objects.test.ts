@@ -324,3 +324,85 @@ it.effect(
             expect((yield* query).rows).toHaveLength(0);
         }).pipe(Effect.provide(platform))
 );
+
+it.effect(
+    "a renamed subscription owner keeps its existing wake until the new owner is deleted",
+    ({ expect }) =>
+        Effect.gen(function* () {
+            const site = yield* host;
+            yield* site.deploy("jobs", configuration("first", 1), installer);
+            const initial = yield* (yield* site.bind("jobs", ontology)).get(installer);
+            yield* initial.backend.applyAction(output);
+            const prior = (yield* initial.backend.query(objectSubset("Job"))).rows[0]!.value.timer;
+            yield* TestClock.adjust(20_000);
+            const after = s.ontology({
+                id: "maintenance",
+                objectTypes: {
+                    Preference: s.objectType({ primaryKey: "id", properties: fields }),
+                    Timer: s.objectType({
+                        id: "Job",
+                        primaryKey: "id",
+                        properties: {
+                            ...fields,
+                            wake: { id: "timer", type: s.subscription() },
+                        },
+                    }),
+                },
+                actionTypes: (scope) => ({
+                    set: s.actionType({
+                        parameters: { item: scope.objectReference("Preference"), label: s.string() },
+                        program: ({ item, label }) => [updateObject(item, { label })],
+                    }),
+                    stop: s.actionType({
+                        parameters: { timer: scope.objectReference("Timer") },
+                        program: ({ timer }) => [deleteObject(timer)],
+                    }),
+                }),
+            });
+            const migration = generateMigration(ontology, after);
+            yield* site.deploy(
+                "jobs",
+                build(
+                    implementation({
+                        ontology: after,
+                        migrations: [migration],
+                        objects: {
+                            Preference: [{ id: "config", label: "first" }],
+                            Timer: [
+                                {
+                                    id: "test",
+                                    label: "first",
+                                    wake: onSchedule(
+                                        { every: { minutes: 1 } },
+                                        {
+                                            actionType: "set",
+                                            parameters: { item: "output", label: "executed" },
+                                        }
+                                    ),
+                                },
+                            ],
+                        },
+                    })
+                ),
+                installer
+            );
+            const current = yield* (yield* site.bind("jobs", after)).get(installer);
+            expect((yield* current.backend.query(objectSubset("Timer"))).rows[0]!.value.wake).toEqual(prior);
+            const outputLabel = current.backend
+                .query(objectSubset("Preference"))
+                .pipe(Effect.map(({ rows }) => rows.find((r) => r.key === "output")?.value.label));
+            yield* TestClock.adjust(39_999);
+            expect(yield* outputLabel).toBe("idle");
+            yield* TestClock.adjust(1);
+            for (let i = 0; i < 50 && (yield* outputLabel) === "idle"; i++) yield* Effect.yieldNow;
+            expect(yield* outputLabel).toBe("executed");
+            yield* current.backend.applyAction({ id: "cancel", name: "stop", parameters: { timer: "test" } });
+            yield* current.backend.applyAction({
+                id: "reset",
+                name: "set",
+                parameters: { item: "output", label: "reset" },
+            });
+            yield* TestClock.adjust(121_000);
+            expect(yield* outputLabel).toBe("reset");
+        }).pipe(Effect.provide(platform))
+);

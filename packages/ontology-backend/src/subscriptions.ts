@@ -37,7 +37,7 @@ export interface SubscriptionWriter {
         request: Projection
     ) => Effect.Effect<Projection, BackendError>;
     readonly commit: (
-        object: string,
+        owner: { readonly objectType: string; readonly key: Key },
         slots: ReadonlyMap<string, { path: string; draft?: Draft }>,
         tx: OwnedReadTransaction
     ) => Effect.Effect<void, BackendError | OntologyStorageError>;
@@ -155,7 +155,7 @@ export function subscriptionOwner(ir: OntologyIR, tables: TablesService) {
         changes: ReadonlyMap<string, Target>,
         drafts?: ReturnType<typeof subscriptionDrafts>["drafts"]
     ) {
-        for (const [object, change] of changes) {
+        for (const change of changes.values()) {
             const inspect = fields.get(change.objectType);
             if (!inspect) continue;
             if (!write)
@@ -169,7 +169,7 @@ export function subscriptionOwner(ir: OntologyIR, tables: TablesService) {
                 slots.set(id, { path, draft: drafts?.get(id) });
                 drafts?.delete(id);
             }
-            yield* write.commit(object, slots, tx);
+            yield* write.commit({ objectType: change.objectType, key: change.key }, slots, tx);
         }
         if (drafts?.size) return yield* invalid("Save each new subscription on its owner.");
     });

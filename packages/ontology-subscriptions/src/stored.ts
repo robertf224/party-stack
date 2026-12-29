@@ -15,6 +15,7 @@ import {
     queryInterests,
 } from "@party-stack/ontology-backend/query";
 import { immutableDefinition, type SubscriptionDefinition } from "@party-stack/ontology-spec";
+import { objectTypeId } from "@party-stack/ontology-spec";
 import { SubscriptionDefinitionSchema, validateSubscription } from "@party-stack/ontology-spec/effect";
 import { eq, field, ontologyDefinitionHash } from "@party-stack/ontology-storage";
 import {
@@ -125,18 +126,27 @@ export const manageSubscriptions = Effect.fn("Subscription.manage")(function* (
     // only on a definition change and only the owners with registrations.
     // The marker is committed with retirement, so a crash after the layout
     // switch but before the scheduler starts cannot skip this pass.
-    const revision = manage ? yield* ontologyDefinitionHash(ir).pipe(Effect.mapError(rejected)) : undefined;
+    // Store the stable type ID with the primary key. Rename either the
+    // type or its owning property without allocating another subscription.
+    const types = new Map(ir.objectTypes.map((t) => [t.name, objectTypeId(t)]));
+    const revision = manage
+        ? "id:" + (yield* ontologyDefinitionHash(ir).pipe(Effect.mapError(rejected)))
+        : undefined;
     if (revision !== previous) {
         const fields = subscriptionFields(ir);
         yield* owner.storage.transaction((tx) =>
             Effect.gen(function* () {
-                if ((yield* tables.get(installed, "active", { forUpdate: true })) === revision) return;
+                const current = yield* tables.get(installed, "active", { forUpdate: true });
+                if (current === revision) return;
+                const names = new Map([...types].map(([name, id]) => [id, name]));
                 for (const row of yield* tables.query(registrations)) {
                     const id = String(row.key);
-                    const item = row.value;
-                    const [objectType, key] = yield* address(item.object).pipe(Effect.mapError(rejected));
-                    const inspect = fields.get(objectType);
-                    const slots = inspect && (yield* inspect(yield* tx.get(objectType, key)));
+                    const [ownerKey, key] = yield* address(row.value.object).pipe(Effect.mapError(rejected));
+                    const stable = current?.startsWith("id:") ? ownerKey : (types.get(ownerKey) ?? ownerKey);
+                    const item = { ...row.value, object: JSON.stringify([stable, key]) };
+                    const objectType = names.get(stable);
+                    const inspect = objectType !== undefined ? fields.get(objectType) : undefined;
+                    const slots = inspect && (yield* inspect(yield* tx.get(objectType!, key)));
                     const path = slots?.get(id);
                     if (path === undefined) {
                         yield* retire(id);
@@ -198,8 +208,9 @@ export const manageSubscriptions = Effect.fn("Subscription.manage")(function* (
     });
     yield* manage({
         project,
-        commit: (object, slots, tx) =>
+        commit: ({ objectType, key }, slots, tx) =>
             Effect.gen(function* () {
+                const object = JSON.stringify([types.get(objectType), key]);
                 const existing = yield* tables.query(registrations, { where: eq(objectField, object) });
                 const keep = new Set<string>();
                 for (const { key, value } of existing) {

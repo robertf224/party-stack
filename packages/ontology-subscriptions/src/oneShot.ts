@@ -2,7 +2,7 @@ import { BackendError, classifyBackendFailure } from "@party-stack/ontology-back
 import { forgetQueryState, mergeWrites, type QueryWrites } from "@party-stack/ontology-backend/query";
 import { Table } from "@party-stack/ontology-storage/tables";
 import { Runtime } from "@party-stack/runtime";
-import { Effect, Clock, Schema } from "effect";
+import { Effect, Clock } from "effect";
 import { deadlineQueue } from "./deadlines.js";
 import { interestsIndex, observeInterests } from "./interests.js";
 import type { OwnedBackendService } from "@party-stack/ontology-backend/owned";
@@ -24,7 +24,6 @@ interface Slot extends Subscription {
     /** Invalidation queues input but cannot preempt an in-flight claim. */
     claimed: boolean;
 }
-const keyOf = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Tuple([Schema.String, Schema.String])));
 const invalid = () =>
     new BackendError({
         operation: "subscribe",
@@ -52,10 +51,9 @@ export const oneShots = Effect.fnUntraced(function* (
     const path = JSON.stringify([property]);
     yield* manage({
         project: () => Effect.fail(invalid()),
-        commit: (object, handles) =>
+        commit: ({ objectType: type, key: id }, handles) =>
             Effect.gen(function* () {
-                const [type, id] = yield* keyOf(object).pipe(Effect.mapError(invalid));
-                if (type !== objectType) return yield* invalid();
+                if (type !== objectType || typeof id !== "string") return yield* invalid();
                 const slot = yield* tables.get(slots, id, { forUpdate: true });
                 if (handles.size) {
                     if (!slot || handles.size !== 1 || handles.get(slot.subscriptionId)?.path !== path)

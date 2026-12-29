@@ -79,6 +79,7 @@ export {
     QueryError,
     CodecError,
     UniqueConstraint,
+    ManagedObjectConflict,
     SchemaMismatch,
     DefinitionMismatch,
     IndexError,
