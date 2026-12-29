@@ -126,6 +126,10 @@ export interface ReplicaConfiguration {
     /** Can further constrain the physical reads of this replica's backend. */
     readonly readLimits?: Partial<ReadLimits>;
     readonly outbox?: {
+        /** Maximum simultaneous upstream actions. Defaults to 1. Only disjoint,
+         * retry-safe actions certified by the backend can share a dispatch.
+         * An admitted sibling may commit even when another fails. */
+        readonly concurrency?: number;
         readonly retryPolicy?: { readonly maxRetries?: number; readonly retryDelayMs?: number };
         /** How long one attempt to send an action may take, attachment uploads included, in
          * milliseconds. Defaults to 30 seconds; Infinity disables it. An action's own
@@ -557,6 +561,7 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
         resultRetentionMs: options.outbox?.resultRetentionMs,
         outbox: {
             ...options.outbox?.retryPolicy,
+            concurrency: options.outbox?.concurrency,
             failureStrategy: options.outbox?.failureStrategy,
             prediction: options.outbox?.prediction,
             timeoutMs: options.outbox?.timeoutMs,

@@ -98,6 +98,7 @@ import {
     Stream,
     Tracer,
 } from "effect";
+import { conflictKeys, independentActions, nextDispatch, unresolvedDispatch } from "./actionPlan.js";
 import { hasWindow, isWholeCollection, primaryKeyLookup, shortWindowFilter } from "./coverage.js";
 import { cachedCopy, withCachedCopy, preserveCachedCopies } from "./encryptedCache.js";
 import { guardBackend } from "./guardBackend.js";
@@ -691,6 +692,10 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
         return yield* fault("InvalidConfiguration", "Stale coverage age must be nonnegative or Infinity.");
     // Age-based revalidation only. A change journal keeps coverage exact instead.
     const serveStale = maxStaleAge > 0 && !parentSession && !fullJournal;
+    const concurrency = options.outbox?.concurrency ?? 1;
+    if (!Number.isSafeInteger(concurrency) || concurrency < 1)
+        return yield* fault("InvalidConfiguration", "Outbox concurrency must be a positive integer.");
+    const capabilities = new Map(adapter.actionCapabilities?.map((item) => [item.name, item]));
     const maxRetries = options.outbox?.maxRetries ?? 3;
     const retryDelayMs = options.outbox?.retryDelayMs ?? 1_000;
     if (
@@ -1644,9 +1649,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
     // attempt whose outcome is unknown. A snapshot or change installed now could show it
     // twice, so installs wait until it settles.
     const unsettled = (entry: PendingAction) =>
-        entry.state === "sending" ||
-        entry.receipt?.outcome === "committed" ||
-        (entry.state === "queued" && entry.failureOutcome === "unknown");
+        unresolvedDispatch(entry) || entry.receipt?.outcome === "committed";
     const pendingIn = (tx: ReadTransaction) =>
         tx
             .query(outbox, { orderBy: [{ field: field("sequence") }] })
@@ -1715,7 +1718,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
     const pendingForView = (entry: LocalAction, first?: PendingAction, view?: PlannedView): PendingAction => {
         const pending = publicAction(entry);
         const blocker =
-            first && entry.state === "queued" && first.sequence < entry.sequence
+            first && entry.state === "queued" && !unresolvedDispatch(entry) && first.sequence < entry.sequence
                 ? first.invocation.id
                 : entry.blockedBy;
         if (!blocker) return pending;
@@ -2091,6 +2094,9 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
     });
     const discardFailedTail = Effect.fnUntraced(function* (tx: Transaction) {
         for (const candidate of yield* pendingIn(tx)) {
+            // A restarted queue can have a different failure policy. Never
+            // abandon a committed sibling when the client switches to discard-all.
+            if (candidate.receipt) continue;
             // Deliver the rejection to waiting clients after removing executable intent.
             // This uses the same bounded result retention as successful completions.
             yield* tx.put(completed, candidate.invocation.id, {
@@ -3283,25 +3289,26 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
             )
         );
     });
-    const confirmReceipt = Effect.fn("Replica.confirmReceipt")(function* (
-        head: PendingAction,
-        receipt: ActionReceipt
-    ) {
-        // Persist the remote receipt before read-back. A failed read retries
-        // confirmation without resubmitting this non-deduplicating action.
+    type Received = PendingAction & { readonly receipt: ActionReceipt };
+    const received = (entry: PendingAction): entry is Received => entry.receipt !== undefined;
+    // A broad read-back for one operation can already include its siblings'
+    // commits. Install their union and retire all their overlays atomically.
+    const confirmReceipts = Effect.fn("Replica.confirmReceipts")(function* (group: readonly Received[]) {
         const targets = new Map<string, Set<Key> | undefined>();
-        const readbackTargets =
-            receipt.affectedComplete === false
-                ? options.ir.objectTypes.map(({ name }) => ({ objectType: name, keys: undefined }))
-                : (receipt.affected ??
-                  options.ir.objectTypes.map(({ name }) => ({ objectType: name, keys: undefined })));
-        for (const target of readbackTargets) {
-            if (!target.keys) targets.set(target.objectType, undefined);
-            else if (!targets.has(target.objectType) || targets.get(target.objectType))
-                targets.set(
-                    target.objectType,
-                    new Set([...(targets.get(target.objectType) ?? []), ...target.keys])
-                );
+        for (const { receipt } of group) {
+            const readbackTargets =
+                receipt.affectedComplete === false
+                    ? options.ir.objectTypes.map(({ name }) => ({ objectType: name, keys: undefined }))
+                    : (receipt.affected ??
+                      options.ir.objectTypes.map(({ name }) => ({ objectType: name, keys: undefined })));
+            for (const target of readbackTargets) {
+                if (!target.keys) targets.set(target.objectType, undefined);
+                else if (!targets.has(target.objectType) || targets.get(target.objectType))
+                    targets.set(
+                        target.objectType,
+                        new Set([...(targets.get(target.objectType) ?? []), ...target.keys])
+                    );
+            }
         }
         const writes: Array<Effect.Success<ReturnType<typeof prepareSnapshot>>> = [];
         yield* Effect.gen(function* () {
@@ -3347,13 +3354,27 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                                         invalidated: true,
                                     });
                         for (const write of writes) yield* write(tx);
-                        yield* deletePending(tx, head.invocation.id);
-                        yield* tx.put(completed, head.invocation.id, {
-                            ...head,
-                            completedAt: yield* Clock.currentTimeMillis,
-                            state: "acknowledged",
-                            receipt,
-                        });
+                        if (targets.size && hasDelivery && !parentSession) {
+                            // A selected subscription may already have captured an
+                            // older frame. Fence its generation in the same commit
+                            // as the read-back, including across a cold restart.
+                            const current = yield* position(tx);
+                            if (current.parentViewGeneration !== undefined)
+                                yield* tx.put(positions.progress, progressKey, {
+                                    ...current,
+                                    deliveryRefresh: true,
+                                    parentViewGeneration: current.parentViewGeneration + 1,
+                                });
+                        }
+                        const completedAt = yield* Clock.currentTimeMillis;
+                        for (const entry of group) {
+                            yield* deletePending(tx, entry.invocation.id);
+                            yield* tx.put(completed, entry.invocation.id, {
+                                ...entry,
+                                completedAt,
+                                state: "acknowledged",
+                            });
+                        }
                         yield* rebase(tx);
                     })
                 )
@@ -3519,6 +3540,17 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
         yield* speculativeDeliveries.collectGarbage;
         if (clients || records) yield* notify;
     });
+    const acknowledged = (entry: PendingAction, receipt: ActionReceipt): Received => ({
+        ...entry,
+        state: "acknowledged",
+        receipt,
+        failure: undefined,
+        failureMessage: undefined,
+        failureIssues: undefined,
+        failureOutcome: undefined,
+        failureRetryable: undefined,
+        retryRequiresAcknowledgement: false,
+    });
     const saveReceipt = Effect.fn("Replica.saveReceipt")(function* (
         entry: PendingAction,
         receipt: ActionReceipt,
@@ -3528,21 +3560,210 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
             Effect.gen(function* () {
                 const done = yield* tx.get(completed, entry.invocation.id);
                 if (done) yield* tx.put(completed, entry.invocation.id, { ...done, receipt });
-                else
-                    yield* tx.put(outbox, entry.invocation.id, {
-                        ...entry,
-                        state: "acknowledged",
-                        receipt,
-                        failure: undefined,
-                        failureMessage: undefined,
-                        failureIssues: undefined,
-                        failureOutcome: undefined,
-                        failureRetryable: undefined,
-                        retryRequiresAcknowledgement: false,
-                    });
+                else yield* tx.put(outbox, entry.invocation.id, acknowledged(entry, receipt));
                 if (bindings) yield* bindReceiptBlobs(tx, receipt, entry.invocation);
             })
         );
+    });
+
+    const reconcile = Effect.fnUntraced(function* (entries: readonly PendingAction[]) {
+        // Wait for every ambiguous attempt. A change page has the same
+        // double-apply hazard as a snapshot while an attempt is unresolved.
+        if (entries.some(unresolvedDispatch)) return;
+        const group = entries.filter(received);
+        if (!group.length) return;
+        if (!group.every(({ receipt }) => journalConfirms(receipt))) {
+            yield* confirmReceipts(group);
+            return;
+        }
+        yield* pull();
+        // The journal may have passed an invocation before its receipt was
+        // recorded. Match both identifiers to avoid accepting another user's
+        // operation, even when they chose the same id.
+        const remains = yield* boundary(
+            tables.transaction((tx) =>
+                Effect.gen(function* () {
+                    let changed = false,
+                        waiting = false;
+                    for (const {
+                        invocation: { id },
+                        receipt,
+                    } of group) {
+                        const entry = yield* tx.get(outbox, id);
+                        if (!entry) continue;
+                        const observed = yield* tx.get(journalReceipts, JSON.stringify([id, receipt.cursor]));
+                        if (observed?.cursor !== receipt.cursor) {
+                            waiting = true;
+                            continue;
+                        }
+                        yield* deletePending(tx, id);
+                        yield* tx.put(completed, id, {
+                            ...entry,
+                            completedAt: yield* Clock.currentTimeMillis,
+                            state: "acknowledged",
+                            receipt,
+                        });
+                        changed = true;
+                    }
+                    if (changed) yield* rebase(tx);
+                    return waiting;
+                })
+            )
+        );
+        yield* notify;
+        if (remains) return { confirmationPending: true as const };
+    });
+
+    const dispatchGroup = Effect.fnUntraced(function* (
+        tx: Transaction,
+        entries: readonly PendingAction[],
+        first: PendingAction
+    ) {
+        // Parent acceptance uses an ordered session. Discard-all promises
+        // that no later action can escape after a failed predecessor.
+        if (
+            concurrency === 1 ||
+            entries.length === 1 ||
+            parentSession ||
+            options.outbox?.failureStrategy === "discard-all" ||
+            first !== entries[0] ||
+            first.attempts
+        )
+            return [first];
+
+        // A user can edit a queued action between the initial read and
+        // admission. Plan from the same transaction as the claim, including
+        // skipped predecessors. Bound lookahead even for a repeated hot key.
+        const candidates = yield* tx.query(outbox, {
+            orderBy: [{ field: field("sequence") }],
+            limit: Math.min(512, 4 * concurrency),
+        });
+        if (candidates[0]?.value.invocation.id !== first.invocation.id) return [];
+        const access = new Map<string, Set<string>>();
+        const requests = new Map<string, PendingAction>();
+        for (const { value: entry } of candidates) {
+            if (
+                entry.state !== "queued" ||
+                entry.attempts ||
+                entry.includedInBase ||
+                entry.receipt ||
+                entry.nextAttemptAt !== undefined ||
+                attachmentIds(entry.invocation).length
+            )
+                break;
+            const keys = conflictKeys(capabilities.get(entry.invocation.name), entry.invocation);
+            if (!keys) break;
+            const id = entry.invocation.id;
+            access.set(id, keys);
+            requests.set(id, entry);
+        }
+        if (requests.size < 2) return [first];
+        // Local predictions can be broader than their remote actions. Include
+        // their observed reads and writes. A predicate read is a barrier even
+        // when it returned nothing (a concurrent insert can change it).
+        const where = inArray(field("action"), [...requests.keys()]);
+        const ranges = new Set((yield* tx.query(actionQueries, { where })).map((row) => row.value.action));
+        if (ranges.size) {
+            let stop = false;
+            for (const id of requests.keys()) {
+                if (ranges.has(id)) stop = true;
+                if (stop) access.delete(id);
+            }
+        }
+        if (access.size < 2) return [first];
+        for (const { value } of yield* tx.query(actionRows, { where }))
+            access.get(value.action)?.add(value.identity);
+        return independentActions(access, concurrency).map((id) => requests.get(id)!);
+    });
+    const claim = Effect.fnUntraced(function* (
+        tx: Transaction,
+        entries: readonly PendingAction[],
+        first: PendingAction
+    ) {
+        const selected = yield* dispatchGroup(tx, entries, first);
+        const claimed: PendingAction[] = [];
+        for (const candidate of selected) {
+            const current = yield* tx.get(outbox, candidate.invocation.id);
+            if (
+                !current ||
+                current.state !== "queued" ||
+                current.requestIdentity !== candidate.requestIdentity
+            )
+                return [];
+            claimed.push({
+                ...current,
+                state: "sending",
+                attempts: current.attempts + 1,
+                failure: undefined,
+                failureOutcome: current.failureOutcome === "unknown" ? "unknown" : undefined,
+            });
+        }
+        for (const entry of claimed) yield* tx.put(outbox, entry.invocation.id, entry);
+        return claimed;
+    });
+    const dispatch = Effect.fnUntraced(function* (head: PendingAction) {
+        const result = yield* Effect.result(
+            adapter.applyAction(head.invocation).pipe(
+                withTimeout(head.invocation),
+                Effect.flatMap((receipt) =>
+                    Schema.decodeUnknownEffect(ActionReceiptSchema)(receipt).pipe(
+                        Effect.mapError(
+                            (cause) =>
+                                new BackendError({
+                                    operation: "applyAction",
+                                    kind: "InvalidResponse",
+                                    message: "The provider returned an invalid action receipt.",
+                                    retryable: false,
+                                    actionOutcome: "unknown",
+                                    cause: Redacted.make(cause),
+                                })
+                        ),
+                        Effect.flatMap((receipt) =>
+                            receipt.operationId === head.invocation.id
+                                ? Effect.succeed(receipt)
+                                : Effect.fail(
+                                      new BackendError({
+                                          operation: "applyAction",
+                                          kind: "InvalidResponse",
+                                          message: "Backend returned a receipt for another operation.",
+                                          retryable: false,
+                                          actionOutcome: "unknown",
+                                      })
+                                  )
+                        )
+                    )
+                ),
+                Effect.withSpan("Replica.dispatch")
+            )
+        );
+        if (result._tag === "Failure") {
+            const error = result.failure;
+            const unresolved = yield* boundary(
+                tables.transaction((tx) =>
+                    recordFailure(tx, head, error, supportsActionRetry(adapter, head.invocation.name))
+                )
+            );
+            if (unresolved) yield* revalidateAfterUnknownOutcome;
+            if (options.outbox?.failureStrategy === "discard-all")
+                yield* boundary(tables.transaction(rebase));
+            if (options.outbox?.failureStrategy === "discard-all") {
+                for (const demand of demands.values()) demand.revision++;
+                yield* wake;
+            }
+            yield* notify;
+            return yield* error;
+        }
+        const receipt = result.success;
+        // Normally mappings and acknowledgement share one commit. If a local mapping
+        // conflicts, preserve the remote evidence separately so recovery never re-invokes.
+        yield* boundary(
+            saveReceipt(head, receipt, true).pipe(
+                Effect.catch((error) =>
+                    saveReceipt(head, receipt, false).pipe(Effect.andThen(Effect.fail(error)))
+                )
+            )
+        );
+        return acknowledged(head, receipt);
     });
     let recoveredOutbox = false;
     const recoverOutbox = Effect.fnUntraced(function* () {
@@ -3577,200 +3798,112 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                 })
             )
         );
-        for (const entry of yield* boundary(tables.read(pendingIn)))
-            if (entry.receipt) {
-                yield* boundary(
-                    tables.transaction((tx) => bindReceiptBlobs(tx, entry.receipt!, entry.invocation))
-                );
-                yield* options.onReceipt?.(entry.receipt) ?? Effect.void;
-            }
-        if (
-            (yield* boundary(tables.read(pendingIn))).some(
-                (entry) => entry.receipt && journalConfirms(entry.receipt)
-            )
-        )
-            yield* pull();
-        recoveredOutbox = true;
-        // On restart, settle known remote commits before refreshing source snapshots.
-        // Otherwise those snapshots can contain our edit while its optimistic
-        // mutator is still pending, briefly applying the same edit twice.
-        for (;;) {
-            const entry = (yield* boundary(tables.read(pendingIn)))[0];
-            if (
-                !entry?.receipt ||
-                entry.receipt.outcome !== "committed" ||
-                (entry.nextAttemptAt !== undefined &&
-                    entry.nextAttemptAt > (yield* Clock.currentTimeMillis)) ||
-                journalConfirms(entry.receipt)
-            )
-                break;
-            yield* confirmReceipt(entry, entry.receipt);
+
+        const entries = yield* boundary(tables.read(pendingIn));
+        for (const entry of entries.filter(received)) {
+            yield* boundary(
+                tables.transaction((tx) => bindReceiptBlobs(tx, entry.receipt, entry.invocation))
+            );
+            yield* options.onReceipt?.(entry.receipt) ?? Effect.void;
         }
+        const first = nextDispatch(entries);
+        if (
+            first?.receipt &&
+            (first.nextAttemptAt === undefined || first.nextAttemptAt <= (yield* Clock.currentTimeMillis))
+        )
+            yield* reconcile(entries);
+        recoveredOutbox = true;
     });
-    // `single` settles at most one action and reports whether more may follow.
-    const drainOutbox = Effect.fn("Replica.drainOutbox", { root: true })(function* (
-        recover = true,
-        single = false
-    ) {
+    // A turn holds the publication gate for one group, including read-back.
+    const drainOutbox = Effect.fn("Replica.drainOutbox", { root: true })(function* (single = false) {
         yield* open;
         if (replicationError?.recovery === "stop")
             return yield* fault(replicationError.kind, replicationError.message);
-        const backend = adapter;
         if (!(yield* canSync)) return;
-        if (recover) yield* recoverOutbox();
+        yield* recoverOutbox();
         for (;;) {
-            const entries = yield* boundary(tables.read(pendingIn));
-            const first = entries[0];
+            let entries = yield* boundary(tables.read(pendingIn));
+            const first = nextDispatch(entries);
             if (!first || first.state === "blocked") return;
             if (first.nextAttemptAt !== undefined && first.nextAttemptAt > (yield* Clock.currentTimeMillis))
                 return;
-            let head: PendingAction = first;
-            let receipt = head.receipt;
-            let newlyReceived = false;
-            if (head.state === "acknowledged" && !receipt)
+            if (first.state === "acknowledged" && !first.receipt)
                 return yield* fault("Internal", "Acknowledged invocation is missing its receipt.");
-            if (!receipt) {
-                const claimed = yield* boundary(
-                    tables.transaction((tx) =>
-                        Effect.gen(function* () {
-                            const current = yield* tx.get(outbox, head.invocation.id);
-                            if (
-                                !current ||
-                                current.state !== "queued" ||
-                                current.requestIdentity !== head.requestIdentity
-                            )
-                                return;
-                            const sending: PendingAction = {
-                                ...current,
-                                state: "sending",
-                                attempts: current.attempts + 1,
-                                failure: undefined,
-                                failureOutcome: current.failureOutcome === "unknown" ? "unknown" : undefined,
-                            };
-                            yield* tx.put(outbox, head.invocation.id, sending);
-                            return sending;
-                        })
-                    )
-                );
-                if (!claimed) continue;
-                head = claimed;
-                yield* notify;
-                const result = yield* Effect.result(
-                    backend.applyAction(head.invocation).pipe(
-                        withTimeout(head.invocation),
-                        Effect.flatMap((receipt) =>
-                            Schema.decodeUnknownEffect(ActionReceiptSchema)(receipt).pipe(
-                                Effect.mapError(
-                                    (cause) =>
-                                        new BackendError({
-                                            operation: "applyAction",
-                                            kind: "InvalidResponse",
-                                            message: "The provider returned an invalid action receipt.",
-                                            retryable: false,
-                                            actionOutcome: "unknown",
-                                            cause: Redacted.make(cause),
-                                        })
-                                ),
-                                Effect.flatMap((receipt) =>
-                                    receipt.operationId === head.invocation.id
-                                        ? Effect.succeed(receipt)
-                                        : Effect.fail(
-                                              new BackendError({
-                                                  operation: "applyAction",
-                                                  kind: "InvalidResponse",
-                                                  message:
-                                                      "Backend returned a receipt for another operation.",
-                                                  retryable: false,
-                                                  actionOutcome: "unknown",
-                                              })
-                                          )
-                                )
-                            )
-                        ),
-                        Effect.withSpan("Replica.dispatch")
-                    )
-                );
-                if (result._tag === "Failure") {
-                    const error = result.failure;
-                    const unresolved = yield* boundary(
-                        tables.transaction((tx) =>
-                            recordFailure(tx, head, error, supportsActionRetry(backend, head.invocation.name))
-                        )
-                    );
-                    if (unresolved) yield* revalidateAfterUnknownOutcome;
-                    if (options.outbox?.failureStrategy === "discard-all")
-                        yield* boundary(tables.transaction(rebase));
-                    if (options.outbox?.failureStrategy === "discard-all") {
-                        for (const demand of demands.values()) demand.revision++;
-                        yield* wake;
-                    }
-                    yield* notify;
-                    return yield* error;
+            let failed: BackendError | undefined;
+            if (!first.receipt) {
+                // If interruption lands anywhere between claim and saving
+                // every outcome, run the same recovery as a cold open.
+                recoveredOutbox = false;
+                const claimed = yield* boundary(tables.transaction((tx) => claim(tx, entries, first)));
+                if (!claimed.length) {
+                    yield* recoverOutbox();
+                    continue;
                 }
-                receipt = result.success;
-                newlyReceived = true;
-                // Normally mappings and acknowledgement share one commit. If a local mapping
-                // conflicts, preserve the remote evidence separately so recovery never re-invokes.
-                yield* boundary(
-                    saveReceipt(head, receipt, true).pipe(
-                        Effect.catch((error) =>
-                            saveReceipt(head, receipt!, false).pipe(Effect.andThen(Effect.fail(error)))
+                yield* notify;
+                // An individual rejection must not interrupt its siblings.
+                // Each response is persisted as it arrives, even while another
+                // request is still on the network.
+                const outcomes = yield* Effect.forEach(claimed, (entry) => Effect.result(dispatch(entry)), {
+                    concurrency: claimed.length,
+                });
+                yield* notify;
+                for (const outcome of outcomes) {
+                    if (outcome._tag === "Failure") failed ??= outcome.failure;
+                    else yield* options.onReceipt?.(outcome.success.receipt) ?? Effect.void;
+                }
+                // A successful turn already knows its outcomes. Avoid scanning
+                // the rest of a large offline queue for the common case.
+                if (failed) {
+                    entries = yield* boundary(tables.read(pendingIn));
+                    recoveredOutbox = !entries.some((e) => e.state === "sending");
+                    // A mapping error saves the receipt as evidence but its local
+                    // effects must still be installed before reconciliation.
+                    if (
+                        outcomes.some(
+                            (outcome, i) =>
+                                outcome._tag === "Failure" &&
+                                entries.some(
+                                    (entry) =>
+                                        entry.receipt && entry.invocation.id === claimed[i]!.invocation.id
+                                )
                         )
-                    )
-                );
-                yield* notify;
-            }
-            if (
-                !newlyReceived &&
-                options.blobs &&
-                (receipt.attachmentIdMappings?.length || attachmentIds(head.invocation).length)
-            )
-                yield* boundary(
-                    tables.transaction((tx) => bindReceiptBlobs(tx, receipt!, head.invocation))
-                ).pipe(Effect.withSpan("Replica.bindReceiptAttachments"));
-            if (newlyReceived) yield* options.onReceipt?.(receipt) ?? Effect.void;
-            if (journalConfirms(receipt)) {
-                yield* pull();
-                const remains = yield* boundary(
-                    tables.transaction((tx) =>
-                        Effect.gen(function* () {
-                            const entry = yield* tx.get(outbox, head.invocation.id);
-                            if (!entry) return false;
-                            const observed = yield* tx.get(
-                                journalReceipts,
-                                JSON.stringify([head.invocation.id, receipt.cursor])
-                            );
-                            if (observed?.cursor !== receipt.cursor) return true;
-                            yield* deletePending(tx, head.invocation.id);
-                            yield* tx.put(completed, head.invocation.id, {
-                                ...entry,
-                                completedAt: yield* Clock.currentTimeMillis,
-                                state: "acknowledged",
-                                receipt: { ...receipt, outcome: "committed" },
-                            });
-                            yield* rebase(tx);
-                            return false;
-                        })
-                    )
-                );
-                if (remains) return { confirmationPending: true }; // Retry this receipt's catch-up, not submission.
-                yield* notify;
+                    ) {
+                        recoveredOutbox = false;
+                        return yield* failed;
+                    }
+                } else {
+                    entries = [
+                        ...entries.filter((e) => e.receipt || (unresolvedDispatch(e) && e !== first)),
+                        ...outcomes.flatMap((o) => (o._tag === "Success" ? [o.success] : [])),
+                    ];
+                    recoveredOutbox = true;
+                }
             } else {
-                yield* confirmReceipt(head, receipt);
+                for (const entry of entries.filter(received))
+                    if (
+                        options.blobs &&
+                        (entry.receipt.attachmentIdMappings?.length || attachmentIds(entry.invocation).length)
+                    )
+                        yield* boundary(
+                            tables.transaction((tx) => bindReceiptBlobs(tx, entry.receipt, entry.invocation))
+                        ).pipe(Effect.withSpan("Replica.bindReceiptAttachments"));
             }
+            const pending = yield* reconcile(entries);
+            if (failed) return yield* failed;
+            if (pending) return pending;
             if (single) return { more: true as const };
         }
     });
-    // Under detached loads, drain one action per hold of `gate`, letting waiting installs
-    // in between. Between actions none is sending or awaiting confirmation, so an install
+    // Under detached loads, drain one group per hold of `gate`, letting waiting installs
+    // in between. After a successful group no action is awaiting confirmation, so an install
     // then cannot show an action twice. The background worker and explicit checkpoints
     // can drain at once; `drainTurn` keeps all but one of them off `gate`, and each turn
     // first lets waiting installs go.
-    const drainInTurns = (recover = true) =>
+    const drainInTurns = () =>
         Effect.gen(function* () {
             for (;;) {
                 const result = yield* drainTurn.withPermit(
-                    afterWaitingInstalls.pipe(Effect.andThen(gate.withPermit(drainOutbox(recover, true))))
+                    afterWaitingInstalls.pipe(Effect.andThen(gate.withPermit(drainOutbox(true))))
                 );
                 if (!result || !("more" in result)) return result;
             }
@@ -4852,7 +4985,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                         Effect.gen(function* () {
                             yield* gate.withPermit(recoverOutbox());
                             const state = yield* Effect.result(awaitPass(passGate.withPermit(sync())));
-                            yield* drainInTurns(false);
+                            yield* drainInTurns();
                             if (state._tag === "Failure") return yield* state.failure;
                         })
                     )
@@ -4861,7 +4994,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                             Effect.gen(function* () {
                                 yield* recoverOutbox();
                                 const state = yield* Effect.result(awaitPass(sync()));
-                                yield* drainOutbox(false);
+                                yield* drainOutbox();
                                 if (state._tag === "Failure") return yield* state.failure;
                             })
                         )
@@ -4948,7 +5081,10 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
         parentLease = lease;
         return lease;
     }, sessionGate.withPermits(1));
-    const requestedView = Effect.fnUntraced(function* (): Effect.fn.Return<PlannedView, BackendError> {
+    const requestedView = Effect.fnUntraced(function* (): Effect.fn.Return<
+        PlannedView & { unsettled: boolean },
+        BackendError
+    > {
         return yield* access(
             options.tables.transaction((tx) =>
                 Effect.gen(function* () {
@@ -5055,7 +5191,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                             parentViewGeneration: generation,
                             parentViewIdentity: identity,
                         });
-                    return { generation, selection };
+                    return { generation, selection, unsettled: pending.some(unsettled) };
                 })
             )
         );
@@ -5882,6 +6018,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                         deliverySelection,
                         deliveryMembershipVersion: 1,
                         deliveryResident: true,
+                        deliveryRefresh: undefined,
                     });
                     if (parentSession) {
                         const selected = current.parentViewIdentity
@@ -6790,9 +6927,14 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                 if (current.deliveryMembershipVersion !== 1 || current.deliveryResident === false)
                     yield* receiver.forget;
                 const resume = yield* receiver.resume;
+                const refresh = resume && !source && current.deliveryRefresh;
+                if (refresh) yield* receiver.discardPartial;
                 const session = source ? yield* sessionFor(source) : undefined;
                 const subscription = yield* backend.liveQuery!(selected.query, {
-                    delivery: { resume, client: session && { session, generation: selected.generation } },
+                    delivery: {
+                        resume: refresh ? { ...resume!, refresh: true } : resume,
+                        client: session && { session, generation: selected.generation },
+                    },
                 });
                 parentDeliveryFloor = source?.updateView ? selected.generation : undefined;
                 deliveryProgress.subscriptions++;
@@ -6809,11 +6951,36 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
             }),
         resetParentDelivery: receiver.forget,
         receiveDelivery: Effect.fn("Replica.receiveDelivery")(function* (frame, generation) {
-            if (frame.end) yield* requestedView();
+            if (parentSession && frame.end) yield* requestedView();
+            // A committed frame may include an edit whose reply was lost. A
+            // speculative parent settles its own action IDs in the frame, but
+            // a committed source must wait for local reconciliation. Subscribe
+            // before checking and never hold the gate while waiting for a retry.
             const receive =
-                !parentSession && frame.end
-                    ? gate.withPermits(1)(Effect.andThen(requestedView(), receiver.receive(frame)))
-                    : receiver.receive(frame);
+                parentSession || !frame.end
+                    ? receiver.receive(frame)
+                    : Effect.scoped(
+                          Effect.gen(function* () {
+                              const changes = yield* PubSub.subscribe(events);
+                              const install = gate.withPermit(
+                                  Effect.gen(function* () {
+                                      const requested = yield* requestedView();
+                                      if (generation !== undefined && requested.generation !== generation)
+                                          return yield* fault(
+                                              "ViewReplaced",
+                                              "Delivery selection was superseded."
+                                          );
+                                      if (requested.unsettled) return;
+                                      return { result: yield* receiver.receive(frame) };
+                                  })
+                              );
+                              for (;;) {
+                                  const done = yield* install;
+                                  if (done) return done.result;
+                                  yield* PubSub.take(changes);
+                              }
+                          })
+                      );
             const result = yield* receive.pipe(Effect.provideService(deliveryGeneration, generation));
             if (result && !result.duplicate && frame.end)
                 deliveryProgress.lastFrame = {
@@ -8227,7 +8394,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                             kind: result.failure.kind,
                             retryable: result.failure.retryable,
                         });
-                    const first = (yield* boundary(tables.read(pendingIn)))[0];
+                    const first = nextDispatch(yield* boundary(tables.read(pendingIn)));
                     if (!first || first.state === "blocked" || !(yield* canSync)) {
                         return yield* Queue.take(outboxWake);
                     }
@@ -8239,7 +8406,9 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                               ? syncRetry?.error === result.failure
                                   ? syncRetry.at
                                   : now + Math.max(confirmationRetryDelayMs, result.failure.retryAfterMs ?? 0)
-                              : result._tag === "Success" && result.success?.confirmationPending
+                              : result._tag === "Success" &&
+                                  result.success &&
+                                  "confirmationPending" in result.success
                                 ? now + confirmationRetryDelayMs
                                 : undefined;
                     if (retryAt === undefined) return yield* Queue.take(outboxWake);

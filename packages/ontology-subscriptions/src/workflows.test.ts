@@ -244,7 +244,10 @@ it.effect(
             const sent: ActionRequest[] = [];
             const runner = yield* start({
                 ...owner,
+                // This simulated provider offers neither a global guarantee nor
+                // the owned action's more specific retry contract.
                 supportsIdempotency: false,
+                actionCapabilities: [],
                 applyAction: (request) =>
                     Effect.gen(function* () {
                         sent.push(request);

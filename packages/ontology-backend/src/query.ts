@@ -341,7 +341,7 @@ export type MaintainQuery = (
  * a client lease only to include that client's speculative system state. */
 export interface RetainQuery {
     readonly delivery: {
-        readonly resume?: import("./delivery.js").DeliveryPosition;
+        readonly resume?: import("./delivery.js").DeliveryResume;
         readonly policy?: import("./delivery.js").DeliveryPolicy;
         readonly client?: {
             readonly session: import("./clients.js").ClientSession;
@@ -476,6 +476,7 @@ function bindActions(ir: OntologyIR, action: NonNullable<ActionAdapter["action"]
     }
     const actionCapabilities = Array.from(bindings, ([name, binding]) => ({
         name,
+        ...(binding.conflictKeys?.length && { conflictKeys: binding.conflictKeys }),
         supportsIdempotency: binding.supportsIdempotency,
         validate: !!binding.validate,
         resolveParameters: !!binding.resolveParameters,

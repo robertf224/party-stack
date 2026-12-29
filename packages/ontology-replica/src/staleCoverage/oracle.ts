@@ -151,6 +151,7 @@ const Scenario = Schema.Struct({
     // The source deduplicates a resent action by its id, so the replica retries an
     // unknown outcome instead of blocking it.
     idempotent: Schema.optional(Schema.Boolean),
+    concurrent: Schema.optional(Schema.Boolean),
     // During the liveness window, a covered read of every subset is made at each step.
     lookups: Schema.optional(Schema.Boolean),
     operations: Schema.Array(Operation),
@@ -476,6 +477,17 @@ const simulate = (scenario: typeof Scenario.Type, source: Clock.Clock, device: {
                 name: "stale-oracle",
                 sourceId: "stale-oracle",
                 supportsIdempotency: scenario.idempotent ?? false,
+                ...(scenario.concurrent && {
+                    actionCapabilities: [
+                        {
+                            name: "increment",
+                            supportsIdempotency: scenario.idempotent ?? false,
+                            validate: false,
+                            resolveParameters: false,
+                            conflictKeys: [{ objectType: "Item", parameter: "id" }],
+                        },
+                    ],
+                }),
                 executeFunction: () => Effect.void,
                 refresh: () => ({ pollIntervalMs: scenario.poll ? pollIntervalMs : false }),
                 scan: (request) =>
@@ -611,6 +623,7 @@ const simulate = (scenario: typeof Scenario.Type, source: Clock.Clock, device: {
                     tables,
                     backend,
                     startSync: scenario.background,
+                    outbox: { concurrency: scenario.concurrent ? 3 : 1 },
                     objectCacheGc: false,
                     ...(scenario.serial ? { scheduling: "serial" as const } : {}),
                     demand: {
@@ -803,6 +816,13 @@ const simulate = (scenario: typeof Scenario.Type, source: Clock.Clock, device: {
                     ? []
                     : pending
                           .slice(blockedAt)
+                          // An independent sibling admitted before this rejection
+                          // still has to resolve its own outcome.
+                          .filter(
+                              (entry) =>
+                                  entry.state === "blocked" ||
+                                  (entry.state === "queued" && entry.failureOutcome !== "unknown")
+                          )
                           .map((entry) => entry.invocation.id)
                           .filter((id) => waits.has(id) && !waits.get(id)!.pollUnsafe());
             });

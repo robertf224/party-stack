@@ -1,5 +1,6 @@
 import { collectReferences, type Key } from "@party-stack/ontology-storage";
 import {
+    dependencyLayers,
     moduleInventory,
     moduleObjects,
     planObjectAction,
@@ -30,38 +31,31 @@ function orderForInstallation<T extends Row>(
 ): Array<[string, T]> {
     const ir = manifest.ontology;
     const properties = new Map(ir.objectTypes.map((t) => [t.name, t.properties]));
-    const ready: string[] = [];
-    const pending = new Map<string, number>();
-    const dependents = new Map<string, string[]>();
-    for (const [id, object] of wanted) {
-        const dependencies = new Set<string>();
-        for (const field of properties.get(object.objectType) ?? []) {
-            for (const key of collectReferences(ir, field.type, object.properties[field.name], (leaf, item) =>
-                leaf.kind === "objectReference" ? JSON.stringify([leaf.value.objectType, item]) : undefined
-            )) {
-                if (retiring?.has(key))
-                    throw new TypeError("A managed object still refers to a retired row.");
-                if (wanted.has(key) && !existing.has(key)) dependencies.add(key);
+    return dependencyLayers(
+        wanted,
+        (object) => {
+            const dependencies = new Set<string>();
+            for (const field of properties.get(object.objectType) ?? []) {
+                for (const key of collectReferences(
+                    ir,
+                    field.type,
+                    object.properties[field.name],
+                    (leaf, item) =>
+                        leaf.kind === "objectReference"
+                            ? JSON.stringify([leaf.value.objectType, item])
+                            : undefined
+                )) {
+                    if (retiring?.has(key))
+                        throw new TypeError("A managed object still refers to a retired row.");
+                    if (wanted.has(key) && !existing.has(key)) dependencies.add(key);
+                }
             }
-        }
-        if (!dependencies.size) ready.push(id);
-        else pending.set(id, dependencies.size);
-        for (const key of dependencies) {
-            const list = dependents.get(key);
-            if (list) list.push(id);
-            else dependents.set(key, [id]);
-        }
-    }
-    for (const key of ready) {
-        for (const dependent of dependents.get(key) ?? []) {
-            const count = pending.get(dependent)! - 1;
-            if (!count) ready.push(dependent);
-            pending.set(dependent, count);
-        }
-    }
-    if (ready.length !== wanted.size)
-        throw new TypeError("Managed objects cannot form a cycle of new references.");
-    return ready.map((id) => [id, wanted.get(id)!]);
+            return dependencies;
+        },
+        "Managed objects cannot form a cycle of new references."
+    )
+        .flat()
+        .map((id) => [id, wanted.get(id)!]);
 }
 
 /** The inventory proves ownership, never permission. Every change goes

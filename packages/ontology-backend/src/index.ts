@@ -298,15 +298,26 @@ export type SubsetWatchEvent = void | "reset" | { readonly changes: readonly Sub
 
 export type { SpeculativeReplication } from "./protocol.js";
 
+/** A complete ordering guarantee from the authority. Actions with disjoint
+ * keys can commit in either order, independently of the other's success.
+ * Include reads, policy dependencies and indirect effects. A parameter holds
+ * one object key, or a list of keys. Omit the guarantee when in doubt. */
+export interface ActionConflictKey {
+    readonly objectType: string;
+    readonly parameter: string;
+}
+
 /** Capabilities advertised by a bound action. A client must not infer the
  * safety of retrying one action from another, or from a parent session. */
 export interface ActionCapability {
+    readonly conflictKeys?: readonly ActionConflictKey[];
     readonly name: string;
     readonly supportsIdempotency: boolean;
     readonly validate: boolean;
     readonly resolveParameters: boolean;
 }
 export interface ActionBinding {
+    readonly conflictKeys?: readonly ActionConflictKey[];
     readonly supportsIdempotency: boolean;
     readonly apply: (request: Omit<ActionRequest, "name">) => Effect.Effect<ActionReceipt, BackendError>;
     readonly validate?: (
@@ -327,6 +338,9 @@ export const supportsActionRetry = (
 
 export { makeQueryCheck, type QueryCheck } from "./poll.js";
 export interface OntologyBackendService {
+    /** When present this is authoritative per action. An adapter replacing
+     * applyAction must also replace any inherited capabilities. Use [] when
+     * revoking the upstream retry guarantee for every action. */
     readonly actionCapabilities?: readonly ActionCapability[];
     /** A child uses this for synchronization and outbox handoff when available.
      * Ordinary query and action methods retain their committed semantics. */

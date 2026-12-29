@@ -23,14 +23,26 @@ the state involved. Each fact below cites where to verify it.
   order until the first `blocked` one. It runs after every base write (installs, watch
   changes, confirmations), so predictions are always recomputed over the current base.
 - **Outbox lifecycle.** `queued` → `sending` (claimed, `applyAction` in flight) →
-  receipt saved (`acknowledged` with `receipt.outcome === "committed"`) → `confirmReceipt`
+  receipt saved (`acknowledged` with `receipt.outcome === "committed"`) → `confirmReceipts`
   reads back the affected rows, then in one transaction writes them to base, deletes the
   outbox entry and rebases. A failed dispatch goes back to `queued` (with
   `failureOutcome: "unknown"` when it may have committed) or to `blocked`. A dispatch
   that outlasts its timeout (the action's `timeoutMs`, else `outbox.timeoutMs`) fails as an unknown outcome. The queue sends
-  nothing past a `blocked` action. A confirmed wait behind it fails and leaves the action
+  no new work past a `blocked` action. A confirmed wait behind it fails and leaves the action
   queued. The owner supplies the blocker in `pendingForView` because sequence numbers are
   local to each queue. A selected view omitting the blocker carries only a boolean.
+- **Independent dispatch.** `outbox.concurrency` defaults to one. A group requires
+  backend-certified conflict keys and idempotency, plus disjoint reads and writes
+  recorded by local predictions. Queries, attachments, unproven actions, ordered
+  parent sessions and discard-all stay serial. Claim the group atomically. Save
+  each receipt separately and immediately. A failure may stop new work, but an
+  already admitted sibling still resolves its own outcome. After a restart, retry
+  unknown attempts before installing any response. One snapshot read-back can
+  contain the entire group, so remove all corresponding predictions together.
+- **Committed delivery.** A receipt read-back advances the local selection generation.
+  An older frame cannot overwrite the result. Reopen with `resume.refresh` to
+  recapture uninstalled changes against the same installed baseline. A speculative
+  parent settles action identities directly within its own frame.
 - **The double-apply hazard.** A prediction must never be replayed over a base that
   already contains its commit. That is possible while an action is `sending`, committed
   but unconfirmed, or queued to retry after an attempt whose outcome is unknown (a
@@ -116,10 +128,10 @@ the state involved. Each fact below cites where to verify it.
 
 - **`gate`** (`Semaphore(1)`) serializes base writes: installs, watch changes, outbox
   recovery and drain, and every pass under `scheduling: "serial"`.
-- **The outbox holds `gate` while it dispatches and confirms an action** (network
+- **The outbox holds `gate` while it dispatches and confirms a group** (network
   included), so no install ever sees this session's action `sending`. Without detached
   loads the worker holds it for a whole `drainOutbox`, every queued action in a row.
-  With detached loads, `drainInTurns` takes it one action at a time, and before each
+  With detached loads, `drainInTurns` takes it one group at a time, and before each
   turn it waits for the installs already queued (`withInstallGate` /
   `afterWaitingInstalls`). The background worker and every explicit `syncOnce` can
   drain at once, so `drainTurn` keeps all but one drainer off `gate`; otherwise

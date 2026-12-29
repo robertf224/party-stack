@@ -19,6 +19,8 @@ export interface Position {
     deliverySelection?: string;
     deliveryMembershipVersion?: 1;
     deliveryResident?: boolean;
+    /** The last receipt read-back supersedes a possibly buffered committed frame. */
+    deliveryRefresh?: boolean;
 }
 
 // An app migration may read and replace the full signature at position/head

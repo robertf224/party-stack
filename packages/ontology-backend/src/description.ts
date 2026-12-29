@@ -41,6 +41,14 @@ const binding = {
             Schema.Struct({
                 name: Schema.String,
                 supportsIdempotency: Schema.Boolean,
+                conflictKeys: Schema.optional(
+                    Schema.Array(
+                        Schema.Struct({
+                            objectType: Schema.String,
+                            parameter: Schema.String,
+                        })
+                    )
+                ),
                 validate: Schema.Boolean,
                 resolveParameters: Schema.Boolean,
             })

@@ -50,6 +50,7 @@ import { Runtime } from "@party-stack/runtime";
 import { Clock, Effect, PubSub, Redacted, Schema, Semaphore, Stream } from "effect";
 import { Temporal } from "temporal-polyfill";
 import { executeAction, resolveReadActionParameters } from "./actions.js";
+import { programConflictKeys } from "./conflicts.js";
 import { makeDeliveryManager, scanSelectedRows } from "./delivery.js";
 import { openHistory } from "./history.js";
 import { parameterEncryption, type EncryptionFor } from "./inputEncryption.js";
@@ -1398,6 +1399,20 @@ const makeOwnedCore = Effect.fnUntraced(function* (
             );
         return { run, validate };
     });
+    const capabilities = options.ir.actionTypes.map((action) => {
+        const conflictKeys = options.customActions.has(action.name)
+            ? undefined
+            : programConflictKeys(options.ir, action);
+        return {
+            name: action.name,
+            supportsIdempotency: !external.has(action.name),
+            validate: true,
+            resolveParameters: true,
+            ...(conflictKeys && { conflictKeys }),
+        };
+    });
+    const actionCapabilities =
+        external.size || capabilities.some((a) => a.conflictKeys) ? capabilities : undefined;
     return {
         name: "owned",
         networks: [],
@@ -1405,14 +1420,7 @@ const makeOwnedCore = Effect.fnUntraced(function* (
         sourceId: source,
         maintenance,
         supportsIdempotency: !external.size,
-        ...(external.size && {
-            actionCapabilities: options.ir.actionTypes.map(({ name }) => ({
-                name,
-                supportsIdempotency: !external.has(name),
-                validate: true,
-                resolveParameters: true,
-            })),
-        }),
+        ...(actionCapabilities && { actionCapabilities }),
         // An owned reader can plan a complete document in one transaction,
         // even with no native document executor. Its Tables may still execute
         // joins, projections and grouped fragments inside that snapshot.

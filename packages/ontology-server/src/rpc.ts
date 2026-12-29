@@ -90,7 +90,12 @@ const ReplicaRpcs = RpcGroup.make(
             Schema.Struct({
                 kind: Schema.Literal("retained"),
                 document: QueryDocumentCodec,
-                resume: Schema.optional(DeliveryPositionSchema),
+                resume: Schema.optional(
+                    Schema.Struct({
+                        ...DeliveryPositionSchema.fields,
+                        refresh: Schema.optional(Schema.Boolean),
+                    })
+                ),
                 client: Schema.optional(
                     Schema.Struct({
                         session: ClientSessionSchema,

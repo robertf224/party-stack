@@ -74,6 +74,11 @@ export type DeliveryMetadata = Schema.Schema.Type<typeof DeliveryMetadataSchema>
 const Counter = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }));
 export const DeliveryPositionSchema = Schema.Struct({ streamId: Schema.NonEmptyString, sequence: Counter });
 export type DeliveryPosition = Schema.Schema.Type<typeof DeliveryPositionSchema>;
+/** Request a new observation from an installed position when an independent
+ * action read-back has advanced the client past any buffered target. */
+export interface DeliveryResume extends DeliveryPosition {
+    readonly refresh?: boolean;
+}
 export const DeliveryFrameSchema = Schema.Struct({
     ...DeliveryPositionSchema.fields,
     sequence: Counter.check(Schema.isGreaterThan(0)),
@@ -339,7 +344,7 @@ export interface DeliveryOpenOptions {
     readonly identity: string;
     /** Stable selected rows, excluding action interests and local generations. */
     readonly rowSelection?: string;
-    readonly resume?: DeliveryPosition;
+    readonly resume?: DeliveryResume;
 }
 export interface DeliveryManager {
     readonly open: (
@@ -479,14 +484,14 @@ export const makeDeliveryManager = Effect.fnUntraced(function* (options: {
                                         return { kind: "expired" as const, streamId };
                                     }
                                     if (
-                                        priorMemory.redefined &&
+                                        (priorMemory.redefined || resume.refresh) &&
                                         prior.pending &&
                                         resume.sequence === prior.installed
                                     ) {
-                                        // The client never installed a frame captured under the
-                                        // previous definition. Drop it instead of replaying it, and
-                                        // blank its rows' witnesses: the next capture puts the ones
-                                        // that exist and removes the rest.
+                                        // An uninstalled target predates a definition change or a
+                                        // client read-back. Recheck only its touched witnesses and
+                                        // keep the installed baseline. Restricted sessions that
+                                        // cannot reuse pending identities expired above.
                                         for (const encoded of priorMemory.pending?.changes ?? []) {
                                             const ref = refOf(encoded);
                                             if (ref)
@@ -1274,6 +1279,13 @@ export const makeDeliveryReceiver = Effect.fnUntraced(function* (options: {
                 : current
                   ? { streamId: current.streamId, sequence: current.sequence }
                   : undefined
+        ),
+        // Drop only incomplete bytes. The committed position and all its
+        // membership evidence remain valid for the next differential capture.
+        discardPartial: gate.withPermit(
+            Effect.sync(() => {
+                pending = undefined;
+            })
         ),
         forget: gate.withPermit(
             Effect.uninterruptibleMask((restore) =>
