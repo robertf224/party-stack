@@ -42,15 +42,15 @@ test("a graph verifies and pins a self-contained adapter, then opens it against 
         await writeFile(
             entry,
             [
-                'import {provide,proxy,egress} from "@party-stack/ontology/module";',
+                'import {provide,proxy} from "@party-stack/ontology/module";',
                 'import driver from "./driver.js";',
-                'export default provide(proxy(driver.ontology),{upstream:provide(driver,{service:egress("clock",{pathPrefix:"/api"})})});',
+                "export default provide(proxy(driver.ontology),{upstream:driver});",
             ].join("\n")
         );
         await writeFile(
             resolve(dir, "driver.ts"),
             [
-                'import {adapter} from "@party-stack/ontology/module";',
+                'import {adapter,egress} from "@party-stack/ontology/module";',
                 'import * as s from "@party-stack/ontology/schema";',
                 'import {makeOntologyBackend} from "@party-stack/ontology-backend";',
                 'import {Effect} from "effect";',
@@ -67,7 +67,7 @@ test("a graph verifies and pins a self-contained adapter, then opens it against 
                 "      if(id!==format(context.user))throw new Error('wrong caller');",
                 "      return {rows:[{key:id,value:{id}}],complete:true};})),",
                 '    applyAction:()=>Effect.die("read only"),executeFunction:()=>Effect.void});',
-                '}),{egress:["service"]});',
+                '}),{imports:{service:egress("clock",{pathPrefix:"/api"})}});',
             ].join("\n")
         );
         const graph = await Effect.runPromise(bundleDeployment(entry));

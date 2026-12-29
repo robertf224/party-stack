@@ -1,6 +1,6 @@
 import { it } from "@effect/vitest";
 import { CurrentUser } from "@party-stack/ontology-backend/policy";
-import { egress, implementation, provide, schema as s } from "@party-stack/ontology-spec";
+import { egress, implementation, schema as s } from "@party-stack/ontology-spec";
 import { deleteObject } from "@party-stack/ontology-spec/program";
 import { queryBuilder } from "@party-stack/ontology-spec/query";
 import { user, eq, exists, field, literal, sub, selectField } from "@party-stack/ontology-spec/query/ir";
@@ -37,20 +37,16 @@ const app = s.ontology({
     },
 });
 const query = queryBuilder<typeof app.Type>().from({ member: "Membership" });
-const grants = { answer: ["model"] } as const;
+const imports = { model: egress("model") };
 const graph = build(
-    provide(
-        implementation({
-            ontology: app,
-            egress: grants,
-            functions: {
-                answer: { javascript: "answer" },
-                read: { javascript: "read" },
-                local: { javascript: "local" },
-            },
-        }),
-        { model: egress("model") }
-    )
+    implementation({
+        ontology: app,
+        functions: {
+            answer: { imports, run: { javascript: "answer" } },
+            read: { javascript: "read" },
+            local: { javascript: "local" },
+        },
+    })
 );
 it.live(
     "checks admission and every new read or outbound request without re-authorizing already computed output",
@@ -61,18 +57,20 @@ it.live(
             let entered = 0;
             const handlers = implementation({
                 ontology: app,
-                egress: grants,
                 functions: {
-                    answer: async function* (_, { ontology, env }) {
-                        entered++;
-                        const model = await ontology.egress.open(env.model);
-                        try {
-                            yield await (await model.fetch("/first")).text();
-                            yield "already computed";
-                            yield await (await model.fetch("/second")).text();
-                        } finally {
-                            closed.push("answer");
-                        }
+                    answer: {
+                        imports,
+                        run: async function* (_, { ontology, env }) {
+                            entered++;
+                            const model = await ontology.egress.open(env.model);
+                            try {
+                                yield await (await model.fetch("/first")).text();
+                                yield "already computed";
+                                yield await (await model.fetch("/second")).text();
+                            } finally {
+                                closed.push("answer");
+                            }
+                        },
                     },
                     read: (_, { ontology }) =>
                         Stream.fromIterable([1, 2]).pipe(

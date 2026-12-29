@@ -1,3 +1,14 @@
+/** Compile only the concrete targets supplied to this code. An unfilled
+ * requirement belongs on its enclosing module, where it can be narrowed. */
+export function checkedGrants(input: Readonly<Record<string, EgressBinding>>) {
+    const grants: Record<string, EgressBinding> = Object.create(null);
+    for (const [name, grant] of Object.entries(input)) {
+        if (!name.trim() || name !== name.trim() || !grant || typeof grant.destination !== "string")
+            throw new TypeError("Expected a bound egress import.");
+        grants[name] = egress(grant.destination, grant);
+    }
+    return grants;
+}
 /** Fixed destinations supplied in a handler's environment. A saved
  * connection instead grants access through a policy-visible property. */
 export type FunctionEgress = Readonly<Record<string, readonly string[]>>;

@@ -15,12 +15,13 @@ import type { HostedEgress } from "./hosted.js";
 const namespace = (env as unknown as { HOSTED_EGRESS: DurableObjectNamespace<HostedEgress> }).HOSTED_EGRESS;
 const saved = egress("saved", { pathPrefix: "/api", webSocket: true });
 const module = provide(
-    adapter(makeImplementation({ ontology: api, imports }), "reader", { egress: ["directory"] }),
+    adapter(makeImplementation({ ontology: api, imports }), "reader", {
+        imports: { directory: egress("directory", { pathPrefix: "/api", methods: ["POST"] }) },
+    }),
     {
         saved,
         vault: provide(adapter(vault, "inventory"), { saved }),
         inventory: provide(adapter(inventory, "inventory"), { saved }),
-        directory: egress("directory", { pathPrefix: "/api", methods: ["POST"] }),
     }
 );
 const graph = build(module);

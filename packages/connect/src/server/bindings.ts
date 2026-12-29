@@ -82,5 +82,5 @@ export const connectionProviders = Effect.fn("Connect.providers")(function* (
             })
         );
     }
-    return { providers };
+    return providers;
 });

@@ -183,7 +183,7 @@ test("a mounted OAuth callback uses the signed-in owner's ordinary Connect actio
                             }),
                     }),
             });
-            const host = yield* makeHost({ ...drivers, installation });
+            const host = yield* makeHost({ providers: drivers, installation });
             yield* host.deploy("account", build(app.connections), {
                 credential: post("/", {}, login("admin")),
             });

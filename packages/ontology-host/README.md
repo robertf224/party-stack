@@ -411,6 +411,12 @@ const reader = module({
 const app = reader({ service: directory.binding });
 ```
 
+A module is a build-time function. Call it once with the imports it
+requires. An implementation is the resulting behavior of one ontology.
+Use `provide` for its remaining reference targets or ontology bindings.
+A fixed grant can also go directly into a function's `imports` if the
+target is already known. No separate egress list is needed.
+
 Bundle the handler before deployment. Give the target a compatible code
 loader or isolated executor. Only `status` receives `env.service`. A
 trusted HTTP driver must preserve destination, cancellation and redirect
@@ -419,7 +425,7 @@ granting installation. For a fixed release, `egress("directory", limits)`
 binds the driver by name without parameterizing the module.
 
 An adapter can consume the same binding through
-`provide(adapter(books, "catalog", { egress: ["service"] }), { service: directory.binding })`.
+`adapter(books, "catalog", { imports: { service: directory.binding } })`.
 A trusted adapter uses `yield* providerEnvironment(driver)` inside an invocation.
 
 A property such as `egress: s.egressReference("saved")` declares a row-selected

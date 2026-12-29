@@ -17,9 +17,9 @@ import { Temporal } from "temporal-polyfill";
 
 const installer = { user: "installer" };
 const session = { credential: Symbol() };
-const testHost = (options: Omit<HostOptions, "installation">) =>
+const testHost = (providers: HostOptions["providers"]) =>
     makeHost({
-        ...options,
+        providers,
         installation: {
             authenticate: (credential: symbol) =>
                 Effect.succeed(credential === session.credential ? installer.user : undefined),

@@ -252,10 +252,9 @@ when required by your compatibility date. Forwarding the streaming Request
 over Workers RPC includes the abort signal.
 
 A trusted module function in the object can use the same egress references
-as a local function. For a fixed destination, declare
-`egress: { request: ["directory"] }` on the owned module and
-`adapter(reader, "remote", { egress: ["directory"] })` on the hosting Worker.
-Supply `directory` with `egress` at assembly time.
+as a local function. Supply a fixed grant at assembly time with
+`request: { imports: { directory }, run }` on the owned implementation or
+`adapter(reader, "remote", { imports: { directory } })` on the hosting Worker.
 For access through a stored account, declare `egressReference("saved")` on the
 property and bind that slot to a provider that checks the account. Use the
 inventory policy and projection to limit which handles are visible to the caller.

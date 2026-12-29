@@ -2,6 +2,7 @@ import { expect, expectTypeOf, it } from "vitest";
 import { board } from "./generate/parityFixture.js";
 import {
     implementation,
+    adapter,
     exportedOntology,
     provide,
     projected,
@@ -111,12 +112,14 @@ it("only a function's own fixed egress names enter its typed environment", () =>
     const example = implementation({
         ontology,
         imports: { home },
-        egress: { clock: ["time"] },
         functions: {
-            clock: async (_, { env, ontology }) => {
-                expectTypeOf<keyof typeof env>().toEqualTypeOf<"time" | "home">();
-                const remote = await ontology.egress.open(env.time);
-                return (await remote.fetch("/now")).text();
+            clock: {
+                imports: { time: egress("clock") },
+                run: async (_, { env, ontology }) => {
+                    expectTypeOf<keyof typeof env>().toEqualTypeOf<"time" | "home">();
+                    const remote = await ontology.egress.open(env.time);
+                    return (await remote.fetch("/now")).text();
+                },
             },
             offline: (_, { env, ontology }) => {
                 expectTypeOf<keyof typeof env>().toEqualTypeOf<"home">();
@@ -125,9 +128,9 @@ it("only a function's own fixed egress names enter its typed environment", () =>
             },
         },
     });
-    expect(requirements(example)).toEqual([["home"], ["time"]]);
-    // @ts-expect-error An unknown function cannot request outbound access.
-    implementation({ ontology, egress: { typo: ["time"] } });
+    expect(requirements(example)).toEqual([["home"]]);
+    // @ts-expect-error A separate permissions map cannot grant access.
+    expect(() => implementation({ ontology, egress: { typo: ["time"] } })).toThrow(/imports/);
 });
 
 it("infers the public surface of a disjoint composition without copying action implementations", () => {
@@ -204,4 +207,17 @@ it("disambiguates imported names without changing the versioned provider contrac
         work.ontology.objectTypes.find((o) => o.name === "Task")?.properties.find((p) => p.name === "owner")
             ?.type
     ).toMatchObject({ kind: "objectReference", value: { objectType: "Agent" } });
+});
+
+it("adapters import concrete capabilities and never inherit an unfilled requirement", () => {
+    const service = egress("contacts", { methods: ["GET"], pathPrefix: "/customers" });
+    const remote = adapter(home, "directory", { imports: { service } });
+    expect(remote.bindings.service).toEqual(service);
+    expect(requirements(remote)).toEqual([]);
+    // @ts-expect-error Only a bound destination can be wired into a handler.
+    expect(() => adapter(home, "directory", { imports: { service: egress() } })).toThrow(/bound egress/);
+    // @ts-expect-error A list of names is not an import.
+    expect(() => adapter(home, "directory", { egress: ["service"] })).toThrow(/imports/);
+    // @ts-expect-error Supplying a second grant cannot replace the concrete import.
+    expect(() => provide(remote, { service: egress("other") })).toThrow();
 });

@@ -62,17 +62,17 @@ const app = s.ontology({
 });
 const read = queryBuilder<typeof app.Type>().from({ c: "Connection" });
 const source = { objectType: "Connection", property: "egress" };
+const clockImport = { api: destination("clock") };
 const grants = { direct: ["api"] } as const;
 const module = makeImplementation({
     ontology: app,
-    egress: grants,
     functions: {
-        direct: { javascript: "direct" },
+        direct: { imports: clockImport, run: { javascript: "direct" } },
         viaRecord: { javascript: "viaRecord" },
     },
 });
 const bounds = { pathPrefix: "/api", methods: ["GET", "POST"] } as const;
-const provideEgress = { api: destination("clock"), saved: destination("crm", bounds) };
+const provideEgress = { saved: destination("crm", bounds) };
 const graph = build(provide(module, provideEgress));
 const deployment = decodeGraph(encodeGraph(graph));
 const create = { name: "add", id: "new", parameters: { id: "one", egress: { egress: "saved" } } };
@@ -84,24 +84,35 @@ it("stores requirements in releases, restricts each binding and locks the public
         kind: "owned",
         storage: "pooled",
     });
-    expect(requirements(module)).toEqual([["api"], ["saved"]]);
-    const standalone = buildModule(module);
+    expect(requirements(module)).toEqual([["saved"]]);
+    // The portable implementation does not include a deployment target.
+    const { bindings, ...portable } = module;
+    expect(bindings).toEqual(clockImport);
+    const standalone = buildModule(portable);
     expect(requirements(standalone)).toEqual([["api"], ["saved"]]);
-    expect(build(provide(makeImplementation({ release: standalone }), provideEgress)).id).toBe(graph.id);
+    const pending = makeImplementation({ release: standalone });
+    expect(build(provide(pending, { ...clockImport, ...provideEgress })).id).toBe(graph.id);
     expect(requirements(provide(module, provideEgress))).toEqual([]);
-    expect(() => build(provide(module, { api: provideEgress.api }))).toThrow(/saved/);
-    // @ts-expect-error A fixed egress slot requires an egress binding.
-    expect(() => provide(module, { api: module })).toThrow(/binding kind/);
+    expect(() => build(provide(pending, clockImport))).toThrow(/saved/);
+    expect(() => provide(pending, { api: module })).toThrow(/binding kind/);
+    // @ts-expect-error Bound grants cannot be replaced.
+    expect(() => provide(module, clockImport)).toThrow();
     expect(() =>
-        provide(makeImplementation({ ontology: app, egress: { direct: ["saved"] } }), {
-            saved: provideEgress.saved,
-        })
+        build(
+            makeImplementation({
+                ontology: app,
+                functions: {
+                    direct: { imports: { saved: provideEgress.saved }, run: { javascript: "direct" } },
+                    viaRecord: { javascript: "viaRecord" },
+                },
+            })
+        )
     ).toThrow(/already declares/);
     for (const pathPrefix of ["//host", "/api/../private", "/api%2fprivate", "relative", "/api?key=example"])
         expect(() => destination("clock", { pathPrefix })).toThrow();
     expect(() => destination("clock", { methods: [] })).toThrow();
-    expect(() => buildModule({ ...module, egress: { unknown: ["clock"] } })).toThrow(/unknown function/i);
-    expect(() => buildModule({ ...module, egress: { direct: ["api", "api"] } })).toThrow(/duplicate/i);
+    expect(() => buildModule({ ...portable, egress: { unknown: ["clock"] } })).toThrow(/unknown function/i);
+    expect(() => buildModule({ ...portable, egress: { direct: ["api", "api"] } })).toThrow(/duplicate/i);
     const legacy = structuredClone(graph);
     Object.assign(legacy.nodes[graph.root]!.egress!.saved!, { reference: true });
     expect(() => verifyGraph(legacy)).toThrow(/policy/);
@@ -121,22 +132,24 @@ const fixture = () => {
     let copied = false;
     const handlers = makeImplementation({
         ontology: app,
-        egress: grants,
         functions: {
-            direct: async (_, { env, ontology }) => {
-                if (false) {
-                    // @ts-expect-error A row grant never appears in env.
-                    void env.saved;
-                    // @ts-expect-error An egress grant cannot be opened as an ontology.
-                    await ontology.open(env.api);
-                }
-                try {
-                    await ontology.egress.open({ ...env.api });
-                } catch {
-                    copied = true;
-                }
-                leaked = await ontology.egress.open(env.api);
-                return (await leaked.fetch("/now")).text();
+            direct: {
+                imports: clockImport,
+                run: async (_, { env, ontology }) => {
+                    if (false) {
+                        // @ts-expect-error A row grant never appears in env.
+                        void env.saved;
+                        // @ts-expect-error An egress grant cannot be opened as an ontology.
+                        await ontology.open(env.api);
+                    }
+                    try {
+                        await ontology.egress.open({ ...env.api });
+                    } catch {
+                        copied = true;
+                    }
+                    leaked = await ontology.egress.open(env.api);
+                    return (await leaked.fetch("/now")).text();
+                },
             },
             viaRecord: (_, { ontology, env }) =>
                 Effect.gen(function* () {
@@ -291,7 +304,9 @@ it.live(
         Effect.gen(function* () {
             const f = fixture();
             const directory = s.ontology({ id: "directory", functions: { time: fn } });
-            const driver = adapter(directory, "directory", { egress: ["service"] });
+            const application = adapter(directory, "directory", {
+                imports: { service: destination("clock", { pathPrefix: "/clock" }) },
+            });
             const host = yield* makeHost({
                 providers: [
                     ...f.options.providers,
@@ -323,7 +338,7 @@ it.live(
                     }),
                 ],
             });
-            const application = provide(driver, { service: destination("clock", { pathPrefix: "/clock" }) });
+
             yield* host.deploy("app", decodeGraph(encodeGraph(build(application))));
             const view = yield* (yield* host.bind("app", directory)).get({});
             expect(yield* view.backend.executeFunction("time", {})).toBe("fixed");
@@ -652,8 +667,11 @@ it.live("a provider evaluates an outer host policy in its current read transacti
             ],
         });
         const nested = makeImplementation({
-            ...module,
-            functions: { ...module.functions, viaRecord: { external: "probe", version: "1" } },
+            ontology: app,
+            functions: {
+                direct: { imports: clockImport, run: module.functions.direct },
+                viaRecord: { external: "probe", version: "1" },
+            },
         });
         yield* host.deploy("docs", build(provide(nested, provideEgress)));
         const binding = yield* host.bind("docs", app);

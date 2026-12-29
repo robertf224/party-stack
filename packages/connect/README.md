@@ -52,7 +52,7 @@ const { connections, providers } = connectModule({
 // In an Effect scope with a Platform and an owner encryption keyring.
 // crm is a trusted ServiceConnector supplied by the deployment.
 const openWorkspace = Effect.gen(function* () {
-    const host = yield* makeHost({ installation, ...(yield* providers({ services: [crm] })) });
+    const host = yield* makeHost({ installation, providers: yield* providers({ services: [crm] }) });
     yield* host.deploy("workspace", build(connections), { credential: request });
     const workspace = yield* host.bind("workspace", connections.ontology);
     return yield* workspace.get({ user: authenticatedUserId });
@@ -105,7 +105,7 @@ const { connections, providers } = connectModule({
 
 const release = build(connections);
 const deployContacts = Effect.gen(function* () {
-    const host = yield* makeHost({ installation, ...(yield* providers({ services: [crm] })) });
+    const host = yield* makeHost({ installation, providers: yield* providers({ services: [crm] }) });
     yield* host.deploy("contacts", release, { credential: request });
     return yield* host.bind("contacts", connections.ontology);
 });

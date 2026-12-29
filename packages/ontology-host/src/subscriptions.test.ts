@@ -760,14 +760,18 @@ const shipping = s.ontology({
         functions: [{ function: "deliver", check: literal(true) }],
     },
 });
-const grants = { deliver: ["api"], inspect: ["debug"] } as const;
 const shippingGraph = (target = "tracking", debug = "tracking", pathPrefix = "/") =>
     build(
         provide(
             implementation({
                 ontology: shipping,
-                egress: grants,
-                functions: { deliver: { javascript: "deliver" }, inspect: { javascript: "inspect" } },
+                functions: {
+                    deliver: {
+                        imports: { api: egress(target, { pathPrefix }) },
+                        run: { javascript: "deliver" },
+                    },
+                    inspect: { imports: { debug: egress(debug) }, run: { javascript: "inspect" } },
+                },
                 actions: {
                     send: {
                         component: workflowAction,
@@ -778,26 +782,28 @@ const shippingGraph = (target = "tracking", debug = "tracking", pathPrefix = "/"
                     },
                 },
             }),
-            { api: egress(target, { pathPrefix }), debug: egress(debug), contacts: egress("contacts") }
+            { contacts: egress("contacts") }
         )
     );
 const shippingHandlers = implementation({
     ontology: shipping,
-    egress: grants,
     functions: {
-        inspect: () => Effect.succeed("debug"),
-        deliver: (_, { ontology, env }) =>
-            Effect.gen(function* () {
-                const api = yield* ontology.effect.egress.open(env.api);
-                yield* api.fetch("/check");
-                const [row] = yield* ontology.effect.query(
-                    queryBuilder<typeof shipping.Type>().from({ src: "Source" })
-                );
-                if (!row) return "revoked";
-                const selected = yield* ontology.effect.egress.open(row.account);
-                yield* selected.fetch("/use");
-                return "sent";
-            }),
+        inspect: { imports: { debug: egress("tracking") }, run: () => Effect.succeed("debug") },
+        deliver: {
+            imports: { api: egress("tracking") },
+            run: (_, { ontology, env }) =>
+                Effect.gen(function* () {
+                    const api = yield* ontology.effect.egress.open(env.api);
+                    yield* api.fetch("/check");
+                    const [row] = yield* ontology.effect.query(
+                        queryBuilder<typeof shipping.Type>().from({ src: "Source" })
+                    );
+                    if (!row) return "revoked";
+                    const selected = yield* ontology.effect.egress.open(row.account);
+                    yield* selected.fetch("/use");
+                    return "sent";
+                }),
+        },
     },
 });
 it.effect.each(["granted", "revoked", "redeployed", "restricted", "unrelated"] as const)(

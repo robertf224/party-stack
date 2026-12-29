@@ -1,5 +1,11 @@
 import { combineImplementations } from "./combine.js";
-import { declaredEgress, fixedEgress, type EgressBinding, type EgressRequirement } from "./egress.js";
+import {
+    checkedGrants,
+    declaredEgress,
+    fixedEgress,
+    type EgressBinding,
+    type EgressRequirement,
+} from "./egress.js";
 import { linkTypeId, validate, type OntologyIR, type TypeDef } from "./ir/index.js";
 import { immutableDefinition, type OntologyImplementation, type ModuleRelease } from "./module.js";
 import { aliasSurface, type ContractAliases } from "./utils/aliases.js";
@@ -64,25 +70,33 @@ type Adaptable = ModuleComposition & {
     readonly upstream?: never;
     readonly compose?: never;
 };
-type AdapterOptions<E extends readonly string[]> = { readonly egress: E };
+type GrantInputs = Readonly<Record<string, EgressBinding>>;
+type AdapterOptions<E extends GrantInputs> = { readonly imports: E };
 type WithEnvironment<
     Open extends InlineAdapter,
     IR,
     I extends ModuleImports,
-    E extends readonly string[],
+    E extends GrantInputs,
 > = InlineAdapter extends Open
     ? Open
     : (
-          request: Omit<Parameters<Open>[0], "env"> & { readonly env: ModuleEnvironment<I, IR, E> }
+          request: Omit<Parameters<Open>[0], "env"> & {
+              readonly env: ModuleEnvironment<I, IR, readonly Keys<E>[]>;
+          }
       ) => ReturnType<Open>;
+type Adapted<M, E extends GrantInputs> = Omit<M, "adapter" | "egress"> & {
+    readonly adapter: AdapterInput;
+    readonly egress: readonly Keys<E>[];
+    readonly bindings: E;
+};
 
 export interface AdapterBuilder<Open extends InlineAdapter = InlineAdapter> {
-    <const IR extends OntologyIR, const E extends readonly string[] = []>(
+    <const IR extends OntologyIR, const E extends GrantInputs = {}>(
         ontology: IR,
         implementation: AdapterSource | WithEnvironment<Open, IR, {}, E>,
         options?: AdapterOptions<E>
-    ): { readonly ontology: IR; readonly adapter: AdapterInput; readonly egress: E };
-    <const M extends Adaptable, const E extends readonly string[] = []>(
+    ): Adapted<{ readonly ontology: IR }, E>;
+    <const M extends Adaptable, const E extends GrantInputs = {}>(
         contract: M,
         implementation:
             | AdapterSource
@@ -93,22 +107,28 @@ export interface AdapterBuilder<Open extends InlineAdapter = InlineAdapter> {
                   E
               >,
         options?: AdapterOptions<E>
-    ): Omit<M, "adapter" | "egress"> & { readonly adapter: AdapterInput; readonly egress: E };
+    ): Adapted<M, E>;
 }
+
 export const makeAdapterBuilder =
     <Open extends InlineAdapter = InlineAdapter>(): AdapterBuilder<Open> =>
     (
         contract: OntologyIR | Adaptable,
         implementation: AdapterInput,
-        options?: AdapterOptions<readonly string[]>
+        options?: AdapterOptions<GrantInputs>
     ) => {
         if (typeof implementation === "string" && !implementation.trim())
             throw new TypeError("An adapter must have a binding name.");
         const module = "ontology" in contract ? contract : { ontology: contract };
-        const egress = options?.egress ?? [];
-        if (egress.some((k) => !k.trim()) || new Set(egress).size !== egress.length)
-            throw new TypeError("Expected distinct adapter egress names.");
-        return immutableDefinition({ ...module, adapter: implementation, egress });
+        if (options && !("imports" in options))
+            throw new TypeError("Declare adapter imports beside the handler.");
+        const bindings = checkedGrants(options?.imports ?? {});
+        return immutableDefinition({
+            ...module,
+            adapter: implementation,
+            egress: Object.keys(bindings).sort(),
+            bindings,
+        });
     };
 export const adapter = makeAdapterBuilder();
 /** A storage name selects a host-provided implementation, never a URL or credentials. */

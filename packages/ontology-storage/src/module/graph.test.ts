@@ -390,7 +390,7 @@ test("assembly checks egress and ontology requirements before constructing expor
             built++;
             return {
                 directory,
-                adapter: provide(adapter(api, "client", { egress: ["rpc"] }), { rpc: network }),
+                adapter: adapter(api, "client", { imports: { rpc: network } }),
             };
         },
     });

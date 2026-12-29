@@ -1,4 +1,4 @@
-import { egress, type FunctionEgress, type EgressBinding } from "./egress.js";
+import { checkedGrants, type FunctionEgress, type EgressBinding } from "./egress.js";
 import { cloneDefinition } from "./ir/clone.js";
 import { inputReferences, exprIr, type Expr, type Ref } from "./query/typed.js";
 import {
@@ -262,17 +262,12 @@ type Actions<IR extends OntologyIR> =
 type Grants = Readonly<Record<string, EgressBinding>>;
 type FunctionImports = Readonly<Record<string, unknown>>;
 type GrantNames<G extends FunctionImports> = { [K in keyof G]: readonly (keyof G[K] & string)[] };
-type Sources<
-    IR extends OntologyIR,
-    I extends ModuleImports,
-    E extends FunctionEgress,
-    G extends FunctionImports,
-> =
+type Sources<IR extends OntologyIR, I extends ModuleImports, G extends FunctionImports> =
     IR extends TypedOntology<infer O extends OntologyDefinition>
         ? {
               readonly [K in keyof O["functions"]]:
                   | FunctionSource
-                  | FunctionHandlers<TypedOntology<O>, I, E>[K]
+                  | FunctionHandlers<TypedOntology<O>, I, {}>[K]
                   | {
                         readonly imports: K extends keyof G ? G[K] & Grants : Grants;
                         readonly run:
@@ -286,14 +281,13 @@ type Sources<
 type SourceModule<
     IR extends OntologyIR,
     I extends ModuleImports = ModuleImports,
-    E extends FunctionEgress = FunctionEgress,
     G extends FunctionImports = FunctionImports,
 > = ModuleComposition<IR> &
-    Omit<OntologyImplementation<IR>, "functions" | "actions" | "indexes" | "objects"> & {
+    Omit<OntologyImplementation<IR>, "functions" | "actions" | "indexes" | "objects" | "egress"> & {
         readonly release?: never;
         readonly indexes?: readonly ModuleIndex[] | IndexFactory<IR>;
         readonly objects?: ObjectDeclarations<IR>;
-        readonly functions?: Sources<IR, I, E, G>;
+        readonly functions?: Sources<IR, I, G>;
         readonly actions?: Actions<IR>;
     };
 
@@ -360,12 +354,10 @@ export function implementation<const IR extends OntologyIR, const M extends Pack
 export function implementation<
     const IR extends OntologyIR,
     const I extends ModuleImports = {},
-    const E extends FunctionEgress = {},
     const G extends FunctionImports = {},
-    const M extends SourceModule<NoInfer<IR>, NoInfer<I>, NoInfer<E>, NoInfer<G>> = SourceModule<
+    const M extends SourceModule<NoInfer<IR>, NoInfer<I>, NoInfer<G>> = SourceModule<
         NoInfer<IR>,
         NoInfer<I>,
-        NoInfer<E>,
         NoInfer<G>
     >,
 >(
@@ -383,30 +375,22 @@ export function implementation<
             ? Actions<NoInfer<IR>> &
                   Record<Exclude<keyof NonNullable<M["actions"]>, keyof IR["Type"]["actionTypes"]>, never>
             : unknown;
-        readonly egress?: E &
-            (IR extends TypedOntology
-                ? Record<Exclude<keyof E, keyof IR["Type"]["functions"]>, never>
-                : unknown);
     } & M &
         Record<Exclude<keyof M, keyof SourceModule<IR>>, never>
 ): DefinedModule<M> & { readonly ontology: IR };
 export function implementation<IR extends OntologyIR>(module: ModuleInput<IR>) {
     if ("release" in module) return immutableDefinition(module);
+    if ("egress" in module) throw new TypeError("Declare imports on the function that uses them.");
     const { indexes, objects: declarations, actions, ...rest } = module;
     const bindings: Record<string, EgressBinding> = Object.create(null);
     const permissions: Record<string, readonly string[]> = Object.create(null);
     for (const [name, spec] of Object.entries(module.functions ?? {})) {
         if (!spec || typeof spec !== "object" || !("imports" in spec)) continue;
-        if (module.egress)
-            throw new TypeError("Use either per-function imports or a legacy egress declaration.");
         if (!spec.imports || typeof spec.imports !== "object" || !("run" in spec))
             throw new TypeError("Expected an implementation with function imports.");
         const names = Object.keys(spec.imports).sort();
         if (!names.length) throw new TypeError("Expected a function import.");
-        for (const [slot, input] of Object.entries(spec.imports as Grants)) {
-            if (!slot.trim() || !input || typeof input.destination !== "string")
-                throw new TypeError("Invalid function import.");
-            const grant = egress(input.destination, input);
+        for (const [slot, grant] of Object.entries(checkedGrants(spec.imports as Grants))) {
             if (bindings[slot] && JSON.stringify(bindings[slot]) !== JSON.stringify(grant))
                 throw new TypeError("Ambiguous function import " + slot);
             bindings[slot] = grant;

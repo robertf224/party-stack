@@ -9,6 +9,7 @@ const directory = s.ontology({
     user: s.string(),
     objectTypes: { Profile: s.objectType({ primaryKey: "id", properties: { id: s.string() } }) },
 });
+const directoryAccess = egress("directory", { pathPrefix: "/api" });
 const driver = adapter(
     directory,
     ({ ontology, env, egress }) =>
@@ -30,7 +31,7 @@ const driver = adapter(
                 executeFunction: () => Effect.void,
             })
         ),
-    { egress: ["service"] }
+    { imports: { service: directoryAccess } }
 );
 const profile = queryBuilder<typeof directory.Type>()
     .from({ p: "Profile" })
@@ -57,7 +58,6 @@ const notes = queryBuilder<typeof app.Type>().from({ note: "Note" });
 const api = implementation({
     ontology: app,
     imports: { directory },
-    egress: { answer: ["model"] },
     actions: {
         remember: ({ id }, { ontology, context }) =>
             Effect.gen(function* () {
@@ -71,20 +71,23 @@ const api = implementation({
     },
     functions: {
         counts: () => Stream.make(1, 2, 3),
-        answer: async function* (_, { ontology, env, context }) {
-            const remote = await ontology.egress.open(env.model);
-            const response = await remote.fetch("/api/stream");
-            const reader = response.body!.getReader();
-            const decoder = new TextDecoder();
-            try {
-                while (true) {
-                    const { value, done } = await reader.read();
-                    if (done) break;
-                    yield { text: decoder.decode(value, { stream: true }), user: context.user };
+        answer: {
+            imports: { model: directoryAccess },
+            run: async function* (_, { ontology, env, context }) {
+                const remote = await ontology.egress.open(env.model);
+                const response = await remote.fetch("/api/stream");
+                const reader = response.body!.getReader();
+                const decoder = new TextDecoder();
+                try {
+                    while (true) {
+                        const { value, done } = await reader.read();
+                        if (done) break;
+                        yield { text: decoder.decode(value, { stream: true }), user: context.user };
+                    }
+                } finally {
+                    await reader.cancel();
                 }
-            } finally {
-                await reader.cancel();
-            }
+            },
         },
         lookup: async (_, { ontology, env, context }) => {
             const remote = await ontology.open(env.directory);
@@ -94,6 +97,5 @@ const api = implementation({
     },
 });
 export default provide(api, {
-    model: egress("directory", { pathPrefix: "/api" }),
-    directory: provide(driver, { service: egress("directory", { pathPrefix: "/api" }) }),
+    directory: driver,
 });

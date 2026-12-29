@@ -25,7 +25,18 @@ export {
 } from "./subscriptions.js";
 export * from "./composition.js";
 export { componentSchema } from "./combine.js";
-export * from "./egress.js";
+export {
+    egress,
+    egressMethods,
+    declaredEgress,
+    fixedEgress,
+    restrictEgress,
+    type FunctionEgress,
+    type EgressBinding,
+    type EgressRequirement,
+    type EgressOptions,
+    type EgressMethod,
+} from "./egress.js";
 export type { OntologyDefinition, OntologyObject, ObjectOf, PrimaryKeyOf, ParametersOf } from "./model.js";
 export { certain, uncertain, type Uncertain } from "./utils/uncertain.js";
 export type { ValidationIssue } from "./utils/validation.js";
