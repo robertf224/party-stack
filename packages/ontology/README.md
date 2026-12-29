@@ -85,10 +85,26 @@ see the root context. Each replica advances independently. A complete view
 requires coverage of every contributing read. It has no global revision.
 Finite reads consult each source by default. Live cross-ontology reads use
 replicas. Use `readFrom: "local"` for resident rows only, including grouping.
-Single-source grouped queries default to a committed result. To reflect local
-edits, select `readFrom: "replica"`. That acquires the matching input rows, then
-maintains aggregates on the device. A group limit bounds output groups only.
-Each source's read limits still apply to the input rows.
+Single-source grouped queries default to a committed result. Concurrent
+readers of the same document and inputs on one replica share a stream.
+Each reader can wait for a different proof of completeness. A late reader
+receives the current keyed groups, then changes. The resulting counts,
+sums and other measures grant no coverage of the contributing rows.
+
+For an exact, non-temporal grouped live query, `checkpoint: true` saves a
+small confirmed answer on the device. Set `waitFor: "local"` to reuse it
+immediately on a later live or finite read, including offline. A restored
+answer has local completeness until a fresh server baseline arrives. A
+replica retains up to 16 answers of 64 KiB each. A slot collision or a
+larger answer means a miss. Treat this like other offline access and
+rotate the replica's access revision when the caller's grants change.
+
+To reflect local edits, select `readFrom: "replica"`. That acquires the matching
+input rows and maintains aggregates on the device. A group limit bounds output
+groups only. Each source's read limits still apply to the input rows.
+Run `node bench/resultCoverage.ts 100000 64 7` to exercise 64 observers on
+separate authority and client SQLite databases and compare every result
+with an independent snapshot.
 
 Consuming the Effect stream `status` maintains one named pin family. Its
 `keys` map distinguishes pending, ready, missing and failed downloads.

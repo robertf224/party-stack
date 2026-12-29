@@ -333,6 +333,7 @@ export const resetReplicaHead = (
             "action-queries",
             "sweep",
             "delivery-seen",
+            "query-answer-v1",
             "parent-head",
         ])
             yield* tx.clear(Table.make({ name: name(part) }));

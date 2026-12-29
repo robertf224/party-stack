@@ -147,6 +147,7 @@ import type { BoundParent } from "./parent.js";
 export type { DemandPolicy } from "./demandCache.js";
 import { compareCursors } from "@party-stack/ontology-storage/query";
 import { queryCache, queryBinding, type ReplicaHead } from "./queryCache.js";
+import { makeResultCoverage } from "./resultCoverage.js";
 import { affectsCoverage, markQuery, retentionQuery } from "./retention.js";
 import {
     trackVisible,
@@ -263,6 +264,7 @@ export interface ReplicaService extends OwnedReadTransaction {
         ) => Effect.Effect<A, BackendError | OntologyStorageError>
     ) => Effect.Effect<A, BackendError>;
     readonly visibleChanges: Effect.Effect<Stream.Stream<void>, BackendError, Scope.Scope>;
+    readonly resultCoverage: Effect.Success<ReturnType<typeof makeResultCoverage>>;
     readonly residentQuery: ReturnType<typeof residentQuery>;
     readonly visibleRevision: (tx: ReadTransaction) => Effect.Effect<number, OntologyStorageError>;
     /** Read a local observation fence from this replica's own storage. */
@@ -6438,6 +6440,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
             // a multi-megabyte definition on the first query.
             schemaHash,
             progressKey,
+            accessDigest,
             options.context,
         ]));
     const publicReader = (tx: ReadTransaction): import("@party-stack/ontology-backend/query").QueryReader => {
@@ -6450,6 +6453,13 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
     };
 
     const service: ReplicaService = {
+        resultCoverage: yield* makeResultCoverage(open, (key) => {
+            const answer = queryViews.result(viewIdentity(), key, ownSourceId);
+            return {
+                read: access(answer.read),
+                write: (roots, current) => access(answer.write(roots, () => !closed && current())),
+            };
+        }),
         proxyInvalidation: { writeGeneration: 0, invalidatedGeneration: 0, dirtyTypes: [] },
         reportWatchFailure: (error) =>
             Effect.sync(() => {

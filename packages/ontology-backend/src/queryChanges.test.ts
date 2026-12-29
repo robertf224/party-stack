@@ -87,6 +87,14 @@ it.effect.prop(
                 const expected = applySnapshot();
                 expect(view.read()).toEqual(expected);
                 expect(other.read()).toEqual(expected);
+                // A late observer must be able to apply future keyed edits to the
+                // baseline, including reorders whose projection omits the key.
+                const joined = queryMaterializer();
+                joined.apply(view.reset({ completeness: "complete" }));
+                expect(joined.read()).toEqual(expected);
+                expect(joined.reset({ completeness: "complete" })).toEqual(
+                    view.reset({ completeness: "complete" })
+                );
                 expect(before).toEqual(saved);
             }
         })

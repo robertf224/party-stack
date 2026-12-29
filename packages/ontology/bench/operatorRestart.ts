@@ -6,21 +6,11 @@
 import { deepStrictEqual, ok } from "node:assert/strict";
 import { makeOwnedBackend, maintainFromStorage } from "@party-stack/ontology-backend/owned";
 import { durableSelection, type QueryWrites } from "@party-stack/ontology-backend/query";
-import { schema as s } from "@party-stack/ontology-spec";
-import {
-    compileQuery,
-    count,
-    sum,
-    avg,
-    max,
-    min,
-    percentile,
-    queryBuilder,
-} from "@party-stack/ontology-spec/query";
 import { equalValues } from "@party-stack/ontology-spec/query/ir";
 import { Runtime, Platform } from "@party-stack/runtime";
 import { Effect } from "effect";
 import { makePlatform, type StatementStats } from "./harness.ts";
+import { ir, document, row } from "./surveyAggregate.ts";
 
 const [size = 100_000, samples = 5] = process.argv.slice(2).map(Number);
 ok(
@@ -30,43 +20,6 @@ ok(
         samples > 0 &&
         samples <= 100
 );
-const ir = s.ontology({
-    id: "field-survey",
-    objectTypes: {
-        Reading: s.objectType({
-            primaryKey: "id",
-            properties: {
-                id: s.string(),
-                location: s.string(),
-                operator: s.string(),
-                score: s.integer(),
-                notes: s.string(),
-            },
-        }),
-    },
-});
-const { document } = compileQuery({
-    sites: queryBuilder<typeof ir.Type>()
-        .from({ r: "Reading" })
-        .groupBy(({ r }) => ({ site: r.location }))
-        .select(({ site, r }) => ({
-            site,
-            n: count(),
-            operators: count(r.operator, { distinct: true }),
-            total: sum(r.score),
-            average: avg(r.score),
-            min: min(r.score),
-            max: max(r.score),
-            p95: percentile(r.score, 0.95),
-        })),
-});
-const row = (n: number, changed = false) => ({
-    id: String(n),
-    location: "site-" + ((n + Number(changed)) % 25),
-    operator: "team-" + (n % 18),
-    score: ((n * 31) % 1000) + Number(changed),
-    notes: "survey-" + n + "-".repeat(100 + (n % 512)),
-});
 const stats: StatementStats = new Map();
 const platform = makePlatform("sqlite", stats);
 const values = new Map<string, Record<string, unknown>>();

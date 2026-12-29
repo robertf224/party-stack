@@ -148,34 +148,18 @@ export function waitForProgress(
     if (!waitFor || waitFor === "local") return changes;
     return Stream.suspend(() => {
         let ready = false;
-        let pending:
-            | Map<string, ReturnType<typeof list> | Extract<LiveQueryChange, { kind: "value" }>>
-            | undefined;
+        let pending: ReturnType<typeof queryMaterializer> | undefined;
         return changes.pipe(
             Stream.map((batch): LiveQueryBatch | undefined => {
                 if (ready) return batch;
                 ready = satisfies(batch, waitFor);
                 if (batch.reset) pending = undefined;
                 if (ready && !pending) return batch;
-                const roots = (pending ??= new Map());
-                for (const [name, change] of Object.entries(batch.roots)) {
-                    if (change.kind === "value") roots.set(name, change);
-                    else {
-                        const current = roots.get(name);
-                        const target = current && "apply" in current ? current : list();
-                        target.apply(change);
-                        roots.set(name, target);
-                    }
-                }
+                const view = (pending ??= queryMaterializer());
+                view.apply(batch);
                 if (!ready) return undefined;
                 pending = undefined;
-                return {
-                    ...batch,
-                    reset: true,
-                    roots: Object.fromEntries(
-                        Array.from(roots, ([name, root]) => [name, "reset" in root ? root.reset() : root])
-                    ),
-                };
+                return view.reset(batch);
             }),
             Stream.filter((batch) => batch !== undefined)
         );
@@ -248,7 +232,11 @@ export function checkedResults(document: QueryDocument, stream: Stream.Stream<Li
 export function queryMaterializer() {
     const roots = new Map<
         string,
-        { read: () => unknown; apply?: (update: OrderedChanges<Value>) => boolean }
+        {
+            read: () => unknown;
+            reset: () => LiveQueryChange;
+            apply?: (update: OrderedChanges<Value>) => boolean;
+        }
     >();
     let snapshot: Value | undefined;
     let last: (QueryProgress & { readonly data: Value }) | undefined;
@@ -259,7 +247,7 @@ export function queryMaterializer() {
                 snapshot = undefined;
             }
             for (const [name, root] of Object.entries(batch.roots)) {
-                if (root.kind === "value") roots.set(name, { read: () => root.value });
+                if (root.kind === "value") roots.set(name, { read: () => root.value, reset: () => root });
                 else {
                     const previous = roots.get(name);
                     const target = previous?.apply ? previous : list();
@@ -268,6 +256,15 @@ export function queryMaterializer() {
                 }
                 snapshot = undefined;
             }
+        },
+        /** Reconstruct a baseline without losing row identity or predecessor order.
+         * The caller supplies the progress and revision of the last applied batch. */
+        reset(at: QueryProgress & { readonly revision?: number }): LiveQueryBatch {
+            return {
+                ...at,
+                reset: true,
+                roots: Object.fromEntries(Array.from(roots, ([name, root]) => [name, root.reset()])),
+            };
         },
         /** Advance a renderable snapshot. Return the same object on an empty
          * update unless the proof of progress changed. */

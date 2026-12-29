@@ -66,6 +66,7 @@ export {
     type LiveQueryChange,
     materializeQuery,
     queryMaterializer,
+    waitForProgress,
     querySnapshots,
     resultChanges,
 } from "./queryChanges.js";

@@ -6,7 +6,12 @@ import {
     referenceKeyHints,
     waitForQueryBoundary,
 } from "@party-stack/ontology-backend/query";
-import { materializeQuery, resultChanges, type LiveQueryBatch } from "@party-stack/ontology-backend/query";
+import {
+    materializeQuery,
+    queryMaterializer,
+    resultChanges,
+    type LiveQueryBatch,
+} from "@party-stack/ontology-backend/query";
 import {
     completeProgress as complete,
     localProgress as local,
@@ -74,8 +79,10 @@ export interface LiveQueryOptions {
     /** Minimum proof for the first result. Once shown, a view keeps receiving
      * changes even when edits or invalidation temporarily weaken that proof. */
     readonly waitFor?: QueryProgress["completeness"];
-    /** Checkpoint input membership and supported local group and join
-     * operators. Rebuild on history gaps. Checkpoints do not pin inputs. */
+    /** Checkpoint local membership and supported operators. For a live
+     * committed aggregate, retain only its bounded answer. An opt-in
+     * waitFor: "local" can reuse that answer offline. The next upstream
+     * reset replaces it. No checkpoint pins input rows. */
     readonly checkpoint?: boolean;
 }
 
@@ -143,6 +150,10 @@ export function queryOnce(
                 try: () => planContent(replica.ir, document, false, sources.definitions),
                 catch: contentError,
             });
+            if (!plan && !sources.named && options.checkpoint && options.waitFor === "local") {
+                const saved = yield* replicaController(replica).resultCoverage.cached(document, options);
+                if (saved) return queryMaterializer().update(saved).data;
+            }
             const result = yield* sources.read(plan?.query ?? document, options.inputs);
             if (!plan) return result;
             const demand = plan.collect();
@@ -229,10 +240,11 @@ function observeChanges(
         options.readFrom === "committed" ||
         (!options.readFrom && !sources.named && hasGroup(document.select))
     )
-        return committedLiveQuery(backend, replica.ir, document, {
-            inputs: options.inputs,
-            waitFor: options.waitFor,
-        });
+        return replicaController(replica).resultCoverage.observe(
+            document,
+            options,
+            committedLiveQuery(backend, replica.ir, document, { inputs: options.inputs })
+        );
     const temporal = planTemporalQuery(document);
     // A pull-through read must still acquire new demand at each boundary.
     // Local time and edits can instead share one coherent visible snapshot.

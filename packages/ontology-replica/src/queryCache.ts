@@ -1,6 +1,7 @@
 import {
     durableView,
     forgetQueryState,
+    type LiveQueryBatch,
     type QueryReader,
     type QueryWrites,
 } from "@party-stack/ontology-backend/query";
@@ -260,6 +261,41 @@ export function queryCache(tables: TablesService, name: (part: string) => string
             })
         );
     }
-    return { record, open, operator };
+    // Result coverage is deliberately separate from scan membership. A
+    // confirmed group can be shown offline, but cannot supply a single key
+    // for an object query. Never store a local sequence as a provider cursor.
+    type SavedAnswer = { binding: string; roots: LiveQueryBatch["roots"] };
+    const answers = Table.make<SavedAnswer>({ name: name("query-answer-v1") });
+    const result = (owner: string, key: string, sourceId: string) => {
+        const binding = fingerprint([owner, key]);
+        const slot = parseInt(binding.slice(0, 8), 16) % 16;
+        const read = tables.read((tx) =>
+            Effect.gen(function* () {
+                if ((yield* tx.get(head, "head"))?.sourceId !== sourceId) return;
+                const record = yield* tx.get(answers, slot);
+                if (record?.binding === binding) return record.roots;
+            })
+        );
+        const write = (roots: SavedAnswer["roots"] | undefined, current: () => boolean) =>
+            tables.transaction((tx) =>
+                Effect.gen(function* () {
+                    if (
+                        (yield* tx.get(head, "head", { forUpdate: true }))?.sourceId !== sourceId ||
+                        !current()
+                    )
+                        return;
+                    const value = roots && { binding, roots };
+                    if (value && encoder.encode(answers.encode(value)).length <= 64 * 1024) {
+                        yield* tx.put(answers, slot, value);
+                    } else if ((yield* tx.get(answers, slot))?.binding === binding) {
+                        // A refused, incomplete, or oversized answer must also
+                        // supersede an older result that did fit this slot.
+                        yield* tx.delete(answers, slot);
+                    }
+                })
+            );
+        return { read, write };
+    };
+    return { record, open, operator, result };
 }
 export const queryBinding = (identity: unknown) => fingerprint(identity);
