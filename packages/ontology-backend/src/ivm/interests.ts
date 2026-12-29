@@ -1,10 +1,13 @@
 import { planTemporalQuery } from "@party-stack/ontology-spec/query/ir";
 import { userObjectName } from "@party-stack/ontology-spec/utils";
 import { candidateKeys, type Key } from "@party-stack/ontology-storage";
+import { moduleFingerprint } from "@party-stack/ontology-storage/module";
 import { Effect } from "effect";
 import { grantImpact } from "../policy/planner.js";
+import { policyProperties } from "../policy/view.js";
 import { queryObjectTypes } from "../query.js";
 import { flatPlan } from "./plan.js";
+import type { Projection } from "./authorized.js";
 import type { OntologyIR, QueryDocument } from "@party-stack/ontology-spec";
 
 export const interestKey = (objectType: string, key?: Key) =>
@@ -14,9 +17,35 @@ export const interestKey = (objectType: string, key?: Key) =>
 // attributes nor any placeholder supplied while planning can pin these keys.
 function dependsOnContext(value: unknown): boolean {
     if (!value || typeof value !== "object") return false;
-    if ("kind" in value && value.kind === "literal") return false;
-    if ("kind" in value && (value.kind === "contextReference" || value.kind === "user")) return true;
+    if (
+        "kind" in value &&
+        (value.kind === "contextReference" || value.kind === "user" || value.kind === "uuid")
+    )
+        return true;
     return Object.values(value).some(dependsOnContext);
+}
+
+// A specialized policy has already eliminated static role checks. Equality
+// of two result sets is insufficient: a later write can distinguish their
+// filters. Include the effective grant, its masks and the exposed read schema.
+// Never share a query that depends on request context or a live account check.
+export function sharedReadScope({ ir, visible }: Projection, document: QueryDocument) {
+    if (ir.context || visible.context || userObjectName(ir) || dependsOnContext(document)) return;
+    if (dependsOnContext(ir.policy?.objects)) {
+        // A private rule on unrelated data need not unshare the public
+        // catalog. Reuse the evaluator's exact all-rows/all-fields proof.
+        const types = queryObjectTypes(visible, planTemporalQuery(document)?.at(0) ?? document);
+        if (!types) return;
+        const fields = policyProperties(ir);
+        if (!types.every((name) => fields.unrestricted(name))) return;
+    }
+    return moduleFingerprint([
+        ir.policy?.objects,
+        visible.types,
+        visible.objectTypes,
+        visible.linkTypes,
+        visible.user,
+    ]);
 }
 
 /** Derive conservative wake dependencies from the same scan and grant

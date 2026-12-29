@@ -56,9 +56,11 @@ import { openHistory } from "./history.js";
 import { parameterEncryption, type EncryptionFor } from "./inputEncryption.js";
 import { subscriptionOwner, subscriptionDrafts } from "./subscriptions.js";
 export type { SubscriptionWriter } from "./subscriptions.js";
+export { sharedReadScope } from "./ivm/interests.js";
 export type { Projection } from "./ivm/authorized.js";
 export { subscriptionFields } from "./subscriptions.js";
-import { liveFromStorage } from "./ivm/live.js";
+import { liveFromStorage, storageInputs } from "./ivm/live.js";
+import { installViewPool } from "./ivm/shared.js";
 import { maintenanceInterval, scheduleMaintenance } from "./maintenance.js";
 import {
     CurrentActionAuthorization,
@@ -854,6 +856,11 @@ const makeOwnedCore = Effect.fnUntraced(function* (
                     )
                 ),
     };
+    yield* installViewPool(
+        trustedStorage,
+        storageInputs(trustedStorage),
+        Effect.map(transactionMode(tables), Boolean)
+    );
     const prepare = Effect.fn("OwnedBackend.prepare")(function* (invocation: ActionRequest) {
         const authorization = yield* CurrentActionAuthorization;
         const parameterSchema = authorization

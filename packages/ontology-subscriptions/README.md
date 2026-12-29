@@ -159,7 +159,10 @@ until the reader checkpoints or its lease expires. A restart fences outstanding
 reads immediately. A delivery that might have left the process retains its lease.
 
 An owned `waitFor` can join an existing wait on the same query, inputs,
-contract and user in its installation. Up to 128 runs share a physical
+contract and user in its installation. An owned projection can also prove
+the same read independent of the caller, using the same read grants as
+[shared live queries](../ontology-backend/README.md#sharing-a-live-result).
+Only then can different users share a wait. Up to 128 runs share a physical
 observation, including its clock and incremental state. A match commits a
 timestamp for each participant so a slow or restarted scheduler can finish
 delivery without missing the event. Each run retains its own arguments and

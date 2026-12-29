@@ -15,6 +15,7 @@ import {
     type QueryWrites,
     type QueryMaintenance,
 } from "./committed.js";
+import { shareReads } from "./shared.js";
 import type { BackendError } from "../errors.js";
 import type { OwnedStorageService } from "../owned.js";
 import type { BackendQuery, MaintainQuery } from "../query.js";
@@ -62,7 +63,7 @@ export function bufferWrites(wake: Effect.Effect<void>) {
     return { append, take };
 }
 
-function storageInputs(storage: OwnedStorageService): ObserveInputs {
+export function storageInputs(storage: OwnedStorageService): ObserveInputs {
     return (document) => (wake) =>
         Effect.gen(function* () {
             const { append, take } = bufferWrites(wake());
@@ -110,7 +111,13 @@ export function liveProjection(
     };
     return {
         observe: projected,
-        liveQuery: liveFromInputs(inputs, query, visible, Effect.succeed(maintain)),
+        liveQuery: liveFromInputs(
+            inputs,
+            query,
+            visible,
+            Effect.succeed(maintain),
+            typeof source === "function" ? undefined : shareReads(source, projection, maintain)
+        ),
     };
 }
 
@@ -136,7 +143,8 @@ function liveFromInputs(
     observe: ObserveInputs,
     query: BackendQuery,
     ir: OntologyIR,
-    open: Effect.Effect<QueryMaintenance>
+    open: Effect.Effect<QueryMaintenance>,
+    shared?: MaintainQuery
 ): MaintainQuery {
     const subscribe = (
         document: QueryDocument,
@@ -184,7 +192,10 @@ function liveFromInputs(
             const acquire = observe(clock?.dependencies ?? document);
             if (!acquire) return;
             const maintained = subscribe(document, bound, acquire, clock);
-            if (!clock) return maintained;
+            if (!clock) {
+                const view = shared?.(document, bound);
+                return view ? Stream.concat(view, maintained) : maintained;
+            }
             // Dynamic masks and residual predicates require the general
             // executor. Release the incremental reader before opening it.
             return Stream.concat(

@@ -1,5 +1,5 @@
 import { BackendError, supportsActionRetry } from "@party-stack/ontology-backend";
-import { maintainFromStorage } from "@party-stack/ontology-backend/owned";
+import { maintainFromStorage, sharedReadScope, type Projection } from "@party-stack/ontology-backend/owned";
 import { CurrentUser } from "@party-stack/ontology-backend/policy";
 import {
     durableSelection,
@@ -56,6 +56,10 @@ type PlanRow = Record<string, unknown>;
 export type DeliveryOptions = SubscriptionSource & {
     readonly ir: OntologyIR;
 };
+type DeliverySource = Pick<SubscriptionSource, "backend" | "maintain"> & {
+    /** Only an authorized, owned view can prove reads independent of the creator. */
+    readonly principal?: Effect.Effect<{ readonly projection: Projection }, BackendError>;
+};
 export interface HostedDeliveries {
     /** Host-selected capabilities relevant to a pending function call. */
     readonly environments?: Readonly<Record<string, string>>;
@@ -63,7 +67,7 @@ export interface HostedDeliveries {
     readonly ir: OntologyIR;
     readonly identity: string;
     readonly owner: NonNullable<SubscriptionSource["owner"]>;
-    readonly forUser: (user: UserId) => Pick<SubscriptionSource, "backend" | "maintain">;
+    readonly forUser: (user: UserId) => DeliverySource;
 }
 export interface DeliveryRunner {
     readonly start: (
@@ -272,7 +276,7 @@ export const activateDeliveries = Effect.fn("Delivery.activate")(function* (
             ? undefined
             : Math.min(Number.MAX_SAFE_INTEGER, run.started! + step.timeoutMs);
     const select = Effect.fnUntraced(function* (
-        { backend, maintain }: Pick<SubscriptionSource, "backend" | "maintain">,
+        { backend, maintain, principal }: DeliverySource,
         run: Run,
         plan: Plan,
         step: Waiting | Batch,
@@ -281,12 +285,20 @@ export const activateDeliveries = Effect.fn("Delivery.activate")(function* (
         const until = step.kind === "waitFor" ? timeout(step, run) : undefined;
         const inputs = inputsFor(step, run.values);
         if (owner && step.kind === "waitFor") {
-            // A matching condition may outlive its observing run. Its result
-            // is one bit, usable only with the same contract, user and inputs.
-            const key = fingerprint([1, contract, run.user, step.query, inputs]);
+            // A match shares one bit, never the observer's authority, data or
+            // continuation. Recheck admission on the follower's own wake too.
+            let scope: string | undefined;
+            if (principal) {
+                const admitted = yield* Effect.result(principal);
+                if (admitted._tag === "Failure") return yield* failed(run, admitted.failure, until);
+                scope = sharedReadScope(admitted.success.projection, step.query);
+            }
+            const privateKey = () => fingerprint([1, contract, run.user, step.query, inputs]);
+            const key = scope ? fingerprint([2, contract, scope, step.query, inputs]) : privateKey();
             if (
                 run.observation?.kind === "matched" &&
-                run.observation.key === key &&
+                (run.observation.key === key ||
+                    (scope !== undefined && run.observation.key === privateKey())) &&
                 (until === undefined || run.observation.at < until)
             )
                 return yield* advance(plan, run);

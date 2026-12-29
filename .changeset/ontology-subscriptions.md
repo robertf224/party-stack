@@ -42,3 +42,5 @@ Import workflows and workflowRun from @party-stack/workflows. The library uses t
 Export portable HTTP routes with `router`. Mount authenticated views through `@party-stack/ontology-server/http`. Hosted Connect exports `http` for its OAuth callback. Use `installations(host)` to review and install published releases under the authenticated request.
 
 Set `outbox.concurrency` on a replica to overlap independent actions. The default stays serial. A provider can declare all read and write dependencies with `conflictKeys` on an idempotent action binding. Owned backends derive these keys for direct object programs. An already admitted action can commit even if a sibling fails. Replicas persist individual receipts, reconcile their predictions together and refresh stale committed delivery frames after a read-back.
+
+Owned views and workflow waits can share incremental state across equivalent read grants. Each delivery retains its own user, approval and progress.

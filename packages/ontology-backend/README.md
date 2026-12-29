@@ -301,6 +301,21 @@ exclude the very issue the app asks for. In these cases the executor
 evaluates the grants separately. Proofs never cross snapshots or apply
 to independent calls to a remote provider.
 
+## Sharing a live result
+
+On an owned authority, equivalent live reads can share one write listener,
+snapshot and incremental plan. A borrower gets its own cursor and a copy of
+the output. A slow reader resumes from a current keyed snapshot if it missed
+a patch. A late reader processes pending writes before seeing its first frame.
+The last reader to leave releases the plan.
+
+Sharing requires the same document, inputs, specialized read grants and
+public schema. A query using `user()`, a directory membership check, or an
+account-dependent filter keeps its own plan. An unconditional grant on a
+public catalog can still share when a separate type uses private grants.
+Each stream checks its own access before delivery. Remote reads, transaction
+snapshots, temporal live queries and replication cursors stay separate.
+
 ## Authorized changes
 
 An owned backend can serve a projected feed. It compares the caller's

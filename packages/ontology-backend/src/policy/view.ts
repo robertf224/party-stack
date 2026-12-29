@@ -63,14 +63,22 @@ export function policyProperties(ir: OntologyIR) {
         // A field selected for every row survives the union with any other
         // grant. Conditional roots, child queries and bounded windows cannot
         // provide this proof, even when the projection itself is static.
-        if (root && !q.where && !q.page && !q.groupBy && q.accuracy !== "approximate")
+        if (
+            root &&
+            !q.from.source.related &&
+            !q.where &&
+            !q.page &&
+            !q.groupBy &&
+            q.accuracy !== "approximate"
+        )
             universal.set(object.name, new Set([...(universal.get(object.name) ?? []), ...always]));
         const existing = guaranteed.get(object.name);
         guaranteed.set(object.name, existing ? new Set([...existing].filter((p) => always.has(p))) : always);
     }
     function roots(items: readonly QuerySelection[], unconditional = false) {
         for (const item of items) {
-            if (item.kind === "sub") query(item.value.query, new Map(), unconditional);
+            if (item.kind === "sub")
+                query(item.value.query, new Map(), unconditional && item.value.cardinality === "many");
             else if (item.kind === "selectCase") {
                 item.value.branches.forEach((b) => roots(b.select));
                 roots(item.value.else ?? []);
@@ -79,7 +87,11 @@ export function policyProperties(ir: OntologyIR) {
     }
     if (ir.policy) roots(resolveQuerySources(ir, ir.policy.objects).select, true);
     for (const [type, fields] of universal) for (const field of fields) guaranteed.get(type)!.add(field);
-    return { allowed, guaranteed, universal };
+    const unrestricted = (objectType: string) => {
+        const all = universal.get(objectType);
+        return all && all.size === allowed.get(objectType)?.size ? all : undefined;
+    };
+    return { allowed, guaranteed, universal, unrestricted };
 }
 function filterFields(query: Scan): Set<string> {
     const result = requiredFields(query.where);
@@ -140,8 +152,8 @@ export function evaluatePolicyView(
         // Every field the union could grant is already available on
         // every row. Forward this scan once, preserving the caller's window.
         // Partial grants still need the general row-by-row union below.
-        const all = properties.universal.get(objectType);
-        if (strategy === "rewrite" && all && all.size === properties.allowed.get(objectType)?.size) {
+        const all = properties.unrestricted(objectType);
+        if (strategy === "rewrite" && all) {
             const rows = yield* reader.loadSubset(objectType, query);
             return rows.map(({ key, value }) => {
                 const visible = Object.fromEntries(Object.entries(value).filter(([p]) => all.has(p)));

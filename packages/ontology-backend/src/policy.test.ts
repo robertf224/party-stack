@@ -1097,6 +1097,7 @@ it("only unconditional roots extend guaranteed fields beyond the intersection of
         selectCase({ branches: [{ condition: eq(currentUser(), literal("admin")), select: [grant] }] }),
         sub("filtered", { ...extra, where: eq(field("i", "id"), literal("x")) }),
         sub("paged", { ...extra, page: { limit: 1 } }),
+        sub("one", extra, "one"),
         sub("nested", { from: { source: { objectType: "Project" }, binding: "r" }, select: [grant] }),
     ]) {
         ir.policy = { objects: { select: [pub, selection] } };

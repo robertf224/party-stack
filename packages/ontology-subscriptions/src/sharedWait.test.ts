@@ -1,4 +1,5 @@
 import { it } from "@effect/vitest";
+import { BackendError } from "@party-stack/ontology-backend";
 import {
     makeOwnedBackend,
     maintainFromStorage,
@@ -41,7 +42,8 @@ const approval = (timeoutMs?: number) =>
 const setup = Effect.gen(function* () {
     const { open, slot } = yield* fixture();
     const observed: (number | string)[] = [];
-    const start = Effect.fnUntraced(function* () {
+    const blocked = new Set<string | number>();
+    const start = Effect.fnUntraced(function* (share = false) {
         const runtime = yield* open;
         return yield* Effect.gen(function* () {
             const owner = yield* makeOwnedBackend({ ir, history: { maxCommits: 0 } });
@@ -60,7 +62,24 @@ const setup = Effect.gen(function* () {
                                 return read(changes);
                             });
                     };
-                    return { backend: owner, maintain };
+                    return {
+                        backend: owner,
+                        maintain,
+                        principal: share
+                            ? Effect.suspend(() =>
+                                  blocked.has(user)
+                                      ? Effect.fail(
+                                            new BackendError({
+                                                kind: "Forbidden",
+                                                operation: "test",
+                                                retryable: false,
+                                                message: "Revoked",
+                                            })
+                                        )
+                                      : Effect.succeed({ projection: { ir, visible: ir, context: { user } } })
+                              )
+                            : undefined,
+                    };
                 },
             });
             yield* runtime.scheduler.start;
@@ -75,7 +94,7 @@ const setup = Effect.gen(function* () {
             return { submit, set, wake: runtime.scheduler.wake, state: runner.state };
         }).pipe(Effect.provideService(Runtime, runtime));
     });
-    return { start, slot, observed };
+    return { start, slot, observed, blocked };
 });
 
 it.effect(
@@ -203,4 +222,48 @@ it.effect(
             expect(observed).toHaveLength(6);
             for (let i = 0; i < runs; i++) expect((yield* state("task" + i))?.status).toBe("completed");
         })
+);
+
+it.effect(
+    "a caller-independent gate can share a single clock and checkpoint across accounts and restart",
+    ({ expect }) =>
+        Effect.gen(function* () {
+            const { start, observed, slot } = yield* setup;
+            const scope = yield* Scope.fork(yield* Effect.scope);
+            const before = yield* Scope.provide(start(true), scope);
+            for (let i = 0; i < 100; i++) yield* before.submit("task" + i, "account-" + i);
+            for (let i = 0; i < 4; i++) yield* before.wake;
+            expect(observed).toHaveLength(1);
+            yield* Scope.close(scope, Exit.void);
+            const { wake, set, state } = yield* start(true);
+            yield* set(true, 100);
+            yield* wake;
+            expect(observed).toHaveLength(2);
+            expect(slot.at).toBe(100);
+            yield* TestClock.adjust(100);
+            for (let i = 0; i < 4; i++) yield* wake;
+            expect(observed).toHaveLength(3);
+            for (let i = 0; i < 100; i++)
+                expect(yield* state("task" + i)).toMatchObject({
+                    status: "completed",
+                    result: { label: "task" + i },
+                });
+        })
+);
+
+it.effect("a matched follower still needs its own admission", ({ expect }) =>
+    Effect.gen(function* () {
+        const { start, observed, blocked } = yield* setup;
+        const { submit, wake, set, state } = yield* start(true);
+        yield* submit("first", "alice");
+        yield* wake;
+        yield* submit("second", "bob");
+        yield* wake;
+        expect(observed).toEqual(["alice"]);
+        blocked.add("bob");
+        yield* set(true);
+        yield* wake;
+        expect(yield* state("first")).toMatchObject({ status: "completed" });
+        expect(yield* state("second")).toMatchObject({ status: "failed", failure: "Forbidden" });
+    })
 );
