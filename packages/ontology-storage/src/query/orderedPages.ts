@@ -99,6 +99,39 @@ export function orderedPages<A, E>(
         }
     });
     let tree = root ? decode(root) : undefined;
+    /** Batch point probes through the same copy-on-write tree. The projection
+     * must preserve the index order. Read one batch of pages per tree level,
+     * including when a key has no matching entry. */
+    const lookup = Effect.fnUntraced(function* <K>(
+        keys: readonly K[],
+        compare: (value: A, key: K) => number
+    ) {
+        const matches = new Map<K, A>();
+        if (!tree || !keys.length) return matches;
+        let pending = new Map<Node<A>, readonly K[]>([[tree, keys]]);
+        while (pending.size) {
+            const next = new Map<Node<A>, K[]>();
+            for (const [node, probes] of pending)
+                for (const key of probes) {
+                    if (compare(node.maximum, key) < 0) continue;
+                    if (node.kind === "leaf") {
+                        for (const value of node.items) {
+                            const result = compare(value, key);
+                            if (result === 0) matches.set(key, value);
+                            if (result >= 0) break;
+                        }
+                    } else {
+                        const child = node.children.find((c) => compare(c.maximum, key) >= 0)!;
+                        const batch = next.get(child);
+                        if (batch) batch.push(key);
+                        else next.set(child, [key]);
+                    }
+                }
+            if (next.size) yield* hydrate([...next.keys()]);
+            pending = next;
+        }
+        return matches;
+    });
     const edit = Effect.fnUntraced(function* (deleted: readonly A[], added: readonly A[]) {
         if (!tree && !deleted.length) {
             tree = BTree.fromSorted([...added].sort(order));
@@ -168,6 +201,7 @@ export function orderedPages<A, E>(
     };
     return {
         edit,
+        lookup,
         slice,
         finish,
         get size() {

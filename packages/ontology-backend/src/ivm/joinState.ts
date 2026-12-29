@@ -1,4 +1,4 @@
-import { cursorOf, field, type Key, type Scalar } from "@party-stack/ontology-storage";
+import { cursorOf, field, type Cursor, type Key, type Scalar } from "@party-stack/ontology-storage";
 import { readField } from "@party-stack/ontology-storage/query";
 import { Effect } from "effect";
 import { changedKeys, type DirtyKeys } from "./clock.js";
@@ -20,7 +20,8 @@ export const joinState = Effect.fnUntraced(function* (
     reader: QueryReader,
     plan: Plan,
     dirty: DirtyKeys,
-    retry: readonly Key[]
+    retry: readonly Key[],
+    restore = false
 ) {
     const links: Link[] = [
         ...plan.filters.map(({ parent, foreign, offset, scan, negative }) => ({
@@ -64,6 +65,8 @@ export const joinState = Effect.fnUntraced(function* (
         });
     }
     const affected = new Set(retry);
+    if (restore && !state.first)
+        for (const { key, value } of yield* parents.scan()) if (value.visible) affected.add(key);
     const collections = yield* Effect.forEach(links, (link, i) =>
         partitions(reader, state, link, i, before, after, [...changedKeys(dirty, link.objectType)], affected)
     );
@@ -105,11 +108,11 @@ export const joinState = Effect.fnUntraced(function* (
     const includes = yield* Effect.forEach(collections.slice(filters.length), (link) =>
         link.project([...visible.values()])
     );
-    const rows: SourceRow[] = [];
+    const rows: (SourceRow & { cursor: Cursor })[] = [];
     for (const [key, p] of visible) {
         const value = plan.project(values.get(key)!);
         for (const include of includes) include!(value, p);
-        rows.push({ key, value });
+        rows.push({ key, value, cursor: p.cursor });
     }
     return { rows, removed: [...removed] };
 });

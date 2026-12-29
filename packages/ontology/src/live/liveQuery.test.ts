@@ -867,6 +867,58 @@ test("a filter picker orders and caps distinct choices with an ordinary grouped 
     }
 });
 
+test("pull-through groups acquire every contributing row and maintain predictions and moves", async () => {
+    const f = await open([task("a", "p"), task("b", "p"), task("c", "q")]);
+    const byProject = query
+        .from({ task: "Task" })
+        .groupBy(({ task }) => ({ projectId: task.projectId }))
+        .orderBy(({ projectId }) => projectId)
+        .limit(1)
+        .select(({ projectId }) => ({ projectId, n: count() }));
+    try {
+        f.source.apply = Effect.never;
+        const seen = record();
+        const stop = f.live
+            .liveQuery(byProject, { readFrom: "replica", waitFor: "complete" })
+            .subscribe(seen);
+        await expect
+            .poll(() => (seen.errors.length ? seen.errors : seen.results.at(-1)))
+            .toEqual([{ projectId: "p", n: 2 }]);
+        expect(await f.live.query(byProject, { readFrom: "replica" })).toEqual([{ projectId: "p", n: 2 }]);
+        expect(await f.live.query(query.from({ task: "Task" }), { readFrom: "local" })).toHaveLength(3);
+        f.change(task("b", "q"));
+        await expect.poll(() => seen.results.at(-1)).toEqual([{ projectId: "p", n: 1 }]);
+        f.save({ ...task("d", "p"), create: true });
+        await expect.poll(() => seen.results.at(-1)).toEqual([{ projectId: "p", n: 2 }]);
+        expect(f.source.queries).toBe(0);
+        expect(seen.errors).toEqual([]);
+        stop();
+        await expect.poll(() => f.watches.size).toBe(0);
+    } finally {
+        await f.live.cleanup();
+    }
+});
+
+test("a group output limit cannot silently truncate input demand", async () => {
+    const f = await open([task("a", "p"), task("b", "p"), task("c", "p"), task("d", "q")], undefined, {
+        maxUnboundedRows: 2,
+    });
+    const totals = query
+        .from({ task: "Task" })
+        .groupBy(({ task }) => ({ projectId: task.projectId }))
+        .limit(1)
+        .select(({ projectId }) => ({ projectId, n: count() }));
+    try {
+        await expect(f.live.query(totals, { readFrom: "replica" })).rejects.toMatchObject({
+            kind: "NotImplemented",
+            retryable: false,
+        });
+        expect(f.scans[0]?.query?.limit).toBe(3);
+    } finally {
+        await f.live.cleanup();
+    }
+});
+
 test("groups refresh at the source without downloading rows or publishing unchanged results", async () => {
     const f = await open([task("a", "p"), task("b", "p")]);
     const byProject = query
@@ -874,9 +926,6 @@ test("groups refresh at the source without downloading rows or publishing unchan
         .groupBy(({ task }) => ({ projectId: task.projectId }))
         .select(({ projectId }) => ({ projectId, count: count() }));
     try {
-        await expect(f.live.query(byProject, { readFrom: "replica" })).rejects.toMatchObject({
-            kind: "NotImplemented",
-        });
         expect(await f.live.query(byProject, { readFrom: "local" })).toEqual([]);
         expect(f.loads).toEqual([]);
         const grouped = record();

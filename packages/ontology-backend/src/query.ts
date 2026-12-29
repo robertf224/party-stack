@@ -45,6 +45,7 @@ import type {
 
 export { referenceKeyHints };
 export { interestKey, queryInterests } from "./ivm/interests.js";
+export { durableView } from "./ivm/durableView.js";
 export { durableSelection, type DurableResult } from "./ivm/durable.js";
 export { forgetQueryState, type StateBinding } from "./ivm/state.js";
 export { committedQuery, maintainedResults, mergeWrites, type QueryWrites } from "./ivm/committed.js";

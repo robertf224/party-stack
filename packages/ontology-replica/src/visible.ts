@@ -4,6 +4,7 @@ import {
     maintainedResults,
     mergeWrites,
     type QueryReader,
+    type LiveQueryBatch,
     type QueryWrites,
 } from "@party-stack/ontology-backend/query";
 import { getVisible, getVisibleMany } from "@party-stack/ontology-storage/overlay";
@@ -273,11 +274,15 @@ export function residentQuery(source: {
     readonly ir: OntologyIR;
     readonly context?: Record<string, unknown>;
     readonly changes: Effect.Effect<PubSub.Subscription<VisibleCommit>, BackendError, Scope.Scope>;
+    readonly checkpoint?: (
+        document: QueryDocument,
+        inputs?: Record<string, unknown>
+    ) => Effect.Effect<{ batch: LiveQueryBatch; next?: number } | undefined, BackendError>;
     readonly snapshot: <A>(
         read: (revision: number, reader: QueryReader) => Effect.Effect<A, BackendError>
     ) => Effect.Effect<A, BackendError>;
 }) {
-    return (document: QueryDocument, inputs?: Record<string, unknown>) =>
+    return (document: QueryDocument, inputs?: Record<string, unknown>, checkpoint = false) =>
         Stream.unwrap(
             Effect.gen(function* () {
                 const changes = yield* source.changes;
@@ -299,18 +304,25 @@ export function residentQuery(source: {
                         if (updated) return;
                     }
                 });
-                const read = source.snapshot((current, reader) =>
-                    Effect.gen(function* () {
-                        const tick = yield* maintain(reader, revision === current ? pending : null);
-                        revision = current;
-                        pending = [];
-                        if (tick)
-                            return {
-                                next: tick.next,
-                                batch: { ...tick.batch, ...localProgress, revision: current },
-                            };
-                    })
-                );
+                const read =
+                    checkpoint && source.checkpoint
+                        ? Effect.map(source.checkpoint(document, inputs), (tick) => {
+                              revision = tick?.batch.revision;
+                              pending = [];
+                              return tick;
+                          })
+                        : source.snapshot((current, reader) =>
+                              Effect.gen(function* () {
+                                  const tick = yield* maintain(reader, revision === current ? pending : null);
+                                  revision = current;
+                                  pending = [];
+                                  if (tick)
+                                      return {
+                                          next: tick.next,
+                                          batch: { ...tick.batch, ...localProgress, revision: current },
+                                      };
+                              })
+                          );
                 return maintainedResults(wait, read);
             })
         );

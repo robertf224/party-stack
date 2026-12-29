@@ -1,25 +1,67 @@
-import { field as expression, selectField, validateQueryDocument } from "@party-stack/ontology-spec/query/ir";
-import { evaluateQuery, field, type Order } from "@party-stack/ontology-storage";
+import {
+    equalValues,
+    field as expression,
+    selectField,
+    validateQueryDocument,
+} from "@party-stack/ontology-spec/query/ir";
+import {
+    evaluateQuery,
+    field,
+    filterField,
+    type AggregateQuery,
+    type Order,
+} from "@party-stack/ontology-storage";
 import { groupChanges, orderedChanges, type GroupValue } from "@party-stack/ontology-storage/query";
 import { Effect } from "effect";
-import { prepareInputs } from "./inputPlan.js";
+import { prepareInputs, inputBinding, boundedInput } from "./inputPlan.js";
 import { projectFields } from "./projection.js";
 import type { BackendError } from "../index.js";
 import type { LiveQueryChange } from "../queryChanges.js";
+import type { ReadLimits } from "../readLimits.js";
 import type { InputSource, PlanOptions } from "./inputPlan.js";
 import type { Entity, IncrementalQuery, Read } from "./queryInput.js";
-import type { Expression, QueryDocument } from "@party-stack/ontology-spec";
+import type { OntologyIR, Expression, QueryDocument } from "@party-stack/ontology-spec";
+
+// Reuse the same ordered data for any number of extrema and quantiles.
+// Percentile coerces bigint to number. Never reuse such a tree for exact
+// extrema, even if every value in the current input is small.
+function measureIndexes(query: AggregateQuery, object: OntologyIR["objectTypes"][number]) {
+    const indexes: { position: number; numeric: boolean; expression: unknown; where: unknown }[] = [];
+    return query.measures.map(({ expression: e }, position) => {
+        if (e.kind !== "min" && e.kind !== "max" && e.kind !== "percentile") return position;
+        const { expression, where } = e.value;
+        const path = filterField(expression)?.path;
+        const property =
+            path?.length === 1 ? object.properties.find((p) => p.name === path[0])?.type : undefined;
+        const type = property?.kind === "optional" ? property.value.type : property;
+        const numeric =
+            e.kind === "percentile" ||
+            type?.kind === "integer" ||
+            type?.kind === "float" ||
+            type?.kind === "double";
+        const same = indexes.find(
+            (i) =>
+                i.numeric === numeric && equalValues(i.expression, expression) && equalValues(i.where, where)
+        );
+        if (same) return same.position;
+        indexes.push({ position, numeric, expression, where });
+        return position;
+    });
+}
 
 /** A resident aggregate never asks an upstream for every row. Use the
  * snapshot executor's exact lowering, including its per-measure filters.
+ * A pull-through group acquires the filtered inputs. Its output limit
+ * cannot bound the number of objects contributing to a group.
  * More general projections can still use the ordinary query executor. */
 export const groupPlans = Effect.fnUntraced(function* (
     source: InputSource,
     document: QueryDocument,
-    settings: PlanOptions
+    settings: PlanOptions,
+    limits?: ReadLimits
 ) {
     if (
-        settings.readFrom !== "local" ||
+        (settings.readFrom !== "local" && settings.readFrom !== "replica") ||
         !document.select.length ||
         !document.select.every((item) => item.kind === "sub" && item.value.query.groupBy)
     )
@@ -79,6 +121,9 @@ export const groupPlans = Effect.fnUntraced(function* (
         }
         const project = projectFields(select, "row");
         if (!project) return;
+        const binding = inputBinding(source, from.source.ontology, limits);
+        const object = binding.ir.objectTypes.find((t) => t.name === objectType)!;
+        const scan = { objectType, query: plan.query.where ? { where: plan.query.where } : undefined };
         plans.push({
             ontology: from.source.ontology,
             name,
@@ -88,10 +133,8 @@ export const groupPlans = Effect.fnUntraced(function* (
             project,
             query: plan.query,
             objectType,
-            request: {
-                ontology: from.source.ontology,
-                scan: { objectType, query: plan.query.where ? { where: plan.query.where } : undefined },
-            },
+            indexes: measureIndexes(plan.query, object),
+            request: boundedInput(scan, object.primaryKey, settings, binding),
         });
     }
     return plans;

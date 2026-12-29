@@ -28,6 +28,16 @@ it.effect(
             yield* initial.edit([], input);
             root = initial.finish();
             expect(pages.size).toBeGreaterThan(100);
+            const probes = open();
+            expect(yield* probes.lookup([-1, 17, 18, 18, 4095, 4096], Order.Number)).toEqual(
+                new Map([
+                    [17, 17],
+                    [18, 18],
+                    [4095, 4095],
+                ])
+            );
+            expect(reads).toBeLessThan(8);
+            reads = 0;
             const cold = open();
             yield* cold.edit([17], [9999]);
             expect(yield* cold.slice(1999, 2002)).toEqual([2000, 2001, 2002]);
@@ -71,6 +81,10 @@ it.effect("a growing, sparsely edited tree agrees with sorting on each reopen", 
             for (const v of deletes) values.delete(v);
             for (const v of adds) values.add(v);
             yield* tree.edit(deletes, adds);
+            const check = [...adds, ...deletes, -1, 6000];
+            expect(yield* tree.lookup(check, Order.Number)).toEqual(
+                new Map(check.filter((k) => values.has(k)).map((k) => [k, k]))
+            );
             const mid = Math.floor(tree.size / 2);
             expect(tree.size).toEqual(values.size);
             expect(yield* tree.slice(mid, mid + 30)).toEqual(

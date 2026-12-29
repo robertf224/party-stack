@@ -6428,6 +6428,27 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
     const visibleRevision = (tx: ReadTransaction) =>
         tx.get(stateHead, "head").pipe(Effect.map((head) => head?.visibleRevision ?? 0));
     let queryOwner: string | undefined;
+    const viewIdentity = () =>
+        (queryOwner ??= queryBinding([
+            ownSourceId,
+            sourceId,
+            // Binding to both protects against schema drift and
+            // a cache rebuild under an identical contract (e.g.
+            // a provider id changed). Never synchronously hash
+            // a multi-megabyte definition on the first query.
+            schemaHash,
+            progressKey,
+            options.context,
+        ]));
+    const publicReader = (tx: ReadTransaction): import("@party-stack/ontology-backend/query").QueryReader => {
+        const { loadSubset } = reader(tx, false);
+        return {
+            ir: options.ir,
+            loadSubset: (type, query) =>
+                Effect.map(loadSubset(type, query), (rows) => publicRows(type, rows)),
+        };
+    };
+
     const service: ReplicaService = {
         proxyInvalidation: { writeGeneration: 0, invalidatedGeneration: 0, dirtyTypes: [] },
         reportWatchFailure: (error) =>
@@ -6459,17 +6480,22 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
             ir: options.ir,
             context: options.context,
             changes: access(PubSub.subscribe(visibleEvents)),
+            checkpoint: (document, inputs) =>
+                access(
+                    queryViews.operator(
+                        viewIdentity(),
+                        ownSourceId,
+                        { ir: options.ir, context: options.context },
+                        document,
+                        inputs,
+                        publicReader,
+                        open
+                    )
+                ),
             snapshot: (read) =>
                 access(
                     tables.read((tx) =>
-                        Effect.gen(function* () {
-                            const { loadSubset } = reader(tx, false);
-                            return yield* read(yield* visibleRevision(tx), {
-                                ir: options.ir,
-                                loadSubset: (type, query) =>
-                                    Effect.map(loadSubset(type, query), (rows) => publicRows(type, rows)),
-                            });
-                        })
+                        Effect.flatMap(visibleRevision(tx), (revision) => read(revision, publicReader(tx)))
                     )
                 ),
         }),
@@ -6504,22 +6530,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
             Stream.suspend(() => {
                 const cache =
                     settings?.checkpoint && !query?.offset
-                        ? queryViews.open(
-                              (queryOwner ??= queryBinding([
-                                  ownSourceId,
-                                  sourceId,
-                                  // Binding to both protects against schema drift and
-                                  // a cache rebuild under an identical contract (e.g.
-                                  // a provider id changed). Never synchronously hash
-                                  // a multi-megabyte definition on the first query.
-                                  schemaHash,
-                                  progressKey,
-                                  options.context,
-                              ])),
-                              objectType,
-                              query,
-                              ownSourceId
-                          )
+                        ? queryViews.open(viewIdentity(), objectType, query, ownSourceId)
                         : undefined;
                 return observeRows({
                     objectType,

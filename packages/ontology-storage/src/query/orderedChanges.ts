@@ -85,7 +85,9 @@ export function orderedChanges<A, B>(
     project: (row: Row<A>, previous?: NoInfer<B>) => B,
     // Omit when the reader has already applied the window. Supply the
     // output page for a complete input ranked after a local operator.
-    page?: Pick<Query, "offset" | "limit">
+    page?: Pick<Query, "offset" | "limit">,
+    // Durable operators keep only the order tuple for non-projected fields.
+    positionOf: (row: Row<A>, query: Query) => Cursor = cursorOf
 ) {
     const state = orderedIndex<B>(query);
     const ranked =
@@ -104,7 +106,7 @@ export function orderedChanges<A, B>(
                     initial.push({ key: row.key, value, after });
                     after = row.key;
                 }
-                return { cursor: cursorOf(row, query), value };
+                return { cursor: positionOf(row, query), value };
             })
         );
         return { rows: initial, removed: [] };
@@ -116,7 +118,7 @@ export function orderedChanges<A, B>(
         for (const row of rows) {
             const { key } = row;
             const previous = gone?.has(key) ? undefined : state.get(key);
-            const cursor = cursorOf(row, query);
+            const cursor = positionOf(row, query);
             const value = project(row, previous?.value);
             if (previous && !state.compare(previous.cursor, cursor) && equalValues(previous.value, value))
                 continue;

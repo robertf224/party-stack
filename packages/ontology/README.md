@@ -85,6 +85,10 @@ see the root context. Each replica advances independently. A complete view
 requires coverage of every contributing read. It has no global revision.
 Finite reads consult each source by default. Live cross-ontology reads use
 replicas. Use `readFrom: "local"` for resident rows only, including grouping.
+Single-source grouped queries default to a committed result. To reflect local
+edits, select `readFrom: "replica"`. That acquires the matching input rows, then
+maintains aggregates on the device. A group limit bounds output groups only.
+Each source's read limits still apply to the input rows.
 
 Consuming the Effect stream `status` maintains one named pin family. Its
 `keys` map distinguishes pending, ready, missing and failed downloads.
@@ -261,6 +265,15 @@ the count unchanged. Closing a project's last open task changes membership
 and may bring another project into the page. The local plan reads resident
 candidates before applying the window. Explicit join-direction hints and
 pull-through reads keep using the general planner to preserve bounded demand.
+
+For expensive local views, `{ readFrom: "local", checkpoint: true }` also
+saves supported grouping and correlation operators. A reopened view reads
+the retained groups or parent keys and replays changed input identities
+from the same storage revision. A reset, a changed binding or a gap in the
+128-revision input log requires a fresh scan. Up to eight operator views
+share this log per replica. Their storage depends on input size and changes
+add writes, so leave checkpoints off for short-lived views. A checkpoint
+does not pin source rows or prove upstream coverage.
 
 After building the SDK, run
 `node ../ontology-replica/scripts/correlations.mjs 100000 5 exists` here.

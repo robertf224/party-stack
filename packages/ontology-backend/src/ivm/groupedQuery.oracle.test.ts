@@ -156,9 +156,10 @@ it.effect.prop(
     { timeout: 30_000 }
 );
 
-it.effect("aggregation never pulls an unbounded table from an upstream to maintain groups", () =>
+it.effect("aggregates only pull through inputs when explicitly requested", () =>
     Effect.gen(function* () {
-        for (const readFrom of ["replica", "committed", undefined] as const) {
+        expect(yield* relationQuery({ ir, context: {} }, document, { readFrom: "replica" })).toBeDefined();
+        for (const readFrom of ["committed", undefined] as const) {
             expect(yield* relationQuery({ ir, context: {} }, document, { readFrom })).toBeUndefined();
         }
     })

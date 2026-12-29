@@ -1,3 +1,9 @@
+import {
+    durableView,
+    forgetQueryState,
+    type QueryReader,
+    type QueryWrites,
+} from "@party-stack/ontology-backend/query";
 import { cursorOf, evaluateQuery, type Key, type Query, type Row } from "@party-stack/ontology-storage";
 import { digestBytesSync } from "@party-stack/ontology-storage/blobs";
 import { getVisibleMany, loadVisible, type Overlay } from "@party-stack/ontology-storage/overlay";
@@ -10,6 +16,7 @@ import {
 } from "@party-stack/ontology-storage/tables";
 import { Effect } from "effect";
 import type { ReplicaRowsBatch, VisibleCommit } from "./visible.js";
+import type { OntologyIR, QueryDocument } from "@party-stack/ontology-spec";
 
 type Value = Record<string, unknown>;
 export interface ReplicaHead {
@@ -20,9 +27,11 @@ export interface ReplicaHead {
     readonly trackThrough?: number;
 }
 
-interface Checkpoint {
+interface Position {
     readonly binding: string;
     readonly revision: number;
+}
+interface Checkpoint extends Position {
     readonly keys: readonly Key[];
 }
 interface Input {
@@ -43,6 +52,51 @@ export function queryCache(tables: TablesService, name: (part: string) => string
     const checkpoints = Table.make<Checkpoint>({ name: name("query-membership-v1") });
     const history = Table.make<Input>({ name: name("query-input-v1") });
 
+    // A fixed number of replaceable operator slots per replica, each fenced by
+    // its entire input identity, including schema, source generation and user.
+    const operators = Table.make<Position>({ name: name("query-operators-v1") });
+    const address = (slot: Key) => name("query-operators:" + slot);
+    const retire = Effect.fnUntraced(function* (tx: Transaction, through?: number) {
+        for (const row of yield* tx.query(operators)) {
+            if (through !== undefined && row.value.revision >= through) continue;
+            yield* forgetQueryState(tables, address(row.key));
+            yield* tx.delete(operators, row.key);
+        }
+    });
+    const replay = Effect.fnUntraced(function* (
+        tx: ReadTransaction,
+        saved: Position | undefined,
+        binding: string,
+        revision: number
+    ) {
+        if (
+            !saved ||
+            saved.binding !== binding ||
+            saved.revision > revision ||
+            revision - saved.revision > retained
+        )
+            return;
+        const positions = Array.from({ length: revision - saved.revision }, (_, i) => saved.revision + i + 1);
+        if (!positions.length) return [];
+        const inputs = yield* tx.getMany(
+            history,
+            positions.map((n) => n % retained)
+        );
+        const found = new Map(inputs.map((entry) => [entry.value.revision, entry.value]));
+        const result: Input[] = [];
+        for (const position of positions) {
+            const input = found.get(position);
+            if (!input) return;
+            result.push(input);
+        }
+        return result;
+    });
+    const retain = Effect.fnUntraced(function* (tx: Transaction, current: ReplicaHead, revision: number) {
+        const trackThrough = revision + retained;
+        if ((current.trackThrough ?? 0) < trackThrough)
+            yield* tx.put(head, "head", { ...current, trackThrough });
+    });
+
     /** Run INSIDE the transaction that advances visibleRevision. Recording only
      * identities means replay never reintroduces revoked values, secret inputs,
      * or stale attachment data. Several changes to one key may be coalesced. */
@@ -59,10 +113,12 @@ export function queryCache(tables: TablesService, name: (part: string) => string
             touched: delta.changes.map(({ objectType, key }) => [objectType, key]),
         };
         if (delta.reset || revision > until || encoder.encode(history.encode(input)).length > 32 * 1024) {
+            yield* retire(tx);
             yield* tx.clear(history);
             yield* tx.clear(checkpoints);
             return undefined;
         }
+        if (revision % retained === 0) yield* retire(tx, revision - retained);
         yield* tx.put(history, revision % retained, input);
         return until;
     });
@@ -80,30 +136,12 @@ export function queryCache(tables: TablesService, name: (part: string) => string
             revision: number
         ) {
             const saved = yield* tx.get(checkpoints, slot);
-            if (
-                !saved ||
-                saved.binding !== binding ||
-                saved.revision > revision ||
-                revision - saved.revision > retained
-            )
-                return;
+            const edits = yield* replay(tx, saved, binding, revision);
+            if (!saved || !edits) return;
             const changed = new Set<Key>();
-            if (revision !== saved.revision) {
-                const positions = Array.from(
-                    { length: revision - saved.revision },
-                    (_, i) => saved.revision + i + 1
-                );
-                const inputs = yield* tx.getMany(
-                    history,
-                    positions.map((n) => n % retained)
-                );
-                const found = new Map(inputs.map((entry) => [entry.value.revision, entry.value]));
-                for (const position of positions) {
-                    const input = found.get(position);
-                    if (!input) return;
-                    for (const [type, key] of input.touched) if (type === objectType) changed.add(key);
-                    if (changed.size > maxKeys) return;
-                }
+            for (const input of edits) {
+                for (const [type, key] of input.touched) if (type === objectType) changed.add(key);
+                if (changed.size > maxKeys) return;
             }
             const untouched = saved.keys.filter((key) => !changed.has(key));
             const values = yield* getVisibleMany(tx, view, [...untouched, ...changed]);
@@ -173,9 +211,7 @@ export function queryCache(tables: TablesService, name: (part: string) => string
                     )
                         return false;
                     yield* tx.put(checkpoints, slot, next);
-                    const trackThrough = batch.revision + retained;
-                    if ((current.trackThrough ?? 0) < trackThrough)
-                        yield* tx.put(head, "head", { ...current, trackThrough });
+                    yield* retain(tx, current, batch.revision);
                     return true;
                 })
             );
@@ -183,6 +219,47 @@ export function queryCache(tables: TablesService, name: (part: string) => string
         });
         return { restore, advance };
     };
-    return { record, open };
+    /** Commit operator state and the exact visible input cursor together. No
+     * proxy or upstream reads are possible in this storage transaction. Cache
+     * writes use the raw owner and never advance a visible revision. */
+    function operator<E>(
+        identity: string,
+        sourceId: string,
+        source: { ir: OntologyIR; context?: Record<string, unknown> },
+        document: QueryDocument,
+        inputs: Record<string, unknown> | undefined,
+        reader: (tx: ReadTransaction) => QueryReader,
+        admit: Effect.Effect<void, E>
+    ) {
+        const binding = fingerprint([identity, document, inputs]);
+        const slot = parseInt(binding.slice(0, 8), 16) % 8;
+        const maintain = durableView(source, document, inputs, {
+            tables,
+            scope: address(slot),
+            contract: binding,
+        });
+        return tables.transaction((tx) =>
+            Effect.gen(function* () {
+                yield* admit;
+                const current = yield* tx.get(head, "head", { forUpdate: true });
+                if (!current || current.sourceId !== sourceId) return;
+                const revision = current.visibleRevision ?? 0;
+                const saved = yield* tx.get(operators, slot);
+                const history = yield* replay(tx, saved, binding, revision);
+                const writes: QueryWrites | null = history
+                    ? history.flatMap((input) =>
+                          input.touched.map(([objectType, key]) => ({ objectType, key }))
+                      )
+                    : null;
+                const tick = yield* maintain(reader(tx), writes);
+                if (!tick) return;
+                yield* tick.commit;
+                yield* tx.put(operators, slot, { binding, revision });
+                yield* retain(tx, current, revision);
+                return { batch: { ...tick.batch, revision }, next: tick.next };
+            })
+        );
+    }
+    return { record, open, operator };
 }
 export const queryBinding = (identity: unknown) => fingerprint(identity);

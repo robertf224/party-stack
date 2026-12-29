@@ -68,7 +68,7 @@ export const lowerIncremental = Effect.fnUntraced(function* (
 ) {
     const flat = yield* flatPlan(source, document, settings, limits);
     if (flat) return { kind: "flat" as const, ...flat };
-    const groups = yield* groupPlans(source, document, settings);
+    const groups = yield* groupPlans(source, document, settings, limits);
     if (groups) return { kind: "groups" as const, groups };
     const relation = yield* correlationPlan(source, document, settings, limits);
     if (relation) return { kind: "correlation" as const, relation };

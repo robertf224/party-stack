@@ -101,6 +101,7 @@ export const queryState = Effect.fnUntraced(function* (binding: StateBinding, re
             },
         };
     }
+    const generation = crypto.randomUUID();
     const save = Effect.gen(function* () {
         const check = yield* tables.get(positions, scope, { forUpdate: true });
         if (check?.generation !== previous?.generation)
@@ -127,11 +128,18 @@ export const queryState = Effect.fnUntraced(function* (binding: StateBinding, re
         if (deleted.length && tables.deleteMany) yield* tables.deleteMany(records, deleted);
         else for (const key of deleted) yield* tables.delete(records, key);
         if (inserted.length) yield* tables.putMany(records, inserted);
-        yield* tables.put(positions, scope, { contract, generation: crypto.randomUUID(), at });
+        yield* tables.put(positions, scope, { contract, generation, at });
     });
     const commit = Effect.flatMap(transactionMode(tables), (mode) =>
         mode ? save : tables.withTransaction(save)
     );
-    return { first, previous: first ? undefined : previous.at, slot, commit };
+    return {
+        first,
+        generation,
+        priorGeneration: previous?.generation,
+        previous: first ? undefined : previous.at,
+        slot,
+        commit,
+    };
 });
 export type QueryState = Effect.Success<ReturnType<typeof queryState>>;

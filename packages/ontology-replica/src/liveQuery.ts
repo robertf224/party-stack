@@ -49,8 +49,9 @@ const subsets = Table.make<CompiledSubset>({ name: "observed-subset" });
  * so a steady stream of edits cannot starve it. Rows still loading are waited for regardless. */
 const patienceMs = 250;
 
-// A group anywhere in the document makes it one source result. Mixing in
-// separately observed local roots would splice together different snapshots.
+// Default single-authority groups to committed reads so a count never
+// downloads every input implicitly. Explicit replica reads and named joins
+// maintain the entire document from covered inputs, including predictions.
 function hasGroup(node: unknown): boolean {
     if (Array.isArray(node)) return node.some(hasGroup);
     if (!Predicate.isObject(node) || (Predicate.hasProperty(node, "kind") && node.kind === "literal"))
@@ -73,8 +74,8 @@ export interface LiveQueryOptions {
     /** Minimum proof for the first result. Once shown, a view keeps receiving
      * changes even when edits or invalidation temporarily weaken that proof. */
     readonly waitFor?: QueryProgress["completeness"];
-    /** Persist bounded replica input membership for fast reopen. Rebuild on
-     * history gaps. This neither pins rows nor guarantees an event history. */
+    /** Checkpoint input membership and supported local group and join
+     * operators. Rebuild on history gaps. Checkpoints do not pin inputs. */
     readonly checkpoint?: boolean;
 }
 
@@ -205,17 +206,14 @@ function observeChanges(
     options: LiveQueryOptions
 ): Stream.Stream<LiveQueryBatch, BackendError> {
     const { replica, backend } = sources.primary;
-    if (
-        sources.named &&
-        (options.readFrom === "committed" || (!options.readFrom && hasGroup(document.select)))
-    )
+    if (sources.named && options.readFrom === "committed")
         return Stream.fail(
             new BackendError({
                 operation: "liveQuery",
                 kind: "NotImplemented",
                 retryable: false,
                 message:
-                    "A committed live view requires a single authority. Use replica for cross-ontology reads or local to group resident rows.",
+                    "A committed live view requires a single authority. Use replica for cross-ontology reads or local for resident rows.",
             })
         );
     if (options.readFrom === "local" && options.waitFor && options.waitFor !== "local")
@@ -227,27 +225,20 @@ function observeChanges(
                 message: "A local-only read cannot wait for upstream coverage. Use readFrom: 'replica'.",
             })
         );
-    if (options.readFrom === "committed" || (!options.readFrom && hasGroup(document.select)))
+    if (
+        options.readFrom === "committed" ||
+        (!options.readFrom && !sources.named && hasGroup(document.select))
+    )
         return committedLiveQuery(backend, replica.ir, document, {
             inputs: options.inputs,
             waitFor: options.waitFor,
         });
-    if (options.readFrom === "replica" && hasGroup(document.select))
-        return Stream.fail(
-            new BackendError({
-                operation: "query",
-                kind: "NotImplemented",
-                retryable: false,
-                message:
-                    "Pull-through cannot group rows. Use committed for source aggregates or local for resident rows.",
-            })
-        );
     const temporal = planTemporalQuery(document);
     // A pull-through read must still acquire new demand at each boundary.
     // Local time and edits can instead share one coherent visible snapshot.
     const resident =
-        temporal && !sources.named && options.readFrom === "local" && !options.checkpoint
-            ? replicaController(replica).residentQuery(document, options.inputs)
+        temporal && !sources.named && options.readFrom === "local"
+            ? replicaController(replica).residentQuery(document, options.inputs, options.checkpoint)
             : undefined;
     const observations = Stream.unwrap(
         Effect.gen(function* () {
@@ -261,12 +252,12 @@ function observeChanges(
                           sourceLimits: (name) => sources.resolve(name).backend.readLimits,
                       },
                       document,
-                      options,
+                      options.readFrom === undefined ? { ...options, readFrom: "replica" } : options,
                       backend.readLimits
                   );
             if (plan?.kind === "flat")
                 return flatQuery(sources.resolve(plan.request.ontology).replica, plan, options);
-            return Stream.callback<LiveQueryBatch, BackendError>((queue) =>
+            const general = Stream.callback<LiveQueryBatch, BackendError>((queue) =>
                 observe(
                     sources,
                     document,
@@ -276,6 +267,14 @@ function observeChanges(
                     plan?.evaluate
                 )
             );
+            // A flat scan uses a membership checkpoint. Avoid opening a
+            // write transaction to discover that there are no operators.
+            if (plan && options.checkpoint && !sources.named && options.readFrom === "local")
+                return Stream.concat(
+                    replicaController(replica).residentQuery(document, options.inputs, true),
+                    general
+                );
+            return general;
         })
     );
     return resident ? Stream.concat(resident, observations) : observations;

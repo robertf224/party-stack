@@ -1,4 +1,4 @@
-import { planTemporalQuery } from "@party-stack/ontology-spec/query/ir";
+import { planTemporalQuery, type TemporalQueryPlan } from "@party-stack/ontology-spec/query/ir";
 import { Clock, Effect } from "effect";
 import { BackendError } from "../errors.js";
 import { changedKeys, clockChanges, type DirtyKeys } from "./clock.js";
@@ -7,7 +7,8 @@ import { joinState } from "./joinState.js";
 import { lowerIncremental } from "./plan.js";
 import { selectChanges, type SelectionDelta } from "./selection.js";
 import { queryState, type QueryState, type StateBinding } from "./state.js";
-import type { QueryReduction } from "./committed.js";
+import type { QueryReader } from "../query.js";
+import type { QueryReduction, QueryWrites } from "./committed.js";
 import type { InputSource } from "./inputPlan.js";
 import type { Entity } from "./queryInput.js";
 import type { QueryDocument } from "@party-stack/ontology-spec";
@@ -74,6 +75,37 @@ const selectKeys = Effect.fnUntraced(function* <Row>(
     return { rows, keys: state.first ? undefined : [...dirty], next, commit: state.commit };
 });
 
+// One snapshot fence for subscriptions, workflow waits and resident
+// views. Consumers choose only how to deliver the operator's keyed changes.
+export const beginMaintenance = Effect.fnUntraced(function* (
+    source: InputSource,
+    document: QueryDocument,
+    temporal: TemporalQueryPlan | undefined,
+    inputs: Record<string, unknown> | undefined,
+    options: StateBinding,
+    reader: QueryReader,
+    writes: QueryWrites | null
+) {
+    const at = yield* Clock.currentTimeMillis;
+    const current = temporal?.snapshot(at) ?? document;
+    const plan = yield* lowerIncremental(source, current, { readFrom: "local", inputs });
+    if (!plan) return;
+    // Packed group membership supersedes the per-input records.
+    // Read the source once when a checkpoint uses the older format.
+    const binding =
+        plan.kind === "groups"
+            ? { ...options, contract: JSON.stringify(["groups", 2, options.contract]) }
+            : options;
+    const state = yield* queryState(binding, writes === null, at);
+    const dirty: DirtyKeys = new Map();
+    if (!state.first) for (const write of writes ?? []) changedKeys(dirty, write.objectType).add(write.key);
+    const time = temporal
+        ? yield* clockChanges(source, inputs, reader, temporal, state.previous, at, dirty)
+        : undefined;
+    if (temporal && !time) return;
+    return { state, plan, dirty, next: time?.next };
+});
+
 /** The same compiled predicates, authorization impact, projection and
  * window semantics as a live plan. A durable sink consumes an unordered
  * set of changed keys and owns the commit, so it needs no resident tree. */
@@ -85,45 +117,30 @@ export function durableSelection<Row>(
     const temporal = planTemporalQuery(document);
     return (source: InputSource): QueryReduction<DurableResult<Row>> =>
         Effect.fnUntraced(function* (reader, writes) {
-            const at = yield* Clock.currentTimeMillis;
-            const current = temporal?.snapshot(at) ?? document;
-            const plan = yield* lowerIncremental(source, current, { readFrom: "local", inputs });
+            const tick = yield* beginMaintenance(source, document, temporal, inputs, options, reader, writes);
+            if (!tick) return;
+            const { state, plan, dirty, next } = tick;
             if (
-                !plan ||
-                (plan.kind === "groups" &&
-                    (plan.groups.length !== 1 || plan.groups[0]!.cardinality !== "many"))
+                plan.kind === "groups" &&
+                (plan.groups.length !== 1 || plan.groups[0]!.cardinality !== "many")
             )
                 return;
-            const state = yield* queryState(options, writes === null, at);
-            const dirty: DirtyKeys = new Map();
-            if (!state.first)
-                for (const write of writes ?? []) changedKeys(dirty, write.objectType).add(write.key);
-            const time = temporal
-                ? yield* clockChanges(source, inputs, reader, temporal, state.previous, at, dirty)
-                : undefined;
-            if (temporal && !time) return;
             const retry = yield* state.slot<Key>("result").get(options.due ?? []);
             if (plan.kind === "correlation") {
                 const { relation } = plan;
                 const result = yield* joinState(state, reader, relation, dirty, [...retry.values()]);
-                return yield* selectKeys(state, options, relation.name, result, time?.next);
+                return yield* selectKeys(state, options, relation.name, result, next);
             }
             if (plan.kind === "groups") {
                 const group = plan.groups[0]!;
                 const result = yield* groupState(state, reader, group, dirty, [...retry.values()]);
-                return yield* selectKeys(state, options, group.name, result, time?.next);
+                return yield* selectKeys(state, options, group.name, result, next);
             }
             const flat = plan;
             const keys = changedKeys(dirty, flat.request.scan.objectType);
             for (const key of retry.values()) keys.add(key);
             const result = yield* selectChanges(reader, state, flat.request.scan, [...keys], "window");
             const rows = result.rows.map(({ key, value }) => ({ key, value: flat.project(value) as Entity }));
-            return yield* selectKeys(
-                state,
-                options,
-                flat.name,
-                { rows, removed: result.removed },
-                time?.next
-            );
+            return yield* selectKeys(state, options, flat.name, { rows, removed: result.removed }, next);
         });
 }
