@@ -17,7 +17,7 @@ import {
     sub,
 } from "@party-stack/ontology-spec/query/ir";
 import { build, decodeGraph, encodeGraph } from "@party-stack/ontology-storage/module";
-import { workflowOntology } from "@party-stack/ontology-subscriptions";
+import { workflowAction, workflowOntology } from "@party-stack/ontology-subscriptions";
 import { MemoryRuntime, Platform } from "@party-stack/runtime";
 import { Effect, Stream } from "effect";
 import { TestClock } from "effect/testing";
@@ -139,7 +139,8 @@ const graph = decodeGraph(
                 ontology: hiring,
                 actions: {
                     schedule: {
-                        workflow: ({ sleep, applyAction, parameters }) => {
+                        component: workflowAction,
+                        run: ({ sleep, applyAction, parameters }) => {
                             sleep(150);
                             applyAction("expire", parameters);
                         },

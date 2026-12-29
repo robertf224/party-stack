@@ -3,20 +3,23 @@ import { BackendError, type ActionRequest, type OntologyBackendService } from "@
 import { queryHandler } from "@party-stack/ontology-backend";
 import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
 import { CurrentUser } from "@party-stack/ontology-backend/policy";
-import { schema as s, workflow, implementation } from "@party-stack/ontology-spec";
+import { schema as s, workflow } from "@party-stack/ontology-spec";
 import { and, eq, lte, now } from "@party-stack/ontology-spec/query";
-import { buildModule, readModuleState } from "@party-stack/ontology-storage/module";
+import { readModuleState } from "@party-stack/ontology-storage/module";
 import { Runtime } from "@party-stack/runtime";
 import { Fiber, Deferred, Effect, Exit, Scope } from "effect";
 import { TestClock } from "effect/testing";
 import { Temporal } from "temporal-polyfill";
+import {
+    installedDeliveries as installedWorkflows,
+    deliveryStore as workflowStore,
+} from "./deliveryStore.js";
 import { fixture } from "./fixture.js";
 import { fingerprint } from "./identity.js";
-import { preparePrograms } from "./programs.js";
-import { legacyExecution, executionRelease, activitySurface } from "./workflowModule.js";
+import { legacyExecution, executionRelease } from "./ledger.js";
+import { deliveryScope as workflowScope } from "./receivers.js";
+import { useProgram as activateWorkflows } from "./testProgram.js";
 import { workflowOntology } from "./workflowOntology.js";
-import { activateWorkflows, makeWorkflowRunner, workflowScope } from "./workflows.js";
-import { installedWorkflows, workflowStore } from "./workflowStore.js";
 
 const ontology = s.ontology({
     id: "recruiting",
@@ -96,7 +99,7 @@ const setup = Effect.gen(function* () {
             },
         }).pipe(Effect.provideService(Runtime, runtime));
         const start = (backend: OntologyBackendService = owner, identity = "staff") =>
-            makeWorkflowRunner({ ir: ontology, owner, backend, identity }).pipe(
+            activateWorkflows({ ir: ontology, owner, backend, identity }).pipe(
                 Effect.provideService(Runtime, runtime)
             );
         const application = (id: string, candidate = "ada", eligible = true) =>
@@ -734,10 +737,7 @@ it.effect(
             const scope = workflowScope(identity, ontology);
             const namespace = "workflow-" + fingerprint([runtime.owner, runtime.namespace, scope]);
             const present = installedWorkflows(scope).pipe(Effect.provideService(Runtime, runtime));
-            const removed = preparePrograms(buildModule(implementation({ ontology })));
-            const resume = removed.open(identity).pipe(Effect.provideService(Runtime, runtime));
-            expect(yield* present).toBe(false);
-            expect(yield* resume).toBeUndefined();
+            const resume = workflowStore(scope).pipe(Effect.provideService(Runtime, runtime));
             expect(yield* present).toBe(false);
             const initial = Temporal.Instant.fromEpochMilliseconds(0);
             const later = Temporal.Instant.fromEpochMilliseconds(30_000);
@@ -791,7 +791,6 @@ it.effect(
                     expect((yield* readModuleState(runtime.tables, namespace))?.revision).toBe(
                         executionRelease.manifest.revision
                     );
-                    expect(activitySurface).toEqual(workflowOntology);
                     expect(workflowOntology.objectTypes.map((t) => t.name)).toEqual(["WorkflowRun"]);
                     expect(workflowOntology.objectTypes[0]!.properties.map((p) => p.name)).not.toContain(
                         "continuation"
@@ -800,9 +799,18 @@ it.effect(
             );
             // The owner stopped accepting new starts. The installed component
             // remains available for its existing programs and dashboard.
+            const summaries: string[] = [];
+            const install = workflowStore(scope, (kind, record) =>
+                Effect.sync(() => {
+                    summaries.push(kind + ":" + record.id);
+                })
+            ).pipe(Effect.provideService(Runtime, runtime));
+            yield* Effect.scoped(install);
+            yield* Effect.scoped(install);
+            expect(summaries.sort()).toEqual(["accepted:changed", "accepted:lease", "accepted:sleep"]);
             const recovered = yield* resume;
-            expect(recovered?.activate).toBeDefined();
-            const row = yield* recovered!.dashboard.storage.read((tx) => tx.get("WorkflowRun", "changed"));
+            expect(recovered.initial?.active).toBe(3);
+            const row = yield* recovered.database.storage.read((tx) => tx.get("WorkflowRun", "changed"));
             expect(row).toMatchObject({ program: "pinned", continuation: { values: { secret: "hidden" } } });
         })
 );
@@ -1007,4 +1015,32 @@ it.effect("the wake belongs to one continuation and retirement uses the owner's 
         expect(yield* store.due).toHaveLength(0);
         expect(yield* row).toBeUndefined();
     })
+);
+
+it.effect(
+    "activation can reclaim a read but cannot shorten the lease after a dispatch marker",
+    ({ expect }) =>
+        Effect.gen(function* () {
+            const { owner, runtime } = yield* provide();
+            const store = yield* workflowStore(workflowScope("staff", ontology)).pipe(
+                Effect.provideService(Runtime, runtime)
+            );
+            const runner = yield* activateWorkflows(
+                { ir: ontology, identity: "staff", owner, backend: owner },
+                store
+            ).pipe(Effect.provideService(Runtime, runtime));
+            yield* runner.start(review("first"), input);
+            const first = (yield* store.claim((yield* store.due)[0]!))!;
+            expect(yield* store.due).toEqual([]);
+            yield* store.recover;
+            const next = (yield* store.claim((yield* store.due)[0]!))!;
+            expect(next.run.version).toBeGreaterThan(first.run.version);
+            expect(next.run.started).toBe(first.run.started);
+            const dispatch = { id: "test", at: 0, signature: "action", windowMs: 0 };
+            expect(yield* store.update({ ...first.run, dispatch })).toBe(false);
+            expect(yield* store.update({ ...next.run, dispatch })).toBe(true);
+            yield* store.recover;
+            expect(yield* store.due).toEqual([]);
+            expect(yield* store.state(input.id)).toMatchObject({ status: "running", deadline: 60_000 });
+        })
 );

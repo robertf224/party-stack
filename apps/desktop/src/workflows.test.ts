@@ -8,7 +8,7 @@ import { onEnter } from "@party-stack/ontology-spec";
 import { schema as s } from "@party-stack/ontology-spec";
 import { subscribe } from "@party-stack/ontology-spec/program";
 import { eq, queryBuilder } from "@party-stack/ontology-spec/query";
-import { workflowOntology } from "@party-stack/ontology-subscriptions";
+import { workflowAction, workflowOntology } from "@party-stack/ontology-subscriptions";
 import { build, implementation } from "@party-stack/ontology/module";
 import { Effect, Schedule } from "effect";
 import { expect, test } from "vite-plus/test";
@@ -66,7 +66,8 @@ const release = build(
         },
         actions: {
             request: {
-                workflow: ({ query, waitFor, parameters, applyAction }) => {
+                component: workflowAction,
+                run: ({ query, waitFor, parameters, applyAction }) => {
                     waitFor(
                         query
                             .from({ a: "Approval" })

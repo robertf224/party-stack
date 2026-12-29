@@ -6,7 +6,7 @@ import { deleteObject, updateObject, subscribe } from "@party-stack/ontology-spe
 import { queryBuilder, eq as same } from "@party-stack/ontology-spec/query";
 import { eq, field, literal, selectField, sub, user } from "@party-stack/ontology-spec/query/ir";
 import { build } from "@party-stack/ontology-storage/module";
-import { workflowOntology } from "@party-stack/ontology-subscriptions";
+import { workflowAction, workflowOntology } from "@party-stack/ontology-subscriptions";
 import { MemoryRuntime, Platform } from "@party-stack/runtime";
 import { Effect, Stream } from "effect";
 import { TestClock } from "effect/testing";
@@ -103,7 +103,8 @@ const membership = owned(
                 ontology: tasks,
                 actions: {
                     schedule: {
-                        workflow: ({ sleep, applyAction, parameters }) => {
+                        component: workflowAction,
+                        run: ({ sleep, applyAction, parameters }) => {
                             sleep(100);
                             applyAction("finish", parameters);
                         },

@@ -12,7 +12,7 @@ import { Effect, Exit, Scope } from "effect";
 import { TestClock } from "effect/testing";
 import { Temporal } from "temporal-polyfill";
 import { fixture } from "./fixture.js";
-import { activateWorkflows } from "./workflows.js";
+import { useProgram as activateWorkflows } from "./testProgram.js";
 
 const ir = s.ontology({
     id: "maintenance",

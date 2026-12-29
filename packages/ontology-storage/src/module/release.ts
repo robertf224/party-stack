@@ -1,5 +1,6 @@
 import {
-    analyzeWorkflow,
+    analyzeDelivery,
+    validateComponentReceiver,
     declaredEgress,
     exportedOntology,
     functionId,
@@ -26,7 +27,8 @@ import { compileUpgradePlan } from "./plan.js";
 import type {
     ModuleContract,
     ActionBinding,
-    WorkflowProgram,
+    ComponentEntry,
+    PrivateComponent,
     FunctionEgress,
     FunctionBinding,
     FunctionDef,
@@ -67,7 +69,7 @@ const actions = Schema.Record(
     Schema.String,
     Schema.Union([
         Schema.Struct({ artifact: text, export: text }),
-        Schema.Struct({ artifact: text, kind: Schema.Literal("workflow") }),
+        Schema.Struct({ artifact: text, component: text, kind: Schema.Literal("component") }),
         Schema.Struct({ ...external.fields, kind: Schema.Literal("external") }),
     ])
 );
@@ -123,32 +125,45 @@ export function contractId(contract: ModuleContract) {
     if (frozenData(ir)) contracts.set(ir, id);
     return id;
 }
-const workflow = Schema.Struct({
-    parameters: Schema.Array(Schema.Struct({ name: text, displayName: Schema.String, type: TypeDefSchema })),
-    steps: Schema.Array(
-        Schema.Union([
-            Schema.Struct({ kind: Schema.Literal("sleep"), milliseconds: ExpressionSchema }),
-            Schema.Struct({ kind: Schema.Literal("sleepUntil"), timestamp: ExpressionSchema }),
+const request = Schema.Union([
+    Schema.Struct({ kind: Schema.Literal("sleep"), milliseconds: ExpressionSchema }),
+    Schema.Struct({ kind: Schema.Literal("sleepUntil"), timestamp: ExpressionSchema }),
+    Schema.Struct({
+        kind: Schema.Literal("applyAction"),
+        action: text,
+        parameters: ExpressionSchema,
+    }),
+    Schema.Struct({ kind: Schema.Literal("call"), function: text, parameters: ExpressionSchema }),
+    Schema.Struct({
+        kind: Schema.Literal("waitFor"),
+        query: QueryDocumentSchema,
+        timeoutMs: Schema.optional(Schema.Int),
+    }),
+    Schema.Struct({
+        kind: Schema.Literal("forEach"),
+        query: QueryDocumentSchema,
+        key: text,
+        action: text,
+    }),
+]);
+const entry = Schema.Struct({
+    receipt: Schema.optional(text),
+    delivery: Schema.Struct({
+        parameters: Schema.Array(
+            Schema.Struct({ name: text, displayName: Schema.String, type: TypeDefSchema })
+        ),
+        entry: text,
+        receivers: Schema.Record(
+            text,
             Schema.Struct({
-                kind: Schema.Literals(["applyAction", "invoke"]),
-                action: text,
-                parameters: ExpressionSchema,
-            }),
-            Schema.Struct({ kind: Schema.Literal("call"), function: text, parameters: ExpressionSchema }),
-            Schema.Struct({
-                kind: Schema.Literal("waitFor"),
-                query: QueryDocumentSchema,
-                timeoutMs: Schema.optional(Schema.Int),
-            }),
-            Schema.Struct({
-                kind: Schema.Literal("forEach"),
-                query: QueryDocumentSchema,
-                key: text,
-                action: text,
-            }),
-        ])
-    ),
-    result: Schema.optional(ExpressionSchema),
+                request,
+                then: Schema.optional(text),
+                save: Schema.optional(text),
+                onTimeout: Schema.optional(text),
+                output: Schema.optional(ExpressionSchema),
+            })
+        ),
+    }),
 });
 const objectValues = Schema.Record(text, Schema.Array(Schema.Record(text, Schema.Unknown)));
 const migrations = Schema.optional(
@@ -202,6 +217,29 @@ const common = {
         )
     ),
 };
+const component = Schema.Struct({
+    name: text,
+    state: Schema.optional(
+        Schema.Struct({
+            ontology: OntologyIRSchema,
+            version: common.version,
+            indexes: common.indexes,
+            migrations,
+        })
+    ),
+    exports: Schema.optional(
+        Schema.Struct({
+            objectTypes: Schema.Union([Schema.Array(text), Schema.Record(text, Schema.Array(text))]),
+        })
+    ),
+    receive: Schema.optional(
+        Schema.Struct({
+            accepted: Schema.optional(text),
+            changed: Schema.optional(text),
+            batch: Schema.optional(text),
+        })
+    ),
+});
 const moduleSchema = Schema.Struct({
     egress: Schema.optional(Schema.Record(text, uses)),
     imports: Schema.optional(
@@ -217,7 +255,10 @@ const moduleSchema = Schema.Struct({
     ontology: OntologyIRSchema,
     revision: Schema.optional(text),
     actions: Schema.optional(
-        Schema.Record(Schema.String, Schema.Union([source, external, Schema.Struct({ program: workflow })]))
+        Schema.Record(
+            Schema.String,
+            Schema.Union([source, external, Schema.Struct({ component, ...entry.fields })])
+        )
     ),
     functions: Schema.optional(Schema.Record(Schema.String, Schema.Union([external, source]))),
 });
@@ -283,41 +324,76 @@ function validateEgress(ir: OntologyIR, imports: object | undefined, permissions
     }
 }
 
-/** Decode only the hashed, data-only program, never a JavaScript export. */
-export function readProgram(ir: OntologyIR, name: string, source: string): WorkflowProgram {
-    const program = Schema.decodeUnknownSync(workflow, strict)(decodeValue(source)) as WorkflowProgram;
+/** A private installation is data. A receiver may only update its own
+ * ontology through portable actions and publish an explicit read projection. */
+export function readComponent(source: string): PrivateComponent {
+    const definition = Schema.decodeUnknownSync(component, strict)(decodeValue(source)) as PrivateComponent;
+    const { name, state, receive, exports: selection } = definition;
+    if (!name.trim() || name !== name.trim()) throw new TypeError("Invalid component name.");
+    if (!state) {
+        if (selection || receive) throw new TypeError("A private receiver needs an implementation.");
+        return definition;
+    }
+    const ir = state.ontology;
+    if (!ir.id || ir.functions.length || referenceTargets(ir).size || egressTargets(ir).size)
+        throw new TypeError("A private receiver must be a closed, transactional ontology.");
+    if (selection) exportedOntology(ir, selection);
+    for (const handler of Object.values(receive ?? {})) validateComponentReceiver(ir, handler);
+    buildModule(state);
+    return definition;
+}
+export function readEntry(ir: OntologyIR, name: string, source: string): Omit<ComponentEntry, "component"> {
+    const parsed = Schema.decodeUnknownSync(entry, strict)(decodeValue(source)) as Omit<
+        ComponentEntry,
+        "component"
+    >;
     const action = ir.actionTypes.find((a) => a.name === name);
     const result = action?.returnType;
-    const parameters = action?.parameters.map(({ name, displayName, type }) => ({ name, displayName, type }));
     if (
         !action ||
-        result?.kind !== "struct" ||
-        result.value.fields.length !== 1 ||
-        result.value.fields[0]?.name !== "runId" ||
-        result.value.fields[0].type.kind !== "string" ||
-        fingerprint(parameters) !== fingerprint(program.parameters)
+        (parsed.receipt
+            ? result?.kind !== "struct" ||
+              result.value.fields.length !== 1 ||
+              result.value.fields[0]!.name !== parsed.receipt ||
+              result.value.fields[0]!.type.kind !== "string"
+            : result !== undefined) ||
+        fingerprint(action.parameters.map(({ name, displayName, type }) => ({ name, displayName, type }))) !==
+            fingerprint(parsed.delivery.parameters)
     )
-        throw new TypeError("A durable implementation needs matching parameters and a run reference result.");
-    analyzeWorkflow(ir, program);
-    return program;
+        throw new TypeError("A component action needs matching parameters and a compatible receipt.");
+    analyzeDelivery(ir, parsed.delivery);
+    return parsed;
 }
 
-// A durable invocation submits a new run. A static cycle would keep
-// submitting fresh work with no stopping condition. Recurring work should
-// observe a change in data before starting the next run.
-function rejectCycles(programs: ReadonlyMap<string, WorkflowProgram>) {
-    const visited = new Set<string>();
-    const path = new Set<string>();
-    const visit = (action: string) => {
-        if (path.has(action)) throw new TypeError("Recursive durable action " + action + ".");
-        const program = programs.get(action);
-        if (!program || visited.has(action)) return;
-        path.add(action);
-        for (const step of program.steps) if ("action" in step) visit(step.action);
-        path.delete(action);
-        visited.add(action);
-    };
-    for (const action of programs.keys()) visit(action);
+// Calls across component boundaries still use ordinary actions. Reject
+// cycles before any receiver can start submitting new receipts forever.
+function checkEntries(entries: ReadonlyMap<string, ComponentEntry>) {
+    const components = new Map<string, string>();
+    const outputs = new Set<string>();
+    const done = new Set<string>(),
+        visiting = new Set<string>();
+    function visit(name: string) {
+        const entry = entries.get(name);
+        if (!entry || done.has(name)) return;
+        if (visiting.has(name)) throw new TypeError("Recursive durable action " + name + ".");
+        const component = entry.component;
+        const key = fingerprint(component);
+        const prior = components.get(component.name);
+        if (prior && prior !== key)
+            throw new TypeError("Ambiguous private component " + component.name + ".");
+        if (!prior && component.exports) {
+            const id = component.state!.ontology.id!;
+            if (outputs.has(id)) throw new TypeError("Duplicate component export.");
+            outputs.add(id);
+        }
+        components.set(component.name, key);
+        visiting.add(name);
+        for (const { request } of Object.values(entry.delivery.receivers))
+            if ("action" in request) visit(request.action);
+        visiting.delete(name);
+        done.add(name);
+    }
+    for (const name of entries.keys()) visit(name);
 }
 
 /** Compile a portable manifest and a deduplicated source bundle. No files, host
@@ -352,15 +428,22 @@ export function buildModule<IR extends OntologyIR>(input: OntologyImplementation
         }
     }
     const functions = Object.fromEntries(bindings);
-    const programs = new Map<string, WorkflowProgram>();
+    const entries = new Map<string, ComponentEntry>();
     const actions: Record<string, ActionBinding> = Object.fromEntries(
         Object.entries(module.actions ?? {}).map(([name, handler]) => {
-            if ("program" in handler) {
-                const source = encodeValue(handler.program);
-                programs.set(name, readProgram(ontology, name, source));
+            if ("delivery" in handler) {
+                const { component: state, ...receiver } = handler;
+                const privateSource = encodeValue(state);
+                const source = encodeValue(receiver);
                 const artifact = contentId(source);
+                const component = contentId(privateSource);
+                entries.set(name, {
+                    ...readEntry(ontology, name, source),
+                    component: readComponent(privateSource),
+                });
                 artifacts.set(artifact, source);
-                return [name, { artifact, kind: "workflow" as const }];
+                artifacts.set(component, privateSource);
+                return [name, { artifact, kind: "component" as const, component }];
             }
             if ("external" in handler)
                 return [
@@ -372,7 +455,7 @@ export function buildModule<IR extends OntologyIR>(input: OntologyImplementation
             return [name, { artifact, export: handler.export ?? name }];
         })
     );
-    rejectCycles(programs);
+    checkEntries(entries);
     const manifest = {
         ...revisionOf(module),
         ...(module.version && { version: module.version }),
@@ -431,7 +514,7 @@ export function verifyRelease(value: unknown, expectedId?: string): ModuleReleas
             throw new TypeError("Function version mismatch for " + fn.name + ".");
     }
     const actions = manifest.implementation.actions;
-    const programs = new Map<string, WorkflowProgram>();
+    const entries = new Map<string, ComponentEntry>();
     for (const [name, binding] of Object.entries(actions ?? {})) {
         if ("external" in binding) continue;
         if (
@@ -440,11 +523,20 @@ export function verifyRelease(value: unknown, expectedId?: string): ModuleReleas
                 contentId(artifacts[binding.artifact]!) !== binding.artifact)
         )
             throw new TypeError("Invalid action artifact for " + name + ".");
-        if ("kind" in binding && binding.kind === "workflow")
-            programs.set(name, readProgram(manifest.ontology, name, artifacts[binding.artifact]!));
+        if ("kind" in binding && binding.kind === "component") {
+            if (
+                !Object.hasOwn(artifacts, binding.component) ||
+                contentId(artifacts[binding.component]!) !== binding.component
+            )
+                throw new TypeError("Invalid private artifact.");
+            const component = readComponent(artifacts[binding.component]!);
+            const receiver = readEntry(manifest.ontology, name, artifacts[binding.artifact]!);
+            entries.set(name, { component, ...receiver });
+            referenced.add(binding.component);
+        }
         referenced.add(binding.artifact);
     }
-    rejectCycles(programs);
+    checkEntries(entries);
     if (referenced.size !== Object.keys(artifacts).length) throw new TypeError("Unexpected artifact.");
     if (manifest.implementation.id !== fingerprint(actions ? { functions: bindings, actions } : bindings))
         throw new TypeError("Implementation digest mismatch.");

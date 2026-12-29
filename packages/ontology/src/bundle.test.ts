@@ -264,11 +264,11 @@ test("bundleDeployment compiles workflows, inline actions and pinned provider im
         await writeFile(
             path,
             [
-                'import {implementation} from "@party-stack/ontology/module";',
+                'import {implementation,workflowAction} from "@party-stack/ontology/module";',
                 'import * as s from "@party-stack/ontology/schema";',
                 "const parameters={ticket:s.string()};",
                 'const ontology=s.ontology({id:"queue",actionTypes:{process:s.actionType({parameters, returnType:s.workflowRun()}),assign:s.actionType({parameters}),notify:s.actionType({parameters})}});',
-                'export default implementation({ontology,actions:{assign:()=>({edits:[]}),notify:{external:"messages",version:"v2"},process:{workflow:({parameters,applyAction})=>{applyAction("assign",parameters)}}}});',
+                'export default implementation({ontology,actions:{assign:()=>({edits:[]}),notify:{external:"messages",version:"v2"},process:{component:workflowAction,run:({parameters,applyAction})=>{applyAction("assign",parameters)}}}});',
             ].join("\n")
         );
         const first = await Effect.runPromise(bundleModule(path));
@@ -276,11 +276,11 @@ test("bundleDeployment compiles workflows, inline actions and pinned provider im
         if (!("releases" in graph)) throw new Error("Expected a locked deployment.");
         expect(graph.releases[first.id]).toEqual(first);
         const actions = first.manifest.implementation.actions!;
-        expect(actions.process!.kind).toBe("workflow");
+        expect(actions.process!.kind).toBe("component");
         expect(actions.notify).toEqual({ kind: "external", external: "messages", version: "v2" });
         if (actions.assign?.kind || !actions.assign) throw new Error("Missing bundled action.");
         expect(actions.assign.export).toBe("default");
-        expect(Object.values(first.artifacts)).toHaveLength(2);
+        expect(Object.values(first.artifacts)).toHaveLength(3);
         expect(first.artifacts[actions.assign.artifact]).not.toContain("process:");
     } finally {
         await rm(directory, { recursive: true, force: true });

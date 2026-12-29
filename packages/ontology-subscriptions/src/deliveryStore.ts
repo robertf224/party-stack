@@ -6,21 +6,21 @@ import {
 import { forgetQueryState, type DurableResult, type QueryWrites } from "@party-stack/ontology-backend/query";
 import { replicaOwner, type UserId } from "@party-stack/ontology-spec/utils";
 import { hasOntologyStorage } from "@party-stack/ontology-storage/module";
-import { transactionMode } from "@party-stack/ontology-storage/tables";
+import { Table, transactionMode } from "@party-stack/ontology-storage/tables";
 import { Runtime, RuntimeError } from "@party-stack/runtime";
 import { Clock, Effect } from "effect";
 import { Temporal } from "temporal-polyfill";
 import { fingerprint } from "./identity.js";
+import { records, executionRelease, previousExecution, type Execution, type Source } from "./ledger.js";
 import { oneShots, type OneShot } from "./oneShot.js";
-import { executionRelease, previousExecution, type Execution, type Source } from "./workflowModule.js";
 import type { Dispatch } from "./delivery.js";
-import type { Submission } from "./workflowOntology.js";
-import type { BackendErrorKind } from "@party-stack/ontology-backend";
-import type { WorkflowProgram, Subscription } from "@party-stack/ontology-spec";
+import type { Submission } from "./events.js";
+import type { BackendError, BackendErrorKind } from "@party-stack/ontology-backend";
+import type { DeliveryPlan, Subscription } from "@party-stack/ontology-spec";
 
 type Values = Record<string, unknown>;
 
-export interface WorkflowState {
+export interface DeliveryState {
     readonly id: string;
     /** Digest of the program accepted when this id first started. */
     readonly program: string;
@@ -41,7 +41,7 @@ export interface WorkflowState {
     readonly deadline?: number;
 }
 
-export interface Run extends WorkflowState, OneShot {
+export interface Run extends DeliveryState, OneShot {
     submission: Submission & { steps: number; created: number; requestedBy?: string };
     /** Only the stable authenticated identity resumes a run. Kept in the
      * private continuation until completion, preserving integer ids. */
@@ -61,9 +61,9 @@ export interface WorkItem {
 export interface Definition {
     functions?: Readonly<Record<string, string>>;
     contract: string;
-    program: WorkflowProgram;
+    program: DeliveryPlan<unknown>;
 }
-const expose = (run: Run): WorkflowState => {
+const expose = (run: Run): DeliveryState => {
     const {
         submission: _submission,
         user: _user,
@@ -82,11 +82,11 @@ const expose = (run: Run): WorkflowState => {
     return visible;
 };
 export const invalid = (reason: string) =>
-    new RuntimeError({ operation: "workflow", cause: new Error(reason) });
+    new RuntimeError({ operation: "delivery", cause: new Error(reason) });
 const itemId = (run: Run, index: number) => JSON.stringify([run.id, run.step, index]);
 
 // Payloads belong to the interpreter. The schedule, cursor, lifecycle and
-// public fields have one source of truth, a normal WorkflowRun object.
+// dispatch marker are checkpointed together in the private receipt ledger.
 type Continuation = Pick<Run, "user" | "attempt" | "values" | "started" | "dispatch" | "batch" | "result">;
 const instant = (ms: number) => Temporal.Instant.fromEpochMilliseconds(ms);
 const finished = (run: Run) =>
@@ -148,15 +148,15 @@ function decode(row: Execution, slot?: OneShot): Run {
         version: row.version,
         attempts: row.attempts,
         ...cursor,
-        ...(row.failure && { failure: row.failure as WorkflowState["failure"] }),
+        ...(row.failure && { failure: row.failure as DeliveryState["failure"] }),
         ...slot,
     };
 }
 const readSource = (tx: OwnedReadTransaction) =>
-    Effect.map(tx.get("WorkflowSource", "domain"), (value) => value as Source | undefined);
+    Effect.map(tx.get(records.source, "domain"), (value) => value as Source | undefined);
 const lockSource = (tx: OwnedStorageTransaction) =>
     Effect.map(
-        tx.get("WorkflowSource", "domain", { forUpdate: true }),
+        tx.get(records.source, "domain", { forUpdate: true }),
         (s) => (s as Source | undefined) ?? { id: "domain", active: 0, adopted: true }
     );
 
@@ -165,11 +165,13 @@ const address = (scope: string) =>
         const partition = fingerprint([owner, namespace, scope]);
         return { partition, namespace: "workflow-" + partition, tables };
     });
-export const installedWorkflows = (scope: string) =>
+export const installedDeliveries = (scope: string) =>
     Effect.flatMap(address(scope), ({ tables, namespace }) => hasOntologyStorage(tables, namespace));
 
-export type WorkflowStore = Effect.Success<ReturnType<typeof workflowStore>>;
-export const workflowStore = Effect.fn("Workflow.store")(function* (scope: string) {
+const initialized = Table.make<boolean>({ name: "party-stack:subscription:initialized" });
+export type Receive = (kind: "accepted" | "changed", event: Execution) => Effect.Effect<void, BackendError>;
+export type DeliveryStore = Effect.Success<ReturnType<typeof deliveryStore>>;
+export const deliveryStore = Effect.fn("Delivery.store")(function* (scope: string, receive?: Receive) {
     const { tables, namespace, partition } = yield* address(scope);
     // Keep the execution component private. Its module has its own schema
     // and upgrade fence but enlists in the domain's existing transaction.
@@ -180,14 +182,14 @@ export const workflowStore = Effect.fn("Workflow.store")(function* (scope: strin
     });
     const database = yield* installation.open;
     const { storage } = database;
-    const wakes = yield* oneShots(database, { partition, objectType: "WorkflowRun", property: "wake" });
+    const wakes = yield* oneShots(database, { partition, objectType: records.receipt, property: "wake" });
     const initial = yield* storage.read(readSource);
     if (initial && !initial.adopted)
         yield* storage.transaction((tx) =>
             Effect.gen(function* () {
                 const source = yield* lockSource(tx);
                 if (source.adopted) return;
-                for (const { value } of yield* tx.loadSubset("WorkflowRun", {})) {
+                for (const { value } of yield* tx.loadSubset(records.receipt, {})) {
                     const { legacySchedule: previous, ...row } = value as Execution;
                     if (!previous) continue;
                     const { writes, ...continuation } = (row.continuation ?? {}) as Continuation & {
@@ -207,11 +209,27 @@ export const workflowStore = Effect.fn("Workflow.store")(function* (scope: strin
                               row.status === "running"
                           )
                         : undefined;
-                    yield* tx.put("WorkflowRun", { ...row, ...(wake && { wake }), continuation });
+                    yield* tx.put(records.receipt, { ...row, ...(wake && { wake }), continuation });
                 }
-                yield* tx.put("WorkflowSource", { ...source, adopted: true });
+                yield* tx.put(records.source, { ...source, adopted: true });
             })
         );
+    // A previous installation can predate the private state projection.
+    // Seed it exactly once from retained receipts. Taking the source lock
+    // serializes admission with this first installation, including retries.
+    if (receive && !(yield* tables.get(initialized, partition))) {
+        yield* storage.transaction((tx) =>
+            Effect.gen(function* () {
+                yield* lockSource(tx);
+                if (yield* tables.get(initialized, partition, { forUpdate: true })) return;
+                if (yield* tx.get(records.source, "domain")) {
+                    for (const row of yield* tx.loadSubset(records.receipt, {}))
+                        yield* receive("accepted", row.value as Execution);
+                }
+                yield* tables.put(initialized, partition, true);
+            })
+        );
+    }
     const retrieve = Effect.fnUntraced(function* (
         value: Record<string, unknown> | undefined,
         locked: boolean
@@ -222,14 +240,16 @@ export const workflowStore = Effect.fn("Workflow.store")(function* (scope: strin
         return decode(row, slot);
     });
     const readRun = (tx: OwnedReadTransaction, id: string) =>
-        Effect.flatMap(tx.get("WorkflowRun", id), (row) => retrieve(row, false));
+        Effect.flatMap(tx.get(records.receipt, id), (row) => retrieve(row, false));
     const locked = (tx: OwnedStorageTransaction, id: string) =>
-        Effect.flatMap(tx.get("WorkflowRun", id, { forUpdate: true }), (row) => retrieve(row, true));
+        Effect.flatMap(tx.get(records.receipt, id, { forUpdate: true }), (row) => retrieve(row, true));
     const find = (id: string) => storage.read((tx) => readRun(tx, id));
     const state = (id: string) => Effect.map(find(id), (run) => run && expose(run));
-    const persist = Effect.fnUntraced(function* (tx: OwnedStorageTransaction, run: Run) {
+    const persist = Effect.fnUntraced(function* (tx: OwnedStorageTransaction, run: Run, accepted = false) {
         const wake = finished(run) ? undefined : yield* wakes.arm(run.id, run, run.status === "running");
-        yield* tx.put("WorkflowRun", encode(run, yield* Clock.currentTimeMillis, wake));
+        const record = encode(run, yield* Clock.currentTimeMillis, wake);
+        yield* tx.put(records.receipt, record);
+        if (receive) yield* receive(accepted ? "accepted" : "changed", record);
     });
     const add = Effect.fnUntraced(function* (
         program: string,
@@ -249,8 +269,8 @@ export const workflowStore = Effect.fn("Workflow.store")(function* (scope: strin
                         return yield* invalid("Run id already belongs to a different input.");
                     return expose(prior);
                 }
-                if (!(yield* tx.get("WorkflowProgram", program)))
-                    yield* tx.put("WorkflowProgram", { id: program, payload: definition });
+                if (!(yield* tx.get(records.definition, program)))
+                    yield* tx.put(records.definition, { id: program, payload: definition });
                 const created = yield* Clock.currentTimeMillis;
                 const run: Run = {
                     id,
@@ -264,14 +284,14 @@ export const workflowStore = Effect.fn("Workflow.store")(function* (scope: strin
                     status: "pending",
                     user,
                     submission: {
-                        action: submission?.action ?? "workflow",
+                        action: submission?.action ?? "delivery",
                         requestedBy: user === undefined ? undefined : replicaOwner({ user }),
-                        steps: definition.program.steps.length,
+                        steps: Object.keys(definition.program.receivers).length,
                         created,
                     },
                 };
-                yield* persist(tx, run);
-                yield* tx.put("WorkflowSource", { ...current, active: current.active + 1 });
+                yield* persist(tx, run, true);
+                yield* tx.put(records.source, { ...current, active: current.active + 1 });
                 return expose(run);
             });
         return yield* (yield* transactionMode(tables))
@@ -306,8 +326,34 @@ export const workflowStore = Effect.fn("Workflow.store")(function* (scope: strin
             })
         );
 
+    // A cold start can reclaim an interrupted read immediately, even if
+    // the old worker is still alive. The version fences its future dispatch.
+    // Once a marker was committed, never shorten the remote receipt lease.
+    const recover = Effect.gen(function* () {
+        for (const { id, version } of yield* wakes.claims) {
+            yield* storage.transaction((tx) =>
+                Effect.gen(function* () {
+                    const prior = yield* locked(tx, id);
+                    if (!prior || prior.status !== "running" || prior.version !== version || prior.dispatch)
+                        return;
+                    yield* persist(tx, {
+                        ...prior,
+                        version: version + 1,
+                        status: "pending",
+                        deadline: yield* Clock.currentTimeMillis,
+                        writes: null,
+                    });
+                })
+            );
+        }
+    });
     const { waitState, observe, activate, due } = wakes;
-    const update = (run: Run, batch?: readonly WorkItem[], evidence?: DurableResult<unknown>["commit"]) =>
+    const update = (
+        run: Run,
+        batch?: readonly WorkItem[],
+        evidence?: DurableResult<unknown>["commit"],
+        matched = false
+    ) =>
         storage.transaction((tx) =>
             Effect.gen(function* () {
                 const current = finished(run) ? yield* lockSource(tx) : undefined;
@@ -316,19 +362,19 @@ export const workflowStore = Effect.fn("Workflow.store")(function* (scope: strin
                 if (evidence && run.status === "waiting") yield* evidence;
                 else if (prior.interests?.length && !current)
                     yield* forgetQueryState(tables, waitState(run.id).scope);
-                if (run.status !== "waiting" && (run.step > prior.step || !current))
-                    yield* wakes.release(prior.observation, run.step > prior.step);
+                if (run.status !== "waiting" && (matched || !current))
+                    yield* wakes.release(prior.observation, matched);
                 if (batch?.length)
                     yield* tx.append(
-                        "WorkflowItem",
+                        records.item,
                         batch.map((payload, index) => ({ id: itemId(run, index), payload }))
                     );
                 if (prior.batch && (current || !run.batch || run.batch.index !== prior.batch.index)) {
                     const end = current ? prior.batch.count : prior.batch.index + 1;
                     for (let i = prior.batch.index; i < end; i++)
-                        yield* tx.delete("WorkflowItem", itemId(prior, i));
+                        yield* tx.delete(records.item, itemId(prior, i));
                 }
-                if (current) yield* tx.put("WorkflowSource", { ...current, active: current.active - 1 });
+                if (current) yield* tx.put(records.source, { ...current, active: current.active - 1 });
                 yield* persist(
                     tx,
                     run.status === "waiting"
@@ -347,6 +393,7 @@ export const workflowStore = Effect.fn("Workflow.store")(function* (scope: strin
         storage.read((tx) => Effect.map(tx.get(type, id), (row) => row?.payload as A | undefined));
     return {
         due,
+        recover,
         activate,
         partition,
         database,
@@ -360,7 +407,7 @@ export const workflowStore = Effect.fn("Workflow.store")(function* (scope: strin
         waitState,
         observe,
         writes: (run: Run, claimed: QueryWrites | null) => wakes.pending(run.id, run.version, claimed),
-        definition: (key: string) => payload<Definition>("WorkflowProgram", key),
-        item: (run: Run, index: number) => payload<WorkItem>("WorkflowItem", itemId(run, index)),
+        definition: (key: string) => payload<Definition>(records.definition, key),
+        item: (run: Run, index: number) => payload<WorkItem>(records.item, itemId(run, index)),
     };
 });

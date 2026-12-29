@@ -14,7 +14,7 @@ import {
     sub,
 } from "@party-stack/ontology-spec/query/ir";
 import { build, decodeGraph, encodeGraph, module } from "@party-stack/ontology-storage/module";
-import { workflowActivity, workflowOntology } from "@party-stack/ontology-subscriptions";
+import { workflowAction, workflowActivity, workflowOntology } from "@party-stack/ontology-subscriptions";
 import { MemoryRuntime, Platform, RuntimePartition } from "@party-stack/runtime";
 import { Effect, Stream } from "effect";
 import { TestClock } from "effect/testing";
@@ -65,7 +65,8 @@ const agent = module({
             functions: { respond: { imports: { model }, run: { javascript: "respond" } } },
             actions: {
                 ask: {
-                    workflow: ({ parameters, call, applyAction }) => {
+                    component: workflowAction,
+                    run: ({ parameters, call, applyAction }) => {
                         const text = call("respond", { prompt: parameters.prompt });
                         applyAction("save", { id: parameters.id, text });
                     },

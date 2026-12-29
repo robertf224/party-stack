@@ -21,7 +21,7 @@ import {
     sub,
 } from "@party-stack/ontology-spec/query/ir";
 import { build } from "@party-stack/ontology-storage/module";
-import { workflowOntology } from "@party-stack/ontology-subscriptions";
+import { workflowAction, workflowOntology } from "@party-stack/ontology-subscriptions";
 import { MemoryRuntime, Platform, RuntimePartition } from "@party-stack/runtime";
 import { Effect, Stream } from "effect";
 import { TestClock } from "effect/testing";
@@ -119,7 +119,8 @@ const scheduled = implementation({
     ontology,
     actions: {
         schedule: {
-            workflow: ({ parameters, waitFor, applyAction, query }) => {
+            component: workflowAction,
+            run: ({ parameters, waitFor, applyAction, query }) => {
                 waitFor(
                     query
                         .from({ t: "Task" })
@@ -384,7 +385,7 @@ it.effect("a manual submission is authorized and deduplicated before work starts
         const host = yield* authenticatedHost();
         const plan = yield* host.plan("manual", input, installer);
         expect(plan.nodes[0]?.subscriptions).toBeUndefined();
-        expect(plan.nodes[0]?.workflows).toEqual(["schedule"]);
+        expect(plan.nodes[0]?.deferredActions).toEqual(["schedule"]);
         yield* host.deploy(plan, installer);
         const binding = yield* host.bind("manual", ontology);
         const { backend } = yield* binding.get({ user: "editor" });
@@ -437,7 +438,8 @@ const delayed = build(
         ontology,
         actions: {
             schedule: {
-                workflow: ({ applyAction, sleep, parameters }) => {
+                component: workflowAction,
+                run: ({ applyAction, sleep, parameters }) => {
                     sleep(100);
                     applyAction("finish", parameters);
                 },
@@ -680,7 +682,8 @@ it.effect(
                     functions: { label: { external: "printer", version: "one" } },
                     actions: {
                         print: {
-                            workflow: ({ parameters, call, applyAction }) => {
+                            component: workflowAction,
+                            run: ({ parameters, call, applyAction }) => {
                                 const label = call("label", parameters);
                                 applyAction("save", { id: parameters.id, label });
                             },
@@ -767,7 +770,8 @@ const shippingGraph = (target = "tracking", debug = "tracking", pathPrefix = "/"
                 functions: { deliver: { javascript: "deliver" }, inspect: { javascript: "inspect" } },
                 actions: {
                     send: {
-                        workflow: ({ sleep, call }) => {
+                        component: workflowAction,
+                        run: ({ sleep, call }) => {
                             sleep(100);
                             call("deliver", {});
                         },

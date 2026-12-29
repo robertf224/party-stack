@@ -1,3 +1,4 @@
+export { workflowAction, workflows, workflowActivity } from "@party-stack/ontology-subscriptions";
 import { makeAdapterBuilder } from "@party-stack/ontology-spec";
 import type { BackendAdapter } from "@party-stack/ontology-host";
 
@@ -5,6 +6,10 @@ import type { BackendAdapter } from "@party-stack/ontology-host";
 export const adapter = makeAdapterBuilder<BackendAdapter["open"]>();
 export {
     implementation,
+    componentAction,
+    type PrivateComponent,
+    type DeliveryPlan,
+    type ComponentEntry,
     type Module,
     egress,
     type FunctionEgress,

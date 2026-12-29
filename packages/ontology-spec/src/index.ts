@@ -4,6 +4,8 @@ export * from "./lenses.js";
 export * from "./records.js";
 export * from "./module.js";
 export * from "./workflow.js";
+export * from "./delivery.js";
+export * from "./component.js";
 export {
     onSchedule,
     onEnter,

@@ -61,6 +61,8 @@ export const oneShots = Effect.fnUntraced(function* (
     yield* tables.ensureIndex(slots, interestsIndex);
     yield* tables.ensureIndex(slots, { name: "available", field: available });
     yield* tables.ensureIndex(slots, { name: "follows", field: follows });
+    const leased = field("claimed");
+    yield* tables.ensureIndex(slots, { name: "claimed", field: leased });
     const manage = owner.storage.manageSubscriptions;
     if (!manage) return yield* invalid();
     const waitState = (id: string) => ({ tables, scope: JSON.stringify(["wait", partition, id]) });
@@ -224,6 +226,10 @@ export const oneShots = Effect.fnUntraced(function* (
         );
     return {
         arm,
+        // Only the small set of active leases is visited during activation.
+        claims: Effect.map(tables.query(slots, { where: eq(leased, true) }), (rows) =>
+            rows.map((row) => ({ id: String(row.key), version: row.value.version }))
+        ),
         read,
         listen,
         release,

@@ -4,6 +4,7 @@ import { createOntology, updateObject, subscribe } from "@party-stack/ontology-s
 import { eq as equal, queryBuilder } from "@party-stack/ontology-spec/query";
 import { user, field, literal, selectField, sub, eq } from "@party-stack/ontology-spec/query/ir";
 import { buildModule } from "@party-stack/ontology-storage/module";
+import { workflowAction } from "@party-stack/ontology-subscriptions";
 
 const input = { id: s.string(), text: s.string() };
 const parameters = { ...input, author: s.string() };
@@ -118,7 +119,8 @@ export const release = buildModule(
         ontology: owned,
         actions: {
             review: {
-                workflow: ({ query, waitFor, applyAction, parameters }) => {
+                component: workflowAction,
+                run: ({ query, waitFor, applyAction, parameters }) => {
                     waitFor(
                         query
                             .from({ c: "Credit" })

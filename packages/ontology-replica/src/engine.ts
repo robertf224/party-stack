@@ -44,7 +44,7 @@ import {
 } from "@party-stack/ontology-backend/delivery";
 import { stateIdentity, trackActions } from "@party-stack/ontology-backend/protocol";
 import { compileEffectSchemas } from "@party-stack/ontology-spec/effect";
-import { setAtPath } from "@party-stack/ontology-spec/utils";
+import { patchAtPath } from "@party-stack/ontology-spec/utils";
 import {
     evaluateQuery,
     withObjectSources,
@@ -1962,7 +1962,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                             if (!patch.path.length)
                                 return yield* fault("InvalidRequest", "Patch paths cannot be empty.");
                             value = yield* Effect.try({
-                                try: () => setAtPath(value!, patch.path, patch.value),
+                                try: () => patchAtPath(value!, patch.path, patch.value),
                                 catch: (cause) => fault("InvalidRequest", "Invalid patch path.", cause),
                             });
                         }

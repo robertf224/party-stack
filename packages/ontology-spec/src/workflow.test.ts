@@ -1,8 +1,9 @@
 import { expect, test } from "vite-plus/test";
 import * as s from "./author.js";
+import { analyzeDelivery } from "./delivery.js";
 import { eq } from "./query/typed.js";
 import { inputPath, recordExpression } from "./records.js";
-import { analyzeWorkflow, workflow } from "./workflow.js";
+import { analyzeWorkflow, lowerWorkflow, workflow } from "./workflow.js";
 
 const ontology = s.ontology({
     id: "shipping",
@@ -142,7 +143,7 @@ test("a workflow call flows through the same typed expressions as action results
     const [start, print, finish] = steps;
     if (start?.kind !== "applyAction" || print?.kind !== "call" || finish?.kind !== "applyAction")
         throw new Error("Missing steps.");
-    const state = { [start.result!]: "reserved", [print.result]: { id: "parcel-1" } };
+    const state = { [start.result!]: "reserved", [print.result!]: { id: "parcel-1" } };
     expect(print.parameters(state)).toEqual({ reservation: "reserved" });
     expect(finish.parameters(state)).toEqual({ reservation: "reserved", box: "parcel-1" });
     expect(result?.(state)).toEqual({ box: "parcel-1" });
@@ -177,4 +178,27 @@ test("the program rejects invalid arguments and forbids unbounded calls", () => 
             },
         })
     ).toThrow(/stream/);
+});
+
+test("durable receiver graphs check joins, cycles, reachability and deadlines before activation", () => {
+    const plan = lowerWorkflow(ontology, definition);
+    const [start, wait] = Object.values(plan.receivers);
+    const first = plan.entry;
+    const second = start!.then!;
+    const compile = (receivers: typeof plan.receivers) =>
+        analyzeDelivery(ontology, { ...plan, receivers: { ...plan.receivers, ...receivers } });
+    expect(() => compile({ extra: start! })).toThrow(/Unreachable/);
+    expect(() => compile({ [first]: { ...start!, then: first } })).toThrow(/Recursive/);
+    expect(() => compile({ [first]: { ...start!, then: "no-such-callback" } })).toThrow(/Unknown receiver/);
+    expect(() => compile({ [first]: { ...start!, onTimeout: second } })).toThrow(/requires a query deadline/);
+    expect(() => compile({ [second]: { ...wait!, onTimeout: first } })).toThrow(/Recursive/);
+    const query = plan.receivers[second]!.request;
+    if (query.kind !== "waitFor") throw new TypeError("Missing gate.");
+    expect(() =>
+        compile({
+            [second]: { request: query, then: "b", onTimeout: "a" },
+            b: { request: start!.request, save: "saved", then: "a" },
+            a: { request: start!.request, then: wait!.then },
+        })
+    ).toThrow(/Ambiguous/);
 });

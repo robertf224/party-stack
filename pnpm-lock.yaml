@@ -2013,6 +2013,9 @@ importers:
       '@party-stack/ontology-storage':
         specifier: workspace:*
         version: link:../ontology-storage
+      '@party-stack/ontology-subscriptions':
+        specifier: workspace:*
+        version: link:../ontology-subscriptions
       '@party-stack/runtime':
         specifier: workspace:*
         version: link:../runtime

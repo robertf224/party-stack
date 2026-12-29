@@ -1,7 +1,7 @@
-import { Temporal } from "temporal-polyfill";
-import { actionParameters, analyzeRows, checkArguments, inferredKey } from "./invocations.js";
+import { componentAction, type PrivateComponent } from "./component.js";
+import { analyzeDelivery, type DeliveryPlan, type DeliveryRequest } from "./delivery.js";
+import { actionParameters, inferredKey } from "./invocations.js";
 import { cloneDefinition } from "./ir/clone.js";
-import { planTemporalQuery } from "./query/temporal.js";
 import {
     compileQuery,
     inputReferences,
@@ -13,32 +13,21 @@ import {
     type Operand,
     type Ref,
 } from "./query/typed.js";
-import { analyzeQueryDocument } from "./query/validate.js";
-import { analyzeRecord, compileRecord, recordExpression, type RecordExpression } from "./records.js";
-import { resolveType } from "./utils/types.js";
 import type { TypedOntology, Value } from "./author.js";
-import type { Expression, FieldDef, OntologyIR, QueryDocument } from "./ir/index.js";
+import type { FieldDef, OntologyIR, QueryDocument } from "./ir/index.js";
 import type { OntologyDefinition } from "./model.js";
+import type { RecordExpression } from "./records.js";
 import type { timestamp } from "./utils/values.js";
 
 /** Serializable control flow. Each applyAction is one ordinary action transaction.
  * A wait observes current query membership. A forEach takes one snapshot and
  * performs one independently committed invocation per distinct key. */
 export type WorkflowStep =
+    | DeliveryRequest
     | {
-          readonly kind: "applyAction" | "invoke";
+          readonly kind: "invoke";
           readonly action: string;
           readonly parameters: RecordExpression;
-      }
-    | { readonly kind: "call"; readonly function: string; readonly parameters: RecordExpression }
-    | { readonly kind: "sleep"; readonly milliseconds: Expression }
-    | { readonly kind: "sleepUntil"; readonly timestamp: Expression }
-    | { readonly kind: "waitFor"; readonly query: QueryDocument; readonly timeoutMs?: number }
-    | {
-          readonly kind: "forEach";
-          readonly query: QueryDocument;
-          readonly key: string;
-          readonly action: string;
       };
 
 declare const input: unique symbol;
@@ -162,132 +151,47 @@ export function buildProgram<O extends OntologyDefinition, P>(
     return cloneDefinition(program);
 }
 
-function validateDelay(value: unknown) {
-    if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0)
-        throw new TypeError("Sleep requires non-negative whole milliseconds.");
-    return value;
-}
-
-function projection(ir: OntologyIR, fields: FieldDef[], expr: RecordExpression) {
-    const { issues, types } = analyzeRecord(ir, fields, expr);
-    if (issues.length) throw new TypeError("Invalid workflow expression. " + issues[0]!.message);
-    return { evaluate: compileRecord(expr), types };
-}
-
-function read(ir: OntologyIR, fields: FieldDef[], query: QueryDocument) {
-    const root = query.select[0];
-    if (
-        query.inputs?.length ||
-        query.select.length !== 1 ||
-        root?.kind !== "sub" ||
-        root.value.cardinality !== "many" ||
-        root.value.query.accuracy === "approximate"
-    )
-        throw new TypeError(
-            "Use a single exact many-row workflow query over parameters and earlier results."
-        );
-    const inputs = new Set<string>();
-    const snapshot = planTemporalQuery(query)?.snapshot(0) ?? query;
-    const { issues } = analyzeQueryDocument(ir, snapshot, {
-        inputs: fields,
-        onInput: (name) => inputs.add(name),
-    });
-    if (issues.length) throw new TypeError("Invalid workflow query. " + issues[0]!.message);
-    return {
-        name: root.value.name,
-        query: inputs.size ? { ...query, inputs: fields.filter((field) => inputs.has(field.name)) } : query,
-    };
-}
-
-/** Validate on construction and again when accepting an encoded release.
- * No action can reference a later step or a binding introduced by a wait. */
-export function analyzeWorkflow(ir: OntologyIR, program: WorkflowProgram<unknown>) {
-    const fields = [...program.parameters];
+/** A workflow is a source language for a chain of single deliveries. The
+ * release contains only the callback edges and their ordinary expressions. */
+export function lowerWorkflow<P>(ir: OntologyIR, program: WorkflowProgram<P>): DeliveryPlan<P> {
     if (!program.steps.length || program.steps.length > 256)
         throw new TypeError("A workflow needs between 1 and 256 steps.");
-    if (
-        new Set(fields.map((f) => f.name)).size !== fields.length ||
-        fields.some((f) => !f.name.trim() || f.name.startsWith("$step"))
-    )
-        throw new TypeError("Choose distinct workflow parameter names outside the reserved $step prefix.");
-    const steps = program.steps.map((step, index) => {
-        switch (step.kind) {
-            case "invoke": // Stored programs from before the authoring rename.
-            case "applyAction": {
-                const action = actionParameters(ir, step.action);
-                const { types, evaluate } = projection(ir, fields, step.parameters);
-                checkArguments(ir, action.parameters, types);
-                const name = binding(index);
-                if (action.returnType) fields.push({ name, displayName: name, type: action.returnType });
-                return {
-                    kind: "applyAction" as const,
-                    action: action.name,
-                    parameters: evaluate,
-                    result: action.returnType ? name : undefined,
-                };
-            }
-            case "call": {
-                const fn = ir.functions.find((f) => f.name === step.function);
-                if (!fn) throw new TypeError("Unknown workflow function " + step.function + ".");
-                if (resolveType(ir, fn.returnType).kind === "stream")
-                    throw new TypeError("A workflow cannot checkpoint a function stream.");
-                const { types, evaluate } = projection(ir, fields, step.parameters);
-                checkArguments(ir, fn.parameters, types);
-                const name = binding(index);
-                fields.push({ name, displayName: name, type: fn.returnType });
-                return { kind: step.kind, function: fn.name, parameters: evaluate, result: name };
-            }
-            case "sleep":
-            case "sleepUntil": {
-                const relative = step.kind === "sleep";
-                const value = relative ? step.milliseconds : step.timestamp;
-                const { types, evaluate } = projection(ir, fields, recordExpression({ value }));
-                const type = types.get("value");
-                const kind = type && resolveType(ir, type).kind;
-                if (relative ? !["integer", "float", "double"].includes(kind ?? "") : kind !== "timestamp")
-                    throw new TypeError(
-                        relative ? "Sleep requires milliseconds." : "SleepUntil requires a timestamp."
-                    );
-                if (relative && value.kind === "literal") validateDelay(value.value.value);
-                return {
-                    kind: "sleep" as const,
-                    deadline: (args: Record<string, unknown>, started: number) => {
-                        const result = evaluate(args).value;
-                        if (relative) {
-                            const at = validateDelay(started + validateDelay(result));
-                            // Restrict all wakes to the range expressible by a timestamp.
-                            return Temporal.Instant.fromEpochMilliseconds(at).epochMilliseconds;
-                        }
-                        if (!(result instanceof Temporal.Instant))
-                            throw new TypeError("Expected a timestamp.");
-                        return result.round({ smallestUnit: "millisecond", roundingMode: "ceil" })
-                            .epochMilliseconds;
+    if (program.parameters.some((f) => f.name.startsWith("$step")))
+        throw new TypeError("Choose parameter names outside the reserved $step prefix.");
+    return {
+        parameters: program.parameters,
+        entry: binding(0),
+        receivers: Object.fromEntries(
+            program.steps.map((step, index) => {
+                const request = step.kind === "invoke" ? { ...step, kind: "applyAction" as const } : step;
+                const save =
+                    request.kind === "call" ||
+                    (request.kind === "applyAction" && actionParameters(ir, request.action).returnType);
+                return [
+                    binding(index),
+                    {
+                        request,
+                        ...(save && { save: binding(index) }),
+                        ...(index + 1 === program.steps.length
+                            ? program.result && { output: program.result }
+                            : { then: binding(index + 1) }),
                     },
-                };
-            }
-            case "waitFor": {
-                const { timeoutMs } = step;
-                if (timeoutMs !== undefined && (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0))
-                    throw new TypeError("A workflow timeout must be positive milliseconds.");
-                return { kind: step.kind, ...read(ir, fields, step.query), timeoutMs };
-            }
-            case "forEach": {
-                const { query, name } = read(ir, fields, step.query);
-                const action = actionParameters(ir, step.action);
-                const { keyType } = analyzeRows(ir, query, step.key, action.parameters);
-                return {
-                    kind: step.kind,
-                    query,
-                    name,
-                    key: step.key,
-                    keyType,
-                    action: action.name,
-                    parameters: action.parameters.map((p) => p.name),
-                };
-            }
-            default:
-                throw new TypeError("Unknown workflow step.");
-        }
-    });
-    return { steps, result: program.result && projection(ir, fields, program.result).evaluate };
+                ];
+            })
+        ),
+    };
+}
+export function analyzeWorkflow(ir: OntologyIR, program: WorkflowProgram<unknown>) {
+    const receivers = analyzeDelivery(ir, lowerWorkflow(ir, program));
+    return { steps: receivers.map((r) => r.request), result: receivers.at(-1)?.output };
+}
+
+/** Bind the authoring language to an ordinary component. There is no
+ * interpreter, progress schema or entry-point name baked into a release. */
+export function bindWorkflow(component: PrivateComponent) {
+    return componentAction(
+        component,
+        (ir, parameters, run) => lowerWorkflow(ir, buildProgram(ir, parameters, run)),
+        { receipt: "runId" }
+    );
 }

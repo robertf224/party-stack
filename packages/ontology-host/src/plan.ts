@@ -36,7 +36,7 @@ export interface PlannedModule {
         readonly property: string;
         readonly kind: "onEnter" | "onChange" | "onExit" | "onSchedule";
     }[];
-    readonly workflows?: readonly string[];
+    readonly deferredActions?: readonly string[];
     readonly imports: Readonly<
         Record<string, { readonly node: string; readonly via: "reference" | "import" | "lexical" }>
     >;
@@ -85,12 +85,12 @@ export function describePlan(
         const manifest = impl.kind === "owned" ? source.releases[impl.release]!.manifest : undefined;
         const permissions = manifest ? declaredEgress(manifest.implementation.functions) : {};
         const rules = manifest ? moduleSubscriptions(manifest) : [];
-        const workflows = Object.entries(manifest?.implementation.actions ?? {})
-            .filter(([, action]) => action.kind === "workflow")
+        const deferredActions = Object.entries(manifest?.implementation.actions ?? {})
+            .filter(([, action]) => action.kind === "component")
             .map(([name]) => name)
             .sort();
         nodes.push({
-            ...(workflows.length > 0 && { workflows }),
+            ...(deferredActions.length > 0 && { deferredActions }),
             ...(rules.length && {
                 subscriptions: rules.map(({ definition, ...slot }) => ({ ...slot, kind: definition.kind })),
             }),

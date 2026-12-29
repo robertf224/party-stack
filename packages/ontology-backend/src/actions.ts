@@ -1,7 +1,7 @@
 import { booleanValue, evaluateOperator } from "@party-stack/ontology-spec/query/ir";
 import {
     getAtPath,
-    setAtPath,
+    patchAtPath,
     resolveType,
     getActionTargetType,
     unwrapType,
@@ -433,7 +433,7 @@ export const executeAction = Effect.fn("Action.execute")(function* (options: Act
         if (step.kind === "updateObject") for (const key of keys) yield* tx.patch(type.name, key, changes);
         else {
             let value: Record<string, unknown> = {};
-            for (const change of changes) value = setAtPath(value, change.path, change.value);
+            for (const change of changes) value = patchAtPath(value, change.path, change.value);
             if (value[type.primaryKey] === undefined) {
                 const pk = type.properties.find((p) => p.name === type!.primaryKey);
                 if (!pk || unwrapValueType(ir, pk.type).kind !== "string") continue;

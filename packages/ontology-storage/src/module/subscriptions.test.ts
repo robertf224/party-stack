@@ -1,9 +1,11 @@
+import { bindWorkflow } from "@party-stack/ontology-spec";
 import { compose, implementation, onEnter, onSchedule, owned, schema as s } from "@party-stack/ontology-spec";
 import { and, eq, lte, now, queryBuilder } from "@party-stack/ontology-spec/query";
 import { expect, test } from "vite-plus/test";
 import { moduleObjects } from "./objects.js";
 import { buildModule, decodeRelease, encodeRelease, verifyRelease, verifyGraph, build } from "./index.js";
 
+const workflowAction = bindWorkflow({ name: "test" });
 const ontology = s.ontology({
     id: "queue",
     objectTypes: {
@@ -206,7 +208,8 @@ test("a durable program backs a regular action and ships as one verified artifac
         ontology,
         actions: {
             process: {
-                workflow: ({ query, parameters, applyAction, waitFor, sleep }) => {
+                component: workflowAction,
+                run: ({ query, parameters, applyAction, waitFor, sleep }) => {
                     applyAction("assign", parameters);
                     sleep(100);
                     waitFor(
@@ -227,18 +230,24 @@ test("a durable program backs a regular action and ships as one verified artifac
     const release = buildModule(definition);
     const copy = decodeRelease(encodeRelease(release), release.id);
     const binding = copy.manifest.implementation.actions!.process!;
-    if (binding.kind !== "workflow") throw new Error("Missing workflow implementation.");
-    expect(Object.keys(copy.artifacts)).toEqual([binding.artifact]);
+    if (binding.kind !== "component") throw new Error("Missing workflow implementation.");
+    expect(Object.keys(copy.artifacts).sort()).toEqual([binding.artifact, binding.component].sort());
     expect(moduleObjects(copy.manifest)[0]?.subscriptions.subscription).toMatchObject({
         kind: "onEnter",
         actionType: "process",
     });
     expect(release.id).not.toEqual(buildModule(queue).id);
-    const program = definition.actions.process.program;
+    const entry = definition.actions.process;
     expect(() =>
-        buildModule({ ontology, actions: { process: { program: { ...program, steps: [] } } } })
-    ).toThrow(/steps/);
-    expect(() => buildModule({ ontology, actions: { assign: { program } } })).toThrow(/run reference/);
+        buildModule({
+            ontology,
+            actions: { process: { ...entry, delivery: { ...entry.delivery, receivers: {} } } },
+        })
+    ).toThrow(/receivers/);
+    expect(() => buildModule({ ontology, actions: { assign: entry } })).toThrow(/receipt/);
+    expect(() =>
+        verifyRelease({ ...copy, artifacts: { ...copy.artifacts, [binding.component]: "{}" } })
+    ).toThrow(/artifact/);
     expect(() => verifyRelease({ ...copy, artifacts: { [binding.artifact]: "{}" } })).toThrow(/artifact/);
 });
 
@@ -247,7 +256,8 @@ test("durable submissions cannot recurse through applyAction or through a select
         ontology,
         actions: {
             verify: {
-                workflow: ({ parameters, applyAction }) => {
+                component: workflowAction,
+                run: ({ parameters, applyAction }) => {
                     applyAction("process", parameters);
                 },
             },
@@ -257,7 +267,8 @@ test("durable submissions cannot recurse through applyAction or through a select
         ontology,
         actions: {
             process: {
-                workflow: ({ forEach }) => {
+                component: workflowAction,
+                run: ({ forEach }) => {
                     forEach(pending, { actionType: "verify" });
                 },
             },

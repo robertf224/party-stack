@@ -1,6 +1,6 @@
 import { immutableDefinition, type ModuleRelease } from "@party-stack/ontology-spec";
 import { compileEffectSchemas } from "@party-stack/ontology-spec/effect";
-import { setAtPath, userObjectName } from "@party-stack/ontology-spec/utils";
+import { patchAtPath, userObjectName } from "@party-stack/ontology-spec/utils";
 import {
     ontologyDefinitionContractSignature,
     ontologyDefinitionContractHash,
@@ -615,7 +615,7 @@ const makeOwnedCore = Effect.fnUntraced(function* (
                                     "Patch paths cannot be empty."
                                 );
                             value = yield* Effect.try({
-                                try: () => setAtPath(value!, patch.path, patch.value),
+                                try: () => patchAtPath(value!, patch.path, patch.value),
                                 catch: (cause) =>
                                     fault("patch", "InvalidRequest", "Invalid patch path.", cause),
                             });

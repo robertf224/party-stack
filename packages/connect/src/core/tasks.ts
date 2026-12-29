@@ -7,6 +7,7 @@ import {
     type ObjectParameter,
 } from "@party-stack/ontology-spec/program";
 import { and, eq, ne, lte, now, queryBuilder } from "@party-stack/ontology-spec/query";
+import { workflowAction } from "@party-stack/ontology-subscriptions";
 import { connectSchema } from "../spec/index.js";
 
 export const taskType = s.objectType({
@@ -72,7 +73,8 @@ export const renewals = implementation({
     indexes: ({ ordered }) => ({ renewals: ordered("OAuthConnection", (c) => [c.renewAt]) }),
     actions: {
         renewConnection: {
-            workflow: ({ parameters, applyAction }) => {
+            component: workflowAction,
+            run: ({ parameters, applyAction }) => {
                 applyAction("renewCredential", parameters);
             },
         },

@@ -76,7 +76,7 @@ function checkRequirements(module: ReleaseManifest) {
                       "artifact" in binding ||
                       "export" in binding
                     : !specified(binding.artifact) ||
-                      (binding.kind !== "workflow" && !specified(binding.export)))
+                      (binding.kind !== "component" && !specified(binding.export)))
             )
                 throw new Error("Unknown or invalid action implementation " + name + ".");
         }

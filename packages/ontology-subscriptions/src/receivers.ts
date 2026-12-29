@@ -8,10 +8,10 @@ import {
     type QueryWrites,
 } from "@party-stack/ontology-backend/query";
 import {
-    analyzeWorkflow,
+    analyzeDelivery,
     cloneDefinition,
     type OntologyIR,
-    type WorkflowProgram,
+    type DeliveryPlan,
     type ModuleRelease,
 } from "@party-stack/ontology-spec";
 import { compileEffectSchemas, compileEffectStruct } from "@party-stack/ontology-spec/effect";
@@ -30,32 +30,33 @@ import {
     sourceIssue,
     type SubscriptionSource,
 } from "./delivery.js";
-import { fingerprint } from "./identity.js";
 import {
     invalid,
     type Definition,
-    type WorkflowStore,
-    workflowStore,
+    type DeliveryStore,
+    deliveryStore,
     type Run,
-    type WorkflowState,
+    type DeliveryState,
     type WorkItem,
-} from "./workflowStore.js";
+} from "./deliveryStore.js";
+import { fingerprint } from "./identity.js";
+import { decodeDelivery } from "./ledger.js";
+import type { Submission } from "./events.js";
 import type { QuerySnapshot } from "./types.js";
-import type { Submission } from "./workflowOntology.js";
 import type { UserId } from "@party-stack/ontology-spec/utils";
 
 type Values = Record<string, unknown>;
-type Plan = ReturnType<typeof analyzeWorkflow> & Pick<Definition, "functions">;
-type Step = Plan["steps"][number];
+type Plan = { receivers: ReturnType<typeof analyzeDelivery> } & Pick<Definition, "functions">;
+type Step = Plan["receivers"][number]["request"];
 type Waiting = Extract<Step, { kind: "waitFor" }>;
 type Batch = Extract<Step, { kind: "forEach" }>;
 type DispatchStep = Extract<Step, { kind: "applyAction" | "call" }> | Batch;
 type PlanRow = Record<string, unknown>;
 
-export type WorkflowOptions = SubscriptionSource & {
+export type DeliveryOptions = SubscriptionSource & {
     readonly ir: OntologyIR;
 };
-export interface HostedWorkflows {
+export interface HostedDeliveries {
     /** Host-selected capabilities relevant to a pending function call. */
     readonly environments?: Readonly<Record<string, string>>;
     readonly functions: ModuleRelease["manifest"]["implementation"]["functions"];
@@ -64,12 +65,12 @@ export interface HostedWorkflows {
     readonly owner: NonNullable<SubscriptionSource["owner"]>;
     readonly forUser: (user: UserId) => Pick<SubscriptionSource, "backend" | "maintain">;
 }
-export interface WorkflowRunner {
-    readonly start: <P extends Values>(
-        program: WorkflowProgram<P>,
-        request: { readonly id: string; readonly parameters: NoInfer<P>; readonly submission?: Submission }
-    ) => Effect.Effect<WorkflowState, BackendError | RuntimeError | OntologyStorageError>;
-    readonly state: (id: string) => Effect.Effect<WorkflowState | undefined, BackendError>;
+export interface DeliveryRunner {
+    readonly start: (
+        program: DeliveryPlan<unknown>,
+        request: { readonly id: string; readonly parameters: Values; readonly submission?: Submission }
+    ) => Effect.Effect<DeliveryState, BackendError | RuntimeError | OntologyStorageError>;
+    readonly state: (id: string) => Effect.Effect<DeliveryState | undefined, BackendError>;
 }
 
 function fanout(step: Batch, rows: readonly PlanRow[]): WorkItem[] {
@@ -78,7 +79,7 @@ function fanout(step: Batch, rows: readonly PlanRow[]): WorkItem[] {
         const raw = row[step.key];
         const key = step.keyType === "integer" ? (Number.isSafeInteger(raw) ? String(raw) : undefined) : raw;
         if (typeof key !== "string" || !key || keys.has(key))
-            throw new TypeError("Expected unique keys in a workflow selection.");
+            throw new TypeError("Expected unique keys in a delivery selection.");
         keys.add(key);
         return {
             key,
@@ -97,16 +98,16 @@ const inputsFor = (step: Waiting | Batch, values: Values) =>
           )
         : undefined;
 
-export const workflowScope = (identity: string, ir: OntologyIR) => fingerprint([identity, ir.id]);
+export const deliveryScope = (identity: string, ir: OntologyIR) => fingerprint([identity, ir.id]);
 
 /** The scheduling authority is a subscription over the private execution ontology.
  * A caller can close this scope at any instruction and reopen from durable state. */
-export const makeWorkflowRunner = (options: WorkflowOptions) => activateWorkflows(options);
-export const activateWorkflows = Effect.fn("Workflow.activate")(function* (
-    options: WorkflowOptions | HostedWorkflows,
-    existing?: WorkflowStore
+export const makeDeliveryRunner = (options: DeliveryOptions) => activateDeliveries(options);
+export const activateDeliveries = Effect.fn("Delivery.activate")(function* (
+    options: DeliveryOptions | HostedDeliveries,
+    existing?: DeliveryStore
 ): Effect.fn.Return<
-    WorkflowRunner,
+    DeliveryRunner,
     BackendError | RuntimeError | OntologyStorageError,
     Runtime | Scope.Scope
 > {
@@ -118,7 +119,7 @@ export const activateWorkflows = Effect.fn("Workflow.activate")(function* (
     }
     const recheckMs = hosted ? undefined : options.recheckMs;
     const safeWindow = receiptWindow(options);
-    const scope = workflowScope(identity, ir);
+    const scope = deliveryScope(identity, ir);
     const sourceId = hosted ? options.owner.sourceId : options.backend.sourceId;
     const contract = fingerprint([sourceId, ontologyDefinitionContractSignature(ir)]);
     // Pin each function independently. A substitution can block a pending
@@ -132,25 +133,25 @@ export const activateWorkflows = Effect.fn("Workflow.activate")(function* (
                 : undefined;
         return fingerprint(env ? [fn, env] : fn);
     };
-    const versions = (program: WorkflowProgram<unknown>) => {
+    const versions = (program: DeliveryPlan<unknown>) => {
         if (!hosted) return;
-        const calls = program.steps.flatMap((s) => {
+        const calls = Object.values(program.receivers).flatMap(({ request: s }) => {
             if (s.kind !== "call") return [];
             const version = binding(s.function);
-            if (!version) throw new TypeError("Unbound workflow function.");
+            if (!version) throw new TypeError("Unbound delivery function.");
             return [[s.function, version] as const];
         });
         return calls.length ? Object.fromEntries(calls) : undefined;
     };
     const revisionOf = ({ contract, program, functions }: Definition) =>
         fingerprint(functions ? [contract, program, functions] : [contract, program]);
-    const store = existing ?? (yield* workflowStore(scope));
+    const store = existing ?? (yield* deliveryStore(scope));
     const cache = new Map<string, Plan>();
-    const start: WorkflowRunner["start"] = (program, request) =>
+    const start: DeliveryRunner["start"] = (program, request) =>
         Effect.gen(function* () {
             const { id, parameters } = request;
             const user = yield* CurrentUser;
-            if (hosted && user === undefined) return yield* invalid("Expected a workflow submitter.");
+            if (hosted && user === undefined) return yield* invalid("Expected a delivery submitter.");
             if (!id.trim()) return yield* invalid("Choose a stable run id.");
             const prepared = yield* Effect.try({
                 try: () => {
@@ -158,7 +159,7 @@ export const activateWorkflows = Effect.fn("Workflow.activate")(function* (
                     const functions = versions(frozen);
                     const definition = { contract, program: frozen, ...(functions && { functions }) };
                     const revision = revisionOf(definition);
-                    const plan = { ...analyzeWorkflow(ir, frozen), functions };
+                    const plan = { receivers: analyzeDelivery(ir, frozen), functions };
                     const schema = Schema.toEncoded(compileEffectStruct(ir, frozen.parameters));
                     const values = Schema.decodeUnknownSync(schema)(parameters, {
                         onExcessProperty: "error",
@@ -171,7 +172,7 @@ export const activateWorkflows = Effect.fn("Workflow.activate")(function* (
                         plan,
                     };
                 },
-                catch: () => invalid("Invalid workflow program or parameters."),
+                catch: () => invalid("Invalid delivery program or parameters."),
             });
             const { revision, definition, values, input, plan } = prepared;
             if (cache.size >= 64) cache.clear();
@@ -183,15 +184,17 @@ export const activateWorkflows = Effect.fn("Workflow.activate")(function* (
         if (plan) return plan;
         const definition = yield* store.definition(key);
         if (!definition || definition.contract !== contract || revisionOf(definition) !== key) return;
-        const parsed = yield* Effect.result(Effect.try(() => analyzeWorkflow(ir, definition.program)));
+        const parsed = yield* Effect.result(
+            Effect.try(() => analyzeDelivery(ir, decodeDelivery(ir, definition.program)))
+        );
         if (parsed._tag === "Failure") return;
         if (cache.size >= 64) cache.clear();
-        const restored = { ...parsed.success, functions: definition.functions };
+        const restored = { receivers: parsed.success, functions: definition.functions };
         cache.set(key, restored);
         return restored;
     });
 
-    const finish = (run: Run, status: "failed" | "uncertain", failure: WorkflowState["failure"]) =>
+    const finish = (run: Run, status: "failed" | "uncertain", failure: DeliveryState["failure"]) =>
         store.update({ ...run, status, deadline: undefined, failure });
     const failed = Effect.fnUntraced(function* (
         run: Run,
@@ -218,8 +221,11 @@ export const activateWorkflows = Effect.fn("Workflow.activate")(function* (
             failure: error.kind,
         });
     });
-    const advance = Effect.fnUntraced(function* (plan: Plan, run: Run, values = run.values) {
-        const step = run.step + 1;
+    const advance = Effect.fnUntraced(function* (plan: Plan, run: Run, values = run.values, expired = false) {
+        const receiver = plan.receivers[run.step]!;
+        const matched = !expired && receiver.request.kind === "waitFor";
+        const next = expired ? receiver.timeout : receiver.then;
+        const step = next ?? plan.receivers.length;
         const advanced = {
             ...run,
             step,
@@ -230,21 +236,37 @@ export const activateWorkflows = Effect.fn("Workflow.activate")(function* (
             started: undefined,
             failure: undefined,
         };
-        if (step < plan.steps.length)
-            return yield* store.update({
-                ...advanced,
-                status: "pending",
-                deadline: yield* Clock.currentTimeMillis,
-            });
-        const output = yield* Effect.result(Effect.try(() => plan.result?.(values)));
+        if (next !== undefined)
+            return yield* store.update(
+                {
+                    ...advanced,
+                    status: "pending",
+                    deadline: yield* Clock.currentTimeMillis,
+                },
+                undefined,
+                undefined,
+                matched
+            );
+        const output = yield* Effect.result(Effect.try(() => receiver.output?.(values)));
         if (output._tag === "Failure") return yield* finish(advanced, "failed", "InvalidProgram");
-        return yield* store.update({
-            ...advanced,
-            status: "completed",
-            result: output.success,
-            deadline: undefined,
-        });
+        return yield* store.update(
+            {
+                ...advanced,
+                status: "completed",
+                result: output.success,
+                deadline: undefined,
+            },
+            undefined,
+            undefined,
+            matched
+        );
     });
+    // Expiry and matching race for the same receipt version. A timeout
+    // receiver must not signal a positive match to other subscribers.
+    const expired = (plan: Plan, run: Run) =>
+        plan.receivers[run.step]?.timeout !== undefined
+            ? advance(plan, run, run.values, true)
+            : finish(run, "failed", "Timeout");
     const timeout = (step: Waiting, run: Run) =>
         step.timeoutMs === undefined
             ? undefined
@@ -269,13 +291,13 @@ export const activateWorkflows = Effect.fn("Workflow.activate")(function* (
             )
                 return yield* advance(plan, run);
             if (until !== undefined && until <= (yield* Clock.currentTimeMillis))
-                return yield* finish(run, "failed", "Timeout");
+                return yield* expired(plan, run);
             const dependencies = yield* queryInterests(ir, step.query, inputs, run.user);
             const observation = yield* store.listen(run, dependencies, key);
             if (!observation) return false;
             if (observation.kind === "matched")
                 return yield* until !== undefined && until <= observation.at
-                    ? finish(run, "failed", "Timeout")
+                    ? expired(plan, run)
                     : advance(plan, run);
             if (observation.kind !== "read")
                 return yield* store.update({
@@ -286,7 +308,7 @@ export const activateWorkflows = Effect.fn("Workflow.activate")(function* (
                     failure: undefined,
                 });
         } else if (until !== undefined && until <= (yield* Clock.currentTimeMillis))
-            return yield* finish(run, "failed", "Timeout");
+            return yield* expired(plan, run);
         const project = (value: Values) => value[step.name] as PlanRow[];
         const source = planRead(backend.query, ir, step.query, project, inputs);
         const read = Effect.gen(function* (): Effect.fn.Return<
@@ -316,7 +338,7 @@ export const activateWorkflows = Effect.fn("Workflow.activate")(function* (
         if (!Array.isArray(rows)) return yield* finish(run, "failed", "InvalidResponse");
         const now = yield* Clock.currentTimeMillis;
         if (step.kind === "waitFor") {
-            if (until !== undefined && until <= now) return yield* finish(run, "failed", "Timeout");
+            if (until !== undefined && until <= now) return yield* expired(plan, run);
             if (rows.length) return yield* advance(plan, run);
             const wake = Math.min(
                 next ?? Infinity,
@@ -397,7 +419,11 @@ export const activateWorkflows = Effect.fn("Workflow.activate")(function* (
                 })
             );
             if (decoded._tag === "Failure") return yield* finish(running, "uncertain", "InvalidResponse");
-            return yield* advance(plan, running, { ...run.values, [step.result]: decoded.success });
+            return yield* advance(
+                plan,
+                running,
+                step.result ? { ...run.values, [step.result]: decoded.success } : run.values
+            );
         }
         const reply = yield* Effect.result(
             dispatchAction(backend, { id, name, parameters }, run.dispatch && marker, owner)
@@ -428,12 +454,12 @@ export const activateWorkflows = Effect.fn("Workflow.activate")(function* (
         if (resolved.success <= (yield* Clock.currentTimeMillis)) return yield* advance(plan, run);
         return yield* store.update({ ...run, status: "sleeping", deadline: resolved.success });
     });
-    const resume = Effect.fn("Workflow.resume")(function* (row: { id: string; version: number }) {
+    const resume = Effect.fn("Delivery.resume")(function* (row: { id: string; version: number }) {
         const claim = yield* store.claim(row);
         if (!claim) return;
         const { run } = claim;
         const plan = yield* planFor(run.program);
-        const step = plan?.steps[run.step];
+        const step = plan?.receivers[run.step]?.request;
         if (!plan || !step)
             return yield* finish(run, run.dispatch ? "uncertain" : "failed", "ContractChanged");
         if (
@@ -456,6 +482,7 @@ export const activateWorkflows = Effect.fn("Workflow.activate")(function* (
     const session = yield* Scope.fork(yield* Effect.scope);
     yield* Effect.gen(function* () {
         if (owner) yield* store.observe(owner);
+        yield* store.recover;
         yield* store.activate(resume);
     }).pipe(
         Scope.provide(session),

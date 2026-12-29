@@ -14,7 +14,7 @@ import { structFields } from "../adapter/structFields.js";
 import { arrayProperties, exactSubsetFilter, nullFreeProperties } from "../adapter/subsetFilter.js";
 import type { ObjectSet } from "@osdk/foundry.ontologies";
 
-type UnsupportedReason = "workflow" | "policy" | "clock" | "shape" | "filter" | "action" | "identity";
+type UnsupportedReason = "component" | "policy" | "clock" | "shape" | "filter" | "action" | "identity";
 export type MonitorPlan = {
     readonly name: string;
     readonly release: string;
@@ -99,7 +99,7 @@ export const compileMonitor = Effect.fn("Foundry.compileMonitor")(function* (
     if (rule.kind !== "onSchedule" && (rule.kind !== "onEnter" || rule.includeExisting))
         return unsupported("shape");
     const { action } = rule;
-    if (manifest.implementation.actions?.[action.name]?.kind === "workflow") return unsupported("workflow");
+    if (manifest.implementation.actions?.[action.name]?.kind === "component") return unsupported("component");
     if (Object.hasOwn(manifest.implementation.actions ?? {}, action.name)) return unsupported("action");
     if (rule.kind === "onSchedule") {
         const cron = intervalCron(rule.intervalMs);

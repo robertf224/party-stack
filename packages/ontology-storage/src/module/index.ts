@@ -65,4 +65,4 @@ export {
 
 export { planComposition, type CompositionPlan } from "./composition.js";
 
-export { readProgram } from "./release.js";
+export { readEntry, readComponent } from "./release.js";

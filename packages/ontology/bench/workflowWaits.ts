@@ -1,7 +1,3 @@
-/// <reference types="node" />
-// node bench/workflowWaits.ts [runs=1000] [distinct gates=1]
-// Measure activation and the work triggered by an unrelated edit, an
-// invalidation with no match, and a real match separately.
 import { deepStrictEqual, equal, ok } from "node:assert/strict";
 import { CurrentUser } from "@party-stack/ontology-backend/policy";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
@@ -9,6 +5,11 @@ import { activateModule, openModuleOutput } from "@party-stack/ontology-host/pro
 import { schema as s, implementation } from "@party-stack/ontology-spec";
 import { and, eq } from "@party-stack/ontology-spec/query";
 import { buildModule } from "@party-stack/ontology-storage/module";
+/// <reference types="node" />
+// node bench/workflowWaits.ts [runs=1000] [distinct gates=1]
+// Measure activation and the work triggered by an unrelated edit, an
+// invalidation with no match, and a real match separately.
+import { workflowAction } from "@party-stack/ontology-subscriptions";
 import { Platform, Runtime, type MakeAlarm } from "@party-stack/runtime";
 import { Effect } from "effect";
 import { makePlatform, type StatementStats } from "./harness.ts";
@@ -41,7 +42,8 @@ const release = buildModule(
         ontology,
         actions: {
             wait: {
-                workflow: ({ parameters, query, waitFor }) => {
+                component: workflowAction,
+                run: ({ parameters, query, waitFor }) => {
                     waitFor(
                         query
                             .from({ g: "Gate" })

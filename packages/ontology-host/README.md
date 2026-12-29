@@ -179,12 +179,15 @@ the module. Here `process`, `assign` and `archive` each accept `{ ticket }`.
 ```ts
 import { implementation } from "@party-stack/ontology-spec";
 import { and, eq } from "@party-stack/ontology-spec/query";
+import { workflows } from "@party-stack/ontology-subscriptions";
 
+const jobs = workflows();
 const support = implementation({
     ontology,
     actions: {
         process: {
-            workflow: ({ query, parameters, applyAction, waitFor, sleep }) => {
+            component: jobs.action,
+            run: ({ query, parameters, applyAction, waitFor, sleep }) => {
                 applyAction("assign", parameters);
                 sleep(60_000);
                 waitFor(
@@ -203,8 +206,10 @@ const support = implementation({
 const { result } = await app.actions.process({ ticket: "123" });
 ```
 
-The callback builds a portable program at authoring time. The host lists the
-actions in `plan.nodes[i].workflows`. Normal policy checks control who may
+The module compiles the callback into portable delivery requests. Its own
+actions maintain a private activity log. A release pins the component and
+the requested deliveries separately. The host lists the actions in
+`plan.nodes[i].deferredActions`. Normal policy checks control who may
 start one. Each step uses the submitter’s current authority. A service account
 can start a run by authenticating and invoking the action itself.
 The receipt and run are written in one transaction. A retry with the same

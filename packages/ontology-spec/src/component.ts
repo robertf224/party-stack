@@ -1,0 +1,109 @@
+import * as s from "./author.js";
+import { analyzeDelivery, type DeliveryPlan } from "./delivery.js";
+import { checkArguments } from "./invocations.js";
+import { cloneDefinition } from "./ir/clone.js";
+import type { ModuleExports } from "./composition.js";
+import type { OntologyIR, FieldDef } from "./ir/index.js";
+import type { OntologyDefinition } from "./model.js";
+import type { OntologyImplementation } from "./module.js";
+import type { ProgramScope } from "./workflow.js";
+
+/** Private state is an ordinary, independently versioned ontology. Only the
+ * selected read contract is addressable. A callback can edit its own state
+ * through portable actions. No callback receives the parent's transaction. */
+export interface PrivateComponent {
+    readonly name: string;
+    readonly state?: Pick<OntologyImplementation, "ontology" | "version" | "indexes" | "migrations">;
+    readonly exports?: Pick<ModuleExports, "objectTypes">;
+    /** Action parameters select fields of the delivery event by name. */
+    readonly receive?: {
+        readonly accepted?: string;
+        readonly changed?: string;
+        readonly batch?: string;
+    };
+}
+
+/** Submission is a public action. The private receiver observes only
+ * deliveries started through this component's own entry points. */
+export interface ComponentEntry {
+    readonly component: PrivateComponent;
+    readonly delivery: DeliveryPlan<unknown>;
+    /** Optional property containing the stable id in the acceptance receipt. */
+    readonly receipt?: string;
+}
+
+export type ActionBody<O extends OntologyDefinition, P> = (
+    scope: ProgramScope<O, P>
+) => Record<string, unknown> | void;
+
+declare const signature: unique symbol;
+export interface ActionBuilder<R> {
+    readonly compile: <O extends OntologyDefinition, P>(
+        ir: OntologyIR,
+        parameters: FieldDef[],
+        run: ActionBody<O, P>
+    ) => ComponentEntry;
+    readonly [signature]?: R;
+}
+
+export function componentAction<K extends string = never>(
+    component: PrivateComponent,
+    build: <O extends OntologyDefinition, P>(
+        ir: OntologyIR,
+        parameters: FieldDef[],
+        run: ActionBody<O, P>
+    ) => DeliveryPlan<unknown>,
+    options?: { readonly receipt?: K }
+): ActionBuilder<[K] extends [never] ? void : Record<K, string>> {
+    return {
+        compile(ir, parameters, run) {
+            const delivery = build(ir, parameters, run);
+            analyzeDelivery(ir, delivery);
+            return cloneDefinition({
+                component,
+                delivery,
+                ...(options?.receipt && { receipt: options.receipt }),
+            });
+        },
+    };
+}
+
+/** The complete, closed set of fields a private action may receive. */
+export const deliveryFields = {
+    id: s.string(),
+    action: s.string(),
+    requestedBy: s.optional(s.string()),
+    status: s.oneOf([
+        "pending",
+        "running",
+        "waiting",
+        "sleeping",
+        "retrying",
+        "completed",
+        "failed",
+        "uncertain",
+    ]),
+    step: s.integer(),
+    steps: s.integer(),
+    attempts: s.integer(),
+    createdAt: s.timestamp(),
+    updatedAt: s.timestamp(),
+    wakeAt: s.optional(s.timestamp()),
+    finishedAt: s.optional(s.timestamp()),
+    failure: s.optional(s.string()),
+};
+
+// Validate the closed event shape at package time. A release cannot add a
+// parameter for private continuation data by naming it on a receiver.
+export function validateComponentReceiver(ir: OntologyIR, handler: string) {
+    const action = ir.actionTypes.find((t) => t.name === handler);
+    if (!action?.logic?.length) throw new TypeError("Missing portable receiver " + handler + ".");
+    const fields = new Map(
+        action.parameters.map(({ name }) => {
+            if (!Object.hasOwn(deliveryFields, name))
+                throw new TypeError("Unknown event parameter " + name + ".");
+            return [name, deliveryFields[name as keyof typeof deliveryFields].ir] as const;
+        })
+    );
+    checkArguments(ir, action.parameters, fields);
+}

@@ -15,7 +15,11 @@ import {
 } from "@party-stack/ontology-backend/policy";
 import { resolveType, userId, type UserId } from "@party-stack/ontology-spec/utils";
 import { contractId, moduleObjects } from "@party-stack/ontology-storage/module";
-import { workflowComponent, manageSubscriptions } from "@party-stack/ontology-subscriptions/hosting";
+import {
+    hasComponentActions,
+    prepareComponents,
+    manageSubscriptions,
+} from "@party-stack/ontology-subscriptions/hosting";
 import { Effect, type Scope } from "effect";
 import {
     projectOntologyBackend,
@@ -28,19 +32,8 @@ import { reconcileObjects } from "./objects.js";
 import type { backgroundEgress, LocalEgress } from "./egress.js";
 import type { ReleaseManifest, ModuleRelease, OntologyIR } from "@party-stack/ontology-spec";
 
-// A trusted component binds the action receipt inside the owner transaction.
-// Activation only receives user-scoped readers for later domain operations.
-const components = [workflowComponent];
 export const requiresPersistence = (manifest: ReleaseManifest) =>
-    subscriptionFields(manifest.ontology).size > 0 || components.some((c) => c.required(manifest));
-
-function prepareActions(input: ModuleRelease, environments?: Readonly<Record<string, string>>) {
-    const prepared = components.map((c) => ({ name: c.name, ...c.prepare(input, environments) }));
-    const handlers = prepared.flatMap((p) => Object.entries(p.mutators));
-    if (new Set(handlers.map(([name]) => name)).size !== handlers.length)
-        throw new TypeError("A single action cannot have two implementations.");
-    return { mutators: Object.fromEntries(handlers), prepared };
-}
+    subscriptionFields(manifest.ontology).size > 0 || hasComponentActions(manifest);
 
 export const checkInstallation = Effect.fnUntraced(function* (
     manifest: ReleaseManifest,
@@ -119,7 +112,7 @@ export const activateModule = Effect.fn("Host.activateModule")(function* (
     const { installation, guard, ...bindings } = options;
     yield* checkInstallation(release.manifest, installation.installedBy);
     const programs = yield* attempt(
-        () => prepareActions(release, guard?.destinations),
+        () => prepareComponents(release, guard?.destinations),
         "Invalid module actions."
     );
     const installed = yield* deploy(release, { ...bindings, mutators: programs.mutators });
@@ -140,7 +133,7 @@ export const activateModule = Effect.fn("Host.activateModule")(function* (
 const activateSubscriptions = Effect.fn("Host.subscriptions")(function* (
     manifest: ReleaseManifest,
     owner: OwnedBackendService,
-    programs: ReturnType<typeof prepareActions>,
+    programs: ReturnType<typeof prepareComponents>,
     installation: Installation,
     guard?: OntologyProjectionOptions["guard"] & { readonly egress?: ReturnType<typeof backgroundEgress> }
 ) {
@@ -261,14 +254,12 @@ const activateSubscriptions = Effect.fn("Host.subscriptions")(function* (
         )
     );
     const resources = new Map<string, InstalledExport>();
-    for (const { name, activate } of programs.prepared) {
-        const outputs = yield* protect(activate(identity([name, address]), { owner, forUser: sourceFor }));
-        for (const output of outputs) {
-            const id = output.surface.id;
-            if (!id || resources.has(id))
-                return yield* failure("InvalidConfiguration", "Missing or duplicate module export.");
-            resources.set(id, output);
-        }
+    const outputs = yield* protect(programs.activate(address, { owner, forUser: sourceFor }));
+    for (const output of outputs) {
+        const id = output.surface.id;
+        if (!id || resources.has(id))
+            return yield* failure("InvalidConfiguration", "Missing or duplicate module export.");
+        resources.set(id, output);
     }
     return resources;
 }, outsideSession);
