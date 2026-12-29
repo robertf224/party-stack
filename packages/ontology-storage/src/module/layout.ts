@@ -5,6 +5,7 @@ import { ontologyDefinitionSignature } from "../definition.js";
 import { configurationError, DefinitionMismatch, OntologyStorageError } from "../errors.js";
 import { Table } from "../model.js";
 import { compiledModel, makeStorageModel } from "../ontology/model.js";
+import { supportedRevision } from "./components.js";
 import { fingerprint, schemaRevision } from "./identity.js";
 import { compileUpgradePlan } from "./plan.js";
 import type { StorageLayout, StorageModel } from "../ontology/model.js";
@@ -74,6 +75,7 @@ export function moduleIdentity(module: ReleaseManifest) {
         module.implementation,
         module.indexes ?? [],
         module.migrations ?? [],
+        ...(module.components ? [{ components: module.components }] : []),
         ...(module.objects ? [{ objects: module.objects }] : []),
         ...(module.version !== undefined || module.imports !== undefined
             ? [module.version, module.imports]
@@ -115,10 +117,7 @@ const portableModel = Effect.fnUntraced(function* (
     return yield* makeStorageModel({ namespace, ir, schemas, layout });
 });
 
-export const revisionOf = (module: ReleaseManifest, revision: string): OntologyRevision | undefined =>
-    module.revision === revision
-        ? module
-        : module.migrations?.find((t) => t.from.revision === revision)?.from;
+export const revisionOf = supportedRevision;
 
 /** Only a bijective, same-type field rename can cross this boundary without
  * rewriting the data. Even an explicit, invertible cast might change ordering.
@@ -217,7 +216,7 @@ export const prepareInstallation = Effect.fn("Module.prepare")(function* (
     let from: OntologyRevision = module;
     let source: Installation["model"] | undefined;
     if (previous) {
-        const stored = revisionOf(module, previous.revision);
+        const stored = yield* checked(() => revisionOf(module, previous.revision));
         if (
             !stored ||
             (yield* checked(() => fingerprint(ontologyDefinitionSignature(stored.ontology)))) !==
@@ -240,7 +239,7 @@ export const prepareInstallation = Effect.fn("Module.prepare")(function* (
             );
     } else if (stamp !== undefined) {
         for (const revision of request.adopt ?? []) {
-            const candidate = revisionOf(module, revision);
+            const candidate = yield* checked(() => revisionOf(module, revision));
             if (!candidate)
                 return yield* configurationError("module", `Unknown adoption revision ${revision}.`);
             const model = yield* portableModel(namespace, candidate.ontology);
@@ -354,6 +353,13 @@ export const fence = Effect.fnUntraced(function* (tx: Transaction, prepared: Pre
 /** Immutable identities used at both deployment admission and physical installation. */
 export function moduleLineage(module: ReleaseManifest): ReadonlyMap<string, string> {
     const entries = new Map<string, string>();
+    for (const [slot, component] of Object.entries(module.components ?? {})) {
+        const lineage = moduleLineage({
+            ...component,
+            revision: component.revision ?? schemaRevision(component.ontology),
+        });
+        for (const [key, digest] of lineage) entries.set(JSON.stringify([slot, key]), digest);
+    }
     const edges = module.migrations ?? [];
     for (const [index, edge] of edges.entries()) {
         const next = edges[index + 1]?.from ?? module;

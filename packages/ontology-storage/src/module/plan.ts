@@ -9,6 +9,7 @@ import { Schema } from "effect";
 import { ontologyDefinitionSignature } from "../definition.js";
 import { indexesForModule } from "../query/indexes.js";
 import { planActions } from "./actions.js";
+import { componentPath } from "./components.js";
 import { compileFields, named, requireKeys } from "./fields.js";
 import { schemaRevision } from "./identity.js";
 import { moduleObjects } from "./objects.js";
@@ -200,7 +201,11 @@ export interface UpgradePlan {
  * The retained definition must agree, including identities omitted by a wire-only hash. */
 export function compileUpgradePlan(request: ReleaseManifest, installed: OntologyRevision): UpgradePlan {
     const module = immutableDefinition(request);
-    const edges = module.migrations ?? [];
+    const edges = module.components
+        ? componentPath(module, installed.revision, (part) => {
+              compileUpgradePlan(part, part);
+          })
+        : (module.migrations ?? []);
     const revisions = [
         ...edges.map((edge) => edge.from),
         { revision: module.revision, ontology: module.ontology },

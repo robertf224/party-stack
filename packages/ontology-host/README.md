@@ -512,12 +512,42 @@ const graph = build(installed.preview);
 require a package version using `{ ontology: tasks, range: "^1.0.0" }`.
 Building the preview includes its dependency but exposes only the projected
 fields. Deploying two graphs separately creates separate installations.
+Use `imports: { source: tasks, http: "egress" }` to require a network
+destination too. Supply the concrete `egress(...)` once at assembly and
+pass it to the specific implementations or adapters that use it.
+
+A managed declaration can refer to previously declared objects by key.
+
+```ts
+const team = implementation({
+    ontology: directory,
+    objects(add) {
+        const manager = add("Employee", { id: "lead", managers: [] });
+        add("Employee", { id: "dev", managers: [{ account: manager }] });
+    },
+});
+```
+
+The callback runs when authoring the implementation. The release contains
+ordinary values. The host infers dependencies from object references,
+including references in lists and structs, and calls lifecycle actions as
+the installer. A reference cycle among new objects or a dangling reference
+to a removed object aborts reconciliation. Remove dependents first or remove
+the whole set together.
 
 ### One transaction or independent providers
 
 Use `owned(compose({ id: "workspace", imports: { directory, tasks } }))`
 to combine unplaced local implementations. The owner shares a transaction,
-journal, receipt table and migration history. Combine disjoint schemas first,
+journal and receipt table. Each slot retains its own migration history.
+The owner plans from the versions installed together and activates the
+result in a single generation. Keep slot names stable. An unknown revision,
+removing a component or renaming its slot fails closed. A standalone owner
+can adopt components if its ID and revision identify a single retained
+schema. [This upgrade test](src/componentHistory.test.ts) adds an independent
+component to a running app, then changes the original component's schema.
+
+Combine disjoint schemas first,
 then choose storage and project the public surface. Use plain `compose` to
 query separately placed stores. A join across those stores has no common
 transaction.

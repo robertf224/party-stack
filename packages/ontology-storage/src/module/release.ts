@@ -79,7 +79,12 @@ const functions = Schema.Record(
     ])
 );
 const projections = Schema.optional(
-    Schema.Record(Schema.String, Schema.Union([Schema.Literal(false), ExpressionSchema]))
+    Schema.Record(
+        Schema.String,
+        Schema.Union([Schema.Literal(false), ExpressionSchema]).pipe(
+            Schema.refine((value) => value === false || value.kind === "struct")
+        )
+    )
 );
 const revision = { ontology: OntologyIRSchema, revision: text };
 export const packageVersion = text.check(
@@ -146,6 +151,17 @@ const workflow = Schema.Struct({
     result: Schema.optional(ExpressionSchema),
 });
 const objectValues = Schema.Record(text, Schema.Array(Schema.Record(text, Schema.Unknown)));
+const migrations = Schema.optional(
+    Schema.Array(
+        Schema.Struct({
+            id: text,
+            from: Schema.Struct(revision),
+            to: Schema.optional(text),
+            objects: projections,
+            actions: projections,
+        })
+    )
+);
 const common = {
     objects: Schema.optional(
         Schema.Union([
@@ -174,14 +190,14 @@ const common = {
             ])
         )
     ),
-    migrations: Schema.optional(
-        Schema.Array(
+    migrations,
+    components: Schema.optional(
+        Schema.Record(
+            text,
             Schema.Struct({
-                id: text,
-                from: Schema.Struct(revision),
-                to: Schema.optional(text),
-                objects: projections,
-                actions: projections,
+                ontology: OntologyIRSchema,
+                revision: Schema.optional(text),
+                migrations,
             })
         )
     ),
@@ -374,6 +390,7 @@ export function buildModule<IR extends OntologyIR>(input: OntologyImplementation
                 ),
             }),
         ...(migrations?.length && { migrations }),
+        ...(module.components && { components: module.components }),
         ...(indexes?.length && { indexes }),
         ...(objects && { objects }),
         // Preserve release identities for function-only implementations.

@@ -1,5 +1,5 @@
 import { compileEffectSchemas } from "@party-stack/ontology-spec/effect";
-import { compileUpgradePlan } from "@party-stack/ontology-storage/module";
+import { compileUpgradePlan, supportedRevision } from "@party-stack/ontology-storage/module";
 import { Context, Effect, Schema } from "effect";
 import { BackendError } from "./errors.js";
 import { makeOntologyBackend, objectDocument, objectRead, queryHandler } from "./query.js";
@@ -60,10 +60,10 @@ export function revisionHistory(installation: Installation, custom: ReadonlySet<
     const plans = new Map<string, UpgradePlan>();
     const parameters = new Map<string, ReturnType<typeof compileEffectSchemas>["actionParameterSchemas"]>();
     const resolve = (revision: string) => {
-        const from = module.migrations?.find((t) => t.from.revision === revision)?.from;
-        if (!from) throw new Error("This revision is no longer supported.");
         let plan = plans.get(revision);
         if (!plan) {
+            const from = supportedRevision(module, revision);
+            if (!from) throw new Error("This revision is no longer supported.");
             plan = compileUpgradePlan(module, from);
             plans.set(revision, plan);
         }

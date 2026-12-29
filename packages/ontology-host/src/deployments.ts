@@ -3,6 +3,9 @@ import { immutableDefinition } from "@party-stack/ontology-spec";
 import { digestBytesSync } from "@party-stack/ontology-storage/blobs";
 import {
     compositionPlan,
+    supportedRevision,
+    compileUpgradePlan,
+    moduleIdentity,
     moduleLineage,
     decodeGraph,
     encodeGraph,
@@ -148,7 +151,7 @@ export function makeDeployments(tables: TablesService) {
                     // Updating the implementation in place keeps the instance address.
                     ...(impl.kind === "adapter" ? ["name" in impl ? impl.name : null] : []),
                 ]),
-                revision: manifest?.revision,
+                manifest,
                 identities,
             };
         });
@@ -166,7 +169,7 @@ export function makeDeployments(tables: TablesService) {
                         identity([previous.adapters, previous.egress]) === identity([adapters, egress])
                     )
                         return { previous, result: { ...previous, changed: false } };
-                    for (const { id, key, revision, identities } of shapes) {
+                    for (const { id, key, manifest, identities } of shapes) {
                         const path = JSON.stringify([name, id]);
                         const history = yield* tx.get(histories, path, { forUpdate: apply });
                         if (history && history.key !== key)
@@ -176,14 +179,29 @@ export function makeDeployments(tables: TablesService) {
                             );
                         const revisions = new Set(history?.revisions);
                         const recorded = { ...history?.identities };
-                        if (revision) {
-                            for (const prior of revisions)
-                                if (!identities.has("revision:" + prior))
-                                    return yield* failure(
-                                        "SchemaMismatch",
-                                        "Missing migration from an installed revision of " + id
-                                    );
-                            revisions.add(revision);
+                        if (manifest) {
+                            for (const prior of revisions) {
+                                const key = "revision:" + prior;
+                                if (identities.has(key)) continue;
+                                // Each dormant tenant can be on a different
+                                // composition. Validate only installed paths.
+                                const priorDefinition = yield* Effect.try({
+                                    try: () => {
+                                        const from = supportedRevision(manifest, prior);
+                                        if (!from) throw new TypeError("Unknown revision.");
+                                        compileUpgradePlan(manifest, from);
+                                        return moduleIdentity(from).definition;
+                                    },
+                                    catch: (cause) =>
+                                        failure(
+                                            "SchemaMismatch",
+                                            "Missing migration from an installed revision of " + id,
+                                            cause
+                                        ),
+                                });
+                                identities.set(key, priorDefinition);
+                            }
+                            revisions.add(manifest.revision);
                         }
                         for (const [entry, value] of identities) {
                             if (Object.hasOwn(recorded, entry) && recorded[entry] !== value)

@@ -243,6 +243,10 @@ const directory = s.ontology({
     id: "directory",
     objectTypes: { Employee: s.objectType({ primaryKey: "id", properties: directoryFields }) },
     actionTypes: (scope) => ({
+        removeEmployee: s.actionType({
+            parameters: { employee: scope.objectReference("Employee") },
+            program: ({ employee }) => [deleteObject(employee)],
+        }),
         hire: s.actionType({
             parameters: directoryFields,
             program: (args) => [scope.createObject("Employee", args)],
@@ -270,7 +274,7 @@ it.effect(
             yield* site.deploy("people", employees(true), installer);
             const open = (yield* site.bind("people", directory)).get(installer);
             expect(yield* Effect.flip(open)).toMatchObject({
-                message: "Cannot install cyclic managed object references.",
+                message: "Cannot install cyclic or dangling managed object references.",
             });
             yield* site.deploy("people", employees(false), installer);
             const { backend } = yield* open;
@@ -280,5 +284,43 @@ it.effect(
                 managers: [{ account: "c" }],
                 note: "director",
             });
+        }).pipe(Effect.provide(platform))
+);
+
+it.effect(
+    "managed declarations return typed keys, reject abandoned targets, and release the graph",
+    ({ expect }) =>
+        Effect.gen(function* () {
+            const staff = implementation({
+                ontology: directory,
+                objects(add) {
+                    const manager = add("Employee", { id: "a", managers: [] });
+                    add("Employee", { id: "z", managers: [{ account: manager }] });
+                    if (false) {
+                        // @ts-expect-error References use the declared key type.
+                        const wrong: number = manager;
+                        // @ts-expect-error Required fields come from the destination type.
+                        add("Employee", { id: "broken" });
+                        // @ts-expect-error The destination must exist.
+                        add("Typo", { id: "no" });
+                        expect(wrong).toBe(1);
+                    }
+                },
+            });
+            const site = yield* host;
+            yield* site.deploy("staff", build(staff), installer);
+            const open = (yield* site.bind("staff", directory)).get(installer);
+            const query = Effect.flatMap(open, ({ backend }) => backend.query(objectSubset("Employee")));
+            expect((yield* query).rows).toHaveLength(2);
+            const dangling = implementation({
+                ontology: directory,
+                objects: { Employee: [{ id: "z", managers: [{ account: "a" }] }] },
+            });
+            yield* site.deploy("staff", build(dangling), installer);
+            expect((yield* Effect.flip(open)).message).toContain("dangling");
+            yield* site.deploy("staff", build(staff), installer);
+            expect((yield* query).rows).toHaveLength(2);
+            yield* site.deploy("staff", build(implementation({ ontology: directory })), installer);
+            expect((yield* query).rows).toHaveLength(0);
         }).pipe(Effect.provide(platform))
 );

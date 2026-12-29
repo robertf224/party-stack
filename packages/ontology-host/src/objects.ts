@@ -25,10 +25,12 @@ const conflict = () =>
 /** Object keys in a release are canonicalized for hashing. Derive the
  * actual installation order from declared references, including nested
  * values. Existing rows are available immediately, even in a cycle. */
-function orderForInstallation<T extends ModuleObject>(
+type Row = Pick<ModuleObject, "objectType" | "key" | "properties">;
+function orderForInstallation<T extends Row>(
     manifest: ReleaseManifest,
     wanted: ReadonlyMap<string, T>,
-    existing: ReadonlySet<string>
+    existing: ReadonlySet<string>,
+    retiring?: ReadonlySet<string>
 ): Array<[string, T]> {
     const ir = manifest.ontology;
     const properties = new Map(ir.objectTypes.map((t) => [t.name, t.properties]));
@@ -41,6 +43,8 @@ function orderForInstallation<T extends ModuleObject>(
             for (const key of collectReferences(ir, field.type, object.properties[field.name], (leaf, item) =>
                 leaf.kind === "objectReference" ? JSON.stringify([leaf.value.objectType, item]) : undefined
             )) {
+                if (retiring?.has(key))
+                    throw new TypeError("A managed object still refers to a retired row.");
                 if (wanted.has(key) && !existing.has(key)) dependencies.add(key);
             }
         }
@@ -112,20 +116,28 @@ export const reconcileObjects = Effect.fn("Host.objects")(function* (
     yield* owner.storage.transaction((tx) =>
         Effect.gen(function* () {
             const known = yield* tables.query(inventory);
-            const ordered = yield* attempt(
-                () => orderForInstallation(manifest, wanted, new Set(known.map((row) => String(row.key)))),
-                "Cannot install cyclic managed object references."
-            );
+            const retiring = new Map<string, Row>();
+            const existing = new Set<string>();
             for (const { key: id, value: item } of known) {
-                if (wanted.has(String(id))) continue;
+                if (wanted.has(String(id))) {
+                    existing.add(String(id));
+                    continue;
+                }
                 if (manifest.ontology.objectTypes.some((t) => t.name === item.objectType)) {
                     const current = yield* tx.get(item.objectType, item.key, { forUpdate: true });
                     if (!current || identity(current) !== item.installed) return yield* conflict();
-                    yield* apply(item, "deleteObject");
-                    if (yield* tx.get(item.objectType, item.key)) return yield* conflict();
+                    retiring.set(String(id), { ...item, properties: current });
                 }
                 yield* tables.delete(inventory, id);
             }
+            const ordered = yield* attempt(
+                () => orderForInstallation(manifest, wanted, existing, new Set(retiring.keys())),
+                "Cannot install cyclic or dangling managed object references."
+            );
+            const removed = yield* attempt(
+                () => orderForInstallation(manifest, retiring, new Set()).reverse(),
+                "Cannot remove cyclic managed object references."
+            );
             for (const [id, object] of ordered) {
                 const { objectType, key, properties, subscriptions, definitions, desired } = object;
                 const previous = yield* tables.get(inventory, id, { forUpdate: true });
@@ -162,6 +174,13 @@ export const reconcileObjects = Effect.fn("Host.objects")(function* (
                     installed: identity(installed),
                     definitions,
                 });
+            }
+            // Move surviving links first. Remove dependents before their targets.
+            for (const [, item] of removed) {
+                const current = yield* tx.get(item.objectType, item.key, { forUpdate: true });
+                if (!current || identity(current) !== identity(item.properties)) return yield* conflict();
+                yield* apply(item, "deleteObject");
+                if (yield* tx.get(item.objectType, item.key)) return yield* conflict();
             }
         })
     );

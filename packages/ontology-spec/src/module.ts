@@ -1,6 +1,11 @@
 import { cloneDefinition } from "./ir/clone.js";
 import { inputReferences, exprIr, type Expr, type Ref } from "./query/typed.js";
-import { type ModuleObjects, type ObjectDeclarations, type CheckObjectGroups } from "./subscriptions.js";
+import {
+    type ModuleObjects,
+    type ObjectDeclarations,
+    type DeclareObject,
+    type CheckObjectGroups,
+} from "./subscriptions.js";
 import { buildProgram, type ProgramScope, type WorkflowProgram } from "./workflow.js";
 import type { TypedOntology } from "./author.js";
 import type { FunctionContext, OntologyClient, EffectOntologyClient } from "./client.js";
@@ -16,6 +21,20 @@ export interface OntologyRevision {
     readonly revision: string;
     readonly ontology: OntologyIR;
 }
+
+/** Independent lineage retained by an authority assembled with owned(compose(...)).
+ * A release stores each constituent history once, regardless of how many
+ * combinations have been installed. */
+export type ComponentHistories = Readonly<
+    Record<
+        string,
+        {
+            readonly ontology: OntologyIR;
+            readonly revision?: string;
+            readonly migrations?: readonly OntologyMigration[];
+        }
+    >
+>;
 
 /** A step from a retained schema to the next migration's source or the module's schema.
  * Keys are source names. By default, compatible fields follow stable identity. A
@@ -106,6 +125,7 @@ export interface OntologyImplementation<IR extends OntologyIR = OntologyIR> {
     /** Optional schema identifier for existing installations. Derived by default. */
     readonly revision?: string;
     readonly migrations?: readonly OntologyMigration[];
+    readonly components?: ComponentHistories;
     readonly indexes?: readonly ModuleIndex[];
     readonly objects?: ModuleObjects;
     /** Fixed destinations for each handler's environment. Saved connections use the caller's view. */
@@ -153,6 +173,7 @@ export interface ReleaseManifest extends OntologyRevision {
         >
     >;
     readonly migrations?: readonly OntologyMigration[];
+    readonly components?: ComponentHistories;
     readonly indexes?: readonly ModuleIndex[];
     readonly objects?: ModuleObjects;
     readonly implementation?: {
@@ -262,16 +283,38 @@ type SourceModule<
 export type ModuleInput<IR extends OntologyIR> = SourceModule<IR> | PackagedModule<IR>;
 
 type DefinedModule<M> = {
-    [K in keyof M]: K extends "indexes"
-        ? readonly ModuleIndex[]
-        : K extends "actions"
-          ? {
-                [A in keyof M[K]]: M[K][A] extends { workflow: unknown }
-                    ? { readonly program: WorkflowProgram }
-                    : M[K][A];
-            }
-          : M[K];
+    [K in keyof M]: K extends "objects"
+        ? M[K] extends ModuleObjects
+            ? M[K]
+            : ModuleObjects
+        : K extends "indexes"
+          ? readonly ModuleIndex[]
+          : K extends "actions"
+            ? {
+                  [A in keyof M[K]]: M[K][A] extends { workflow: unknown }
+                      ? { readonly program: WorkflowProgram }
+                      : M[K][A];
+              }
+            : M[K];
 };
+function declareObjects<IR extends OntologyIR>(ir: IR, build: (declare: DeclareObject<IR>) => void) {
+    const keys = new Map(ir.objectTypes.map((t) => [t.name, t.primaryKey]));
+    const rows: Record<string, Record<string, unknown>[]> = Object.create(null);
+    const add = (type: string, value: Record<string, unknown>) => {
+        const key = keys.get(type);
+        if (!key) throw new TypeError("Unknown managed object type " + type);
+        const id = value[key];
+        if (typeof id !== "string" && typeof id !== "number")
+            throw new TypeError("Expected managed object key " + key);
+        (rows[type] ??= []).push(value);
+        return id;
+    };
+    const result: unknown = build(add as DeclareObject<IR>);
+    if (result && typeof result === "object" && "then" in result)
+        throw new TypeError("Managed declarations must run synchronously during assembly.");
+    return rows;
+}
+
 /** Snapshot authored data before signatures, compatibility proofs or storage can depend on it. */
 export function implementation<const IR extends OntologyIR, const M extends PackagedModule<NoInfer<IR>>>(
     module: { readonly release: ModuleRelease<IR> } & M &
@@ -303,7 +346,9 @@ export function implementation<
 ): DefinedModule<M> & { readonly ontology: IR };
 export function implementation<IR extends OntologyIR>(module: ModuleInput<IR>) {
     if ("release" in module) return immutableDefinition(module);
-    const { indexes, objects, actions, ...rest } = module;
+    const { indexes, objects: declarations, actions, ...rest } = module;
+    const objects =
+        typeof declarations === "function" ? declareObjects(module.ontology, declarations) : declarations;
     const implementations =
         actions &&
         Object.fromEntries(

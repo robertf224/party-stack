@@ -98,9 +98,13 @@ test("a shared authority preserves every managed occurrence across local object 
     const [release] = Object.values(build(combined).releases);
     const { manifest } = release!;
     expect(moduleObjects(manifest).map((object) => object.key)).toEqual(["dispatch", "dispatch-more"]);
-    expect(buildModule({ ontology: combined.ontology, objects: { Automation: [first, second] } }).id).toBe(
-        release!.id
-    );
+    expect(
+        buildModule({
+            ontology: combined.ontology,
+            components: combined.components,
+            objects: { Automation: [first, second] },
+        }).id
+    ).toBe(release!.id);
     const duplicate = implementation({
         ontology,
         objects: [{ values: queue.objects }, { values: queue.objects }],

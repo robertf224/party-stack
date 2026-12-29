@@ -6,11 +6,13 @@ import {
     sub,
     validateQueryDocument,
 } from "@party-stack/ontology-spec/query/ir";
+import { componentRevision } from "./components.js";
 import { fingerprint, schemaRevision } from "./identity.js";
 import { compileUpgradePlan } from "./plan.js";
 import type { UpgradeStep } from "./plan.js";
 import type {
     OntologyIR,
+    ComponentHistories,
     OntologyRevision,
     OntologyMigration,
     OntologyDefinition,
@@ -20,7 +22,9 @@ import type {
 import type { Expr, Ref } from "@party-stack/ontology-spec/query";
 import type { date, timestamp } from "@party-stack/ontology-spec/values";
 
-type Source<O extends OntologyIR> = O | { readonly ontology: O; readonly revision?: string };
+type Source<O extends OntologyIR> =
+    | O
+    | { readonly ontology: O; readonly revision?: string; readonly components?: ComponentHistories };
 type Model<O> = O extends { readonly Type: infer M extends OntologyDefinition } ? M : OntologyDefinition;
 type Output<T> =
     | Expr<T, "row">
@@ -53,7 +57,12 @@ export function revisionOf<O extends OntologyIR>(
     source: Source<O>
 ): OntologyRevision & { readonly ontology: O } {
     const { ontology, revision } = "ontology" in source ? source : { ontology: source, revision: undefined };
-    return { ontology, revision: revision ?? schemaRevision(ontology) };
+    const components = "components" in source ? source.components : undefined;
+    return {
+        ontology,
+        revision:
+            revision ?? (components ? componentRevision(components, ontology) : schemaRevision(ontology)),
+    };
 }
 
 /** Infer identity-preserving edits. Project only records that need a conversion,

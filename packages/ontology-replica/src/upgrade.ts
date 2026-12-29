@@ -4,7 +4,7 @@ import { withoutDefaultIds } from "@party-stack/ontology-spec";
 import { compileEffectSchemas } from "@party-stack/ontology-spec/effect";
 import { resolveType } from "@party-stack/ontology-spec/utils";
 import { ontologyDefinitionSignature } from "@party-stack/ontology-storage";
-import { compileUpgradePlan } from "@party-stack/ontology-storage/module";
+import { compileUpgradePlan, supportedRevision } from "@party-stack/ontology-storage/module";
 import { overlay } from "@party-stack/ontology-storage/overlay";
 import { Table } from "@party-stack/ontology-storage/tables";
 import { Clock, Effect, Schema } from "effect";
@@ -53,9 +53,14 @@ export function resolveUpgrade(
     if (!equal(module.ontology, ir)) throw new Error("The module must target the active definition.");
     const previous = stored && Table.make<OntologyIR>({ name: "previous" }).decode(stored.signature);
     if (!previous || (!stored?.revision && equal(previous, ir))) return compileUpgradePlan(module, module);
-    const candidates = [...(module.migrations?.map((t) => t.from) ?? []), module].filter(
-        (revision) =>
-            (!stored?.revision || stored.revision === revision.revision) && equal(revision.ontology, previous)
+    if (stored?.revision) {
+        const candidate = supportedRevision(module, stored.revision);
+        if (!candidate || !equal(candidate.ontology, previous))
+            throw new Error("The installed definition does not identify one supported revision.");
+        return compileUpgradePlan(module, candidate);
+    }
+    const candidates = [...(module.migrations?.map((t) => t.from) ?? []), module].filter((revision) =>
+        equal(revision.ontology, previous)
     );
     if (candidates.length !== 1)
         throw new Error("The installed definition does not identify one supported revision.");

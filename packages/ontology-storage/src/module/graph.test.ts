@@ -1,5 +1,7 @@
 import {
     adapter,
+    egress,
+    type EgressBinding,
     implementation,
     exportedOntology,
     provide,
@@ -325,14 +327,13 @@ test("combining an implementation cannot acquire a private authority or discard 
     expect(() =>
         owned(compose({ ontology: { ...data, id: "app", objectTypes: [] }, imports: { store } }))
     ).toThrow(/surface/);
-    expect(() =>
-        owned(
-            compose({
-                ontology: { ...data, id: "app" },
-                imports: { store: implementation({ ...store, revision: "first" }) },
-            })
-        )
-    ).toThrow(/migrate/i);
+    const combined = owned(
+        compose({
+            ontology: { ...data, id: "app" },
+            imports: { store: implementation({ ...store, revision: "first" }) },
+        })
+    );
+    expect(combined.components?.store?.revision).toBe("first");
 });
 
 test("assembly inputs preserve the typed contract across a composed export", () => {
@@ -378,4 +379,36 @@ test("a module can project a supplied implementation, release or placed release 
         // @ts-expect-error A second projection cannot regain the original private field.
         projected(publicOnly, { objectTypes: { Entry: ["id", "internal"] } });
     }).toThrow(/Unknown/);
+});
+
+test("assembly checks egress and ontology requirements before constructing exports", () => {
+    let built = 0;
+    const importer = module({
+        imports: { network: "egress", directory: api },
+        build({ network, directory }) {
+            expectTypeOf(network).toEqualTypeOf<EgressBinding>();
+            built++;
+            return {
+                directory,
+                adapter: provide(adapter(api, "client", { egress: ["rpc"] }), { rpc: network }),
+            };
+        },
+    });
+    const network = egress("service", { methods: ["POST"], pathPrefix: "/api" });
+    if (false) {
+        // @ts-expect-error An ontology cannot discharge an egress requirement.
+        provide(importer, { network: directory, directory });
+        // @ts-expect-error An egress binding cannot discharge an ontology requirement.
+        provide(importer, { network, directory: network });
+    }
+    const assemble = (inputs: unknown) => provide(importer, inputs as never);
+    expect(() => assemble({ network: directory, directory })).toThrow(/egress input/);
+    expect(() => assemble({ network, directory: network })).toThrow(/ontology input/);
+    expect(() => assemble({ network: { ...network, pathPrefix: "../other" }, directory })).toThrow(/prefix/);
+    expect(() => assemble({ network, directory, extra: directory })).toThrow(/Unknown/);
+    expect(built).toBe(0);
+    const linked = provide(importer, { network, directory });
+    expect(built).toBe(1);
+    const graph = decodeGraph(encodeGraph(build(linked.adapter)));
+    expect(graph.nodes[graph.root]!.egress?.rpc).toEqual(network);
 });

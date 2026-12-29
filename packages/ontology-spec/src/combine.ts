@@ -33,8 +33,8 @@ function localParts(composition: ModuleNode & ComposedModule) {
             throw new TypeError(
                 "Bind imports and project exports on the combined implementation, not " + slot + "."
             );
-        if (input.migrations?.length || input.revision)
-            throw new TypeError("Migrate the combined schema as a unit, including " + slot + ".");
+        if (input.components)
+            throw new TypeError("Combine local components in one assembly, including " + slot + ".");
         if (
             input.ontology.context ||
             validate(input.ontology).kind === "err" ||
@@ -49,7 +49,10 @@ function localParts(composition: ModuleNode & ComposedModule) {
 
 /** Root projection labels are local to the policy author. Conditions and
  * bindings deliberately remain intact, including empty conditional arms. */
-function combinePolicies(parts: readonly Source[], domain?: PolicyDef): PolicyDef | undefined {
+function combinePolicies(
+    parts: readonly Pick<Source, "ontology">[],
+    domain?: PolicyDef
+): PolicyDef | undefined {
     if (!parts.some((p) => p.ontology.policy)) return domain;
     if (domain) throw new TypeError("A combined policy cannot replace component policies.");
     const policies = parts.map(({ ontology }) => ontology.policy ?? grants(ontology));
@@ -75,27 +78,24 @@ function combinePolicies(parts: readonly Source[], domain?: PolicyDef): PolicyDe
 export function combineImplementations(composition: ModuleNode & ComposedModule): ModuleNode {
     const parts = localParts(composition);
     const { ontology: api } = composition;
-    const identity = JSON.stringify(api.user);
-    const key = JSON.stringify(publicUserType(api, []));
-    for (const part of parts) {
-        const user = JSON.stringify(part.ontology.user);
-        if (user && user !== identity && user !== key)
-            throw new TypeError("A combined authority must preserve each component's user requirement.");
-    }
-    const policy = combinePolicies(parts, api.policy);
-    const ontology: OntologyIR = {
-        ...api,
-        types: parts.flatMap((p) => p.ontology.types),
-        objectTypes: parts.flatMap((p) => p.ontology.objectTypes),
-        linkTypes: parts.flatMap((p) => p.ontology.linkTypes),
-        actionTypes: parts.flatMap((p) => p.ontology.actionTypes),
-        functions: parts.flatMap((p) => p.ontology.functions),
-        ...(policy && { policy }),
-    };
-    if (validate(ontology).kind === "err" || validatePolicy(ontology).length)
-        throw new TypeError("Invalid combined implementation.");
+    const ontology = componentSchema(api, parts);
     if (JSON.stringify(exportedOntology(ontology)) !== JSON.stringify(exportedOntology(api)))
         throw new TypeError("Combining implementations requires their complete disjoint surface.");
+    const components = Object.fromEntries(
+        Object.keys(composition.imports!)
+            .sort()
+            .map((slot, i) => {
+                const { ontology, revision, migrations } = parts[i]!;
+                return [
+                    slot,
+                    {
+                        ontology,
+                        ...(revision !== undefined && { revision }),
+                        ...(migrations?.length && { migrations }),
+                    },
+                ];
+            })
+    );
     const map = <T>(get: (p: Source) => Readonly<Record<string, T>> | undefined) => {
         const entries = parts.flatMap((p) => Object.entries(get(p) ?? {}));
         if (new Set(entries.map(([k]) => k)).size !== entries.length)
@@ -117,10 +117,36 @@ export function combineImplementations(composition: ModuleNode & ComposedModule)
     const indexes = parts.flatMap((p) => p.indexes ?? []);
     return {
         ontology,
+        components,
         ...(actions && { actions }),
         ...(functions && { functions }),
         ...(egress && { egress }),
         ...(indexes.length && { indexes }),
         ...(objects.length && { objects }),
     };
+}
+
+/** Rebuild one schema from the exact component versions in a revision.
+ * Preserve the root's explicit policy when the components are policy-free. */
+export function componentSchema(api: OntologyIR, parts: readonly { readonly ontology: OntologyIR }[]) {
+    const identity = JSON.stringify(api.user);
+    const key = JSON.stringify(publicUserType(api, []));
+    for (const part of parts) {
+        const user = JSON.stringify(part.ontology.user);
+        if (user && user !== identity && user !== key)
+            throw new TypeError("A combined authority must preserve each component's user requirement.");
+    }
+    const policy = combinePolicies(parts, api.policy);
+    const ontology: OntologyIR = {
+        ...api,
+        types: parts.flatMap((p) => p.ontology.types),
+        objectTypes: parts.flatMap((p) => p.ontology.objectTypes),
+        linkTypes: parts.flatMap((p) => p.ontology.linkTypes),
+        actionTypes: parts.flatMap((p) => p.ontology.actionTypes),
+        functions: parts.flatMap((p) => p.ontology.functions),
+        ...(policy && { policy }),
+    };
+    if (validate(ontology).kind === "err" || validatePolicy(ontology).length)
+        throw new TypeError("Invalid combined implementation.");
+    return ontology;
 }
