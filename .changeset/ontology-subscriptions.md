@@ -9,7 +9,7 @@
 "@party-stack/ontology-replica": minor
 "@party-stack/connect": minor
 "@party-stack/sql-ontology-storage": patch
-"@party-stack/runtime": patch
+"@party-stack/runtime": minor
 "@party-stack/durable-object-runtime": minor
 ---
 
@@ -25,7 +25,7 @@ Compose the Foundry directory from `@party-stack/foundry-ontology/admin`. The `/
 
 Use `storage.inTransaction` to join an active owned write on the same store. A joined failure aborts the entire write. Declare write intent with `get(type, key, { forUpdate: true })`. Index backfills release each object type's locks before starting the next.
 
-Pin trusted action providers with `{ external, version }`. Register them through `externalActions` at deployment. A local `mutate` joins the authority's receipt and journal transaction. A provider `run` executes after authorization, outside a database transaction, and owns its retry semantics. The optional cleanup returned by a mutation runs after a fresh commit and never on receipt replay. Use durable subscriptions for required delivery.
+Pin trusted action providers with `{ external, version }`. Wrap them with `actionProvider` and include them in the host’s `providers`. A local `mutate` joins the authority's receipt and journal transaction. A provider `run` executes after authorization, outside a database transaction, and owns its retry semantics. The optional cleanup returned by a mutation runs after a fresh commit and never on receipt replay. Use durable subscriptions for required delivery.
 
 Connect installs a versioned inventory in the existing credential namespace. Disconnect and forget actions now use owned receipts. If remote revocation fails, retry the same invocation ID to confirm local removal. Import connection lifecycle types from `@party-stack/ontology-backend` or the existing Connect exports.
 
@@ -33,4 +33,4 @@ Install hosted Connect with `connectModule(options)`. Call module factories with
 
 Bind a row-scoped egress provider to an owned backend with `OwnedEgressProvider.bind`. Hosted Connect can issue per-account HTTP and WebSocket grants backed by the installed inventory. Each request still needs a visible grant and a matching origin. Replacing a login clears approvals.
 
-Use `workflows().action` as the `component` of an action with a typed `run` builder. Each release contains a private implementation and delivery callbacks. The host accepts independently authored components with the same transaction, recovery and projection rules. Deployment plans list `deferredActions`. Explicit clears now remove optional fields from committed and predicted objects.
+Use `workflows().action` as the `component` of an action with a typed `run` builder. Each release contains a private implementation and delivery callbacks. The host accepts independently authored components with the same transaction, recovery and projection rules. Deployment plans list `deferredActions`. A stream can deliver validated batches to a private component action. Use `Scheduler.waitUntil` after a durable claim to keep the wake alive while later deadlines proceed. Explicit clears now remove optional fields from committed and predicted objects.

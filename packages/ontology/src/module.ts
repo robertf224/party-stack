@@ -1,3 +1,4 @@
+export { bindWorkflow } from "@party-stack/ontology-spec";
 export { workflowAction, workflows, workflowActivity } from "@party-stack/ontology-subscriptions";
 import { makeAdapterBuilder } from "@party-stack/ontology-spec";
 import type { BackendAdapter } from "@party-stack/ontology-host";

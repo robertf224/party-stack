@@ -19,8 +19,8 @@ import {
     ontologyDefinitionContractSignature,
     type OntologyStorageError,
 } from "@party-stack/ontology-storage";
-import { Runtime, type RuntimeError } from "@party-stack/runtime";
-import { Clock, Effect, Exit, Schema, Scope } from "effect";
+import { Scheduler, Runtime, type RuntimeError } from "@party-stack/runtime";
+import { Clock, Effect, Exit, Schema, Scope, Stream } from "effect";
 import {
     afterFailure,
     dispatchAction,
@@ -50,7 +50,7 @@ type Plan = { receivers: ReturnType<typeof analyzeDelivery> } & Pick<Definition,
 type Step = Plan["receivers"][number]["request"];
 type Waiting = Extract<Step, { kind: "waitFor" }>;
 type Batch = Extract<Step, { kind: "forEach" }>;
-type DispatchStep = Extract<Step, { kind: "applyAction" | "call" }> | Batch;
+type DispatchStep = Extract<Step, { kind: "applyAction" | "call" | "stream" }> | Batch;
 type PlanRow = Record<string, unknown>;
 
 export type DeliveryOptions = SubscriptionSource & {
@@ -136,7 +136,7 @@ export const activateDeliveries = Effect.fn("Delivery.activate")(function* (
     const versions = (program: DeliveryPlan<unknown>) => {
         if (!hosted) return;
         const calls = Object.values(program.receivers).flatMap(({ request: s }) => {
-            if (s.kind !== "call") return [];
+            if (s.kind !== "call" && s.kind !== "stream") return [];
             const version = binding(s.function);
             if (!version) throw new TypeError("Unbound delivery function.");
             return [[s.function, version] as const];
@@ -384,12 +384,17 @@ export const activateDeliveries = Effect.fn("Delivery.activate")(function* (
             Effect.try(() => (step.kind === "forEach" ? item!.parameters : step.parameters(run.values)))
         );
         if (args._tag === "Failure") return yield* finish(run, "failed", "InvalidProgram");
-        const name = step.kind === "call" ? step.function : step.action;
+        const name = step.kind === "call" || step.kind === "stream" ? step.function : step.action;
+        if (step.kind === "stream" && !backend.streamFunction)
+            return yield* finish(run, "failed", "NotImplemented");
         const parameters = args.success;
         const id = fingerprint([scope, run.id, run.program, run.step, item?.key]);
         const signature = fingerprint([name, parameters]);
         const now = yield* Clock.currentTimeMillis;
-        const windowMs = step.kind !== "call" && supportsActionRetry(backend, name) ? safeWindow : 0;
+        const windowMs =
+            !(step.kind === "call" || step.kind === "stream") && supportsActionRetry(backend, name)
+                ? safeWindow
+                : 0;
         const marker = dispatchMarker(run.dispatch, { id, signature, at: now, windowMs });
         if (!marker) return yield* finish(run, "uncertain", "Unconfirmed");
         const running: Run = {
@@ -401,6 +406,59 @@ export const activateDeliveries = Effect.fn("Delivery.activate")(function* (
         // Arm recovery before dispatching. A new owner will see this marker
         // even after a crash between the destination's commit and our receipt.
         if (!(yield* store.update(running))) return false;
+        if (step.kind === "stream") {
+            const stream = Effect.gen(function* () {
+                let offset = 0;
+                const decode = Schema.decodeUnknownEffect(
+                    Schema.toEncoded(compileEffectSchemas(ir).functionReturnSchemas[name]!)
+                );
+                const items = backend.streamFunction!(name, parameters).pipe(
+                    Stream.mapEffect((item) => decode(item, { onExcessProperty: "error" })),
+                    Stream.groupedWithin(step.batchSize, step.flushMs),
+                    Stream.runForEach((batch) =>
+                        Effect.gen(function* () {
+                            if (!(yield* store.emit(running, offset, batch)))
+                                return yield* invalid("Delivery lease replaced.");
+                            offset += batch.length;
+                        })
+                    )
+                );
+                // A quiet connection is not an abandoned dispatch. Stop
+                // consuming as soon as a successor wins the version fence.
+                const heartbeat = Effect.gen(function* () {
+                    while (true) {
+                        yield* Effect.sleep(30_000);
+                        if (!(yield* store.renew(running))) return yield* invalid("Delivery lease replaced.");
+                    }
+                });
+                const result = yield* Effect.result(Effect.raceFirst(items, heartbeat));
+                if (result._tag === "Failure") {
+                    const error = result.failure;
+                    if (
+                        offset === 0 &&
+                        error instanceof BackendError &&
+                        error.actionOutcome === "not-committed"
+                    )
+                        return yield* failed(running, error);
+                    return yield* finish(
+                        running,
+                        "uncertain",
+                        error instanceof BackendError ? error.kind : "InvalidResponse"
+                    );
+                }
+                return yield* advance(plan, running);
+            });
+            // Only detach after checkpointing the marker. If the final
+            // storage write fails, recovery still sees an uncertain effect.
+            yield* Scheduler.waitUntil(
+                stream.pipe(
+                    Effect.catch(() =>
+                        Effect.logWarning("Stream checkpoint failed. Retaining the delivery lease.")
+                    )
+                )
+            );
+            return true;
+        }
         if (step.kind === "call") {
             // There is no action receipt for a function. The zero-length
             // window above also covers crashes after an external side effect
@@ -463,7 +521,7 @@ export const activateDeliveries = Effect.fn("Delivery.activate")(function* (
         if (!plan || !step)
             return yield* finish(run, run.dispatch ? "uncertain" : "failed", "ContractChanged");
         if (
-            step.kind === "call" &&
+            (step.kind === "call" || step.kind === "stream") &&
             hosted &&
             (!plan.functions ||
                 !Object.hasOwn(plan.functions, step.function) ||

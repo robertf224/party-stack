@@ -12,7 +12,7 @@ import {
     ExpressionSchema,
     QueryDocumentSchema,
 } from "@party-stack/ontology-spec/effect";
-import { egressTargets, referenceTargets } from "@party-stack/ontology-spec/utils";
+import { egressTargets, referenceTargets, resolveType } from "@party-stack/ontology-spec/utils";
 import { Schema } from "effect";
 import { satisfies, valid, validRange } from "semver";
 import { digestBytesSync } from "../blobs/bytes.js";
@@ -126,6 +126,13 @@ export function contractId(contract: ModuleContract) {
     return id;
 }
 const request = Schema.Union([
+    Schema.Struct({
+        kind: Schema.Literal("stream"),
+        function: text,
+        parameters: ExpressionSchema,
+        batchSize: Schema.optional(Schema.Int),
+        flushMs: Schema.optional(Schema.Int),
+    }),
     Schema.Struct({ kind: Schema.Literal("sleep"), milliseconds: ExpressionSchema }),
     Schema.Struct({ kind: Schema.Literal("sleepUntil"), timestamp: ExpressionSchema }),
     Schema.Struct({
@@ -338,7 +345,8 @@ export function readComponent(source: string): PrivateComponent {
     if (!ir.id || ir.functions.length || referenceTargets(ir).size || egressTargets(ir).size)
         throw new TypeError("A private receiver must be a closed, transactional ontology.");
     if (selection) exportedOntology(ir, selection);
-    for (const handler of Object.values(receive ?? {})) validateComponentReceiver(ir, handler);
+    for (const [kind, handler] of Object.entries(receive ?? {}))
+        validateComponentReceiver(ir, handler, kind === "batch");
     buildModule(state);
     return definition;
 }
@@ -367,7 +375,7 @@ export function readEntry(ir: OntologyIR, name: string, source: string): Omit<Co
 
 // Calls across component boundaries still use ordinary actions. Reject
 // cycles before any receiver can start submitting new receipts forever.
-function checkEntries(entries: ReadonlyMap<string, ComponentEntry>) {
+function checkEntries(ir: OntologyIR, entries: ReadonlyMap<string, ComponentEntry>) {
     const components = new Map<string, string>();
     const outputs = new Set<string>();
     const done = new Set<string>(),
@@ -388,8 +396,27 @@ function checkEntries(entries: ReadonlyMap<string, ComponentEntry>) {
         }
         components.set(component.name, key);
         visiting.add(name);
-        for (const { request } of Object.values(entry.delivery.receivers))
+        for (const { request } of Object.values(entry.delivery.receivers)) {
             if ("action" in request) visit(request.action);
+            if (request.kind === "stream") {
+                const state = component.state?.ontology;
+                const handler = state?.actionTypes.find((t) => t.name === component.receive?.batch);
+                const target = handler?.parameters.find((p) => p.name === "items")?.type;
+                const result = resolveType(
+                    ir,
+                    ir.functions.find((f) => f.name === request.function)!.returnType
+                );
+                if (
+                    !state ||
+                    !handler ||
+                    target?.kind !== "list" ||
+                    result.kind !== "stream" ||
+                    fingerprint(typeIdentity(ir, result.value.elementType)) !==
+                        fingerprint(typeIdentity(state, target.value.elementType))
+                )
+                    throw new TypeError("A stream requires a matching private batch receiver.");
+            }
+        }
         visiting.delete(name);
         done.add(name);
     }
@@ -455,7 +482,7 @@ export function buildModule<IR extends OntologyIR>(input: OntologyImplementation
             return [name, { artifact, export: handler.export ?? name }];
         })
     );
-    checkEntries(entries);
+    checkEntries(ontology, entries);
     const manifest = {
         ...revisionOf(module),
         ...(module.version && { version: module.version }),
@@ -536,7 +563,7 @@ export function verifyRelease(value: unknown, expectedId?: string): ModuleReleas
         }
         referenced.add(binding.artifact);
     }
-    checkEntries(entries);
+    checkEntries(manifest.ontology, entries);
     if (referenced.size !== Object.keys(artifacts).length) throw new TypeError("Unexpected artifact.");
     if (manifest.implementation.id !== fingerprint(actions ? { functions: bindings, actions } : bindings))
         throw new TypeError("Implementation digest mismatch.");

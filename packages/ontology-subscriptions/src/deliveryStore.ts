@@ -169,7 +169,10 @@ export const installedDeliveries = (scope: string) =>
     Effect.flatMap(address(scope), ({ tables, namespace }) => hasOntologyStorage(tables, namespace));
 
 const initialized = Table.make<boolean>({ name: "party-stack:subscription:initialized" });
-export type Receive = (kind: "accepted" | "changed", event: Execution) => Effect.Effect<void, BackendError>;
+export type Receive = (
+    kind: "accepted" | "changed" | "batch",
+    event: Readonly<Record<string, unknown>>
+) => Effect.Effect<void, BackendError>;
 export type DeliveryStore = Effect.Success<ReturnType<typeof deliveryStore>>;
 export const deliveryStore = Effect.fn("Delivery.store")(function* (scope: string, receive?: Receive) {
     const { tables, namespace, partition } = yield* address(scope);
@@ -389,11 +392,46 @@ export const deliveryStore = Effect.fn("Delivery.store")(function* (scope: strin
                 return true;
             })
         );
+    // The version and marker are the only authority for accepting output.
+    // Slow streams may have no output for longer than a lease. A heartbeat
+    // and an output batch both fence the dispatch, but only a batch invokes
+    // the private receiver. Renew at most once per half lease.
+    const retain = (run: Run, batch?: { offset: number; items: readonly unknown[] }) =>
+        storage.transaction((tx) =>
+            Effect.gen(function* () {
+                const prior = yield* locked(tx, run.id);
+                if (
+                    !prior ||
+                    prior.version !== run.version ||
+                    prior.status !== "running" ||
+                    !prior.dispatch ||
+                    prior.dispatch.id !== run.dispatch?.id ||
+                    !receive
+                )
+                    return false;
+                if (batch)
+                    yield* receive("batch", {
+                        id: run.id,
+                        batchId: fingerprint([prior.dispatch.id, batch.offset]),
+                        step: prior.step,
+                        requestedBy: prior.submission.requestedBy,
+                        ...batch,
+                    });
+                const now = yield* Clock.currentTimeMillis;
+                if (prior.deadline === undefined || prior.deadline - now <= 30_000) {
+                    const wake = yield* wakes.arm(prior.id, { ...prior, deadline: now + 60_000 }, true);
+                    yield* tx.put(records.receipt, encode(prior, now, wake));
+                }
+                return true;
+            })
+        );
     const payload = <A>(type: string, id: string) =>
         storage.read((tx) => Effect.map(tx.get(type, id), (row) => row?.payload as A | undefined));
     return {
         due,
         recover,
+        emit: (run: Run, offset: number, items: readonly unknown[]) => retain(run, { offset, items }),
+        renew: (run: Run) => retain(run),
         activate,
         partition,
         database,

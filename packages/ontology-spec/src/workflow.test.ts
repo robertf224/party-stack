@@ -202,3 +202,25 @@ test("durable receiver graphs check joins, cycles, reachability and deadlines be
         })
     ).toThrow(/Ambiguous/);
 });
+
+test("streams bound batch size and latency without becoming checkpoint variables", () => {
+    const source = workflow({
+        ontology,
+        parameters: {},
+        steps: ({ stream }) => stream("subscribe", {}, { batchSize: 32, flushMs: 10 }),
+    });
+    const first = source.steps[0]!;
+    if (first.kind !== "stream") throw new Error("Missing stream.");
+    expect(analyzeWorkflow(ontology, source).steps[0]).toMatchObject({ batchSize: 32, flushMs: 10 });
+    for (const bad of [
+        { batchSize: -1 },
+        { batchSize: 257 },
+        { batchSize: 1.1 },
+        { flushMs: 0 },
+        { flushMs: 1001 },
+    ]) {
+        expect(() => analyzeWorkflow(ontology, { ...source, steps: [{ ...first, ...bad }] })).toThrow(
+            /batch/
+        );
+    }
+});

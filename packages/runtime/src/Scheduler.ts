@@ -1,5 +1,6 @@
 import { Context, Effect, Layer } from "effect";
 import { Runtime } from "./Runtime.js";
+import { waitUntil } from "./scheduling.js";
 import type { RuntimeError } from "./RuntimeError.js";
 import type { Scope } from "effect";
 
@@ -30,6 +31,10 @@ export interface SchedulerService {
 export class Scheduler extends Context.Service<Scheduler, SchedulerService>()(
     "@party-stack/runtime/Scheduler"
 ) {
+    /** Run a delivery after its durable claim. Wakes await that work outside
+     * the dispatch lock. Closing the source or the wake interrupts the work.
+     * A direct call without a scheduler waits inline. */
+    static readonly waitUntil = waitUntil;
     static readonly layer = Layer.effect(
         Scheduler,
         Effect.map(Runtime, (runtime) => runtime.scheduler)

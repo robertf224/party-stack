@@ -1,4 +1,5 @@
 import {
+    bindWorkflow,
     inputPath,
     Expression,
     implementation as makeImplementation,
@@ -238,4 +239,42 @@ test("index expressions use typed object fields and survive release serializatio
         });
     }
     void invalidIndexes;
+});
+
+test("only a private receiver with matching item types can subscribe to function output", () => {
+    const input = s.ontology({
+        id: "prompt",
+        objectTypes: {},
+        actionTypes: () => ({ ask: s.actionType({ parameters: {}, returnType: s.workflowRun() }) }),
+        functions: { text: s.functionSignature({ parameters: {}, returnType: s.stream(s.string()) }) },
+    });
+    const fields = { id: s.string(), items: s.list(s.integer()) };
+    const target = s.ontology({
+        id: "private",
+        objectTypes: { Output: s.objectType({ primaryKey: "id", properties: fields }) },
+        actionTypes: ({ createObject }) => ({
+            append: s.actionType({
+                parameters: fields,
+                program: (packet) => [createObject("Output", packet)],
+            }),
+        }),
+    });
+    for (const component of [
+        bindWorkflow({ name: "missing" }),
+        bindWorkflow({
+            name: "mismatch",
+            state: makeImplementation({ ontology: target }),
+            receive: { batch: "append" },
+        }),
+    ]) {
+        expect(() =>
+            buildModule(
+                makeImplementation({
+                    ontology: input,
+                    functions: { text: { external: "text", version: "1" } },
+                    actions: { ask: { component, run: ({ stream }) => stream("text", {}) } },
+                })
+            )
+        ).toThrow(/private batch/);
+    }
 });

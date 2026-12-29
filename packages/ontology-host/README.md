@@ -228,8 +228,17 @@ can be retried safely. A deployment that changes a pending function binding
 stops the run at that call. Results already saved can still feed subsequent
 actions. Use an encrypted handle for any credential a step must retain.
 
-`sleep(ms)` uses
-the first time the step starts, including time spent offline. `sleepUntil(at)`
+Use `stream("respond", parameters, { batchSize: 8, flushMs: 30 })` when
+the component has a private `batch` action. Its `items` parameter must be
+a list of the stream's element type. Each batch has a stable `batchId`,
+its run `id` and a zero-based item `offset`. The receiver chooses what
+to persist and what to expose. The [assistant example](../ontology/src/examples/assistant.ts)
+exposes partial output only to the user who asked. Slow streams renew
+their delivery lease without holding a database transaction open.
+If the connection breaks, committed batches survive. The run becomes
+`uncertain` and the model request is not repeated automatically.
+
+`sleep(ms)` uses the first time the step starts, including time spent offline. `sleepUntil(at)`
 takes a timestamp and rounds up to the next millisecond if needed. Both
 support parameters and earlier action results. `waitFor` checks
 current query membership, including on entry, then sleeps until a write,

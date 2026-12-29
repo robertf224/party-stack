@@ -31,7 +31,6 @@ import { Table } from "@party-stack/ontology-storage/tables";
 import { Runtime } from "@party-stack/runtime";
 import { Effect } from "effect";
 import { deliveryStore, invalid, type Receive } from "./deliveryStore.js";
-import { properties } from "./events.js";
 import { fingerprint } from "./identity.js";
 import {
     activateDeliveries,
@@ -74,9 +73,7 @@ function callbacks(component: PrivateComponent, backend: OwnedBackendService): R
         if (!handler) return Effect.void;
         // Omission in an action preserves the old property. A lifecycle
         // event is a snapshot, so an absent optional field must clear it.
-        const parameters = Object.fromEntries(
-            handler.fields.map((key) => [key, event[key as keyof typeof properties] ?? null])
-        );
+        const parameters = Object.fromEntries(handler.fields.map((key) => [key, event[key] ?? null]));
         return backend
             .applyAction({ id: crypto.randomUUID(), name: handler.name, parameters })
             .pipe(

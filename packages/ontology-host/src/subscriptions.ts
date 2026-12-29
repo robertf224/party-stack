@@ -20,7 +20,7 @@ import {
     prepareComponents,
     manageSubscriptions,
 } from "@party-stack/ontology-subscriptions/hosting";
-import { Effect, type Scope } from "effect";
+import { Effect, Stream, type Scope } from "effect";
 import {
     projectOntologyBackend,
     makeHostProjector,
@@ -209,6 +209,15 @@ const activateSubscriptions = Effect.fn("Host.subscriptions")(function* (
                 (selection, options) => authorized((b) => b.query(selection, options))
             ),
             applyAction: (request) => authorized((b) => b.applyAction(request)),
+            streamFunction: (name, args) =>
+                Stream.unwrap(
+                    Effect.map(
+                        principal,
+                        ({ backend }) =>
+                            backend.streamFunction?.(name, args) ??
+                            Stream.fail(failure("NotImplemented", "Function streaming is unavailable."))
+                    )
+                ).pipe(Stream.provideService(CurrentInvocation, undefined)),
             executeFunction: (name, args, uploads) =>
                 authorized((b) => b.executeFunction(name, args, uploads)),
         };

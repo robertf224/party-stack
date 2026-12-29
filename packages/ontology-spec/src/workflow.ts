@@ -44,6 +44,10 @@ type Callable<O extends OntologyDefinition> = {
     [F in keyof Functions<O>]: Functions<O>[F] extends { stream: true } ? never : F;
 }[keyof Functions<O>] &
     string;
+type Streaming<O extends OntologyDefinition> = {
+    [F in keyof Functions<O>]: Functions<O>[F] extends { stream: true } ? F : never;
+}[keyof Functions<O>] &
+    string;
 type Args<P> = { [K in keyof P]: Operand<P[K], "row"> };
 type Result<A> = A extends { returnType: infer T } ? (T extends void ? void : Ref<T>) : void;
 type Parameters<F extends Record<string, Value>> = { [K in keyof F]: F[K]["Type"] };
@@ -66,6 +70,15 @@ export interface ProgramScope<O extends OntologyDefinition, P> {
         name: F,
         parameters: Args<Functions<O>[NoInfer<F>]["parameters"]>
     ): Ref<Functions<O>[F]["returnType"]>;
+    /** Forward validated function items to the component's private batch
+     * action. Only completed batches survive. The stream itself is never
+     * reopened after an ambiguous invocation. */
+    stream<F extends Streaming<O>>(
+        this: void,
+        name: F,
+        parameters: Args<Functions<O>[NoInfer<F>]["parameters"]>,
+        options?: { readonly batchSize?: number; readonly flushMs?: number }
+    ): void;
     /** Relative to first reaching this step, including time spent offline. */
     sleep(this: void, milliseconds: Operand<number, "row">): void;
     /** Resume once the timestamp is reached. Past instants continue immediately. */
@@ -125,6 +138,14 @@ export function buildProgram<O extends OntologyDefinition, P>(
             return inputReferences<Record<string, unknown>>([field])[field] as Ref<
                 Functions<O>[typeof name]["returnType"]
             >;
+        },
+        stream(name, args, options) {
+            steps.push({
+                kind: "stream",
+                function: name,
+                parameters: projectRecord([], () => args),
+                ...options,
+            });
         },
         sleep(milliseconds) {
             steps.push({ kind: "sleep", milliseconds: lower(milliseconds) });

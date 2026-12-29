@@ -95,14 +95,25 @@ export const deliveryFields = {
 
 // Validate the closed event shape at package time. A release cannot add a
 // parameter for private continuation data by naming it on a receiver.
-export function validateComponentReceiver(ir: OntologyIR, handler: string) {
+export const deliveryBatchFields = {
+    id: s.string(),
+    batchId: s.string(),
+    requestedBy: s.optional(s.string()),
+    step: s.integer(),
+    offset: s.integer(),
+};
+export function validateComponentReceiver(ir: OntologyIR, handler: string, batch = false) {
     const action = ir.actionTypes.find((t) => t.name === handler);
     if (!action?.logic?.length) throw new TypeError("Missing portable receiver " + handler + ".");
+    const items = action.parameters.find((p) => p.name === "items")?.type;
+    if (batch && items?.kind !== "list") throw new TypeError("A batch receiver must accept a list of items.");
+    const available: Readonly<Record<string, { ir: import("./ir/index.js").TypeDef }>> = batch
+        ? { ...deliveryBatchFields, items: { ir: items! } }
+        : deliveryFields;
     const fields = new Map(
         action.parameters.map(({ name }) => {
-            if (!Object.hasOwn(deliveryFields, name))
-                throw new TypeError("Unknown event parameter " + name + ".");
-            return [name, deliveryFields[name as keyof typeof deliveryFields].ir] as const;
+            if (!Object.hasOwn(available, name)) throw new TypeError("Unknown event parameter " + name + ".");
+            return [name, available[name]!.ir] as const;
         })
     );
     checkArguments(ir, action.parameters, fields);

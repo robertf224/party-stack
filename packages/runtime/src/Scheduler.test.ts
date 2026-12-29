@@ -1,7 +1,7 @@
 import { makeOntologyStorage, makeStorageModel } from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Table, transactionMode, type TablesService } from "@party-stack/ontology-storage/tables";
-import { Context, Clock, Deferred, Effect, Fiber, Scope } from "effect";
+import { Context, Clock, Deferred, Effect, Exit, Fiber, Scope } from "effect";
 import { TestClock } from "effect/testing";
 import { expect, test } from "vite-plus/test";
 import { MemoryBlobBytesStore } from "./memory/MemoryBlobBytesStore.js";
@@ -601,3 +601,81 @@ test("a process timer computes once in a fresh read snapshot after commit and ne
             ]);
         })
     ));
+
+test("a wake waits for a leased delivery without holding up later deadlines", () =>
+    run(
+        Effect.gen(function* () {
+            const { fire, bind, state } = platform();
+            const { scheduler } = yield* make(yield* Memory.make(), bind);
+            const ready = yield* Deferred.make<void>();
+            const finish = yield* Deferred.make<void>();
+            let first: number | null = 0;
+            let second: number | null = 5;
+            let done = false;
+            yield* scheduler.register("stream", {
+                next: Effect.sync(() => first),
+                runDue: Effect.gen(function* () {
+                    first = null;
+                    yield* Scheduler.waitUntil(
+                        Effect.gen(function* () {
+                            yield* Deferred.succeed(ready, undefined);
+                            yield* Deferred.await(finish);
+                            done = true;
+                        })
+                    );
+                }),
+            });
+            yield* scheduler.register("next", {
+                next: Effect.sync(() => second),
+                runDue: Effect.sync(() => {
+                    second = null;
+                }),
+            });
+            yield* scheduler.start;
+            const held = yield* Effect.forkChild(fire);
+            yield* Deferred.await(ready);
+            yield* settle;
+            expect(state.at).toBe(5);
+            yield* advance(5);
+            const next = yield* Effect.forkChild(fire);
+            yield* settle;
+            expect(second).toBeNull();
+            expect(done).toBe(false);
+            expect(held.pollUnsafe()).toBeUndefined();
+            yield* Deferred.succeed(finish, undefined);
+            yield* Fiber.join(held);
+            yield* Fiber.join(next);
+            expect(done).toBe(true);
+        })
+    ));
+
+for (const boundary of ["source", "wake"] as const) {
+    test("closing the " + boundary + " interrupts in-flight work before returning", () =>
+        run(
+            Effect.gen(function* () {
+                const { bind, fire } = platform();
+                const { scheduler } = yield* make(yield* Memory.make(), bind);
+                const scope = yield* Scope.make();
+                const ready = yield* Deferred.make<void>();
+                let closed = false;
+                const work = Effect.andThen(Deferred.succeed(ready, undefined), Effect.never).pipe(
+                    Effect.ensuring(
+                        Effect.sync(() => {
+                            closed = true;
+                        })
+                    )
+                );
+                yield* scheduler
+                    .register("source", { next: Effect.succeed(0), runDue: Scheduler.waitUntil(work) })
+                    .pipe(Scope.provide(scope));
+                yield* scheduler.start;
+                const wake = yield* Effect.forkChild(fire);
+                yield* Deferred.await(ready);
+                const close = Scope.close(scope, Exit.void);
+                yield* boundary === "source" ? close : Fiber.interrupt(wake);
+                expect(closed).toBe(true);
+                yield* boundary === "source" ? Fiber.join(wake) : close;
+            })
+        )
+    );
+}

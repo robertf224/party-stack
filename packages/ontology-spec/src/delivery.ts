@@ -17,6 +17,13 @@ export type DeliveryRequest =
           readonly parameters: RecordExpression;
       }
     | { readonly kind: "call"; readonly function: string; readonly parameters: RecordExpression }
+    | {
+          readonly kind: "stream";
+          readonly function: string;
+          readonly parameters: RecordExpression;
+          readonly batchSize?: number;
+          readonly flushMs?: number;
+      }
     | { readonly kind: "sleep"; readonly milliseconds: Expression }
     | { readonly kind: "sleepUntil"; readonly timestamp: Expression }
     | { readonly kind: "waitFor"; readonly query: QueryDocument; readonly timeoutMs?: number }
@@ -94,13 +101,38 @@ function analyzeRequest(ir: OntologyIR, fields: FieldDef[], step: DeliveryReques
                 result: action.returnType ? name : undefined,
             };
         }
+        case "stream":
         case "call": {
             const fn = ir.functions.find((f) => f.name === step.function);
             if (!fn) throw new TypeError("Unknown delivery function " + step.function + ".");
-            if (resolveType(ir, fn.returnType).kind === "stream")
+            const type = resolveType(ir, fn.returnType);
+            if (step.kind === "call" && type.kind === "stream")
                 throw new TypeError("A delivery cannot checkpoint a function stream.");
             const { types, evaluate } = projection(ir, fields, step.parameters);
             checkArguments(ir, fn.parameters, types);
+            if (step.kind === "stream") {
+                if (type.kind !== "stream") throw new TypeError("Use a streaming function.");
+                const { batchSize = 32, flushMs = 32 } = step;
+                if (
+                    !Number.isSafeInteger(batchSize) ||
+                    batchSize < 1 ||
+                    batchSize > 256 ||
+                    !Number.isSafeInteger(flushMs) ||
+                    flushMs < 1 ||
+                    flushMs > 1000
+                )
+                    throw new TypeError(
+                        "Provide a stream batch of 1–256 items and a 1–1000 ms flush interval."
+                    );
+                return {
+                    kind: step.kind,
+                    function: fn.name,
+                    parameters: evaluate,
+                    batchSize,
+                    flushMs,
+                    item: type.value.elementType,
+                };
+            }
             const name = save;
             if (name) fields.push({ name, displayName: name, type: fn.returnType });
             return { kind: step.kind, function: fn.name, parameters: evaluate, result: name };
