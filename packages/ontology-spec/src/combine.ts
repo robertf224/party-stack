@@ -9,6 +9,7 @@ type Source = Extract<ModuleNode, { readonly ontology: OntologyIR }> & {
     readonly compose?: never;
     readonly upstream?: never;
     readonly adapter?: never;
+    readonly installed?: never;
 };
 
 function localParts(composition: ModuleNode & ComposedModule) {
@@ -25,6 +26,7 @@ function localParts(composition: ModuleNode & ComposedModule) {
             "lexical" in input ||
             "compose" in input ||
             "adapter" in input ||
+            "installed" in input ||
             "upstream" in input ||
             "storage" in input ||
             "history" in input
@@ -34,6 +36,7 @@ function localParts(composition: ModuleNode & ComposedModule) {
         // have their own instance identity and must be resolved on the parent.
         const { egress } = moduleSlots(input);
         if (
+            input.parameters ||
             input.exports ||
             input.imports ||
             input.locals ||

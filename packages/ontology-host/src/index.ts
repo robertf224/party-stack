@@ -16,8 +16,8 @@ export {
     makeDeployments,
     type Deployment,
     type Deployments,
-    type AdapterTarget,
-    type AdapterApproval,
+    type InstallationTarget,
+    type InstallationApproval,
 } from "./deployments.js";
 export { makeReplicaHost, type HostedReplica, type ManagedReplica, type ReplicaHost } from "./managed.js";
 export { makeInstancePool } from "./pool.js";

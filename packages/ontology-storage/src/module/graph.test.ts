@@ -413,7 +413,7 @@ test("a module can project a supplied implementation, release or placed release 
 test("assembly checks egress and ontology requirements before constructing exports", () => {
     let built = 0;
     const importer = module({
-        imports: { network: egress(), directory: api },
+        imports: { network: s.egressReference(), directory: api },
         build({ network, directory }) {
             expectTypeOf(network).toEqualTypeOf<EgressBinding>();
             built++;
@@ -451,7 +451,7 @@ test("only a handler that imports an outbound grant receives it, bounded to its 
         },
     });
     const service = module({
-        imports: { lookup: egress({ methods: ["GET"], pathPrefix: "/api/search" }) },
+        imports: { lookup: s.egressReference({ methods: ["GET"], pathPrefix: "/api/search" }) },
         build({ lookup }) {
             const config = implementation(search, {
                 functions: {

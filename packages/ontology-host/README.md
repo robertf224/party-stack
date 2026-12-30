@@ -240,7 +240,7 @@ can be retried safely. A deployment that changes a pending function binding
 stops the run at that call. Results already saved can still feed subsequent
 actions. Use an encrypted handle for any credential a step must retain.
 
-Use `stream("respond", parameters, { batchSize: 8, flushMs: 30 })` when
+Use `call("respond", parameters, { batchSize: 8, flushMs: 30 })` when the function returns a stream and
 the program defines a private `batch` action. Its `items` parameter must be
 a list of the stream's element type. Each batch has a stable `batchId`,
 its run `id` and a zero-based item `offset`. The receiver chooses what
@@ -255,9 +255,19 @@ takes a timestamp and rounds up to the next millisecond if needed. Both
 support parameters and earlier action results. `waitFor` checks
 current query membership, including on entry, then sleeps until a write,
 time boundary or timeout. Recheck critical preconditions inside the action.
-`forEach(selection, { actionType: "archive" })` freezes one keyed selection before
-the first call. A retry continues with the saved items. No transaction stays
-open during a wait.
+`forEach(selection, row => applyAction("archive", { id: row.id }))` freezes
+one keyed selection before the first call. Use `{ key: "id" }` as the third
+argument when the key cannot be inferred. The body can call functions,
+branch, wait, edit atomically and issue further actions. Each row has private
+results. The continuation after the loop sees only the outer bindings.
+The compiler discards unused inputs and computes dependencies. The queue
+processes rows sequentially. A retry continues with the saved items.
+No transaction stays open during a wait.
+
+A module can save a final result with a private `receive.completed` action.
+Declare its `result` parameter as a struct. Return that shape from every
+terminal path. The handler commits alongside the last progress update.
+See the [completion example](src/completion.test.ts).
 
 The workflow module maintains its `WorkflowRun` activity log in the same
 transaction as the private checkpoint. Its private `next` property owns the
@@ -308,6 +318,31 @@ across a redeploy and use current action handlers and policy. Incompatible
 contracts stop the affected run.
 An acknowledged receipt can expire. The runner stops an ambiguous
 dispatch as uncertain once its safe retry period ends.
+
+An external action can opt in to redelivery when its destination deduplicates
+the same operation ID **and returns the original committed result**. Declare
+this on the trusted provider for that action.
+
+```ts
+actionProvider("carrier", {
+    version: "1",
+    receipts: { sourceId: "carrier/account-a", resultRetentionMs: 60_000 },
+    run: (_storage, request, beforeSend) =>
+        Effect.gen(function* () {
+            const carrier = yield* openCarrierForCurrentUser();
+            yield* beforeSend;
+            return (yield* carrier.applyAction({ ...request, id: "shipping/" + request.id })).result;
+        }),
+});
+```
+
+Use a conservative window that allows for transmission time. Recheck with
+`beforeSend` after asynchronous preparation. Changing the provider, version or
+receipt store prevents replay. A shorter window takes effect immediately and
+a longer one cannot extend a pending attempt. Omit `receipts` if the remote
+system cannot guarantee this behavior. The default after a lost reply is
+`uncertain`. This promise applies only to durable deliveries and leaves
+client outbox retry policy unchanged.
 
 ## Private dependencies in handlers
 
@@ -509,9 +544,11 @@ A fixed grant can also go directly into a function's `imports` if the
 target is already known. No separate egress list is needed.
 
 Bundle the handler and keep `platform` alive for the whole serving scope.
-Only `status` receives `env.service`. To require a narrower grant at the
-module boundary, use `egress({ methods: ["GET"], pathPrefix: "/api/status" })`
-as the import type. Exceeding the supplied grant fails assembly.
+Only `status` receives `env.service`. An `s.egressReference()` import
+uses the supplied grant as is. To narrow it at the module boundary, use
+`s.egressReference({ methods: ["GET"], pathPrefix: "/api/status" })`
+as the import type. An explicit restriction disables WebSockets unless it
+includes `webSocket: true`. Exceeding the supplied grant fails assembly.
 
 Review `plan.nodes[i].functionEgress` and `plan.nodes[i].egress` before installation.
 A string in `allow` approves HTTPS requests on that exact origin. For a
@@ -532,7 +569,7 @@ egress handle and a typed value when it creates the reference.
 
 ```ts
 const data = adapter(Directory, directoryAdapter, {
-    imports: { api: egress({ pathPrefix: "/people", methods: ["GET"] }), version: s.string() },
+    imports: { api: s.egressReference({ pathPrefix: "/people", methods: ["GET"] }), version: s.string() },
 });
 const cached = provide(cachedProxy(Directory), { upstream: data });
 
@@ -562,24 +599,24 @@ Deleting or replacing the final copy retires them at commit. A replay receipt
 cannot revive them. This leaves the child’s storage and any external account
 alone. On upgrade, existing inputs are matched to their live owners once.
 
-To let a customer supply the adapter after the application has shipped,
+To let a customer supply an implementation after the application has shipped,
 declare a slot with the inputs it can receive. The slot can also sit behind a
-proxy or replica. Import `installedAdapter` and `adapterRelease` from
+proxy or replica. Import `installedOntology` and `deploymentReference` from
 `@party-stack/ontology/module`.
 
 ```ts
-const imports = { api: egress({ pathPrefix: "/people", methods: ["GET"] }), version: s.string() };
-const directory = installedAdapter(Directory, { imports });
+const imports = { api: s.egressReference({ pathPrefix: "/people", methods: ["GET"] }), version: s.string() };
+const directory = installedOntology(Directory, { imports });
 
-// In the application, with implementation declared as an adapterRelease() parameter.
-const data = createOntology(directory, { implementation, api: lookup(account).access, version });
+// In the application, declare a deploymentReference() parameter named deployment.
+const data = createOntology(directory, { deployment, api: lookup(account).access, version });
 
 // On the host, after deploying "app". The customer supplies a standalone
 // bundled adapter with the same contract and inputs.
 const approveConnector = Effect.gen(function* () {
     const plan = yield* host.plan("directory-extension", customerGraph, {
         credential,
-        for: { deployment: "app", adapter: Directory.id },
+        for: { deployment: "app", ontology: Directory.id },
     });
     const { name, release, generation } = yield* host.deploy(plan, { credential });
     return { name, release, generation };
@@ -589,13 +626,48 @@ const approveConnector = Effect.gen(function* () {
 A customer package needs an isolated executor. Its build runs separately
 from the host. The host takes a verified release graph and never evaluates
 customer build scripts. The authenticated application installer approves
-one adapter slot in one generation of the application. The package cannot
+one ontology slot in one generation of the application. The package cannot
 bring other imports or destinations. The adapter receives `api` and `version`.
 The release coordinates stay with the host. Access requires a current
 installation, a readable reference and its underlying grants. Replacing the
 adapter invalidates existing references. A new application generation needs
 fresh approval. HTTP installers include the same `for` target at review and
 activation.
+
+The same slot can accept a separately installed owned ontology. For example,
+`installedOntology(Notes)` accepts either `build(implementation(Notes))` or
+a packaged `adapter(Notes, ...)` with no additional inputs. Each call to
+`createOntology(notes, { deployment })` creates a distinct instance. The
+selected package must be self-contained. Owned packages cannot bring
+external handlers, background work, installer actions, named storage or
+service identities. Only packaged adapters can discover a dynamic schema.
+
+A function or action can take its HTTP grant from the creating instance
+in exactly the same way as an adapter. A concrete `egress(url)` supplies
+a fixed destination. A typed `s.egressReference(...)` below binds a
+readable account at creation. The caller must continue to have access to
+that account. The [isolated Worker test](../durable-object-runtime/test/isolated.test.ts)
+covers both path restrictions and revoking a previously opened connection.
+
+```ts
+// In the application
+const imports = { api: s.egressReference({ methods: ["GET"], pathPrefix: "/users" }) };
+const profile = installedOntology(Profile, { imports });
+const ref = createOntology(profile, { deployment, api: lookup(account).access });
+
+// In the independently built package
+const service = implementation(Profile, {
+    functions: {
+        read: {
+            imports,
+            run: async ({ path }, { env, ontology }) => {
+                const client = await ontology.egress.open(env.api);
+                return (await client.fetch(path)).text();
+            },
+        },
+    },
+});
+```
 
 For a remote schema that differs between accounts, supply a stable local ID
 to `adapter` and return the same `{ definition, backend }` pair used by a
@@ -615,7 +687,7 @@ const foundry = adapter(
         }),
     {
         imports: {
-            api: egress({ pathPrefix: "/api", methods: ["GET", "POST"], webSocket: true }),
+            api: s.egressReference({ pathPrefix: "/api", methods: ["GET", "POST"], webSocket: true }),
             ontologyId: s.string(),
         },
     }
@@ -635,15 +707,21 @@ with no timeout for a silent active watch. Closing the last scope releases the
 worker and the socket. Other requests run in fresh isolates. Each HTTP upload
 and response uses a byte stream capped by the executor's `maxBytes` limit.
 
-A property such as `egress: s.egressReference("saved")` declares a row-selected
-slot. Bind it on the module that owns the property, for example
+A property such as `access: s.egressReference("saved")` declares an egress
+slot on each `Connection`. Bind it on the module that owns the property, for example
 `provide(inventory, { saved: egress(origin + "/api") })`.
-To customize forwarding, bind an HTTP handler in the same implementation.
+To customize forwarding, set `handler` on the destination. Its action runs
+in the issuing implementation. A caller cannot replace that action when
+importing or narrowing this grant.
 
 ```ts
-const saved = http(egress(origin + "/api", { methods: ["GET", "POST"], requestHeaders: ["x-api-key"] }), {
-    actionType: "forwardRequest",
-    source: { objectType: "Connection", property: "access" },
+const saved = egress(origin + "/api", {
+    methods: ["GET", "POST"],
+    requestHeaders: ["x-api-key"],
+    handler: {
+        actionType: "forwardRequest",
+        source: { objectType: "Connection", property: "access" },
+    },
 });
 ```
 
@@ -683,7 +761,7 @@ Open a saved handle through the ontology that supplied it.
 const inventory = await ontology.open(env.inventory);
 const [row] = await inventory.query(myAccounts);
 if (!row) return "No account";
-const account = await inventory.egress.open(row.egress);
+const account = await inventory.egress.open(row.access);
 return (await account.fetch("/api/me")).text();
 ```
 

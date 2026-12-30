@@ -1,5 +1,12 @@
 import {
     type DeliveryRequest,
+    inputPath,
+    recordExpression,
+    type QueryDocument,
+    type Receiver,
+    type InvocationBinding,
+    type SubscriptionBindings,
+    compileSubscriptions,
     type DeliveryPlan,
     type OntologyIR,
     schema as s,
@@ -7,7 +14,7 @@ import {
     type ObjectOf,
 } from "@party-stack/ontology-spec";
 import { caseWhen, eq as equal, and } from "@party-stack/ontology-spec/query";
-import { user, eq, field, selectField, sub } from "@party-stack/ontology-spec/query/ir";
+import { user, eq, field, selectField, sub, literal } from "@party-stack/ontology-spec/query/ir";
 import { makeOntologyStorage } from "@party-stack/ontology-storage";
 import {
     buildModule,
@@ -37,8 +44,96 @@ type Legacy = Pick<DeliveryPlan<unknown>, "parameters"> & {
     )[];
     result?: NonNullable<DeliveryPlan["receivers"][string]["output"]>;
 };
-export function decodeDelivery(ir: OntologyIR, data: DeliveryPlan<unknown> | Legacy): DeliveryPlan<unknown> {
-    if ("receivers" in data) return data;
+export function decodeDelivery(
+    ir: OntologyIR,
+    data: SubscriptionBindings | DeliveryPlan<unknown> | Legacy
+): SubscriptionBindings {
+    if ("bindings" in data) return data;
+    const old = "receivers" in data ? data : migrateSteps(ir, data);
+    // Legacy per-row invocations are expanded once on read. Append their
+    // private body after all old slots to preserve in-flight dispatch ids.
+    type Fanout = { kind: "forEach"; query: QueryDocument; action: string; key: string };
+    type StreamCall = Omit<Extract<DeliveryRequest, { kind: "call" }>, "kind"> & { kind: "stream" };
+    const batches = new Map<number, Fanout>();
+    const receivers: Record<string, Receiver> = Object.create(null);
+    function migrate(name: string) {
+        if (Object.hasOwn(receivers, name)) return;
+        const node = old.receivers[name]!;
+        const request = node.request as DeliveryRequest | Fanout | StreamCall;
+        if (request.kind === "forEach") {
+            batches.set(Object.keys(receivers).length, request);
+            receivers[name] = { ...node, request: { kind: "notify" } };
+        } else
+            receivers[name] =
+                request.kind === "stream" ? { ...node, request: { ...request, kind: "call" } } : node;
+        for (const target of [node.then, node.otherwise, node.onTimeout])
+            if (target !== undefined) migrate(target);
+    }
+    migrate(old.entry);
+    const { parameters, bindings } = compileSubscriptions(ir, { ...old, receivers });
+    const result: InvocationBinding[] = [...bindings];
+    for (const [index, batch] of batches) {
+        const input = "$legacyRow" + index;
+        result[index] = {
+            ...result[index]!,
+            request: { kind: "snapshot", input, query: batch.query, key: batch.key },
+            each: literal(result.length),
+        };
+        const action = ir.actionTypes.find((a) => a.name === batch.action);
+        if (!action) throw new TypeError("Missing legacy action.");
+        const bound = ir.policy?.actions?.find((a) => a.actionType === batch.action)?.bind;
+        const args = action.parameters.filter((p) => !bound?.some((b) => b.parameter === p.name));
+        result.push({
+            request: {
+                kind: "applyAction",
+                action: batch.action,
+                parameters: recordExpression(
+                    Object.fromEntries(args.map((p) => [p.name, inputPath(input, p.name)]))
+                ),
+            },
+            receive: literal(-1),
+        });
+    }
+    return { parameters, bindings: result };
+}
+
+function oldCursor(
+    run: Run,
+    item: WorkItem,
+    input: string,
+    target: number,
+    after: { next: number; result?: Record<string, unknown> }
+) {
+    const { batch, ...prior } = run;
+    return {
+        ...prior,
+        step: target,
+        values: { ...run.values, [input]: item.parameters },
+        selections: [
+            { ...batch!, slot: run.step, key: item.key, captures: run.values, input, item: target, after },
+        ],
+    };
+}
+
+/** Only cold starts of an existing frozen v2 selection need this. Never
+ * re-read the live query or reset an outstanding remote receipt. */
+export function restoreSelection(
+    run: Run,
+    item: WorkItem,
+    bindings: ReturnType<typeof import("@party-stack/ontology-spec").bindSubscriptions>
+) {
+    const binding = bindings[run.step];
+    if (binding?.request.kind !== "snapshot" || !binding.each) throw new TypeError("Invalid batch receipt.");
+    return oldCursor(
+        run,
+        item,
+        binding.request.input.name,
+        binding.each(run.values).next,
+        binding.receive(run.values)
+    );
+}
+
+function migrateSteps(ir: OntologyIR, data: Legacy): DeliveryPlan<unknown> {
     return {
         parameters: data.parameters,
         entry: "$step0",

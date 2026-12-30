@@ -6,6 +6,7 @@ import {
     implementation as makeImplementation,
     schema as s,
 } from "@party-stack/ontology-spec";
+import { continueDelivery } from "@party-stack/ontology-spec/program";
 import { literal, length } from "@party-stack/ontology-spec/query";
 import { expect, test } from "vite-plus/test";
 import { contentAndPins } from "../testing/notes.js";
@@ -305,7 +306,7 @@ test("only a private receiver with matching item types can subscribe to function
             buildModule(
                 makeImplementation(input, {
                     functions: { text: { external: "text", version: "1" } },
-                    actionTypes: { ask: component(({ stream }) => stream("text", {})) },
+                    actionTypes: { ask: component(({ call }) => call("text", {})) },
                 })
             )
         ).toThrow(/private batch/);
@@ -349,13 +350,23 @@ test("a continuation and lifecycle actions stay private in the packaged contract
             submit: s.actionType({ parameters: {}, returnType: s.struct({ runId: s.string() }) }),
         }),
     });
+    const event = { id: s.string(), resumeToken: s.optional(s.string()) };
     const fields = { id: s.string(), next: s.optional(s.subscription()) };
     const state = makeImplementation(
         s.ontology({
             id: "activity",
             objectTypes: { Receipt: s.objectType({ primaryKey: "id", properties: fields }) },
             actionTypes: ({ createObject }) => ({
-                save: s.actionType({ parameters: fields, program: (p) => [createObject("Receipt", p)] }),
+                skip: s.actionType({
+                    parameters: event,
+                    program: ({ id }) => [createObject("Receipt", { id })],
+                }),
+                save: s.actionType({
+                    parameters: event,
+                    program: ({ id, resumeToken }) => [
+                        createObject("Receipt", { id, next: continueDelivery(resumeToken) }),
+                    ],
+                }),
             }),
         })
     );
@@ -366,6 +377,7 @@ test("a continuation and lifecycle actions stay private in the packaged contract
         );
     };
     expect(() => make({ objectTypes: { Receipt: ["id"] } })).toThrow(/both lifecycle/i);
+    expect(() => make({ objectTypes: { Receipt: ["id"] } }, "skip")).toThrow(/both lifecycle/i);
     expect(() => make({ objectTypes: ["Receipt"] }, "save")).toThrow(/continuation must be private/i);
     expect(() => make({ actionTypes: ["save"] }, "save")).toThrow(/receivers must be private/i);
 });

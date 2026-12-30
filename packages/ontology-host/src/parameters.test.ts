@@ -32,7 +32,10 @@ const remote = s.ontology({
 const resources = module({
     build: () => ({
         data: adapter(remote, "people", {
-            imports: { api: egress({ pathPrefix: "/people", methods: ["GET"] }), version: s.string() },
+            imports: {
+                api: s.egressReference({ pathPrefix: "/people", methods: ["GET"] }),
+                version: s.string(),
+            },
         }),
     }),
 })();
@@ -228,7 +231,7 @@ for (const dynamic of [false, true])
         );
 
 it("rejects unbound instance inputs at a fixed root", () => {
-    expect(() => build(resources.data)).toThrow(/referenced adapter/);
+    expect(() => build(resources.data)).toThrow(/ontology reference/);
 });
 it.live("a fresh host reopens the original inputs from storage, without retaining any caller", () =>
     Effect.gen(function* () {

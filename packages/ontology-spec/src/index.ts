@@ -30,13 +30,13 @@ export * from "./composition.js";
 export { componentSchema } from "./combine.js";
 export {
     egress,
-    http,
+    checkedEgressLimits,
     type HttpExchange,
     type HttpEvent,
     type HttpRequest,
     type HttpForward,
     type HttpUpgrade,
-    type HttpHandler,
+    type EgressHandler,
     egressMethods,
     actionEgress,
     declaredEgress,
@@ -46,6 +46,7 @@ export {
     type FunctionEgress,
     type EgressBinding,
     type EgressRequirement,
+    type EgressLimits,
     type EgressOptions,
     type EgressMethod,
 } from "./egress.js";

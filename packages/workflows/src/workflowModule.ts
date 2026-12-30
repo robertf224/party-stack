@@ -4,7 +4,7 @@ import {
     implementation,
     schema as s,
 } from "@party-stack/ontology-spec";
-import { updateObject } from "@party-stack/ontology-spec/program";
+import { continueDelivery, updateObject } from "@party-stack/ontology-spec/program";
 import { user, eq, field, selectField, sub } from "@party-stack/ontology-spec/query/ir";
 import { module } from "@party-stack/ontology-storage/module";
 import { contract, workflowActivity } from "./workflowOntology.js";
@@ -15,18 +15,23 @@ export const workflowRun = () => s.struct({ runId: s.string() });
 // The application decides which fields and which viewers get an activity
 // feed. Neither the host nor the delivery queue knows about WorkflowRun.
 const fields = Object.keys(properties) as (keyof typeof properties)[];
+const event = { ...properties, resumeToken: s.optional(s.string()) };
 const record = { ...properties, next: s.optional(s.subscription()) };
 const ontology = s.ontology({
     ...contract,
     objectTypes: { WorkflowRun: s.objectType({ primaryKey: "id", properties: record }) },
     actionTypes: ({ createObject, objectReference }) => ({
         accept: s.actionType({
-            parameters: record,
-            program: (event) => [createObject("WorkflowRun", event)],
+            parameters: event,
+            program: ({ resumeToken, ...fields }) => [
+                createObject("WorkflowRun", { ...fields, next: continueDelivery(resumeToken) }),
+            ],
         }),
         progress: s.actionType({
-            parameters: { ...record, id: objectReference("WorkflowRun") },
-            program: ({ id, ...changes }) => [updateObject(id, changes)],
+            parameters: { ...event, id: objectReference("WorkflowRun") },
+            program: ({ id, resumeToken, ...changes }) => [
+                updateObject(id, { ...changes, next: continueDelivery(resumeToken) }),
+            ],
         }),
     }),
     policy: {

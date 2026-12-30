@@ -48,13 +48,13 @@ export type EgressMethod = (typeof egressMethods)[number];
 
 /** A package describes the destination and permitted operations. Credentials
  * stay with the authority that issues the handle. */
-export interface HttpHandler {
+export interface EgressHandler {
     /** The action runs in the issuer. Its HTTP exchange only lives for one invocation. */
     readonly actionType: string;
     readonly source?: { readonly objectType: string; readonly property: string };
 }
 export interface EgressBinding {
-    readonly handler?: HttpHandler;
+    readonly handler?: EgressHandler;
     /** Additional headers the issuer may send to this approved destination.
      * Downstream callers cannot supply any of these headers to a handler. */
     readonly requestHeaders?: readonly string[];
@@ -63,18 +63,18 @@ export interface EgressBinding {
     readonly pathPrefix: string;
     readonly webSocket?: true;
 }
-type Limits = {
+export type EgressLimits = {
     readonly methods?: readonly EgressMethod[];
     readonly pathPrefix?: string;
     readonly webSocket?: boolean;
 };
-export type EgressOptions = Limits & Pick<EgressBinding, "requestHeaders">;
+export type EgressOptions = EgressLimits & Pick<EgressBinding, "requestHeaders" | "handler">;
 export interface EgressRequirement {
-    readonly kind: "egress";
-    readonly limits: Limits;
+    readonly ir: Extract<import("./ir/index.js").TypeDef, { kind: "egressReference" }>;
+    readonly limits: EgressLimits;
 }
 
-function permissions({ methods = ["GET"], pathPrefix = "/", webSocket }: Limits) {
+function permissions({ methods = ["GET"], pathPrefix = "/", webSocket }: EgressLimits) {
     if (webSocket !== undefined && typeof webSocket !== "boolean")
         throw new TypeError("Expected a boolean WebSocket grant.");
     if (
@@ -97,30 +97,50 @@ function permissions({ methods = ["GET"], pathPrefix = "/", webSocket }: Limits)
     };
 }
 
-/** A canonical HTTPS URL fixes the origin and optionally the path prefix.
- * Omit the URL to constrain a grant supplied later by the installer. */
-export function egress(limits?: Limits): EgressRequirement;
-export function egress(url: string, options?: EgressOptions): EgressBinding;
-export function egress(
-    endpoint: string | Limits = {},
-    options: EgressOptions = {}
-): EgressRequirement | EgressBinding {
-    if (typeof endpoint !== "string") {
-        if (
-            arguments.length > 1 ||
-            !endpoint ||
-            typeof endpoint !== "object" ||
-            Object.keys(endpoint).some((key) => !["methods", "pathPrefix", "webSocket"].includes(key))
-        )
-            throw new TypeError("Invalid egress requirement.");
-        const checked = permissions(endpoint);
-        const limits = {
-            ...(endpoint.methods !== undefined && { methods: checked.methods }),
-            ...(endpoint.pathPrefix !== undefined && { pathPrefix: checked.pathPrefix }),
-            ...(endpoint.webSocket !== undefined && { webSocket: endpoint.webSocket }),
-        };
-        return Object.freeze({ kind: "egress", limits: Object.freeze(limits) });
-    }
+/** Limits can narrow a supplied destination, never grant one. Keep omitted
+ * fields absent so an unconstrained import uses the supplier's full grant. */
+export function checkedEgressLimits(input: EgressLimits): EgressLimits {
+    if (
+        !input ||
+        typeof input !== "object" ||
+        Array.isArray(input) ||
+        Object.keys(input).some((key) => !["methods", "pathPrefix", "webSocket"].includes(key))
+    )
+        throw new TypeError("Invalid egress requirement.");
+    const checked = permissions(input);
+    return Object.freeze({
+        ...(input.methods !== undefined && { methods: checked.methods }),
+        ...(input.pathPrefix !== undefined && { pathPrefix: checked.pathPrefix }),
+        ...(input.webSocket !== undefined && { webSocket: input.webSocket }),
+    });
+}
+
+function checkedHandler(handler: EgressHandler) {
+    const named = (value: string) => typeof value === "string" && !!value.trim();
+    if (
+        !handler ||
+        !named(handler.actionType) ||
+        Object.keys(handler).some((key) => key !== "actionType" && key !== "source")
+    )
+        throw new TypeError("Expected an HTTP handler.");
+    const { source } = handler;
+    if (source === undefined) return Object.freeze({ actionType: handler.actionType });
+    if (
+        !source ||
+        !named(source.objectType) ||
+        !named(source.property) ||
+        Object.keys(source).some((key) => key !== "objectType" && key !== "property")
+    )
+        throw new TypeError("Expected an HTTP handler source.");
+    return Object.freeze({
+        actionType: handler.actionType,
+        source: Object.freeze({ objectType: source.objectType, property: source.property }),
+    });
+}
+
+/** Bind a concrete HTTPS destination. An optional action in the issuing
+ * module handles forwarding and upgrades within the same bounds. */
+export function egress(endpoint: string, options: EgressOptions = {}): EgressBinding {
     const url = new URL(endpoint);
     if (
         url.protocol !== "https:" ||
@@ -131,31 +151,20 @@ export function egress(
     const { pathPrefix = url.pathname } = options;
     if (!withinPrefix(url.pathname, pathPrefix))
         throw new TypeError("The path prefix exceeds the destination grant.");
-    if ("authorization" in options) throw new TypeError("Bind an HTTP implementation to the destination.");
-    const { requestHeaders, handler } = options as EgressBinding;
+    if ("authorization" in options) throw new TypeError("Bind an HTTP handler with the handler option.");
+    const { requestHeaders, handler } = options;
     if (
-        requestHeaders &&
+        requestHeaders !== undefined &&
         (!Array.isArray(requestHeaders) ||
             requestHeaders.some(
                 (name) => typeof name !== "string" || !/^(?:authorization|x-[a-z0-9_-]+|api-key)$/.test(name)
             ))
     )
         throw new TypeError("Expected explicit lowercase application request headers.");
-    if (
-        handler &&
-        (!handler.actionType?.trim() ||
-            (handler.source && (!handler.source.objectType?.trim() || !handler.source.property?.trim())))
-    )
-        throw new TypeError("Expected an HTTP handler.");
     return Object.freeze({
         origin: url.origin,
         ...(requestHeaders?.length && { requestHeaders: Object.freeze([...new Set(requestHeaders)].sort()) }),
-        ...(handler && {
-            handler: Object.freeze({
-                actionType: handler.actionType,
-                ...(handler.source && { source: Object.freeze({ ...handler.source }) }),
-            }),
-        }),
+        ...(handler !== undefined && { handler: checkedHandler(handler) }),
         ...permissions({ ...options, pathPrefix }),
     });
 }
@@ -174,7 +183,8 @@ export function permitsEgress(grant: EgressBinding, request: EgressBinding) {
     );
 }
 
-export function restrictEgress(input: EgressBinding, limits: Limits) {
+export function restrictEgress(input: EgressBinding, restrictions: EgressLimits) {
+    const limits = checkedEgressLimits(restrictions);
     if (typeof input.origin !== "string") throw new TypeError("Missing egress origin.");
     const grant = egress(input.origin, input);
     const bound = egress(grant.origin, {
@@ -185,13 +195,6 @@ export function restrictEgress(input: EgressBinding, limits: Limits) {
     if (!permitsEgress(grant, bound) || JSON.stringify(bound.handler) !== JSON.stringify(grant.handler))
         throw new TypeError("Required egress exceeds the supplied grant.");
     return bound;
-}
-
-/** Implement a destination in the issuing module. A caller gets the same
- * scoped HTTP client whether forwarding is direct or handled by code. */
-export function http(destination: EgressBinding, handler: HttpHandler): EgressBinding {
-    if (destination.handler) throw new TypeError("An HTTP implementation is already bound.");
-    return egress(destination.origin, { ...destination, handler } as EgressBinding);
 }
 
 /** Metadata crosses the isolate boundary. Request and response body streams

@@ -353,15 +353,26 @@ interface OwnedCoreOptions {
         invocation: ActionRequest
     ) => Effect.Effect<Effect.Effect<void, BackendError>, BackendError>;
 }
-/** A deployment can bind trusted host code to an action. A provider taking
- * over execution owns its retries. A local mutation uses the same transaction,
- * authorization and receipts as an action program.
- */
+/** A remote provider's promise to replay the original result of a stable request. */
+export interface ExternalReceipts {
+    /** Stable identity of the remote receipt store. Change when replacing the destination. */
+    readonly sourceId: string;
+    /** Minimum time for which the destination deduplicates the same request ID and
+     * returns the same committed result. Account for transit time and clock skew. */
+    readonly resultRetentionMs: number;
+}
+/** A deployment can bind trusted host code to an action. A local mutation
+ * uses the same transaction, authorization and receipts as an action program. */
 export type ExternalAction =
     | {
+          /** Only durable deliveries with a persisted, time-bounded marker can rely on this.
+           * Ordinary clients still see an external action as unsafe to replay. */
+          readonly receipts?: ExternalReceipts;
           readonly run: (
               storage: OwnedStorageService,
-              request: ActionRequest
+              request: ActionRequest,
+              /** Recheck immediately before sending if any asynchronous preparation intervenes. */
+              beforeSend: Effect.Effect<void, BackendError>
           ) => Effect.Effect<unknown, BackendError, Scope.Scope>;
       }
     | {
@@ -381,6 +392,7 @@ export type ExternalAction =
       };
 
 interface OwnedCoreService extends OntologyBackendService {
+    readonly externalReceipts?: ReadonlyMap<string, ExternalReceipts>;
     readonly instanceInputs?: ReturnType<typeof instanceInputs>["read"];
     readonly storage: OwnedStorageService;
 }
@@ -1055,9 +1067,12 @@ const makeOwnedCore = Effect.fnUntraced(function* (
     });
     const external = new Map<string, Extract<ExternalAction, { run: unknown }>["run"]>();
     const atomic = new Map<string, Extract<ExternalAction, { mutate: unknown }>["mutate"]>();
+    const externalReceipts = new Map<string, ExternalReceipts>();
     for (const [name, binding] of Object.entries(options.externalActions ?? {})) {
-        if ("run" in binding) external.set(name, binding.run);
-        else atomic.set(name, binding.mutate);
+        if ("run" in binding) {
+            external.set(name, binding.run);
+            if (binding.receipts) externalReceipts.set(name, { ...binding.receipts });
+        } else atomic.set(name, binding.mutate);
     }
     const handoff = Effect.fn("OwnedBackend.externalAction")(function* (
         invocation: ActionRequest,
@@ -1084,8 +1099,14 @@ const makeOwnedCore = Effect.fnUntraced(function* (
         const parameters = yield* trustedStorage.read((reader) =>
             Effect.map(authorizeAction(reader, invocation, action), (result) => result.parameters)
         );
+        const condition = yield* CurrentActionCondition;
+        const beforeSend =
+            condition?.operationId === invocation.id
+                ? (condition.beforeRedelivery ?? Effect.void)
+                : Effect.void;
+        yield* beforeSend;
         const returned = yield* withHandlerContext(
-            Effect.scoped(run(trustedStorage, { ...invocation, parameters }))
+            Effect.scoped(run(trustedStorage, { ...invocation, parameters }, beforeSend))
         );
         const { resultSchema, result } = yield* actionResult(invocation, returned, "unknown");
         return {
@@ -1438,6 +1459,7 @@ const makeOwnedCore = Effect.fnUntraced(function* (
         sourceId: source,
         maintenance,
         supportsIdempotency: !external.size,
+        ...(externalReceipts.size && { externalReceipts }),
         ...(actionCapabilities && { actionCapabilities }),
         // An owned reader can plan a complete document in one transaction,
         // even with no native document executor. Its Tables may still execute
@@ -1557,7 +1579,7 @@ const makeOwnedCore = Effect.fnUntraced(function* (
                         "InvalidRequest",
                         "Stage uploads outside a transaction."
                     );
-                const creator = subscriptions && (yield* subscriptions.creator(invocation.name));
+                const creator = subscriptions && (yield* subscriptions.creator(invocation));
                 const result = yield* boundary(invokeIn(storage, prepared, Effect.void, creator, true)).pipe(
                     Effect.onError(() => beforeCommit(tables, Effect.fail("Joined action failed.")))
                 );
@@ -1577,7 +1599,7 @@ const makeOwnedCore = Effect.fnUntraced(function* (
             const prior = yield* boundary(options.installation ? storage.read(() => lookup) : lookup);
             if (prior && prior.completedAt > (yield* Clock.currentTimeMillis) - resultRetentionMs)
                 return yield* retained(prior, prepared);
-            const creator = subscriptions && (yield* subscriptions.creator(invocation.name));
+            const creator = subscriptions && (yield* subscriptions.creator(invocation));
             const commitUploads = invocation.attachmentUploads?.length
                 ? options.prepareUploads
                     ? yield* options.prepareUploads(invocation)

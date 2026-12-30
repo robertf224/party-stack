@@ -571,3 +571,45 @@ it("projects only the explicit prediction and never falls back to the private im
     expect(view.actionTypes[0]).not.toHaveProperty("program");
     expect(JSON.stringify(view)).not.toContain("confirmed");
 });
+
+it("drops a hidden guard as a unit and filters nested edits under a visible guard", () => {
+    const note = { name: "note" };
+    const guard = (field: string) =>
+        Expression.eq({
+            left: Expression.getAt({
+                source: Expression.lookup({ reference: Expression.inputReference(note) }),
+                path: [field],
+            }),
+            right: Expression.literal({ value: "yes" }),
+        });
+    const visible = ObjectEdit.deleteObject({ object: note });
+    const hidden = ObjectEdit.createObject({ objectType: "Audit", values: [] });
+    const prediction = ObjectEdit.if({
+        condition: guard("title"),
+        then: [hidden, ObjectEdit.if({ condition: guard("secret"), then: [visible], else: [hidden] })],
+        else: [visible],
+    });
+    const view = projectOntologyDefinition({
+        ir: {
+            ...ir,
+            objectTypes: [...ir.objectTypes, { ...ir.objectTypes[0]!, name: "Audit" }],
+            actionTypes: [
+                {
+                    name: "adjust",
+                    displayName: "Adjust",
+                    parameters: [
+                        { ...note, displayName: "Note", type: Type.objectReference({ objectType: "Note" }) },
+                    ],
+                    prediction: { kind: "atomic", edits: [prediction] },
+                },
+            ],
+        },
+        allowedObjectTypeProperties: { Note: ["id", "title"] },
+        filterSchemaByAuthorization: true,
+    });
+    expect(view.actionTypes[0]!.prediction?.edits).toEqual([
+        ObjectEdit.if({ condition: guard("title"), then: [], else: [visible] }),
+    ]);
+    expect(JSON.stringify(view)).not.toContain("secret");
+    expect(JSON.stringify(view)).not.toContain("Audit");
+});

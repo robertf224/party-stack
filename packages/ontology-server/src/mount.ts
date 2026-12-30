@@ -172,7 +172,7 @@ const installInput = Schema.Struct({
     for: Schema.optionalKey(
         Schema.Struct({
             deployment: Schema.NonEmptyString,
-            adapter: Schema.NonEmptyString,
+            ontology: Schema.NonEmptyString,
         })
     ),
 });

@@ -1,5 +1,5 @@
 import { handleTypes } from "./handleTypes.js";
-import type { OntologyIR, TypeDef } from "../ir/generated/types.js";
+import type { ActionTypeDef, OntologyIR, TypeDef } from "../ir/generated/types.js";
 import type { OntologyAttachmentCreateTarget } from "./targets.js";
 
 export { handleTypes };
@@ -14,6 +14,18 @@ export function hasAttachments(type: TypeDef, types: ReadonlyMap<string, TypeDef
 export function hasOntologyReferences(type: TypeDef, types: ReadonlyMap<string, TypeDef>): boolean {
     for (const handle of handleTypes(type, types)) if (handle.kind === "ontologyReference") return true;
     return false;
+}
+
+/** Only executable action expressions can request issuance. Predictions
+ * and user data embedded in literals do not grant that capability. */
+export function usesSubscriptions(action: ActionTypeDef): boolean {
+    function subscribes(node: unknown): boolean {
+        if (node === null || typeof node !== "object") return false;
+        if ("kind" in node && node.kind === "literal") return false;
+        if ("kind" in node && node.kind === "subscribe") return true;
+        return Object.values(node).some(subscribes);
+    }
+    return subscribes(action.program) || action.parameters.some((p) => subscribes(p.defaultValue));
 }
 
 export function unwrapType(type: TypeDef): { type: TypeDef; isOptional: boolean } {

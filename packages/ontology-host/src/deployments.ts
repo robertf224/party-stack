@@ -37,17 +37,17 @@ export const protect = <A, E, R>(work: Effect.Effect<A, E, R>) =>
 
 /** A customer package is installed into one exact consuming application.
  * A new release or generation cannot inherit its predecessor's grants. */
-export interface AdapterTarget {
+export interface InstallationTarget {
     readonly deployment: string;
-    readonly adapter: string;
+    readonly ontology: string;
 }
-export interface AdapterApproval extends AdapterTarget {
+export interface InstallationApproval extends InstallationTarget {
     readonly release: string;
     readonly generation: number;
     readonly node: string;
 }
 export interface Deployment {
-    readonly for?: AdapterApproval;
+    readonly for?: InstallationApproval;
     readonly name: string;
     readonly generation: number;
     readonly release: string;
@@ -125,7 +125,7 @@ export function makeDeployments(tables: TablesService) {
         adapters?: Readonly<Record<string, string>>,
         egress?: Deployment["egress"],
         installedBy?: Deployment["installedBy"],
-        approval?: AdapterApproval
+        approval?: InstallationApproval
     ) {
         if (!name.trim()) return yield* failure("InvalidConfiguration", "Expected a deployment name.");
         const release = graph.id;
@@ -160,9 +160,7 @@ export function makeDeployments(tables: TablesService) {
                     ...(impl.kind === "owned" && impl.history?.maxCommits === 0 ? ["watch-only"] : []),
                     ...(impl.kind === "upstream" ? [impl.mode] : []),
                     // Updating the implementation in place keeps the instance address.
-                    ...(impl.kind === "adapter"
-                        ? ["name" in impl ? impl.name : "installed" in impl ? { installed: true } : null]
-                        : []),
+                    ...(impl.kind === "adapter" ? ["name" in impl ? impl.name : null] : []),
                 ]),
                 manifest,
                 identities,
@@ -184,16 +182,16 @@ export function makeDeployments(tables: TablesService) {
                         if (installedBy === undefined || consumer.installedBy !== installedBy)
                             return yield* failure(
                                 "Forbidden",
-                                "Only the application installer can approve an adapter."
+                                "Only the application installer can approve an ontology."
                             );
                     }
                     const previous = yield* tx.get(heads, name, { forUpdate: apply });
                     if (
                         previous &&
                         (previous.for?.deployment !== approval?.deployment ||
-                            previous.for?.adapter !== approval?.adapter)
+                            previous.for?.ontology !== approval?.ontology)
                     )
-                        return yield* failure("Conflict", "A deployment cannot change adapter targets.");
+                        return yield* failure("Conflict", "A deployment cannot change installation targets.");
                     if (expected !== undefined && expected !== (previous?.generation ?? null))
                         return yield* failure("Conflict", "Deployment generation changed.");
                     if (previous?.installedBy !== undefined && previous.installedBy !== installedBy)
@@ -283,7 +281,7 @@ export function makeDeployments(tables: TablesService) {
         adapters?: Deployment["adapters"],
         egress?: Deployment["egress"],
         installedBy?: Deployment["installedBy"],
-        approval?: AdapterApproval
+        approval?: InstallationApproval
     ) {
         const graph = yield* resolve(release);
         return (yield* transition(true, name, graph, expected, adapters, egress, installedBy, approval))
@@ -295,7 +293,7 @@ export function makeDeployments(tables: TablesService) {
         pins?: Deployment["adapters"],
         egress?: Deployment["egress"],
         installedBy?: Deployment["installedBy"],
-        approval?: AdapterApproval
+        approval?: InstallationApproval
     ) => transition(false, name, graph, undefined, pins, egress, installedBy, approval);
     return { inspect, publish, resolve, current, check, activate, preview };
 }

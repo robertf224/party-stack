@@ -1247,8 +1247,32 @@ export default {
             }),
         },
         {
+            name: "ConditionalEdit",
+            description:
+                "Evaluate the predicate once and execute the selected edits in the current transaction.",
+            type: IRType.struct({
+                fields: [
+                    {
+                        name: "condition",
+                        displayName: "Condition",
+                        type: IRType.reference({ name: "Expression" }),
+                    },
+                    {
+                        name: "then",
+                        displayName: "Then",
+                        type: IRType.list({ elementType: IRType.reference({ name: "ObjectEdit" }) }),
+                    },
+                    {
+                        name: "else",
+                        displayName: "Else",
+                        type: IRType.list({ elementType: IRType.reference({ name: "ObjectEdit" }) }),
+                    },
+                ],
+            }),
+        },
+        {
             name: "ObjectEdit",
-            description: "One object edit in an atomic program.",
+            description: "An object edit or conditional group of edits in an atomic program.",
             type: IRType.union({
                 variants: [
                     {
@@ -1262,6 +1286,10 @@ export default {
                     {
                         name: "deleteObject",
                         type: IRType.reference({ name: "DeleteObjectEdit" }),
+                    },
+                    {
+                        name: "if",
+                        type: IRType.reference({ name: "ConditionalEdit" }),
                     },
                 ],
             }),

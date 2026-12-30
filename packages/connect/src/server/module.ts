@@ -1,8 +1,9 @@
 import {
     implementation,
     router,
-    http,
-    egress as route,
+    immutableDefinition,
+    type EgressLimits,
+    egress,
     onSchedule,
     projected,
     schema as s,
@@ -17,8 +18,8 @@ import { workflowActivity } from "@party-stack/workflows";
 import { atomicActions } from "../core/actions.js";
 import { connectionActions, inventory } from "../core/module.js";
 import { taskType, taskActions, renewal, renewals, renewalTask } from "../core/tasks.js";
-import { connectSchema, type OAuthApplicationRecord } from "../spec/index.js";
-import { endpoint, type ConnectInstance, type ConnectorConfiguration } from "./contract.js";
+import { connectSchema } from "../spec/index.js";
+import { endpoint, service, type ConnectorConfiguration } from "./contract.js";
 import { guestSource } from "./guestSource.js";
 const types = connectSchema.objectTypes;
 const ownedFields = { owner: s.string() };
@@ -65,7 +66,7 @@ type Destinations = Readonly<
             readonly objectType: Account;
             /** ID of a ServiceInstance declared by this module. Its approved URL is pinned by the release. */
             readonly serviceInstance: string;
-        } & Omit<NonNullable<Parameters<typeof route>[1]>, "origin" | "handler" | "requestHeaders">
+        } & EgressLimits
     >
 >;
 function accessField<E extends Destinations, T extends Account>(egress: E | undefined, type: T) {
@@ -101,19 +102,9 @@ export interface ConnectModuleOptions<E extends Destinations = Destinations> {
     readonly manage: Expression;
     /** Members may connect their own accounts. The default is administrators only. */
     readonly use?: Expression;
-    /** An ordinary authenticated account installs and runs this module. */
-    readonly serviceUser: string;
     /** Who can use approved machine connections and explicitly shared API keys. Defaults to administrators.
      * No personal login is made shared by this permission. */
     readonly useShared?: Expression;
-    readonly instances?: readonly ConnectInstance[];
-    /** Use configureOAuthSecret after installation to provision the separate secret. */
-    readonly applications?: readonly (Omit<
-        OAuthApplicationRecord,
-        "clientSecret" | "connection" | "serviceAppId"
-    > & {
-        readonly refreshBeforeMs?: number;
-    })[];
 }
 
 function definition<const E extends Destinations>({
@@ -122,7 +113,7 @@ function definition<const E extends Destinations>({
     useShared,
     use,
     egress,
-}: ConnectModuleOptions<E>) {
+}: ConnectModuleOptions<E> & { readonly serviceUser: string }) {
     const oauth = accessField(egress, "OAuthConnection");
     const keys = accessField(egress, "ApiKeyConnection");
     const sessions = accessField(egress, "ExternalSessionConnection");
@@ -408,104 +399,116 @@ type Configured<E extends Destinations> = Omit<Contract<E>, "Type"> & {
     };
 };
 
-/** The package exports both the unplaced implementation for composition and
- * a narrow view of it. One deployment can use either or both exports. */
-export function connectModule<const Options extends ConnectModuleOptions>(options: Options) {
-    const { serviceUser } = options;
-    if (!serviceUser?.trim()) throw new TypeError("Connect requires a service user.");
-    const ontology = definition(options);
-    const endpoints = (options.instances ?? []).map(endpoint);
-    const services =
-        options.instances?.map(({ id, title, service, instanceUrl }) => ({
-            id,
-            title,
-            service,
-            instanceUrl,
-        })) ?? [];
-    const targets = new Map(endpoints.map(({ instance }) => [instance.id, instance]));
-    if (targets.size !== services.length) throw new TypeError("Service instance IDs must be unique.");
-    const entries = Object.entries(options.egress ?? {});
-    const imports = Object.fromEntries(
-        endpoints.map(({ slot, instance }) => {
-            return [
-                slot,
-                route(instance.instanceUrl, {
-                    requestHeaders: ["authorization"],
-                    methods: ["GET", "POST"],
-                }),
-            ];
-        })
-    );
-    const bindings = Object.fromEntries(
-        entries.map(([name, grant]) => {
-            if (Object.hasOwn(imports, name)) throw new TypeError("Duplicate egress slot.");
-            const instance = targets.get(grant.serviceInstance);
-            if (!instance) throw new TypeError("Unknown service instance for egress " + name + ".");
-            if (
-                !(grant.objectType === "OAuthConnection"
-                    ? instance.oauth
-                    : grant.objectType === "ApiKeyConnection"
-                      ? instance.apiKey
-                      : instance.externalSession)
-            )
-                throw new TypeError("Missing protocol for egress " + name + ".");
-            return [
-                name,
-                http(route(instance.instanceUrl, { ...grant, requestHeaders: ["authorization"] }), {
-                    actionType: "forwardRequest",
-                    source: { objectType: grant.objectType, property: "access" },
-                }),
-            ];
-        })
-    );
-    const config: ConnectorConfiguration = {
-        endpoints,
-        grants: Object.fromEntries(
-            entries.map(([slot, { serviceInstance, objectType }]) => [slot, { serviceInstance, objectType }])
-        ),
-    };
-    const javascript =
-        "const __partyConnectConfig=JSON.parse(" +
-        JSON.stringify(JSON.stringify(config)) +
-        ");\n" +
-        guestSource;
-    const applications =
-        options.applications?.map((row) => {
-            if (Object.keys(row).some((key) => !apps.includes(key)))
-                throw new TypeError("Only public registration fields belong in a Connect release.");
-            if (
-                row.refreshBeforeMs !== undefined &&
-                (!Number.isSafeInteger(row.refreshBeforeMs) || row.refreshBeforeMs < 0)
-            )
-                throw new TypeError("Expected a nonnegative refresh lead time in milliseconds.");
-            if (row.flow === "authorization-code" && !row.redirectUrl)
-                throw new TypeError("An interactive client needs a registered redirect URL.");
-            return { ...row };
-        }) ?? [];
-    const actions = Object.fromEntries(
-        [...connectionActions, "configureOAuthSecret", ...(entries.length ? ["forwardRequest"] : [])].map(
-            (name) => [
-                name,
-                {
-                    mode: atomicActions.has(name) || name === "configureOAuthSecret" ? "atomic" : "effect",
-                    runAs: serviceUser,
-                    javascript,
-                    export: "run",
-                    ...(atomicActions.has(name) && { afterCommit: "cleanup" }),
-                    ...(endpoints.length &&
-                        ![
-                            "expireCredentials",
-                            "configureOAuthSecret",
-                            "disconnectApiKey",
-                            "forgetApiKey",
-                            "beginAuthorization",
-                        ].includes(name) && { imports }),
-                },
-            ]
-        )
-    );
+/** Policies and egress slot names define the contract. Installation supplies
+ * only public configuration. Provision secrets with configureOAuthSecret. */
+export function connectModule<const Options extends ConnectModuleOptions>(definitionOptions: Options) {
+    const options = immutableDefinition(definitionOptions);
     return module({
-        build() {
+        imports: {
+            serviceUser: s.string(),
+            instances: s.optional(s.list(service)),
+            applications: s.optional(s.list(s.struct(serviceApplication))),
+        },
+        build({ serviceUser, instances = [], applications = [] }) {
+            if (!serviceUser.trim()) throw new TypeError("Connect requires a service user.");
+            const ontology = definition({ ...options, serviceUser });
+            const endpoints = instances.map(endpoint);
+            const services = instances.map(({ id, title, service, instanceUrl }) => ({
+                id,
+                title,
+                service,
+                instanceUrl,
+            }));
+            const targets = new Map(endpoints.map(({ instance }) => [instance.id, instance]));
+            if (targets.size !== services.length) throw new TypeError("Service instance IDs must be unique.");
+            const entries = Object.entries(options.egress ?? {});
+            const imports = Object.fromEntries(
+                endpoints.map(({ slot, instance }) => {
+                    return [
+                        slot,
+                        egress(instance.instanceUrl, {
+                            requestHeaders: ["authorization"],
+                            methods: ["GET", "POST"],
+                        }),
+                    ];
+                })
+            );
+            const bindings = Object.fromEntries(
+                entries.map(([name, grant]) => {
+                    if (Object.hasOwn(imports, name)) throw new TypeError("Duplicate egress slot.");
+                    const instance = targets.get(grant.serviceInstance);
+                    if (!instance) throw new TypeError("Unknown service instance for egress " + name + ".");
+                    if (
+                        !(grant.objectType === "OAuthConnection"
+                            ? instance.oauth
+                            : grant.objectType === "ApiKeyConnection"
+                              ? instance.apiKey
+                              : instance.externalSession)
+                    )
+                        throw new TypeError("Missing protocol for egress " + name + ".");
+                    return [
+                        name,
+                        egress(instance.instanceUrl, {
+                            methods: grant.methods,
+                            pathPrefix: grant.pathPrefix,
+                            webSocket: grant.webSocket,
+                            requestHeaders: ["authorization"],
+                            handler: {
+                                actionType: "forwardRequest",
+                                source: { objectType: grant.objectType, property: "access" },
+                            },
+                        }),
+                    ];
+                })
+            );
+            const config: ConnectorConfiguration = {
+                endpoints,
+                grants: Object.fromEntries(
+                    entries.map(([slot, { serviceInstance, objectType }]) => [
+                        slot,
+                        { serviceInstance, objectType },
+                    ])
+                ),
+            };
+            const javascript =
+                "const __partyConnectConfig=JSON.parse(" +
+                JSON.stringify(JSON.stringify(config)) +
+                ");\n" +
+                guestSource;
+            for (const row of applications) {
+                if (
+                    row.refreshBeforeMs !== undefined &&
+                    (!Number.isSafeInteger(row.refreshBeforeMs) || row.refreshBeforeMs < 0)
+                )
+                    throw new TypeError("Expected a nonnegative refresh lead time in milliseconds.");
+                if (row.flow === "authorization-code" && !row.redirectUrl)
+                    throw new TypeError("An interactive client needs a registered redirect URL.");
+            }
+            const actions = Object.fromEntries(
+                [
+                    ...connectionActions,
+                    "configureOAuthSecret",
+                    ...(entries.length ? ["forwardRequest"] : []),
+                ].map((name) => [
+                    name,
+                    {
+                        mode:
+                            atomicActions.has(name) || name === "configureOAuthSecret" ? "atomic" : "effect",
+                        runAs: serviceUser,
+                        javascript,
+                        export: "run",
+                        ...(atomicActions.has(name) && { afterCommit: "cleanup" }),
+                        ...(endpoints.length &&
+                            ![
+                                "expireCredentials",
+                                "configureOAuthSecret",
+                                "disconnectApiKey",
+                                "forgetApiKey",
+                                "beginAuthorization",
+                            ].includes(name) && { imports }),
+                    },
+                ])
+            );
             const connections = implementation(ontology, {
                 indexes: ({ ordered }) => ({
                     byOwner: ordered("OAuthConnection", (c) => [c.owner]),
@@ -533,7 +536,7 @@ export function connectModule<const Options extends ConnectModuleOptions>(option
                 connections: state,
                 // A stored attempt binds the registered URL and user. No
                 // handle to the unprojected credential inventory crosses HTTP.
-                http: router(ontology, {
+                callbackRouter: router(ontology, {
                     "/callback": {
                         method: "GET",
                         actionType: "completeAuthorization",
@@ -551,5 +554,5 @@ export function connectModule<const Options extends ConnectModuleOptions>(option
                 }),
             };
         },
-    })();
+    });
 }

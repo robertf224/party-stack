@@ -2,7 +2,17 @@ import { CurrentUser } from "@party-stack/ontology-backend/policy";
 import { objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { makeHost } from "@party-stack/ontology-host";
-import { adapter, egress, schema as s, type OntologyReference } from "@party-stack/ontology-spec";
+import {
+    adapter,
+    deploymentReference,
+    egress,
+    implementation,
+    installedOntology,
+    provide,
+    schema as s,
+    type OntologyReference,
+} from "@party-stack/ontology-spec";
+import { createOntology, deleteObject, lookup } from "@party-stack/ontology-spec/program";
 import { field, sub, selectField } from "@party-stack/ontology-spec/query/ir";
 import { nodeContract, decodeGraph, build } from "@party-stack/ontology-storage/module";
 import { MemoryRuntime, Platform } from "@party-stack/runtime";
@@ -15,6 +25,7 @@ import account from "../temp/account.graph?raw";
 import catalog from "../temp/catalog.graph?raw";
 import customer from "../temp/customer.graph?raw";
 import directory from "../temp/directory.graph?raw";
+import handler from "../temp/handler.graph?raw";
 import source from "../temp/isolated.graph?raw";
 
 it("a packaged function can query a packaged adapter with a separate worker for each principal", async () => {
@@ -288,13 +299,13 @@ it("a separately installed connector discovers a definition through a scoped gra
                 },
             });
             const owner = { credential: "ok" };
-            const options = { ...owner, for: { deployment: "catalog", adapter: "directory" } };
+            const options = { ...owner, for: { deployment: "catalog", ontology: "directory" } };
             const plan = yield* host.plan("catalog", graph, owner);
             const slot = plan.nodes.find((n) => n.dynamic)!;
-            expect(slot.adapter).toEqual({ installed: true });
+            expect(slot.implementation).toBe("installed");
             expect(slot.parameters?.imports.map((f) => f.name).sort()).toEqual([
                 "api",
-                "implementation",
+                "deployment",
                 "version",
             ]);
             yield* host.deploy(plan, owner);
@@ -308,12 +319,12 @@ it("a separately installed connector discovers a definition through a scoped gra
             });
             const attach = (
                 version: string,
-                implementation: { name: string; release: string; generation: number }
+                deployment: { name: string; release: string; generation: number }
             ) =>
                 app.backend.applyAction({
                     id: version,
                     name: "attach",
-                    parameters: { account: "account", version, implementation },
+                    parameters: { account: "account", version, deployment },
                 });
             const pin = ({
                 name,
@@ -372,7 +383,7 @@ it("a separately installed connector discovers a definition through a scoped gra
                     { javascript: code.replace("guest-1:", "guest-2:"), export: impl.export },
                     {
                         imports: {
-                            api: egress({ methods: ["GET"], pathPrefix: "/data" }),
+                            api: s.egressReference({ methods: ["GET"], pathPrefix: "/data" }),
                             version: s.string(),
                         },
                     }
@@ -407,6 +418,105 @@ it("a separately installed connector discovers a definition through a scoped gra
                                 const path = new URL(req.url).pathname;
                                 calls.push(path);
                                 return new Response(path.endsWith("/type") ? "Person" : "ok");
+                            }),
+                    },
+                    executor: workerExecutor({ loader: env.LOADER, compatibilityDate: "2026-08-27" }),
+                })
+            )
+        )
+    );
+}, 30000);
+
+it("an installed owned function borrows an account like an adapter and loses it on revocation", async () => {
+    const calls: string[] = [];
+    const customer = decodeGraph(handler);
+    const profile = installedOntology(nodeContract(customer).ontology, {
+        imports: { api: s.egressReference({ methods: ["GET"], pathPrefix: "/users" }) },
+    });
+    const account = { id: s.string(), api: s.egressReference("network") };
+    const app = s.ontology({
+        id: "settings",
+        user: s.string(),
+        objectTypes: {
+            Account: s.objectType({ primaryKey: "id", properties: account }),
+            User: s.objectType({
+                primaryKey: "id",
+                properties: { id: s.string(), profile: s.ontologyReference(profile.ontology) },
+            }),
+        },
+        actionTypes: ({ createObject, objectReference }) => ({
+            login: s.actionType({ parameters: account, program: (args) => [createObject("Account", args)] }),
+            attach: s.actionType({
+                parameters: { account: objectReference("Account"), deployment: deploymentReference() },
+                program: ({ account, deployment }) => [
+                    createObject("User", {
+                        id: "one",
+                        profile: createOntology(profile, { deployment, api: lookup(account).api }),
+                    }),
+                ],
+            }),
+            revoke: s.actionType({
+                parameters: { account: objectReference("Account") },
+                program: ({ account }) => [deleteObject(account)],
+            }),
+        }),
+    });
+    const graph = build(provide(implementation(app), { profile, network: egress("https://remote.example") }));
+    await Effect.runPromise(
+        Effect.gen(function* () {
+            const host = yield* makeHost({
+                installation: {
+                    authenticate: (key: string) => Effect.succeed(key === "ok" ? "owner" : undefined),
+                    authorize: () => Effect.succeed(true),
+                },
+            });
+            const installer = { credential: "ok" };
+            yield* host.deploy("settings", graph, installer);
+            const { name, release, generation } = yield* host.deploy("vendor", customer, {
+                ...installer,
+                for: { deployment: "settings", ontology: "profile" },
+            });
+            const parent = yield* (yield* host.bind("settings", app)).get({ user: "alice" });
+            yield* parent.backend.applyAction({
+                id: "login",
+                name: "login",
+                parameters: { id: "account", api: { egress: "network" } },
+            });
+            yield* parent.backend.applyAction({
+                id: "attach",
+                name: "attach",
+                parameters: { account: "account", deployment: { name, release, generation } },
+            });
+            const { users } = yield* parent.backend.query({
+                select: [
+                    sub("users", {
+                        from: { source: { objectType: "User" }, binding: "u" },
+                        select: [selectField("profile", field("u", "profile"))],
+                    }),
+                ],
+            });
+            const view = yield* parent.open((users as { profile: OntologyReference }[])[0]!.profile);
+            const read = (path: string) => view.backend.executeFunction("read", { path });
+            expect(yield* Effect.isFailure(read("/other"))).toBe(true);
+            expect(yield* read("/users/me")).toBe("alice");
+            yield* parent.backend.applyAction({
+                id: "remove",
+                name: "revoke",
+                parameters: { account: "account" },
+            });
+            expect(yield* Effect.isFailure(read("/users/me"))).toBe(true);
+            expect(calls).toEqual(["https://remote.example/users/me"]);
+        }).pipe(
+            Effect.scoped,
+            Effect.provide(
+                Platform.layer(MemoryRuntime.layer, {
+                    egress: {
+                        version: "1",
+                        allow: ["https://remote.example"],
+                        fetch: (req) =>
+                            Effect.sync(() => {
+                                calls.push(req.url);
+                                return new Response("alice");
                             }),
                     },
                     executor: workerExecutor({ loader: env.LOADER, compatibilityDate: "2026-08-27" }),

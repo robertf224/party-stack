@@ -164,7 +164,7 @@ export function planObjectAction(
         const handlers = manifest.implementation?.actionTypes;
         const implementation =
             handlers && Object.hasOwn(handlers, action.name) ? handlers[action.name] : undefined;
-        if (implementation || action.program?.edits.length !== 1) {
+        if (implementation || action.program?.edits.length !== 1 || action.program.edits[0]?.kind === "if") {
             if (
                 !declared ||
                 implementation?.kind === "program" ||

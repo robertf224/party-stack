@@ -1,9 +1,9 @@
 import { BackendError, classifyBackendFailure } from "@party-stack/ontology-backend";
 import { forgetQueryState, mergeWrites, type QueryWrites } from "@party-stack/ontology-backend/query";
 import { eq, field, type Row } from "@party-stack/ontology-storage";
-import { Table } from "@party-stack/ontology-storage/tables";
+import { Table, transactionMode } from "@party-stack/ontology-storage/tables";
 import { Runtime } from "@party-stack/runtime";
-import { Effect, Clock } from "effect";
+import { Effect, Clock, Context } from "effect";
 import { deadlineQueue } from "./deadlines.js";
 import { readAtDispatch } from "./delivery.js";
 import { interestsIndex, observeInterests } from "./interests.js";
@@ -41,6 +41,14 @@ export interface Slot<T> extends Subscription {
     /** Invalidation queues input but cannot preempt an in-flight claim. */
     claimed: boolean;
 }
+interface Arm<T> {
+    claimed: boolean;
+    checkpoint?: T;
+    fresh?: boolean;
+    lease?: string;
+}
+export type Pending<T> = { next: Activation; options: Arm<T> } | { adopt: string };
+
 const invalid = () =>
     new BackendError({
         operation: "subscribe",
@@ -146,30 +154,10 @@ export const deliveryIndex = Effect.fnUntraced(function* <T = never>(
         if (slot.interests.length) yield* forgetQueryState(tables, waitState(id).scope);
         yield* scheduler.refresh;
     });
-    if (manage)
-        yield* manage({
-            project: () => Effect.fail(invalid()),
-            commit: ({ objectType: type, key: id }, handles) =>
-                Effect.gen(function* () {
-                    if (type !== objectType || typeof id !== "string") return yield* invalid();
-                    if (handles.size) {
-                        const slot = yield* lookup(id, true);
-                        if (!slot || handles.size !== 1 || handles.get(slot.subscriptionId)?.path !== path)
-                            return yield* invalid();
-                        return;
-                    }
-                    yield* drop(id);
-                }),
-        });
     const arm = Effect.fnUntraced(function* (
         id: string,
         next: Activation,
-        {
-            claimed,
-            checkpoint,
-            fresh,
-            lease,
-        }: { claimed: boolean; checkpoint?: T; fresh?: boolean; lease?: string }
+        { claimed, checkpoint, fresh, lease }: Arm<T>
     ) {
         const subscriptionId = lease ?? crypto.randomUUID();
         const slot: Slot<T> = {
@@ -186,6 +174,89 @@ export const deliveryIndex = Effect.fnUntraced(function* <T = never>(
         else if (!(yield* tables.insert(slots, id, slot))) return yield* invalid();
         yield* scheduler.refresh;
         return { subscriptionId };
+    });
+    // The private action receives a single-use definition. The writer
+    // retains the grant, plan and checkpoint inside this transaction.
+    interface Permit {
+        readonly id: string;
+        readonly operation: string;
+        readonly token: string;
+        readonly pending: Pending<T>;
+        closed?: boolean;
+        issued?: string;
+        committed?: boolean;
+    }
+    const grant = Context.Reference<Permit | undefined>(
+        "@party-stack/ontology-subscriptions/Issue/" + crypto.randomUUID(),
+        { defaultValue: () => undefined }
+    );
+    if (manage)
+        yield* manage({
+            issue: (operation, definition) =>
+                Effect.gen(function* () {
+                    const permit = yield* grant;
+                    if (
+                        !permit ||
+                        permit.closed ||
+                        permit.operation !== operation ||
+                        permit.token !== definition ||
+                        permit.issued
+                    )
+                        return yield* invalid();
+                    const { pending } = permit;
+                    const subscriptionId =
+                        "adopt" in pending ? pending.adopt : (pending.options.lease ?? crypto.randomUUID());
+                    permit.issued = subscriptionId;
+                    return { subscriptionId };
+                }),
+            commit: ({ objectType: type, key: id }, handles) =>
+                Effect.gen(function* () {
+                    if (type !== objectType || typeof id !== "string") return yield* invalid();
+                    const permit = yield* grant;
+                    if (permit) {
+                        const { pending, issued } = permit;
+                        if (
+                            permit.id !== id ||
+                            permit.closed ||
+                            !issued ||
+                            permit.committed ||
+                            handles.size !== 1 ||
+                            handles.get(issued)?.path !== path
+                        )
+                            return yield* invalid();
+                        if ("next" in pending)
+                            yield* arm(id, pending.next, { ...pending.options, lease: issued });
+                        else if ((yield* lookup(id, true))?.subscriptionId !== issued)
+                            return yield* invalid();
+                        permit.committed = true;
+                        return;
+                    }
+                    if (handles.size) {
+                        const slot = yield* lookup(id, true);
+                        if (!slot || handles.size !== 1 || handles.get(slot.subscriptionId)?.path !== path)
+                            return yield* invalid();
+                        return;
+                    }
+                    yield* drop(id);
+                }),
+        });
+    const issue = Effect.fnUntraced(function* (
+        id: string,
+        pending: Pending<T>,
+        deliver: (token: string, operation: string) => Effect.Effect<void, BackendError>
+    ) {
+        if (!manage || (yield* transactionMode(tables)) !== "readwrite") return yield* invalid();
+        const permit: Permit = { id, pending, operation: crypto.randomUUID(), token: crypto.randomUUID() };
+        yield* deliver(permit.token, permit.operation).pipe(
+            Effect.provideService(grant, permit),
+            Effect.ensuring(
+                Effect.sync(() => {
+                    permit.closed = true;
+                })
+            )
+        );
+        if (!permit.committed || !permit.issued) return yield* invalid();
+        return permit.issued;
     });
     // A claim is identified by its handle, including when a deleted owner
     // reuses the same primary key and starts again at version zero.
@@ -238,6 +309,7 @@ export const deliveryIndex = Effect.fnUntraced(function* <T = never>(
         );
     return {
         arm,
+        issue,
         // Recheck ownership after the request queues for its destination.
         check: (id: string, lease: string | undefined) =>
             Effect.gen(function* () {

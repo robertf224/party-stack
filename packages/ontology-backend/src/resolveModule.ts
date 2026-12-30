@@ -18,7 +18,14 @@ type Operation = NonNullable<OwnedModuleOptions["externalActions"]>[string];
 export const isExternalAction = (value: Operation) =>
     typeof value === "object" &&
     value !== null &&
-    (("run" in value && typeof value.run === "function" && !("mutate" in value)) ||
+    (("run" in value &&
+        typeof value.run === "function" &&
+        !("mutate" in value) &&
+        (value.receipts === undefined ||
+            (typeof value.receipts?.sourceId === "string" &&
+                !!value.receipts.sourceId.trim() &&
+                Number.isSafeInteger(value.receipts.resultRetentionMs) &&
+                value.receipts.resultRetentionMs > 0))) ||
         ("mutate" in value && typeof value.mutate === "function" && !("run" in value)));
 
 export interface FunctionResolvers {
@@ -73,7 +80,19 @@ export const preflightRelease = Effect.fn("Module.preflight")(function* (
         const entry = provider && Object.hasOwn(provider, ref.external) ? provider[ref.external] : undefined;
         if (!entry || entry.version !== ref.version || !isExternalAction(entry))
             return yield* invalid("Unresolved action import for " + name + ".");
-        externalActions.set(name, entry);
+        // A different binding or version cannot inherit a pending dispatch's receipt.
+        externalActions.set(
+            name,
+            "run" in entry && entry.receipts
+                ? {
+                      run: entry.run,
+                      receipts: {
+                          sourceId: JSON.stringify([ref.external, ref.version, entry.receipts.sourceId]),
+                          resultRetentionMs: entry.receipts.resultRetentionMs,
+                      },
+                  }
+                : entry
+        );
     }
     const references = Object.entries(manifest.implementation.functions);
     for (const [name, ref] of references) {

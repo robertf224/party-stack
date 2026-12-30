@@ -13,7 +13,6 @@ import {
     type OntologyReference,
     type HttpForward,
     egress as destination,
-    http,
     schema as s,
     type EgressClient,
     type EgressReference,
@@ -698,13 +697,11 @@ it.live("HTTP implementations transform requests under the original grant across
             actionTypes: { sign: { javascript: "ops", mode: "effect", runAs: "bot" } },
             bindings: {
                 ...module.bindings,
-                saved: http(
-                    destination("https://api.example", {
-                        ...bounds,
-                        requestHeaders: ["authorization"],
-                    }),
-                    { source, actionType: "sign" }
-                ),
+                saved: destination("https://api.example", {
+                    ...bounds,
+                    requestHeaders: ["authorization"],
+                    handler: { source, actionType: "sign" },
+                }),
             },
         });
         const calls: string[] = [];

@@ -10,13 +10,13 @@ import { Table, beforeCommit, transactionMode } from "@party-stack/ontology-stor
 import { Runtime, RuntimeError } from "@party-stack/runtime";
 import { Clock, Effect } from "effect";
 import { Temporal } from "temporal-polyfill";
-import { deliveryIndex, type Activation, type Slot } from "./deliveryIndex.js";
+import { deliveryIndex, type Activation, type Pending, type Slot } from "./deliveryIndex.js";
 import { fingerprint } from "./identity.js";
 import { drainLedger } from "./ledger.js";
 import type { Dispatch } from "./delivery.js";
 import type { Submission } from "./events.js";
 import type { OwnedBackendService } from "@party-stack/ontology-backend/owned";
-import type { DeliveryPlan, Subscription } from "@party-stack/ontology-spec";
+import type { SubscriptionBindings, Subscription } from "@party-stack/ontology-spec";
 import type { OntologyStorageError } from "@party-stack/ontology-storage";
 
 type Values = Record<string, unknown>;
@@ -52,10 +52,25 @@ export interface Run extends DeliveryState, Activation {
     values: Values;
     started?: number;
     batch?: { index: number; count: number };
+    /** Frozen rows stay in the item table. Retain only the active key
+     * and captures for each enclosing selection in the claim. */
+    selections?: readonly SelectionCursor[];
     /** Saved before crossing the action boundary. A crash leaves it in place. */
     dispatch?: Dispatch;
     /** Handle of this particular claim. Never reused by a replacement owner. */
     lease?: string;
+}
+export interface SelectionCursor {
+    readonly slot: number;
+    readonly key: string;
+    readonly index: number;
+    readonly count: number;
+    readonly captures: Values;
+    readonly input: string;
+    readonly item: number;
+    /** The join is an already addressed delivery, independent of its
+     * parent definition. Each row receives the same immutable captures. */
+    readonly after: { next: number; result?: Values };
 }
 export interface WorkItem {
     key: string;
@@ -64,9 +79,12 @@ export interface WorkItem {
 export interface Definition {
     functions?: Readonly<Record<string, string>>;
     contract: string;
-    program: DeliveryPlan<unknown>;
+    program: SubscriptionBindings;
 }
-type Progress = Pick<Run, "submission" | "attempts" | "step" | "status" | "failure" | "deadline" | "id">;
+type Progress = Pick<
+    Run,
+    "submission" | "attempts" | "step" | "status" | "failure" | "deadline" | "id" | "result"
+>;
 const finished = (run: Pick<Run, "status">) =>
     run.status === "completed" || run.status === "failed" || run.status === "uncertain";
 // The scheduled row is the only copy of the private continuation. Its
@@ -114,7 +132,7 @@ function expose(run: Run): DeliveryState {
     };
 }
 const instant = (ms: number) => Temporal.Instant.fromEpochMilliseconds(ms);
-function progress(run: Progress, ms: number, next?: Subscription) {
+function progress(run: Progress, ms: number) {
     const { submission, deadline, status } = run;
     const updatedAt = instant(ms);
     const done = finished(run);
@@ -130,7 +148,6 @@ function progress(run: Progress, ms: number, next?: Subscription) {
         updatedAt,
         ...(done && { finishedAt: updatedAt }),
         ...(run.failure && { failure: run.failure }),
-        ...(next && { next }),
         ...(!done &&
             status !== "running" &&
             status !== "pending" &&
@@ -159,8 +176,9 @@ export interface ContinuationOwner {
     readonly property: string;
 }
 export type Receive = (
-    kind: "accepted" | "changed" | "batch",
-    event: Readonly<Record<string, unknown>>
+    kind: "accepted" | "changed" | "completed" | "batch",
+    event: Readonly<Record<string, unknown>>,
+    operationId?: string
 ) => Effect.Effect<void, BackendError>;
 export type Claim = { readonly run: Run; readonly claimed: QueryWrites | null };
 type Resume = (claim: Claim) => Effect.Effect<unknown, BackendError | RuntimeError | OntologyStorageError>;
@@ -197,6 +215,8 @@ export const deliveryStore = Effect.fn("Delivery.store")(function* (
         if (data.batch)
             for (let i = data.batch.index; i < data.batch.count; i++)
                 yield* tables.delete(items, itemId({ id, step: data.step }, i));
+        for (const { slot, index, count } of data.selections ?? [])
+            for (let i = index; i < count; i++) yield* tables.delete(items, itemId({ id, step: slot }, i));
         const current = yield* tables.get(plans, data.program, { forUpdate: true });
         if (!current) return;
         if (current.owners <= 1) yield* tables.delete(plans, data.program);
@@ -219,15 +239,22 @@ export const deliveryStore = Effect.fn("Delivery.store")(function* (
         kind: "accepted" | "changed",
         run: Progress,
         updated: number,
-        next?: Subscription
+        pending?: Pending<Checkpoint>
     ) {
-        if (receive) yield* receive(kind, progress(run, updated, next));
-        if (
-            owner &&
-            ((yield* currentHandle(run.id, owner)) !== next?.subscriptionId ||
-                (!next && (yield* wakes.lookup(run.id))))
-        )
-            return yield* invalid("The receiver did not store the next subscription.");
+        if (owner && !receive) return yield* invalid("A subscription owner needs a receiving action.");
+        if (!receive) return;
+        const event = progress(run, updated);
+        if (owner && pending)
+            return yield* wakes.issue(run.id, pending, (resumeToken, operation) =>
+                receive(kind, { ...event, resumeToken }, operation)
+            );
+        yield* receive(kind, event);
+        // Progress clears the handle. The optional completion action persists
+        // only the explicit output, before the same owner transaction commits.
+        if (owner && run.status === "completed" && run.result !== undefined)
+            yield* receive("completed", { ...event, result: run.result });
+        if (owner && (yield* wakes.lookup(run.id)))
+            return yield* invalid("The receiver did not retire the subscription.");
     });
     const result = (run: Run, updated: number) =>
         tables.put(receipts, run.id, {
@@ -274,7 +301,7 @@ export const deliveryStore = Effect.fn("Delivery.store")(function* (
                     const kind = owner && (yield* tx.get(initialized, partition)) ? "changed" : "accepted";
                     for (const { key, value } of yield* wakes.entries)
                         yield* notify(kind, restore(String(key), value), value.checkpoint!.updated, {
-                            subscriptionId: value.subscriptionId,
+                            adopt: value.subscriptionId,
                         });
                     for (const { key, value } of yield* tx.query(receipts)) {
                         yield* notify(
@@ -317,14 +344,19 @@ export const deliveryStore = Effect.fn("Delivery.store")(function* (
             yield* notify("changed", run, now);
             return;
         }
+        const kind = accepted ? "accepted" : "changed";
         const running = run.status === "running";
-        const next = yield* wakes.arm(run.id, run, {
+        const options = {
             claimed: running,
             checkpoint: checkpoint(run, now),
             fresh: accepted,
             lease: running ? run.lease : undefined,
-        });
-        yield* notify(accepted ? "accepted" : "changed", run, now, next);
+        };
+        // With an owner, the action must execute subscribe() and save the
+        // result. The queue alone owns a headless delivery.
+        if (owner) return yield* notify(kind, run, now, { next: run, options });
+        const next = yield* wakes.arm(run.id, run, options);
+        yield* notify(kind, run, now);
         return next.subscriptionId;
     });
     const add = Effect.fnUntraced(function* (
@@ -357,17 +389,14 @@ export const deliveryStore = Effect.fn("Delivery.store")(function* (
                 deadline: at ?? created,
                 step: 0,
                 attempt: 0,
-                started:
-                    definition.program.receivers[definition.program.entry]?.request.kind === "waitFor"
-                        ? created
-                        : undefined,
+                started: definition.program.bindings[0]?.request.kind === "waitFor" ? created : undefined,
                 version: 0,
                 status: "pending",
                 user,
                 submission: {
                     action: submission?.action ?? "delivery",
                     requestedBy: user === undefined ? undefined : replicaOwner({ user }),
-                    steps: Object.keys(definition.program.receivers).length,
+                    steps: definition.program.bindings.length,
                     created,
                 },
             };
@@ -457,7 +486,18 @@ export const deliveryStore = Effect.fn("Delivery.store")(function* (
         const lease = yield* claim({ id, version }, handle);
         if (lease) yield* resume(lease);
     });
-    const update = (
+    // Resolve a private receipt under the same fence as the edit that consumes it.
+    const withClaim = <E, R>(run: Run, apply: (prior: Run) => Effect.Effect<boolean, E, R>) =>
+        tables.withTransaction(
+            Effect.gen(function* () {
+                const live = yield* current(run.id, true, run.lease);
+                if (!run.lease || !live || live.version !== run.version || live.status !== "running")
+                    return false;
+                return yield* apply(live);
+            })
+        );
+    const commitClaim = (
+        prior: Run,
         run: Run,
         {
             batch,
@@ -472,42 +512,47 @@ export const deliveryStore = Effect.fn("Delivery.store")(function* (
             readonly commit?: Effect.Effect<void, BackendError>;
         } = {}
     ) =>
-        tables.withTransaction(
-            Effect.gen(function* () {
-                const terminal = finished(run);
-                const prior = yield* current(run.id, true, run.lease);
-                if (!run.lease || !prior || prior.version !== run.version || prior.status !== "running")
-                    return false;
-                if (commit) {
-                    yield* commit;
-                    // An action can remove its own subscription.
-                    if ((yield* wakes.lookup(run.id))?.subscriptionId !== run.lease) return true;
-                }
-                if (evidence && run.status === "waiting") yield* evidence;
-                else if (prior.interests?.length && !terminal)
-                    yield* forgetQueryState(tables, waitState(run.id).scope);
-                if (run.status !== "waiting" && (!terminal || matched))
-                    yield* wakes.release(prior.observation, matched);
-                if (batch?.length)
-                    yield* tables.putMany(
-                        items,
-                        batch.map((value, index) => ({ key: itemId(run, index), value }))
-                    );
-                if (!terminal && prior.batch && (!run.batch || run.batch.index !== prior.batch.index))
-                    yield* tables.delete(items, itemId(prior, prior.batch.index));
-                yield* persist(
-                    run.status === "waiting"
-                        ? {
-                              ...run,
-                              interests: prior.interests,
-                              writes: prior.writes,
-                              observation: prior.observation,
-                          }
-                        : { ...run, interests: [], writes: undefined, observation: undefined }
+        Effect.gen(function* () {
+            const terminal = finished(run);
+            if (commit) {
+                yield* commit;
+                // An action can remove its own subscription.
+                if ((yield* wakes.lookup(run.id))?.subscriptionId !== run.lease) return true;
+            }
+            if (evidence && run.status === "waiting") yield* evidence;
+            else if (prior.interests?.length && !terminal)
+                yield* forgetQueryState(tables, waitState(run.id).scope);
+            if (run.status !== "waiting" && (!terminal || matched))
+                yield* wakes.release(prior.observation, matched);
+            if (batch?.length)
+                yield* tables.putMany(
+                    items,
+                    batch.map((value, index) => ({ key: itemId(prior, index), value }))
                 );
-                return true;
-            })
-        );
+            if (!terminal)
+                for (const { slot, index } of prior.selections ?? [])
+                    if (!run.selections?.some((c) => c.slot === slot && c.index === index))
+                        yield* tables.delete(items, itemId({ id: run.id, step: slot }, index));
+            if (
+                !terminal &&
+                prior.batch &&
+                !run.selections?.some((c) => c.slot === prior.step && c.index === prior.batch?.index)
+            )
+                yield* tables.delete(items, itemId(prior, prior.batch.index));
+            yield* persist(
+                run.status === "waiting"
+                    ? {
+                          ...run,
+                          interests: prior.interests,
+                          writes: prior.writes,
+                          observation: prior.observation,
+                      }
+                    : { ...run, interests: [], writes: undefined, observation: undefined }
+            );
+            return true;
+        });
+    const update = (run: Run, options?: Parameters<typeof commitClaim>[2]) =>
+        withClaim(run, (prior) => commitClaim(prior, run, options));
     // Only the current claim with the saved marker can accept output.
     // Slow streams may have no output for longer than a lease. A heartbeat
     // and an output batch both fence the dispatch, but only a batch invokes
@@ -558,6 +603,8 @@ export const deliveryStore = Effect.fn("Delivery.store")(function* (
         retire,
         claim,
         update,
+        withClaim,
+        commitClaim,
         state,
         listen: (run: Run, interests: string[], key?: string) =>
             wakes.listen(run.id, run.lease, interests, key),
@@ -565,6 +612,6 @@ export const deliveryStore = Effect.fn("Delivery.store")(function* (
         observe,
         writes: (run: Run, claimed: QueryWrites | null) => wakes.pending(run.id, run.lease, claimed),
         definition: (key: string) => Effect.map(tables.get(plans, key), (row) => row?.definition),
-        item: (run: Run, index: number) => tables.get(items, itemId(run, index)),
+        item: (run: Pick<Run, "id" | "step">, index: number) => tables.get(items, itemId(run, index)),
     };
 });

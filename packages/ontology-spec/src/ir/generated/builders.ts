@@ -313,4 +313,8 @@ export const ObjectEdit = {
     deleteObject: <const Value extends Extract<t.ObjectEdit, { kind: "deleteObject" }>["value"]>(
         value: Value
     ) => ({ kind: "deleteObject" as const, value }),
+    if: <const Value extends Extract<t.ObjectEdit, { kind: "if" }>["value"]>(value: Value) => ({
+        kind: "if" as const,
+        value,
+    }),
 };

@@ -1,6 +1,6 @@
 import { makeOntologyBackend } from "@party-stack/ontology-backend";
 import { schema as s } from "@party-stack/ontology-spec";
-import { adapter, egress } from "@party-stack/ontology/module";
+import { adapter } from "@party-stack/ontology/module";
 import { Effect } from "effect";
 
 export default adapter(
@@ -41,5 +41,5 @@ export default adapter(
                 }),
             };
         }),
-    { imports: { api: egress({ methods: ["GET"], pathPrefix: "/data" }), version: s.string() } }
+    { imports: { api: s.egressReference({ methods: ["GET"], pathPrefix: "/data" }), version: s.string() } }
 );

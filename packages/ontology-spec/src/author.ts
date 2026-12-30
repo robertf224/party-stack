@@ -1,3 +1,4 @@
+import { checkedEgressLimits, type EgressLimits, type EgressRequirement } from "./egress.js";
 import { TypeDef as IRType, StringConstraint, AttachmentContentConstraint } from "./ir/generated/builders.js";
 import { referenceTarget } from "./ir/ontologyReference.js";
 import { validate } from "./ir/validate.js";
@@ -82,11 +83,17 @@ export function ontologyReference<const T extends string | OntologyIR>(target: T
     return { ...ref, target };
 }
 
-/** The property itself declares a record-scoped egress requirement. */
-export const egressReference = <const N extends string = "egress">(name?: N) => {
-    const ir = IRType.egressReference({ egress: name ?? "egress" });
-    return { ...value<v.EgressReference<N>>(ir), ir };
-};
+/** On an object, name the issuing slot. On a module or adapter, the import
+ * name supplies the slot. Optional use-site limits belong only on imports. */
+export function egressReference<const N extends string = "egress">(
+    name?: N
+): Value<v.EgressReference<N>> & EgressRequirement;
+export function egressReference(limits: EgressLimits): EgressRequirement;
+export function egressReference(name?: string | EgressLimits) {
+    const ir = IRType.egressReference({ egress: typeof name === "string" ? name : "egress" });
+    if (name !== undefined && typeof name !== "string") return { ir, limits: checkedEgressLimits(name) };
+    return { ...value<v.EgressReference>(ir), ir, limits: Object.freeze({}) };
+}
 /** Keep the target in the type so a declared account can be looked up in a program. */
 type Target<N extends string> = {
     readonly ir: { readonly kind: "objectReference"; readonly value: { readonly objectType: N } };

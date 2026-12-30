@@ -64,7 +64,7 @@ const handle = serve("https://shop.example", {
         "/orders": mount(hooks, ({ request, body }) =>
             Effect.flatMap(verifyProvider(request, body), (caller) => orderBinding.get(caller))
         ),
-        "/account": mount(accounts.http, ({ request }) =>
+        "/account": mount(accounts.callbackRouter, ({ request }) =>
             Effect.flatMap(verifySession(request), (caller) => accountBinding.get(caller))
         ),
     },
@@ -85,7 +85,7 @@ Only a fingerprint of the key is used as the action ID. Retries use ordinary
 action receipt semantics. Use the RPC transport for streams and file uploads.
 
 Connect exports a GET route at `/callback`. When composing it into a larger
-application, use `router(app.ontology, accounts.http.routes)` to check the
+application, use `router(app.ontology, accounts.callbackRouter.routes)` to check the
 same mappings against the composed surface. Review all inputs before mounting
 a route, particularly any headers forwarded to application code. Register the complete
 `https://shop.example/v1/account/callback` on the OAuth application.

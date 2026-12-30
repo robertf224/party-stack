@@ -1,3 +1,4 @@
+import { usesSubscriptions } from "@party-stack/ontology-spec/utils";
 import { Runtime } from "@party-stack/runtime";
 import { Effect, Predicate } from "effect";
 import { BackendError } from "./errors.js";
@@ -35,6 +36,15 @@ export interface SubscriptionWriter {
     ) => Effect.Effect<void, BackendError | OntologyStorageError>;
 }
 
+// A private writer may already own a scoped grant for a single operation.
+// It must validate both the definition and the final handle in its commit.
+// This authority cannot issue ordinary user subscriptions.
+type Issue = (definition: unknown) => Effect.Effect<Subscription, BackendError>;
+interface ScopedWriter {
+    readonly issue: (operation: string, definition: unknown) => ReturnType<Issue>;
+    readonly commit: SubscriptionWriter["commit"];
+}
+
 const invalid = (message: string, kind: BackendError["kind"] = "InvalidRequest") =>
     new BackendError({
         operation: "subscribe",
@@ -46,12 +56,13 @@ const invalid = (message: string, kind: BackendError["kind"] = "InvalidRequest")
 
 /** Issuance is local to an action attempt. The caller cannot supply an id
  * or choose a principal. Retrying a committed invocation returns its receipt. */
-export function subscriptionDrafts(creator?: SubscriptionCreator) {
+export function subscriptionDrafts(creator?: SubscriptionCreator | Issue) {
     const drafts = new Map<string, Draft>();
     const subscribe = (definition: unknown): Effect.Effect<Subscription, BackendError> =>
         Effect.gen(function* () {
             if (!creator)
                 return yield* invalid("A subscription needs an authenticated creator.", "Forbidden");
+            if (typeof creator === "function") return yield* creator(definition);
             const subscriptionId = crypto.randomUUID();
             drafts.set(subscriptionId, { definition, ...creator });
             return { subscriptionId };
@@ -86,32 +97,25 @@ export function subscriptionFields(ir: OntologyIR) {
     return fields;
 }
 
-// Only an action declaring a subscription expression can issue one.
-// Do not resolve execution credentials on unrelated writes or workflow starts.
-function subscribes(node: unknown): boolean {
-    if (Array.isArray(node)) return node.some(subscribes);
-    if (!Predicate.isObject(node)) return false;
-    if ("kind" in node && node.kind === "literal") return false;
-    if ("kind" in node && node.kind === "subscribe") return true;
-    return Object.values(node).some(subscribes);
-}
 export function subscriptionOwner(ir: OntologyIR, tables: TablesService) {
     const fields = subscriptionFields(ir);
     if (!fields.size) return;
-    const actions = new Set(
-        ir.actionTypes
-            .filter((a) => subscribes(a.program) || a.parameters.some((p) => subscribes(p.defaultValue)))
-            .map((a) => a.name)
-    );
-    let write: SubscriptionWriter | undefined;
-    const creator = Effect.fnUntraced(function* (name: string) {
+    const actions = new Set(ir.actionTypes.filter(usesSubscriptions).map((a) => a.name));
+    let write: SubscriptionWriter | ScopedWriter | undefined;
+    const creator = Effect.fnUntraced(function* ({ name, id }: { name: string; id: string }) {
         if (!write || !actions.has(name)) return;
+        if ("issue" in write) {
+            const { issue } = write;
+            return (definition: unknown) => issue(id, definition);
+        }
         const user = yield* CurrentUser;
         const request = (yield* CurrentActionAuthorization)?.projection;
         if (user === undefined || !request) return;
         return { user, request: request.visible, projection: yield* write.project(user, request) };
     });
-    const attach = (writer: SubscriptionWriter): Effect.Effect<void, BackendError, Scope.Scope | Runtime> =>
+    const attach = (
+        writer: SubscriptionWriter | ScopedWriter
+    ): Effect.Effect<void, BackendError, Scope.Scope | Runtime> =>
         Effect.acquireRelease(
             Effect.gen(function* () {
                 if ((yield* Runtime).tables !== tables || write)

@@ -1,6 +1,6 @@
 import {
     usesActionState,
-    adapterRelease,
+    deploymentReference,
     type InlineActionSource,
     type ActionSource,
     fixedEgress,
@@ -113,9 +113,8 @@ const instance = Schema.Struct({
             ),
         }),
         Schema.Struct({
-            kind: Schema.Literal("adapter"),
+            kind: Schema.Literal("installed"),
             dynamic: Schema.optionalKey(Schema.Literal(true)),
-            installed: Schema.Literal(true),
             ontology: OntologyIRSchema,
         }),
         Schema.Struct({
@@ -305,12 +304,11 @@ export function verifyGraph(input: unknown, expectedId?: string): ReleaseGraph {
             throw new TypeError(
                 "An intermediate replica requires an already authorized upstream with the same public contract."
             );
-        // Standalone adapter packages consume only the arguments of a
+        // Standalone packages consume only the arguments of a
         // reference. They cannot add a static grant, dependency or export.
         const standalone =
             id === graph.root &&
-            impl.kind === "adapter" &&
-            "artifact" in impl &&
+            (impl.kind === "owned" || (impl.kind === "adapter" && "artifact" in impl)) &&
             !node.exports &&
             !node.router &&
             !Object.keys(node.imports).length &&
@@ -318,18 +316,18 @@ export function verifyGraph(input: unknown, expectedId?: string): ReleaseGraph {
             !Object.keys(node.egress ?? {}).length;
         if (node.parameters) {
             if (
-                impl.kind !== "adapter" ||
+                (impl.kind !== "owned" && impl.kind !== "adapter" && impl.kind !== "installed") ||
                 (!origin && !standalone) ||
                 node.parameters.exports ||
                 !node.parameters.imports.length
             )
-                throw new TypeError("Instance inputs require a referenced adapter.");
+                throw new TypeError("Instance inputs require an ontology reference.");
             for (const name of moduleFields(node.parameters, "imports").names) {
                 if (Object.hasOwn(node.imports, name) || Object.hasOwn(node.egress ?? {}, name))
-                    throw new TypeError("Ambiguous adapter input " + name + ".");
+                    throw new TypeError("Ambiguous instance input " + name + ".");
             }
         }
-        if (impl.kind === "adapter") {
+        if (impl.kind === "adapter" || impl.kind === "installed") {
             if (impl.dynamic) {
                 if (
                     (!origin && !standalone) ||
@@ -358,11 +356,14 @@ export function verifyGraph(input: unknown, expectedId?: string): ReleaseGraph {
                 )
                     throw new TypeError("Missing or invalid adapter artifact.");
                 referenced.add(impl.artifact);
-            } else if ("installed" in impl) {
-                const input = node.parameters?.imports.find((f) => f.name === "implementation");
-                const expected = describeModule({ implementation: adapterRelease() }).imports[0];
+            } else if (impl.kind === "installed") {
+                const input = node.parameters?.imports.find((f) => f.name === "deployment");
+                const expected = describeModule({ deployment: deploymentReference() }).imports[0];
                 if (
                     !origin ||
+                    node.exports ||
+                    node.router ||
+                    node.version ||
                     !ir.id ||
                     !input ||
                     fingerprint(input) !== fingerprint(expected) ||
@@ -370,7 +371,7 @@ export function verifyGraph(input: unknown, expectedId?: string): ReleaseGraph {
                     Object.keys(node.egress ?? {}).length ||
                     Object.keys(node.locals ?? {}).length
                 )
-                    throw new TypeError("Invalid installed adapter slot.");
+                    throw new TypeError("Invalid installed ontology slot.");
             } else if (!impl.name.trim()) throw new TypeError("Missing adapter name.");
         }
         if (impl.kind === "upstream" && impl.mode === "parentObject") {
@@ -404,6 +405,16 @@ export function verifyGraph(input: unknown, expectedId?: string): ReleaseGraph {
             manifest && declaredEgress(manifest.implementation.functions),
             manifest?.implementation.actionTypes
         );
+        if (manifest && node.parameters) {
+            for (const { name, type } of node.parameters.imports)
+                if (
+                    type.kind !== "egressReference" ||
+                    egressProperties.has(name) ||
+                    expected.has(name) ||
+                    !destinations.delete(name)
+                )
+                    throw new TypeError("Expected a declared handler egress input " + name + ".");
+        }
         for (const [slot, binding] of Object.entries(node.egress ?? {})) {
             const byRow = egressProperties.delete(slot);
             const checked = egress(binding.origin, binding);
@@ -643,6 +654,19 @@ export function build(
                 ontology: source.ontology,
                 ...(source.aliases && { aliases: source.aliases }),
             };
+        } else if ("installed" in source) {
+            if (
+                source.installed !== true ||
+                history !== undefined ||
+                storage !== undefined ||
+                Object.keys(source).some((k) => k !== "ontology" && k !== "installed" && k !== "dynamic")
+            )
+                throw new TypeError("Unexpected installed ontology options.");
+            implementation = {
+                kind: "installed",
+                ontology: source.ontology,
+                ...(source.dynamic && { dynamic: source.dynamic }),
+            };
         } else if ("adapter" in source || "upstream" in source) {
             const kind = "adapter" in source ? "adapter" : "upstream";
             if (
@@ -663,16 +687,7 @@ export function build(
                     throw new TypeError("Bundle inline adapters with bundleDeployment.");
                 if (typeof driver === "string")
                     implementation = { kind: "adapter", ...dynamic, name: driver, ontology: source.ontology };
-                else if ("installed" in driver) {
-                    if (driver.installed !== true || Object.keys(driver).length !== 1)
-                        throw new TypeError("Unexpected adapter options.");
-                    implementation = {
-                        kind: "adapter",
-                        ...dynamic,
-                        installed: true,
-                        ontology: source.ontology,
-                    };
-                } else {
+                else {
                     if (Object.keys(driver).some((k) => k !== "javascript" && k !== "export"))
                         throw new TypeError("Unexpected adapter options.");
                     const artifact = contentId(driver.javascript);
@@ -888,7 +903,7 @@ export function decodeDeployment(text: string, expectedId?: string) {
 /** Each crossed reference introduces a new set of parameters. Only fixed
  * resources constructed inside that boundary inherit its inputs. */
 export function instanceParameters(graph: ReleaseGraph, owner: ReleaseNode) {
-    const result = new Map<string, { inputs: ModuleInterface; adapter?: string }>();
+    const result = new Map<string, { inputs: ModuleInterface; installed?: string }>();
     for (const [target, edge] of Object.entries(owner.imports)) {
         if (!edge.reference) continue;
         const fields = new Map<string, ModuleField>();
@@ -899,16 +914,16 @@ export function instanceParameters(graph: ReleaseGraph, owner: ReleaseNode) {
                 throw new TypeError("Conflicting instance inputs for " + name + ".");
             out.set(name, item);
         }
-        let adapter: string | undefined;
+        let installed: string | undefined;
         const visited = new Set<string>();
         function collect(id: string) {
             if (visited.has(id)) return;
             visited.add(id);
             const node = graph.nodes[id]!;
             if (node.parameters) {
-                if (node.implementation.kind === "adapter" && "installed" in node.implementation) {
-                    if (adapter) throw new TypeError("An instance can select one installed adapter.");
-                    adapter = id;
+                if (node.implementation.kind === "installed") {
+                    if (installed) throw new TypeError("An instance can select one installed ontology.");
+                    installed = id;
                 }
                 for (const field of node.parameters.imports) merge(fields, field.name, field);
                 for (const type of node.parameters.types) merge(types, type.name, type);
@@ -940,7 +955,7 @@ export function instanceParameters(graph: ReleaseGraph, owner: ReleaseNode) {
             )
                 throw new TypeError("Incompatible instance reference input " + field.name + ".");
         }
-        result.set(target, { inputs: spec, ...(adapter && { adapter }) });
+        result.set(target, { inputs: spec, ...(installed && { installed }) });
     }
     return result;
 }

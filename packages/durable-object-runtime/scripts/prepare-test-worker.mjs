@@ -46,6 +46,7 @@ for (const [entry, name] of [
     ["isolatedDirectory", "directory"],
     ["isolatedCatalog", "catalog"],
     ["isolatedCustomer", "customer"],
+    ["isolatedHandler", "handler"],
     ["isolatedFoundry", "upstream"],
     ["isolatedSalesforce", "salesforce"],
     ["isolatedSalesforceAdapter", "salesforce-adapter"],
@@ -57,9 +58,13 @@ for (const [entry, name] of [
 
 // Only the build machine imports the application. The Worker sees its release.
 const account = connectModule({
-    serviceUser: "issuer",
     manage: eq(user(), literal("operator")),
     use: literal(true),
+    egress: {
+        userProfile: { objectType: "OAuthConnection", serviceInstance: "login", pathPrefix: "/profile" },
+    },
+})({
+    serviceUser: "issuer",
     instances: [
         {
             id: "login",
@@ -79,8 +84,5 @@ const account = connectModule({
             redirectUrl: "https://portal.example/callback",
         },
     ],
-    egress: {
-        userProfile: { objectType: "OAuthConnection", serviceInstance: "login", pathPrefix: "/profile" },
-    },
 });
 await writeFile(resolve(packageRoot, "temp/account.graph"), encodeGraph(packageGraph(account.connections)));

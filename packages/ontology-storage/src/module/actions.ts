@@ -15,7 +15,7 @@ export type ActionUpgrade =
           readonly translate: (input: Values) => Values;
       };
 
-export function objectFor(action: ActionTypeDef, step: ObjectEdit) {
+export function objectFor(action: ActionTypeDef, step: Exclude<ObjectEdit, { kind: "if" }>) {
     if (step.kind === "createObject") return step.value.objectType;
     const ref = action.parameters.find((p) => p.name === step.value.object.name)?.type;
     return ref?.kind === "objectReference" ? ref.value.objectType : undefined;
@@ -39,6 +39,9 @@ function checkWrites(
         return false;
     for (const [index, old] of previous.program.edits.entries()) {
         const current = next.program.edits[index]!;
+        // A change in the predicate can direct the same inputs to
+        // different writes. Require explicit compatibility for branches.
+        if (old.kind === "if" || current.kind === "if") return false;
         const object = objectFor(previous, old);
         const row = object && rows.get(object);
         if (!row || current.kind !== old.kind || objectFor(next, current) !== row.target.name) return false;

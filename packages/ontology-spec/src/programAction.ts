@@ -1,9 +1,9 @@
 import * as s from "./author.js";
-import { type DeliveryPlan } from "./delivery.js";
+import { compileSubscriptions, type SubscriptionBindings } from "./delivery.js";
+import { buildProgram, type ProgramScope } from "./deliveryProgram.js";
 import { checkArguments } from "./invocations.js";
-import { handleTypes, resolveType } from "./utils/types.js";
+import { handleTypes, resolveType, usesSubscriptions } from "./utils/types.js";
 import type { ModuleExports } from "./composition.js";
-import type { ProgramScope } from "./deliveryProgram.js";
 import type { OntologyIR } from "./ir/index.js";
 import type { OntologyDefinition } from "./model.js";
 import type { OntologyImplementation } from "./module.js";
@@ -16,11 +16,15 @@ export interface ProgramActivity {
     readonly state?: Pick<OntologyImplementation, "ontology" | "version" | "indexes" | "migrations">;
     readonly exports?: Pick<ModuleExports, "objectTypes" | "actionTypes">;
     /** Action parameters select fields of the delivery event by name.
-     * Accept `next` in both lifecycle actions to store the continuation on
-     * the run object. Deleting it or clearing the property stops delivery. */
+     * The private `resumeToken` parameter is a single-use token for
+     * subscribe(). It is absent on completion. Clearing the subscription
+     * property or deleting its owner retires the continuation. */
     readonly receive?: {
         readonly accepted?: string;
         readonly changed?: string;
+        /** A successful final projection can be saved in the owner transaction.
+         * Its private action declares the exact result struct it accepts. */
+        readonly completed?: string;
         readonly batch?: string;
     };
 }
@@ -29,7 +33,7 @@ export interface ProgramActivity {
  * deliveries started through the action types using this activity. */
 export interface ProgramSource {
     readonly activity: ProgramActivity;
-    readonly program: DeliveryPlan<unknown>;
+    readonly program: SubscriptionBindings;
     /** Optional property containing the stable id in the acceptance receipt. */
     readonly receipt?: string;
 }
@@ -42,9 +46,7 @@ declare const signature: unique symbol;
 /** Authoring only. implementation() supplies the declared action parameters
  * and lowers the body once. Only the verified program travels with a release. */
 export interface ProgramImplementation<O extends OntologyDefinition, P, R, Targets = {}> {
-    readonly activity: ProgramActivity;
-    readonly body: ActionBody<O, P, Targets>;
-    readonly receipt?: string;
+    readonly compile: (ir: OntologyIR, action: OntologyIR["actionTypes"][number]) => ProgramSource;
     readonly [signature]?: { ontology: O; parameters: P; result: R; targets: Targets };
 }
 
@@ -55,9 +57,18 @@ export function programAction<const K extends string = never>(
     return <O extends OntologyDefinition, P, Targets = {}>(
         body: ActionBody<NoInfer<O>, NoInfer<P>, NoInfer<Targets>>
     ): ProgramImplementation<O, P, [K] extends [never] ? void : Record<K, string>, Targets> => ({
-        activity,
-        body,
-        ...(options?.receipt && { receipt: options.receipt }),
+        compile(ir, action) {
+            const fields = action.parameters.map(({ name, displayName, type }) => ({
+                name,
+                displayName,
+                type,
+            }));
+            return {
+                activity,
+                program: compileSubscriptions(ir, buildProgram(ir, fields, body)),
+                ...(options?.receipt && { receipt: options.receipt }),
+            };
+        },
     });
 }
 
@@ -95,14 +106,25 @@ export const deliveryBatchFields = {
     step: s.integer(),
     offset: s.integer(),
 };
-export function validateActivityReceiver(ir: OntologyIR, handler: string, batch = false) {
+export function validateActivityReceiver(
+    ir: OntologyIR,
+    handler: string,
+    kind: keyof NonNullable<ProgramActivity["receive"]>
+) {
     const action = ir.actionTypes.find((t) => t.name === handler);
     if (!action?.program?.edits.length) throw new TypeError("Missing portable receiver " + handler + ".");
     const items = action.parameters.find((p) => p.name === "items")?.type;
-    if (batch && items?.kind !== "list") throw new TypeError("A batch receiver must accept a list of items.");
-    const available: Readonly<Record<string, { ir: import("./ir/index.js").TypeDef }>> = batch
-        ? { ...deliveryBatchFields, items: { ir: items! } }
-        : { ...deliveryFields, next: s.optional(s.subscription()) };
+    if (kind === "batch" && items?.kind !== "list")
+        throw new TypeError("A batch receiver must accept a list of items.");
+    const result = action.parameters.find((p) => p.name === "result")?.type;
+    if (kind === "completed" && (!result || resolveType(ir, result).kind !== "struct"))
+        throw new TypeError("A completion receiver must accept a result struct.");
+    const available: Readonly<Record<string, { ir: import("./ir/index.js").TypeDef }>> =
+        kind === "batch"
+            ? { ...deliveryBatchFields, items: { ir: items! } }
+            : kind === "completed"
+              ? { ...deliveryFields, result: { ir: result! } }
+              : { ...deliveryFields, resumeToken: s.optional(s.string()) };
     const fields = new Map(
         action.parameters.map(({ name }) => {
             if (!Object.hasOwn(available, name)) throw new TypeError("Unknown event parameter " + name + ".");
@@ -138,10 +160,13 @@ export function activityOwner({ state, receive }: ProgramActivity) {
             owner = { objectType: object.name, property: field.name };
         }
     }
+    if (receive?.completed && !owner)
+        throw new TypeError("A completion receiver requires a subscription owner.");
     for (const handler of [receive?.accepted, receive?.changed]) {
-        const parameters = ir.actionTypes.find((a) => a.name === handler)?.parameters;
-        if (!!owner !== !!parameters?.some((p) => p.name === "next"))
-            throw new TypeError("Both lifecycle actions must save the next subscription on its owner.");
+        const action = ir.actionTypes.find((a) => a.name === handler);
+        const token = action?.parameters.some((p) => p.name === "resumeToken");
+        if (!!owner !== !!token || (owner && (!action || !usesSubscriptions(action))))
+            throw new TypeError("Both lifecycle actions must subscribe to the continuation on its owner.");
     }
     return owner;
 }

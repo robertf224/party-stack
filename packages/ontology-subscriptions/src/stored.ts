@@ -264,7 +264,11 @@ export const manageSubscriptions = Effect.fn("Subscription.manage")(function* (
                                 validateSubscription(draft.request, definition);
                             const plan = validateSubscription(projection.visible, definition);
                             validateSubscription(ir, definition);
-                            if (!supportsActionRetry(owner, plan.action.name)) throw rejected();
+                            if (
+                                !owner.externalReceipts?.has(plan.action.name) &&
+                                !supportsActionRetry(owner, plan.action.name)
+                            )
+                                throw rejected();
                             return { definition, plan };
                         },
                         catch: rejected,

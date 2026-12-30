@@ -13,6 +13,7 @@ import {
     type Operand,
     type Ref,
 } from "./query/typed.js";
+import { resolveType } from "./utils/types.js";
 import type { TypedOntology, Value } from "./author.js";
 import type { ObjectEdit, FieldDef, OntologyIR } from "./ir/index.js";
 import type { OntologyDefinition } from "./model.js";
@@ -20,14 +21,6 @@ import type { timestamp } from "./utils/values.js";
 
 type Actions<O extends OntologyDefinition> = O["actionTypes"];
 type Functions<O extends OntologyDefinition> = O["functions"];
-type Callable<O extends OntologyDefinition> = {
-    [F in keyof Functions<O>]: Functions<O>[F] extends { stream: true } ? never : F;
-}[keyof Functions<O>] &
-    string;
-type Streaming<O extends OntologyDefinition> = {
-    [F in keyof Functions<O>]: Functions<O>[F] extends { stream: true } ? F : never;
-}[keyof Functions<O>] &
-    string;
 type Args<P> = { [K in keyof P]: Operand<P[K], "row"> };
 type Result<A> = A extends { returnType: infer T } ? (T extends void ? void : Ref<T>) : void;
 type Parameters<F extends Record<string, Value>> = { [K in keyof F]: F[K]["Type"] };
@@ -68,35 +61,28 @@ export interface ProgramScope<O extends OntologyDefinition, P, Targets = {}> {
         action: A,
         parameters: Args<Actions<O>[NoInfer<A>]["parameters"]>
     ): Result<Actions<O>[A]>;
-    /** Call a non-streaming function as the submitting user. The returned
-     * value is checkpointed, so keep secrets in encrypted handles. A lost
-     * reply stops this run without repeating a possibly external effect. */
-    call<F extends Callable<O>>(
-        this: void,
-        name: F,
-        parameters: Args<Functions<O>[NoInfer<F>]["parameters"]>
-    ): Ref<Functions<O>[F]["returnType"]>;
-    /** Forward validated function items to the program's private batch
-     * action. Only completed batches survive. The stream itself is never
-     * reopened after an ambiguous invocation. */
-    stream<F extends Streaming<O>>(
+    /** The signature selects the transport. Scalars are checkpoint values.
+     * Stream items go to the private batch action and have no scalar result. */
+    call<F extends keyof Functions<O> & string>(
         this: void,
         name: F,
         parameters: Args<Functions<O>[NoInfer<F>]["parameters"]>,
-        options?: { readonly batchSize?: number; readonly flushMs?: number }
-    ): void;
+        ...options: Functions<O>[NoInfer<F>] extends { stream: true }
+            ? [options?: { readonly batchSize?: number; readonly flushMs?: number }]
+            : []
+    ): Functions<O>[F] extends { stream: true } ? void : Ref<Functions<O>[F]["returnType"]>;
     /** Relative to first reaching this step, including time spent offline. */
     sleep(this: void, milliseconds: Operand<number, "row">): void;
     /** Resume once the timestamp is reached. Past instants continue immediately. */
     sleepUntil(this: void, timestamp: Operand<timestamp, "row">): void;
     waitFor(this: void, query: TypedQuery<unknown[]>, options?: { readonly timeoutMs?: number }): void;
-    forEach<R, A extends keyof Actions<O> & string>(
+    /** Freeze the authorized result once. Each key owns its local bindings
+     * across retries. The outer scope resumes after all items finish. */
+    forEach<R>(
         this: void,
         query: TypedQuery<R[]>,
-        options: {
-            readonly key?: keyof R & string;
-            readonly actionType: A;
-        } & (R extends Actions<O>[A]["parameters"] ? unknown : never)
+        body: (row: Ref<R>) => void,
+        options?: { readonly key?: keyof R & string }
     ): void;
 }
 
@@ -116,13 +102,15 @@ export function program<O extends OntologyDefinition, const F extends Record<str
         displayName: name,
         type: value.ir,
     }));
-    return buildProgram(ir, parameters, options.steps);
+    const plan = buildProgram(ir, parameters, options.steps);
+    analyzeDelivery(ir, plan);
+    return plan;
 }
 
-export function buildProgram<O extends OntologyDefinition, P>(
+export function buildProgram<O extends OntologyDefinition, P, Targets = {}>(
     ir: OntologyIR,
     parameters: FieldDef[],
-    body: (scope: ProgramScope<O, P>) => Record<string, unknown> | void
+    body: (scope: ProgramScope<O, P, Targets>) => Record<string, unknown> | void
 ): DeliveryPlan<P> {
     if (parameters.some((f) => f.name.startsWith("$step")))
         throw new TypeError("Choose parameter names outside the reserved $step prefix.");
@@ -131,14 +119,18 @@ export function buildProgram<O extends OntologyDefinition, P>(
     // even for many successive conditionals.
     const receivers: Record<string, Receiver> = {};
     type Node = { -readonly [K in keyof Receiver]: Receiver[K] };
-    type Edge = { node: Node; key: "then" | "otherwise" };
+    type Edge = { node: Node; key: "then" | "otherwise" | "each" };
     let tails: Edge[] = [];
     let count = 0;
+    function streaming(name: string) {
+        const fn = ir.functions.find((f) => f.name === name);
+        return fn && resolveType(ir, fn.returnType).kind === "stream";
+    }
     function emit(request: DeliveryRequest) {
         if (editing) throw new TypeError("Only object edits are allowed inside an atomic block.");
         const name = binding(count++);
         const save =
-            request.kind === "call" ||
+            (request.kind === "call" && !streaming(request.function)) ||
             (request.kind === "applyAction" && actionParameters(ir, request.action).returnType);
         const node: Node = { request, ...(save && { save: name }) };
         receivers[name] = node;
@@ -148,7 +140,7 @@ export function buildProgram<O extends OntologyDefinition, P>(
     }
     let editing = false;
     const result = body({
-        parameters: inputReferences(parameters.map((p) => p.name)),
+        parameters: inputReferences<P>(parameters.map((p) => p.name)) as ParametersRef<O, P, Targets>,
         query: queryBuilder<O>(),
         when(condition, yes, no) {
             const node = emit({ kind: "if", condition: lower(condition) });
@@ -174,20 +166,19 @@ export function buildProgram<O extends OntologyDefinition, P>(
                     : undefined
             ) as Result<Actions<O>[typeof action]>;
         },
-        call(name, args) {
+        call(name, args, ...options) {
             const field = binding(count);
-            emit({ kind: "call", function: name, parameters: projectRecord([], () => args) });
-            return inputReferences<Record<string, unknown>>([field])[field] as Ref<
-                Functions<O>[typeof name]["returnType"]
-            >;
-        },
-        stream(name, args, options) {
-            emit({
-                kind: "stream",
+            const node = emit({
+                kind: "call",
                 function: name,
                 parameters: projectRecord([], () => args),
-                ...options,
+                ...options[0],
             });
+            return (
+                node.save ? inputReferences<Record<string, unknown>>([field])[field] : undefined
+            ) as Functions<O>[typeof name] extends { stream: true }
+                ? void
+                : Ref<Functions<O>[typeof name]["returnType"]>;
         },
         sleep(milliseconds) {
             emit({ kind: "sleep", milliseconds: lower(milliseconds) });
@@ -198,11 +189,21 @@ export function buildProgram<O extends OntologyDefinition, P>(
         waitFor(query, options) {
             emit({ kind: "waitFor", query: document(ir, query), ...options });
         },
-        forEach(query, options) {
+        forEach<R>(
+            query: TypedQuery<R[]>,
+            body: (row: Ref<R>) => void,
+            options?: { key?: keyof R & string }
+        ) {
             const selected = document(ir, query);
-            const key = options.key ?? inferredKey(ir, selected);
+            const key = options?.key ?? inferredKey(ir, selected);
             if (!key) throw new TypeError("Select a unique key for the program step.");
-            emit({ kind: "forEach", query: selected, key, action: options.actionType });
+            const input = binding(count);
+            const node = emit({ kind: "snapshot", query: selected, key, input });
+            const outer = tails;
+            tails = [{ node, key: "each" }];
+            body(inputReferences<Record<string, unknown>>([input])[input] as Ref<R>);
+            if (!node.each) throw new TypeError("An item handler must perform at least one operation.");
+            tails = outer;
         },
     });
     if (result !== undefined) {
@@ -210,6 +211,5 @@ export function buildProgram<O extends OntologyDefinition, P>(
         for (const { node } of tails) node.output = output;
     }
     const program = { parameters, entry: binding(0), receivers };
-    analyzeDelivery(ir, program);
     return cloneDefinition(program);
 }

@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import { validateQueryDocument } from "../query/ir.js";
-import { TypeDef as Type, Expression as IRExpression } from "./generated/builders.js";
+import { TypeDef as Type, Expression as IRExpression, ObjectEdit } from "./generated/builders.js";
 import { validate } from "./validate.js";
 import type { ActionTypeDef, Expression, OntologyIR } from "./generated/types.js";
 
@@ -134,4 +134,46 @@ test("additional defaults reuse the action's input types and expanded lookup fie
         return { inputs, properties };
     }
     expect(reads(16)).toEqual(reads(1));
+});
+
+test("validates guards and unreachable nested edits in programs and predictions", () => {
+    const change = action("change");
+    const badDelete = ObjectEdit.deleteObject({ object: { name: "absent" } });
+    const guard = IRExpression.literal({ value: true });
+    change.program!.edits = [
+        ObjectEdit.if({
+            condition: input,
+            then: [ObjectEdit.deleteObject({ object: { name: "item" } })],
+            else: [badDelete],
+        }),
+    ];
+    change.prediction = { kind: "atomic", edits: [ObjectEdit.if({ condition: guard, then: [], else: [] })] };
+    expect(validate(definition(change))).toMatchObject({
+        kind: "err",
+        value: [
+            {
+                message: "Expected a boolean condition.",
+                path: ["actionTypes", 0, "program", "edits", 0, "value", "condition"],
+            },
+            {
+                path: [
+                    "actionTypes",
+                    0,
+                    "program",
+                    "edits",
+                    0,
+                    "value",
+                    "else",
+                    0,
+                    "value",
+                    "object",
+                    "name",
+                ],
+            },
+            {
+                message: "Expected conditional branches with at least one edit.",
+                path: ["actionTypes", 0, "prediction", "edits", 0],
+            },
+        ],
+    });
 });

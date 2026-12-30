@@ -13,7 +13,7 @@ import {
 } from "@party-stack/ontology-backend/policy";
 import {
     activityOwner,
-    analyzeDelivery,
+    bindSubscriptions,
     exportedOntology,
     type ModuleRelease,
     type ReleaseManifest,
@@ -21,6 +21,7 @@ import {
     type OntologyIR,
 } from "@party-stack/ontology-spec";
 import { replicaOwner, type UserId } from "@party-stack/ontology-spec/utils";
+import { decodeValue } from "@party-stack/ontology-storage/driver";
 import {
     buildModule,
     moduleFingerprint,
@@ -37,6 +38,7 @@ import { fingerprint } from "./identity.js";
 import {
     activateDeliveries,
     deliveryScope,
+    type ProjectReceipt,
     type DeliveryRunner,
     type HostedDeliveries,
 } from "./receivers.js";
@@ -70,17 +72,82 @@ function callbacks(activity: ProgramActivity, backend: OwnedBackendService): Rec
             return [kind, { name, fields }];
         })
     );
-    return (kind, event) => {
+    return (kind, event, operationId) => {
         const handler = handlers.get(kind);
         if (!handler) return Effect.void;
         // Omission in an action preserves the old property. A lifecycle
         // event is a snapshot, so an absent optional field must clear it.
         const parameters = Object.fromEntries(handler.fields.map((key) => [key, event[key] ?? null]));
-        return deliverPrivate(backend, { id: crypto.randomUUID(), name: handler.name, parameters });
+        return deliverPrivate(backend, {
+            id: operationId ?? crypto.randomUUID(),
+            name: handler.name,
+            parameters,
+        });
     };
 }
 
+// Evaluate the installed private receiver with ordinary action semantics.
+// The selection was checked as a closed record expression at packaging.
+// It receives no invoking user's context, ambient service or public route.
+// Only declared targets can be exchanged for a subscription by this writer.
+function privateProjection(backend: OwnedBackendService, ir: OntologyIR): ProjectReceipt {
+    return (handler, parameters, output) =>
+        backend.storage.read((tx) =>
+            Effect.gen(function* () {
+                const name = "receive";
+                const next = yield* actionExpressions({
+                    ir: {
+                        ...ir,
+                        actionTypes: [{ name, displayName: name, parameters: [...handler.fields] }],
+                    },
+                    tx,
+                    request: { id: crypto.randomUUID(), name, parameters },
+                }).evaluate(handler.selection);
+                if (typeof next !== "number" || !handler.targets.includes(next))
+                    return yield* denied("Undeclared private receipt target.");
+                if (next < 0 && output) {
+                    const result = yield* Effect.try({
+                        try: () => output(parameters),
+                        catch: () => denied("Invalid private result."),
+                    });
+                    return { next, result };
+                }
+                return { next };
+            })
+        );
+}
+
 const catalog = Table.make<readonly string[]>({ name: "party-stack:subscription:components" });
+
+// Resolve replacements by name before checking receiver signatures. A new
+// release can replace a retired ABI, but every retained activity must still
+// pass full validation, including entries left to drain without a new binding.
+export function reconcileActivities(prior: readonly string[], declared: ReadonlyMap<string, string>) {
+    const definitions = new Map<string, string>();
+    for (const raw of prior) {
+        const header = decodeValue(raw);
+        if (
+            !header ||
+            typeof header !== "object" ||
+            !("name" in header) ||
+            typeof header.name !== "string" ||
+            definitions.has(header.name)
+        )
+            throw new TypeError("Invalid private activity catalog.");
+        definitions.set(header.name, raw);
+    }
+    let changed = false;
+    for (const [name, raw] of declared) {
+        if (definitions.get(name) !== raw) changed = true;
+        definitions.set(name, raw);
+    }
+    const activities = Array.from(definitions, ([name, raw]) => {
+        const activity = readActivity(raw);
+        if (activity.name !== name) throw new TypeError("Mismatched private activity.");
+        return activity;
+    });
+    return { activities, update: changed ? [...definitions.values()] : undefined };
+}
 
 // The catalog survives removal of the last public entry point. Existing
 // deliveries must drain, including after evictions. A new install supersedes
@@ -94,21 +161,12 @@ const installed = Effect.fn("Program.open")(function* (
     return yield* tables.transaction(() =>
         Effect.gen(function* () {
             const prior = (yield* tables.get(catalog, key, { forUpdate: true })) ?? [];
-            const definitions = new Map<string, string>();
-            for (const raw of prior) {
-                const { name } = yield* Effect.try({
-                    try: () => readActivity(raw),
-                    catch: () => invalid("Invalid private activity."),
-                });
-                definitions.set(name, raw);
-            }
-            let changed = false;
-            for (const [name, raw] of declared) {
-                if (definitions.get(name) !== raw) changed = true;
-                definitions.set(name, raw);
-            }
-            if (changed) yield* tables.put(catalog, key, [...definitions.values()]);
-            return [...definitions.values()].map(readActivity);
+            const { activities, update } = yield* Effect.try({
+                try: () => reconcileActivities(prior, declared),
+                catch: () => invalid("Invalid private activity."),
+            });
+            if (update) yield* tables.put(catalog, key, update);
+            return activities;
         })
     );
 });
@@ -124,7 +182,7 @@ export function preparePrograms(input: ModuleRelease, environments?: HostedDeliv
     const active = new Map<string, DeliveryRunner>();
     // Only an installed receiver can reenter an action. A public request can
     // submit a new run, but cannot specify a step or supply its saved values.
-    type VerifiedProgram = { key: string; steps: ReturnType<typeof analyzeDelivery> };
+    type VerifiedProgram = { key: string; steps: ReturnType<typeof bindSubscriptions> };
     const programs = new Map<string, VerifiedProgram>();
     const continuation = Context.Reference<
         | {
@@ -162,8 +220,8 @@ export function preparePrograms(input: ModuleRelease, environments?: HostedDeliv
         if (typeof source !== "string") throw new TypeError("Expected a private program artifact.");
         const activity = readActivity(source);
         declared.set(activity.name, source);
-        const entry = readEntry(ir, name, artifacts[action.artifact]!);
-        const program = { key: fingerprint(entry.program), steps: analyzeDelivery(ir, entry.program) };
+        const entry = readEntry(ir, name, artifacts[action.artifact]!, activity);
+        const program = { key: fingerprint(entry.program), steps: bindSubscriptions(ir, entry.program) };
         programs.set(name, program);
         mutators[name] = Effect.fn("Program.apply")(function* (tx, request) {
             const runner = active.get(activity.name);
@@ -225,6 +283,7 @@ export function preparePrograms(input: ModuleRelease, environments?: HostedDeliv
             const scope = deliveryScope(identity, ir);
             const storeKey = fingerprint([runtime.owner, runtime.namespace, scope]);
             let receive: Receive | undefined;
+            let project: ProjectReceipt | undefined;
             let owner: ContinuationOwner | undefined;
             if (state) {
                 const installation = yield* deploy(buildModule(state), {
@@ -233,6 +292,7 @@ export function preparePrograms(input: ModuleRelease, environments?: HostedDeliv
                 });
                 const backend = yield* installation.open;
                 receive = callbacks(activity, backend);
+                project = privateProjection(backend, ir);
                 const slot = activityOwner(activity);
                 if (slot) owner = { backend, ...slot };
                 if (activity.exports)
@@ -252,7 +312,7 @@ export function preparePrograms(input: ModuleRelease, environments?: HostedDeliv
                     environments,
                     prepareAtomic,
                 },
-                { receive, owner, retired: !declared.has(name) }
+                { receive, owner, project, retired: !declared.has(name) }
             );
             if (!declared.has(name) && !store.hasPending) continue;
             yield* Effect.acquireRelease(

@@ -5,7 +5,7 @@ import {
     implementation,
     schema as s,
 } from "@party-stack/ontology-spec";
-import { updateObject } from "@party-stack/ontology-spec/program";
+import { continueDelivery, updateObject } from "@party-stack/ontology-spec/program";
 import { user, eq as equals, queryBuilder } from "@party-stack/ontology-spec/query";
 import { user as viewer, eq, field, literal, selectField, sub } from "@party-stack/ontology-spec/query/ir";
 
@@ -14,6 +14,7 @@ import { user as viewer, eq, field, literal, selectField, sub } from "@party-sta
 const id = s.string();
 const requestedBy = s.optional(s.string());
 const turn = { id, requestedBy, status: s.string(), failure: s.optional(s.string()) };
+const event = { ...turn, resumeToken: s.optional(s.string()) };
 const pending = { ...turn, next: s.optional(s.subscription()) };
 const packet = { batchId: id, id, requestedBy, offset: s.integer(), items: s.list(s.string()) };
 const mine = (name: string, objectType: string, shape: object, owner = "requestedBy") =>
@@ -30,10 +31,17 @@ const answers = s.ontology({
         TextBatch: s.objectType({ primaryKey: "batchId", properties: packet }),
     },
     actionTypes: ({ createObject, objectReference }) => ({
-        start: s.actionType({ parameters: pending, program: (p) => [createObject("Turn", p)] }),
+        start: s.actionType({
+            parameters: event,
+            program: ({ resumeToken, ...fields }) => [
+                createObject("Turn", { ...fields, next: continueDelivery(resumeToken) }),
+            ],
+        }),
         progress: s.actionType({
-            parameters: { ...pending, id: objectReference("Turn") },
-            program: ({ id, ...changes }) => [updateObject(id, changes)],
+            parameters: { ...event, id: objectReference("Turn") },
+            program: ({ id, resumeToken, ...changes }) => [
+                updateObject(id, { ...changes, next: continueDelivery(resumeToken) }),
+            ],
         }),
         append: s.actionType({ parameters: packet, program: (p) => [createObject("TextBatch", p)] }),
     }),
@@ -84,11 +92,11 @@ export const chat = s.ontology({
 
 export default implementation(chat, {
     actionTypes: {
-        ask: reply(({ parameters, call, stream }) => {
+        ask: reply(({ parameters, call }) => {
             // The read tool and model call use the submitting user's
             // permissions. Only the model function imports an HTTP grant.
             const context = call("lookup", { topic: parameters.topic });
-            stream("respond", { question: parameters.question, context }, { batchSize: 8, flushMs: 30 });
+            call("respond", { question: parameters.question, context }, { batchSize: 8, flushMs: 30 });
         }),
     },
     functions: {

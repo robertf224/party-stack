@@ -2,9 +2,11 @@ import { it } from "@effect/vitest";
 import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
 import { interestKey } from "@party-stack/ontology-backend/query";
 import { schema as s } from "@party-stack/ontology-spec";
+import { subscribe } from "@party-stack/ontology-spec/program";
 import { Runtime } from "@party-stack/runtime";
 import { Effect } from "effect";
 import { TestClock } from "effect/testing";
+import { deliverPrivate } from "./delivery.js";
 import { deliveryIndex } from "./deliveryIndex.js";
 import { fixture } from "./fixture.js";
 
@@ -97,4 +99,77 @@ it.effect(
                 expect(slot.at).toBe(1001);
             }).pipe(Effect.provideService(Runtime, runtime));
         })
+);
+
+it.effect("only the current private receipt may exchange its token and save the handle", ({ expect }) =>
+    Effect.gen(function* () {
+        const runtime = yield* (yield* fixture()).open;
+        const ir = s.ontology({
+            id: "receipts",
+            objectTypes: {
+                Receipt: s.objectType({
+                    primaryKey: "id",
+                    properties: { id: s.string(), wake: s.subscription() },
+                }),
+            },
+            actionTypes: ({ createObject }) => ({
+                accept: s.actionType({
+                    parameters: { id: s.string(), resumeToken: s.string() },
+                    program: ({ id, resumeToken }) => [
+                        createObject("Receipt", { id, wake: subscribe(resumeToken) }),
+                    ],
+                }),
+            }),
+        });
+        yield* Effect.gen(function* () {
+            const jobs = yield* makeOwnedBackend({ ir, namespace: "receipts" });
+            const queue = yield* deliveryIndex(jobs, {
+                objectType: "Receipt",
+                property: "wake",
+                partition: "private",
+            });
+            const pending = { next: { version: 0, deadline: 42 }, options: { claimed: false, fresh: true } };
+            const issue = (save: Parameters<typeof queue.issue>[2]) =>
+                runtime.tables.withTransaction(queue.issue("a", pending, save));
+            const accept = (resumeToken: string, operation: string, id = "a") =>
+                deliverPrivate(jobs, {
+                    id: operation,
+                    name: "accept",
+                    parameters: { id, resumeToken },
+                });
+            const row = jobs.storage.read((tx) => tx.get("Receipt", "a"));
+            expect(yield* Effect.isFailure(issue((token) => accept(token, "foreign")))).toBe(true);
+            expect(yield* Effect.isFailure(issue((_, op) => accept("forged", op)))).toBe(true);
+            expect(yield* Effect.isFailure(issue((token, op) => accept(token, op, "other")))).toBe(true);
+            expect(
+                yield* Effect.isFailure(
+                    issue(() =>
+                        jobs.storage.inTransaction((tx) =>
+                            tx.put("Receipt", { id: "a", wake: { subscriptionId: "injected" } })
+                        )
+                    )
+                )
+            ).toBe(true);
+            expect(yield* Effect.isFailure(issue(() => Effect.void))).toBe(true);
+            let leaked: ReturnType<typeof accept> | undefined;
+            const aborted = runtime.tables.withTransaction(
+                queue
+                    .issue("a", pending, (token, op) => {
+                        leaked = accept(token, op);
+                        return leaked;
+                    })
+                    .pipe(Effect.andThen(Effect.fail("abort")))
+            );
+            expect(yield* Effect.result(aborted)).toMatchObject({ _tag: "Failure", failure: "abort" });
+            // Replaying the exact request outside its scope has no authority,
+            // even though rollback also removed the action receipt.
+            expect(yield* Effect.isFailure(leaked!)).toBe(true);
+            expect(yield* row).toBeUndefined();
+            expect(yield* queue.lookup("a")).toBeUndefined();
+            expect(yield* jobs.storage.read((tx) => tx.get("Receipt", "other"))).toBeUndefined();
+            const id = yield* issue(accept);
+            expect(yield* row).toEqual({ id: "a", wake: { subscriptionId: id } });
+            expect(yield* queue.lookup("a")).toMatchObject({ subscriptionId: id, managedAt: 42 });
+        }).pipe(Effect.provideService(Runtime, runtime));
+    })
 );

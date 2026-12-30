@@ -9,6 +9,7 @@ import type {
     ActionParameterDef,
     ActionTypeDef,
     Expression,
+    ObjectEdit,
     ObjectTypeDef,
     OntologyIR,
     PropertyAssignment,
@@ -623,23 +624,40 @@ function validateAction(
         }
     }
 
-    if (Object.hasOwn(action, "logic"))
-        errors.push({ message: "Use program or prediction for action edits.", path: [...path, "logic"] });
-    for (const role of ["program", "prediction"] as const) {
-        const body = action[role];
-        if (body === undefined) continue;
-        if (
-            body?.kind !== "atomic" ||
-            !Array.isArray(body.edits) ||
-            (role === "program" && !body.edits.length)
-        ) {
-            errors.push({ message: "Expected a nonempty atomic program.", path: [...path, role] });
-            continue;
+    function validateEdits(edits: readonly ObjectEdit[], at: (string | number)[], depth = 0) {
+        if (depth > 64) {
+            errors.push({ message: "Action exceeds its conditional depth budget.", path: at });
+            return;
         }
-        for (const [index, step] of body.edits.entries()) {
-            const stepPath = [...path, role, "edits", index];
-
+        for (const [index, step] of edits.entries()) {
+            const stepPath = [...at, index];
             switch (step.kind) {
+                case "if": {
+                    const { condition, then: yes, else: no } = step.value;
+                    const conditionPath = [...stepPath, "value", "condition"];
+                    const analysis = analyzeActionExpression(condition, inputs, scope);
+                    errors.push(
+                        ...analysis.issues.map((issue) => ({
+                            ...issue,
+                            path: [...conditionPath, ...(issue.path?.slice(4) ?? [])],
+                        }))
+                    );
+                    if (
+                        !analysis.issues.length &&
+                        (!analysis.type || resolveType(analysis.type, valueTypes)?.kind !== "boolean")
+                    )
+                        errors.push({ message: "Expected a boolean condition.", path: conditionPath });
+                    if (!Array.isArray(yes) || !Array.isArray(no) || !(yes.length || no.length)) {
+                        errors.push({
+                            message: "Expected conditional branches with at least one edit.",
+                            path: stepPath,
+                        });
+                        continue;
+                    }
+                    validateEdits(yes, [...stepPath, "value", "then"], depth + 1);
+                    validateEdits(no, [...stepPath, "value", "else"], depth + 1);
+                    break;
+                }
                 case "createObject": {
                     const objectType = objectTypes.get(step.value.objectType);
                     if (!objectType) {
@@ -698,8 +716,25 @@ function validateAction(
                         ).errors
                     );
                     break;
+                default:
+                    errors.push({ message: "Unknown atomic edit.", path: stepPath });
             }
         }
+    }
+    if (Object.hasOwn(action, "logic"))
+        errors.push({ message: "Use program or prediction for action edits.", path: [...path, "logic"] });
+    for (const role of ["program", "prediction"] as const) {
+        const body = action[role];
+        if (body === undefined) continue;
+        if (
+            body?.kind !== "atomic" ||
+            !Array.isArray(body.edits) ||
+            (role === "program" && !body.edits.length)
+        ) {
+            errors.push({ message: "Expected a nonempty atomic program.", path: [...path, role] });
+            continue;
+        }
+        validateEdits(body.edits, [...path, role, "edits"]);
     }
     return errors;
 }

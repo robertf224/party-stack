@@ -1,6 +1,7 @@
 import { Temporal } from "temporal-polyfill";
-import { actionParameters, analyzeRows, checkArguments } from "./invocations.js";
+import { actionParameters, analyzeFields, analyzeRows, checkArguments } from "./invocations.js";
 import { validateTransaction } from "./ir/validate.js";
+import { literal, caseExpression } from "./query/ir.js";
 import { planTemporalQuery } from "./query/temporal.js";
 import { analyzeQueryDocument } from "./query/validate.js";
 import { analyzeRecord, compileRecord, recordExpression, type RecordExpression } from "./records.js";
@@ -12,23 +13,25 @@ import type {
     FieldDef,
     OntologyIR,
     QueryDocument,
+    TypeDef,
 } from "./ir/index.js";
 
 /** One durable delivery per installed subscription. On success, the receiver
  * may replace its handle in the very same transaction as recording the result.
  * An absent receiver retires the subscription. A timeout is a separate edge:
  * it cannot consume a result that never arrived. */
-export type DeliveryRequest =
-    | { readonly kind: "if"; readonly condition: Expression }
+export type DeliveryRequest = { readonly kind: "if"; readonly condition: Expression } | Invocation;
+
+export type Invocation =
+    | { readonly kind: "notify" }
     | AtomicProgram
     | {
           readonly kind: "applyAction";
           readonly action: string;
           readonly parameters: RecordExpression;
       }
-    | { readonly kind: "call"; readonly function: string; readonly parameters: RecordExpression }
     | {
-          readonly kind: "stream";
+          readonly kind: "call";
           readonly function: string;
           readonly parameters: RecordExpression;
           readonly batchSize?: number;
@@ -38,15 +41,16 @@ export type DeliveryRequest =
     | { readonly kind: "sleepUntil"; readonly timestamp: Expression }
     | { readonly kind: "waitFor"; readonly query: QueryDocument; readonly timeoutMs?: number }
     | {
-          readonly kind: "forEach";
+          readonly kind: "snapshot";
           readonly query: QueryDocument;
           readonly key: string;
-          readonly action: string;
+          readonly input: string;
       };
 
 export interface Receiver {
     readonly request: DeliveryRequest;
     readonly save?: string;
+    readonly each?: string;
     readonly then?: string;
     readonly otherwise?: string;
     readonly onTimeout?: string;
@@ -96,22 +100,10 @@ function read(ir: OntologyIR, fields: FieldDef[], query: QueryDocument) {
     };
 }
 
-function analyzeRequest(ir: OntologyIR, fields: FieldDef[], step: DeliveryRequest, save?: string) {
+function analyzeRequest(ir: OntologyIR, fields: FieldDef[], step: Invocation, save?: string) {
     switch (step.kind) {
-        case "if": {
-            const { types, evaluate } = projection(ir, fields, recordExpression({ value: step.condition }));
-            const type = types.get("value");
-            if (!type || resolveType(ir, type).kind !== "boolean")
-                throw new TypeError("Expected a boolean condition.");
-            return {
-                kind: step.kind,
-                test: (values: Record<string, unknown>) => {
-                    const result = evaluate(values).value;
-                    if (typeof result !== "boolean") throw new TypeError("Expected a boolean condition.");
-                    return result;
-                },
-            };
-        }
+        case "notify":
+            return step;
         case "atomic": {
             if (!step.edits.length) throw new TypeError("An atomic block needs at least one edit.");
             const action: ActionTypeDef = {
@@ -138,17 +130,15 @@ function analyzeRequest(ir: OntologyIR, fields: FieldDef[], step: DeliveryReques
                 result: action.returnType ? name : undefined,
             };
         }
-        case "stream":
         case "call": {
             const fn = ir.functions.find((f) => f.name === step.function);
             if (!fn) throw new TypeError("Unknown delivery function " + step.function + ".");
             const type = resolveType(ir, fn.returnType);
-            if (step.kind === "call" && type.kind === "stream")
+            if (save !== undefined && type.kind === "stream")
                 throw new TypeError("A delivery cannot checkpoint a function stream.");
             const { types, evaluate } = projection(ir, fields, step.parameters);
             checkArguments(ir, fn.parameters, types);
-            if (step.kind === "stream") {
-                if (type.kind !== "stream") throw new TypeError("Use a streaming function.");
+            if (type.kind === "stream") {
                 const { batchSize = 32, flushMs = 32 } = step;
                 if (
                     !Number.isSafeInteger(batchSize) ||
@@ -162,7 +152,7 @@ function analyzeRequest(ir: OntologyIR, fields: FieldDef[], step: DeliveryReques
                         "Provide a stream batch of 1–256 items and a 1–1000 ms flush interval."
                     );
                 return {
-                    kind: step.kind,
+                    kind: "stream" as const,
                     function: fn.name,
                     parameters: evaluate,
                     batchSize,
@@ -170,6 +160,8 @@ function analyzeRequest(ir: OntologyIR, fields: FieldDef[], step: DeliveryReques
                     item: type.value.elementType,
                 };
             }
+            if (step.batchSize !== undefined || step.flushMs !== undefined)
+                throw new TypeError("Batch settings require a streaming function.");
             const name = save;
             if (name) fields.push({ name, displayName: name, type: fn.returnType });
             return { kind: step.kind, function: fn.name, parameters: evaluate, result: name };
@@ -188,6 +180,7 @@ function analyzeRequest(ir: OntologyIR, fields: FieldDef[], step: DeliveryReques
             if (relative && value.kind === "literal") validateDelay(value.value.value);
             return {
                 kind: "sleep" as const,
+                inputs: evaluate.inputs,
                 deadline: (args: Record<string, unknown>, started: number) => {
                     const result = evaluate(args).value;
                     if (relative) {
@@ -207,18 +200,29 @@ function analyzeRequest(ir: OntologyIR, fields: FieldDef[], step: DeliveryReques
                 throw new TypeError("A delivery timeout must be positive milliseconds.");
             return { kind: step.kind, ...read(ir, fields, step.query), timeoutMs };
         }
-        case "forEach": {
+        case "snapshot": {
+            if (!step.input.trim() || fields.some((f) => f.name === step.input))
+                throw new TypeError("Invalid snapshot input.");
             const { query, name } = read(ir, fields, step.query);
-            const action = actionParameters(ir, step.action);
-            const { keyType } = analyzeRows(ir, query, step.key, action.parameters);
+            const { fields: columns } = analyzeFields(ir, query);
+            const members = Array.from(columns, ([name, type]) => {
+                if (!type) throw new TypeError("Missing column type for " + name);
+                return { name, displayName: name, type };
+            });
+            const { keyType } = analyzeRows(ir, query, step.key, members);
+            const input: FieldDef = {
+                name: step.input,
+                displayName: step.input,
+                type: { kind: "struct", value: { fields: members } },
+            };
             return {
                 kind: step.kind,
                 query,
                 name,
                 key: step.key,
                 keyType,
-                action: action.name,
-                parameters: action.parameters.map((p) => p.name),
+                input,
+                parameters: [...columns.keys()],
             };
         }
         default:
@@ -226,88 +230,245 @@ function analyzeRequest(ir: OntologyIR, fields: FieldDef[], step: DeliveryReques
     }
 }
 
-/** Reject dangling, recursive or unreachable handlers, ambiguous inputs
- * after a join, and references to results on a different path. Build and
- * receipt recovery use this same validation and compilation. */
-export function analyzeDelivery(ir: OntologyIR, plan: DeliveryPlan<unknown>) {
+/** A private action installs one invocation. Its receipt projects either
+ * another binding or a final result. No program counter, workflow operator
+ * or imperative branch travels with a subscription. */
+export interface InvocationBinding {
+    readonly request: Invocation;
+    readonly save?: string;
+    readonly receive: Expression;
+    readonly each?: Expression;
+    readonly expired?: Expression;
+    readonly output?: RecordExpression;
+}
+export interface SubscriptionBindings {
+    readonly parameters: readonly FieldDef[];
+    readonly bindings: readonly InvocationBinding[];
+}
+
+function lowerSubscriptions(plan: DeliveryPlan<unknown>): SubscriptionBindings {
     const names = Object.keys(plan.receivers);
     if (!names.length || names.length > 256 || names.some((k) => !k.trim()))
         throw new TypeError("A delivery needs between 1 and 256 named receivers.");
-    const inputs = [...plan.parameters];
-    if (new Set(inputs.map((f) => f.name)).size !== inputs.length || inputs.some((f) => !f.name.trim()))
-        throw new TypeError("Choose distinct parameter names.");
-    type Checked = {
-        request: ReturnType<typeof analyzeRequest>;
-        then?: number;
-        otherwise?: number;
-        timeout?: number;
-        output?: ReturnType<typeof compileRecord>;
-    };
-    // Keep receipt indices in depth-first order, independent of object key
-    // order. Validation needs a different order so every predecessor has
-    // supplied its bindings before we check a join.
+    // Preserve existing dispatch keys across recompiles and upgrades. A shared
+    // join is lowered only once even for many successive conditionals.
     const indices = new Map<string, number>();
-    const visiting = new Set<string>();
-    const order: string[] = [];
-    function visit(name: string) {
+    const bindings: InvocationBinding[] = [];
+    function visit(name?: string): Expression {
+        if (name === undefined) return literal(-1);
         if (!Object.hasOwn(plan.receivers, name)) throw new TypeError("Unknown receiver " + name);
-        if (visiting.has(name)) throw new TypeError("Recursive delivery " + name);
-        if (indices.has(name)) return;
-        indices.set(name, indices.size);
-        visiting.add(name);
-        const node = plan.receivers[name]!;
-        if (node.then !== undefined) visit(node.then);
-        if (node.otherwise !== undefined) visit(node.otherwise);
-        if (node.onTimeout !== undefined) visit(node.onTimeout);
-        visiting.delete(name);
-        order.push(name);
+        const seen = indices.get(name);
+        if (seen !== undefined) {
+            if (!bindings[seen]) throw new TypeError("Recursive delivery " + name);
+            return literal(seen);
+        }
+        const index = indices.size;
+        indices.set(name, index);
+        const { request, then, each, otherwise, onTimeout, save, output } = plan.receivers[name]!;
+        if (otherwise !== undefined && request.kind !== "if")
+            throw new TypeError("An otherwise branch requires a condition.");
+        const items = each !== undefined ? visit(each) : undefined;
+        const target = visit(then);
+        const receive =
+            request.kind === "if"
+                ? caseExpression({
+                      branches: [{ condition: request.condition, result: target }],
+                      else: visit(otherwise),
+                  })
+                : target;
+        bindings[index] = {
+            request: request.kind === "if" ? { kind: "notify" } : request,
+            receive,
+            ...(save !== undefined && { save }),
+            ...(output && { output }),
+            ...(items && { each: items }),
+            ...(onTimeout !== undefined && { expired: visit(onTimeout) }),
+        };
+        return literal(index);
     }
     visit(plan.entry);
     if (indices.size !== names.length) throw new TypeError("Unreachable delivery receiver.");
-    const receivers: Checked[] = [];
-    const available = new Map([[plan.entry, inputs]]);
-    function edge(name: string, fields: FieldDef[]) {
-        const prev = available.get(name);
-        // Identity deliberately tests that the binding came from the same
-        // dominating node, not just a same-named save on a different path.
-        if (prev) {
-            const incoming = new Set(fields);
-            available.set(
-                name,
-                prev.filter((field) => incoming.has(field))
-            );
-        } else available.set(name, fields);
-        return indices.get(name)!;
+    return { parameters: plan.parameters, bindings };
+}
+
+export function compileSubscriptions(ir: OntologyIR, plan: DeliveryPlan<unknown>): SubscriptionBindings {
+    const result = lowerSubscriptions(plan);
+    bindSubscriptions(ir, result);
+    return result;
+}
+
+export const analyzeDelivery = (ir: OntologyIR, plan: DeliveryPlan<unknown>) =>
+    bindSubscriptions(ir, lowerSubscriptions(plan));
+
+/** Only literal installation slots are authority. A condition can select
+ * between declared targets, never turn a caller-supplied number into one. */
+function destinations(expression: Expression, size: number, depth = 0): number[] {
+    if (depth > 32) throw new TypeError("Receipt expression exceeds its budget.");
+    if (expression.kind === "case") {
+        const { branches, else: fallback } = expression.value;
+        return [...branches.map((b) => b.result), fallback].flatMap((e) => destinations(e, size, depth + 1));
     }
-    for (const name of order.reverse()) {
-        const node = plan.receivers[name]!;
-        const before = available.get(name)!;
+    if (expression.kind !== "literal") throw new TypeError("Expected a literal receipt target.");
+    const index = expression.value.value;
+    if (typeof index !== "number" || !Number.isInteger(index) || index < -1 || index >= size)
+        throw new TypeError("Unknown receiver.");
+    return [index];
+}
+
+/** Verify untrusted artifacts before use. All inputs of a receipt must
+ * dominate it on every path, including timeout and empty branches. */
+export function bindSubscriptions(
+    ir: OntologyIR,
+    { parameters, bindings }: SubscriptionBindings,
+    onTerminal?: (types: ReadonlyMap<string, TypeDef | undefined> | undefined) => void
+) {
+    if (!bindings.length || bindings.length > 256) throw new TypeError("Invalid number of subscriptions.");
+    const inputs = [...parameters];
+    if (new Set(inputs.map((f) => f.name)).size !== inputs.length || inputs.some((f) => !f.name.trim()))
+        throw new TypeError("Choose distinct parameter names.");
+    const visiting = new Set<number>(),
+        visited = new Set<number>();
+    const order: number[] = [];
+    function visit(index: number) {
+        if (index === -1 || visited.has(index)) return;
+        if (visiting.has(index)) throw new TypeError("Recursive delivery " + index);
+        visiting.add(index);
+        const binding = bindings[index]!;
+        for (const expr of [binding.receive, binding.expired, binding.each]) {
+            if (expr) destinations(expr, bindings.length).forEach(visit);
+        }
+        visiting.delete(index);
+        visited.add(index);
+        order.push(index);
+    }
+    visit(0);
+    if (visited.size !== bindings.length) throw new TypeError("Unreachable delivery receiver.");
+    type Values = Record<string, unknown>;
+    type Handler = ((input: Values) => { next: number; result?: Values }) & {
+        readonly selection: Expression;
+        readonly fields: readonly FieldDef[];
+        readonly targets: readonly number[];
+    };
+    const actions: {
+        request: ReturnType<typeof analyzeRequest>;
+        /** Capture only values reachable from this receipt. A reference to
+         * a key in another arm is rejected before this analysis. */
+        captures: Set<string>;
+        /** Producers of values read by this request, including item inputs. */
+        dependencies: readonly number[];
+        receive: Handler;
+        each?: Handler;
+        expired?: Handler;
+        output?: ReturnType<typeof compileRecord>;
+    }[] = [];
+    const available = new Map([[0, inputs]]);
+    const scopes = new Map([[0, -1]]);
+    const producers = new Map<FieldDef, number>();
+
+    for (const index of order.reverse()) {
+        const binding = bindings[index]!;
+        const before = available.get(index)!;
         const fields = [...before];
+        const { save, expired, output } = binding;
         if (
-            node.save !== undefined &&
-            (!node.save.trim() ||
-                fields.some((i) => i.name === node.save) ||
-                !["applyAction", "call"].includes(node.request.kind))
+            save !== undefined &&
+            (!save.trim() ||
+                fields.some((i) => i.name === save) ||
+                !["applyAction", "call"].includes(binding.request.kind))
         )
             throw new TypeError("Invalid delivery binding.");
-        const request = analyzeRequest(ir, fields, node.request, node.save);
-        const receiver: Checked = { request };
-        if (node.then !== undefined) receiver.then = edge(node.then, fields);
-        if (node.otherwise !== undefined) {
-            if (request.kind !== "if") throw new TypeError("An otherwise branch requires a condition.");
-            receiver.otherwise = edge(node.otherwise, fields);
+        const request = analyzeRequest(ir, fields, binding.request, save);
+        if (expired && (request.kind !== "waitFor" || request.timeoutMs === undefined))
+            throw new TypeError("A timeout handler requires a query deadline.");
+        if (binding.each && (binding.each.kind !== "literal" || binding.each.value.value === -1))
+            throw new TypeError("Expected a nonempty snapshot handler.");
+        if (Boolean(binding.each) !== (request.kind === "snapshot"))
+            throw new TypeError("A snapshot requires an item handler.");
+
+        const captures = new Set<string>();
+        switch (request.kind) {
+            case "snapshot":
+                producers.set(request.input, index);
+                for (const f of request.query.inputs ?? []) captures.add(f.name);
+                break;
+            case "waitFor":
+                for (const f of request.query.inputs ?? []) captures.add(f.name);
+                break;
+            case "atomic":
+                // Reauthorization re-resolves the original bound arguments.
+                for (const f of before) captures.add(f.name);
+                break;
+            case "notify":
+                break;
+            case "sleep":
+                for (const name of request.inputs) captures.add(name);
+                break;
+            default:
+                for (const name of request.parameters.inputs) captures.add(name);
         }
-        if (node.output) {
-            if (node.then !== undefined && (request.kind !== "if" || node.otherwise !== undefined))
-                throw new TypeError("A nonterminal receiver cannot return a result.");
-            receiver.output = projection(ir, fields, node.output).evaluate;
-        }
-        if (node.onTimeout !== undefined) {
-            if (request.kind !== "waitFor" || request.timeoutMs === undefined)
-                throw new TypeError("A timeout handler requires a query deadline.");
-            receiver.timeout = edge(node.onTimeout, before);
-        }
-        receivers[indices.get(name)!] = receiver;
+        if (save) producers.set(fields.at(-1)!, index);
+        const projected = output ? projection(ir, fields, output) : undefined;
+        const project = projected?.evaluate;
+        const handler = (expr: Expression, supplied = fields, scope = scopes.get(index)!): Handler => {
+            const targets = destinations(expr, bindings.length);
+            // Returning from an item only rejoins its enclosing selection.
+            if (scope === -1 && targets.includes(-1)) onTerminal?.(projected?.types);
+            const select = projection(ir, fields, recordExpression({ next: expr })).evaluate;
+            for (const name of select.inputs) captures.add(name);
+            for (const target of targets) {
+                if (target === -1) continue;
+                if (scopes.has(target) && scopes.get(target) !== scope)
+                    throw new TypeError("A receipt cannot transfer between item scopes.");
+                scopes.set(target, scope);
+                const prev = available.get(target);
+                // Preserve the identity of the dominating binding, not just its name.
+                available.set(target, prev ? prev.filter((f) => supplied.includes(f)) : supplied);
+            }
+            return Object.assign(
+                (values: Values) => {
+                    const next = select(values).next as number;
+                    return next < 0 && project ? { next, result: project(values) } : { next };
+                },
+                { selection: expr, fields, targets }
+            );
+        };
+        if (project && !destinations(binding.receive, bindings.length).includes(-1))
+            throw new TypeError("A nonterminal receiver cannot return a result.");
+        for (const name of project?.inputs ?? []) if (name !== save) captures.add(name);
+        const receive = handler(binding.receive);
+        const each =
+            binding.each && request.kind === "snapshot"
+                ? handler(binding.each, [...fields, request.input], index)
+                : undefined;
+        const onExpiry = expired && handler(expired);
+        if (save) captures.delete(save);
+        const dependencies = before
+            .filter((f) => captures.has(f.name) && producers.has(f))
+            .map((f) => producers.get(f)!);
+        actions[index] = {
+            request,
+            captures,
+            dependencies,
+            receive,
+            each,
+            expired: onExpiry,
+            output: project,
+        };
     }
-    return receivers;
+    // Propagate liveness backwards across shared tails. A local receipt
+    // result and each row exist only after their producer completes.
+    for (const i of order.reverse()) {
+        const b = bindings[i]!;
+        const action = actions[i]!;
+        for (const expr of [b.receive, b.expired, b.each]) {
+            if (!expr) continue;
+            for (const next of destinations(expr, bindings.length)) {
+                if (next < 0) continue;
+                for (const field of actions[next]!.captures)
+                    if (field !== b.save && !(b.request.kind === "snapshot" && field === b.request.input))
+                        action.captures.add(field);
+            }
+        }
+    }
+    return actions;
 }

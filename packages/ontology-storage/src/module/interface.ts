@@ -4,7 +4,7 @@ import {
     immutableDefinition,
     moduleSlots,
     type ModuleRelease,
-    egress,
+    checkedEgressLimits,
     egressMethods,
     type ModuleInterface,
     type ModuleRequirements,
@@ -51,6 +51,16 @@ export function describeModule(inputs: ModuleRequirements, outputs?: ModuleRequi
         return Object.entries(ports).map(([name, field]): ModuleField => {
             const base = { name, displayName: name };
             if ("ir" in field) {
+                if ("limits" in field) {
+                    if (field.ir.kind !== "egressReference")
+                        throw new TypeError("Egress limits require an egress input.");
+                    const limits = checkedEgressLimits(field.limits);
+                    return {
+                        ...base,
+                        type: Type.egressReference(name),
+                        ...(Object.keys(limits).length && { limits }),
+                    };
+                }
                 declare(field);
                 if (field.ir.kind === "egressReference") return { ...base, type: Type.egressReference(name) };
                 const target = "target" in field ? field.target : undefined;
@@ -61,12 +71,6 @@ export function describeModule(inputs: ModuleRequirements, outputs?: ModuleRequi
                         typeof target === "object" && { contract: contractId(target as OntologyIR) }),
                 };
             }
-            if ("kind" in field)
-                return {
-                    ...base,
-                    type: Type.egressReference(name),
-                    ...(Object.keys(field.limits).length && { limits: field.limits }),
-                };
             const ontology = "ontology" in field ? field.ontology : field;
             if (!ontology.id) throw new TypeError("A module contract requires an ontology ID for " + name);
             return {
@@ -201,7 +205,7 @@ export function moduleFields(input: ModuleInterface, side: "imports" | "exports"
         if (field.limits) {
             if (type.kind !== "egressReference")
                 throw new TypeError("Egress limits require an egress input.");
-            egress(field.limits);
+            checkedEgressLimits(field.limits);
         }
         if ((field.range !== undefined || field.contract !== undefined) && type.kind !== "ontologyReference")
             throw new TypeError("A module contract requires an ontology input.");

@@ -23,6 +23,7 @@ export interface PlannedModule {
     readonly implementation:
         | "owned"
         | "adapter"
+        | "installed"
         | "export"
         | "proxy"
         | "cachedProxy"
@@ -33,7 +34,6 @@ export interface PlannedModule {
     readonly parameters?: ReleaseNode["parameters"];
     readonly adapter?:
         | { readonly name: string; readonly version: string }
-        | { readonly installed: true }
         | { readonly artifact: string; readonly export: string };
     readonly storage?: StorageLayout;
     readonly history?: OwnedHistory;
@@ -73,9 +73,7 @@ export function describePlan(
         if (impl.kind === "adapter")
             return "artifact" in impl
                 ? { artifact: impl.artifact, export: impl.export }
-                : "installed" in impl
-                  ? { installed: true as const }
-                  : { name: impl.name, version: deployment.adapters![impl.name]! };
+                : { name: impl.name, version: deployment.adapters![impl.name]! };
     };
     const targets = (node: ReleaseNode, deployment: Deployment) => node.egress && deployment.egress;
     const nodes: PlannedModule[] = [];
@@ -122,7 +120,8 @@ export function describePlan(
             implementation: impl.kind === "upstream" ? impl.mode : impl.kind,
             ...(node.version && { version: node.version }),
             ...(adapter && { adapter }),
-            ...(impl.kind === "adapter" && impl.dynamic && { dynamic: true as const }),
+            ...((impl.kind === "adapter" || impl.kind === "installed") &&
+                impl.dynamic && { dynamic: true as const }),
             ...(node.parameters && { parameters: node.parameters }),
             ...(node.egress && { egress: node.egress }),
             ...(node.router && { router: node.router }),

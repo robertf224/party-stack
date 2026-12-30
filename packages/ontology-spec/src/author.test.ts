@@ -1,7 +1,8 @@
 import { describe, expect, expectTypeOf, it } from "vitest";
-import { createOntology, lookup } from "./program.js";
+import { createOntology, lookup, when, deleteObject, updateObject } from "./program.js";
 import {
     ensureContent,
+    caseWhen,
     compileQuery,
     now,
     queryBuilder,
@@ -263,7 +264,6 @@ it("accepts the whole action parameter record when it already matches the create
 });
 
 it("compiles typed action programs with numeric named keys and literal lists", async () => {
-    const { updateObject, deleteObject } = await import("./program.js");
     const { cast } = await import("./expression.js");
     const types = { TaskId: s.integer() };
     const objects = {
@@ -514,4 +514,62 @@ it("gives user() the declared key and the directory type in action programs", ()
     expect(validate({ ...model, user: undefined }).kind).toBe("err");
     expect(validate({ ...model, user: IRType.boolean({}) }).kind).toBe("err");
     expect(validate({ ...model, context: { type: s.struct({ user: s.integer() }).ir } }).kind).toBe("err");
+});
+
+it("shares conditions between expression CASE and nested atomic edits", () => {
+    const ir = s.ontology({
+        objectTypes: {
+            Task: s.objectType({
+                primaryKey: "id",
+                properties: { id: s.string(), done: s.boolean(), title: s.string() },
+            }),
+        },
+        actionTypes: ({ objectReference }) => ({
+            close: s.actionType({
+                parameters: { task: objectReference("Task"), remove: s.boolean() },
+                program: ({ task, remove }) => {
+                    const done = lookup(task).done;
+                    return [
+                        when(
+                            done,
+                            () => [when(remove, () => [deleteObject(task)])],
+                            () => [
+                                updateObject(task, {
+                                    done: true,
+                                    title: caseWhen({ when: remove, then: "Archived" }, { else: "Done" }),
+                                }),
+                            ]
+                        ),
+                    ];
+                },
+            }),
+        }),
+    });
+    expect(validate(ir)).toMatchObject({ kind: "ok" });
+    expect(ir.actionTypes[0]?.program?.edits).toMatchObject([
+        {
+            kind: "if",
+            value: {
+                condition: { kind: "getAt" },
+                then: [{ kind: "if", value: { then: [{ kind: "deleteObject" }], else: [] } }],
+                else: [
+                    {
+                        kind: "updateObject",
+                        value: {
+                            values: [
+                                { property: ["done"] },
+                                { property: ["title"], value: { kind: "case" } },
+                            ],
+                        },
+                    },
+                ],
+            },
+        },
+    ]);
+    if (false) {
+        // @ts-expect-error Conditions must be boolean
+        when("yes", () => []);
+        // @ts-expect-error A branch produces edits
+        when(true, () => [123]);
+    }
 });

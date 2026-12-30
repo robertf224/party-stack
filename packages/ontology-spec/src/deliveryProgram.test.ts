@@ -1,6 +1,6 @@
 import { expect, test } from "vite-plus/test";
 import * as s from "./author.js";
-import { analyzeDelivery } from "./delivery.js";
+import { bindSubscriptions, compileSubscriptions, analyzeDelivery } from "./delivery.js";
 import { program as build } from "./deliveryProgram.js";
 import { eq } from "./query/typed.js";
 import { inputPath, recordExpression } from "./records.js";
@@ -32,7 +32,7 @@ const definition = build({
             .where(({ p }) => eq(p.reservation, reservation))
             .select(({ p }) => ({ box: p.id, reservation }));
         waitFor(packages, { timeoutMs: 60_000 });
-        forEach(packages, { actionType: "ship" });
+        forEach(packages, (row) => applyAction("ship", { box: row.box, reservation: row.reservation }));
         return { reservation };
     },
 });
@@ -41,9 +41,9 @@ test("programs close over parameters and prior receipts without capturing unrela
     expect(parsed).toEqual(definition);
     const receivers = analyzeDelivery(ontology, parsed);
     const steps = receivers.map((node) => node.request);
-    const result = receivers.at(-1)?.output;
+    const result = receivers.find((r) => r.output)?.output;
     const [start, hold, batch] = steps;
-    if (start?.kind !== "applyAction" || hold?.kind !== "waitFor" || batch?.kind !== "forEach")
+    if (start?.kind !== "applyAction" || hold?.kind !== "waitFor" || batch?.kind !== "snapshot")
         throw new Error("Missing steps.");
     expect(start.parameters({ order: "a", privateNote: "hidden" })).toEqual({ order: "a" });
     expect(hold.query.inputs?.map((f) => f.name)).toEqual([start.result]);
@@ -59,7 +59,7 @@ test("a resumed program cannot reference future receipts or a removed action", (
             ...definition,
             receivers: {
                 ...definition.receivers,
-                $step0: { request: last.request, then: "$step1" },
+                $step0: { ...last, then: "$step1", output: undefined },
                 $step2: { request: first.request },
             },
         })
@@ -158,7 +158,7 @@ test("a program call flows through the same typed expressions as action results"
     expect(parsed.receivers.$step1?.request).toMatchObject({ kind: "call", function: "label" });
     const receivers = analyzeDelivery(ontology, parsed);
     const steps = receivers.map((node) => node.request);
-    const result = receivers.at(-1)?.output;
+    const result = receivers.find((r) => r.output)?.output;
     const [start, print, finish] = steps;
     if (start?.kind !== "applyAction" || print?.kind !== "call" || finish?.kind !== "applyAction")
         throw new Error("Missing steps.");
@@ -196,8 +196,8 @@ test("the program rejects invalid arguments and forbids unbounded calls", () => 
             ontology,
             parameters: {},
             steps: ({ call }) => {
-                // @ts-expect-error A stream cannot be a checkpoint value.
-                call("subscribe", {});
+                // @ts-expect-error Scalar calls never take batch settings.
+                call("label", { reservation: "x" }, { batchSize: 5 });
             },
         })
     ).toThrow(/stream/);
@@ -237,10 +237,14 @@ test("streams bound batch size and latency without becoming checkpoint variables
     const source = build({
         ontology,
         parameters: {},
-        steps: ({ stream }) => stream("subscribe", {}, { batchSize: 32, flushMs: 10 }),
+        steps: ({ call }) => call("subscribe", {}, { batchSize: 32, flushMs: 10 }),
     });
     const first = source.receivers[source.entry]!.request;
-    if (first.kind !== "stream") throw new Error("Missing stream.");
+    if (first.kind !== "call") throw new Error("Missing stream.");
+    expect(source.receivers[source.entry]?.save).toBeUndefined();
+    expect(() =>
+        analyzeDelivery(ontology, { ...source, receivers: { [source.entry]: { request: first, save: "x" } } })
+    ).toThrow(/checkpoint/);
     expect(analyzeDelivery(ontology, source)[0]?.request).toMatchObject({ batchSize: 32, flushMs: 10 });
     for (const bad of [
         { batchSize: -1 },
@@ -271,12 +275,9 @@ test("branch joins accept only dominating results, including on the empty arm", 
         },
     });
     const [entry, branch, ship] = analyzeDelivery(ontology, graph);
-    expect(branch?.request.kind).toBe("if");
-    if (branch?.request.kind !== "if") throw new Error("Expected a conditional");
-    expect(branch.request.test({ order: "A" })).toBe(true);
-    expect(branch.request.test({ order: "B" })).toBe(false);
-    expect(branch.then).toBe(2);
-    expect(branch.otherwise).toBeUndefined();
+    expect(branch?.request.kind).toBe("notify");
+    expect(branch?.receive({ order: "A" })).toEqual({ next: 2 });
+    expect(branch?.receive({ order: "B", $step0: "x" })).toEqual({ next: -1, result: { reservation: "x" } });
     for (const end of [branch, ship]) expect(end?.output?.({ $step0: "x" })).toEqual({ reservation: "x" });
     expect(entry?.output).toBeUndefined();
     expect(() =>
@@ -288,7 +289,7 @@ test("branch joins accept only dominating results, including on the empty arm", 
                 when(parameters.order, () => sleep(1));
             },
         })
-    ).toThrow(/boolean condition/);
+    ).toThrow(/boolean expression/);
     expect(() =>
         build({
             ontology,
@@ -361,4 +362,53 @@ test("an empty prediction disables replay of a nonempty authoritative program", 
     });
     expect(ir.actionTypes[0]?.prediction).toEqual({ kind: "atomic", edits: [] });
     expect(ir.actionTypes[0]?.program?.edits).toHaveLength(1);
+});
+
+test("item and scalar dependencies are derived without capturing unused inputs", () => {
+    const source = compileSubscriptions(ontology, definition);
+    const [first, wait, selection, send] = bindSubscriptions(ontology, source);
+    expect(first?.captures).toEqual(new Set(["order"]));
+    expect(wait?.dependencies).toEqual([0]);
+    expect(selection?.dependencies).toEqual([0]);
+    expect(send?.dependencies).toEqual([2]);
+    expect(send?.captures).toEqual(new Set(["$step2"]));
+    expect(source.bindings.map((b) => b.request.kind)).toEqual([
+        "applyAction",
+        "waitFor",
+        "snapshot",
+        "applyAction",
+    ]);
+    expect(() =>
+        bindSubscriptions(ontology, {
+            ...source,
+            bindings: source.bindings.map((b, i) => (i === 0 ? { ...b, receive: inputPath("order") } : b)),
+        })
+    ).toThrow(/literal receipt target/);
+    expect(() =>
+        bindSubscriptions(ontology, {
+            ...source,
+            bindings: source.bindings.map((b, i) =>
+                i === 2 ? { ...b, receive: b.each!, output: undefined } : b
+            ),
+        })
+    ).toThrow(/item scopes/);
+});
+
+test("a result produced in a row cannot be used in the enclosing action", () => {
+    expect(() =>
+        build({
+            ontology,
+            parameters: {},
+            steps: ({ query, forEach, applyAction }) => {
+                let receipt: unknown;
+                forEach(
+                    query.from({ p: "Package" }).select(({ p }) => ({ id: p.id })),
+                    (p) => {
+                        receipt = applyAction("reserve", { order: p.id });
+                    }
+                );
+                return { receipt };
+            },
+        })
+    ).toThrow(/input/);
 });

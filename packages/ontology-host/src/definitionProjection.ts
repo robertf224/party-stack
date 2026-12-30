@@ -402,68 +402,59 @@ function projectAssignments(opts: {
     });
 }
 
-function projectEdit(opts: {
-    step: ObjectEdit;
-
-    context: Record<string, unknown> | undefined;
-
-    ir: OntologyIR;
-    actionType: ActionTypeDef;
-    visibleParameters: Set<string>;
-    fixedActionParameterValues: FixedActionParameterValues | undefined;
-    allowedObjectTypeProperties: Record<string, readonly string[]>;
-}): ObjectEdit | undefined {
-    switch (opts.step.kind) {
-        case "createObject": {
-            const values = projectAssignments({
-                assignments: opts.step.value.values,
-
-                context: opts.context,
-
-                ir: opts.ir,
-                actionName: opts.actionType.name,
-                objectTypeName: opts.step.value.objectType,
-                visibleParameters: opts.visibleParameters,
-                fixedActionParameterValues: opts.fixedActionParameterValues,
-                allowedObjectTypeProperties: opts.allowedObjectTypeProperties,
-            });
-            return {
-                ...opts.step,
-                value: {
-                    ...opts.step.value,
-                    values,
-                },
-            };
-        }
-        case "updateObject": {
-            const objectTypeName = getObjectReferenceObjectType(
-                opts.ir,
-                opts.actionType,
-                opts.step.value.object
-            );
-            const values = projectAssignments({
-                assignments: opts.step.value.values,
-
-                context: opts.context,
-
-                ir: opts.ir,
-                actionName: opts.actionType.name,
-                objectTypeName,
-                visibleParameters: opts.visibleParameters,
-                fixedActionParameterValues: opts.fixedActionParameterValues,
-                allowedObjectTypeProperties: opts.allowedObjectTypeProperties,
-            });
-            return {
-                ...opts.step,
-                value: {
-                    ...opts.step.value,
-                    values,
-                },
-            };
-        }
-        case "deleteObject":
-            return opts.step;
+function projectEdits(
+    edits: readonly ObjectEdit[],
+    opts: {
+        context: Record<string, unknown> | undefined;
+        ir: OntologyIR;
+        actionType: ActionTypeDef;
+        visibleParameters: Set<string>;
+        visibleObjectTypes: Set<string>;
+        fixedActionParameterValues: FixedActionParameterValues | undefined;
+        allowedObjectTypeProperties: Record<string, readonly string[]>;
     }
+): ObjectEdit[] {
+    const projected: ObjectEdit[] = [];
+    const actionName = opts.actionType.name;
+    for (const step of edits) {
+        if (step.kind === "if") {
+            const condition = projectExpression({
+                ...opts,
+                actionName,
+                expression: step.value.condition,
+                projectFixedParameterValues: true,
+            });
+            // A hidden predicate makes the entire choice unpredictable.
+            // An empty arm, on the other hand, is a valid no-op.
+            if (!condition) continue;
+            const yes = projectEdits(step.value.then, opts);
+            const no = projectEdits(step.value.else, opts);
+            if (yes.length || no.length)
+                projected.push({ kind: "if", value: { condition, then: yes, else: no } });
+            continue;
+        }
+        if (step.kind !== "createObject" && !opts.visibleParameters.has(step.value.object.name)) continue;
+        if (step.kind === "deleteObject") {
+            projected.push(step);
+            continue;
+        }
+        const objectTypeName =
+            step.kind === "createObject"
+                ? step.value.objectType
+                : getObjectReferenceObjectType(opts.ir, opts.actionType, step.value.object);
+        if (!opts.visibleObjectTypes.has(objectTypeName)) continue;
+        const values = projectAssignments({
+            ...opts,
+            actionName,
+            objectTypeName,
+            assignments: step.value.values,
+        });
+        if (step.kind === "createObject")
+            projected.push({ kind: "createObject", value: { objectType: objectTypeName, values } });
+        else if (values.length)
+            projected.push({ kind: "updateObject", value: { object: step.value.object, values } });
+    }
+    return projected;
 }
 
 function typeReferencesObjectTypes(type: TypeDef, ir: OntologyIR, seen = new Set<string>()): Set<string> {
@@ -655,28 +646,15 @@ export function projectOntologyDefinition<Ontology extends OntologyDefinition = 
             // Only a replica prediction belongs to this view. Never fall
             // back to a private body after filtering an explicit prediction.
             const { program, prediction, ...contract } = actionType;
-            const edits =
-                (prediction ?? program)?.edits.flatMap((step) => {
-                    if (
-                        filterSchemaByAuthorization &&
-                        step.kind === "createObject" &&
-                        !visibleObjectTypes.has(step.value.objectType)
-                    ) {
-                        return [];
-                    }
-                    const projectedStep = projectEdit({
-                        step,
-
-                        context: opts.context,
-
-                        ir: opts.ir,
-                        actionType,
-                        visibleParameters,
-                        fixedActionParameterValues: opts.fixedActionParameterValues,
-                        allowedObjectTypeProperties: opts.allowedObjectTypeProperties,
-                    });
-                    return projectedStep ? [projectedStep] : [];
-                }) ?? [];
+            const edits = projectEdits((prediction ?? program)?.edits ?? [], {
+                context: opts.context,
+                ir: opts.ir,
+                actionType,
+                visibleParameters,
+                visibleObjectTypes,
+                fixedActionParameterValues: opts.fixedActionParameterValues,
+                allowedObjectTypeProperties: opts.allowedObjectTypeProperties,
+            });
             return {
                 ...contract,
                 parameters: actionType.parameters

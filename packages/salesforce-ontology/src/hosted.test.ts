@@ -54,9 +54,18 @@ const intake = module({
     exports: { connections: s.ontologyReference("party-stack.connect") },
     build({ serviceUser, admin, instanceUrl, clientId }) {
         const { connections } = connectModule({
-            serviceUser,
             manage: eq(user(), literal(admin)),
             useShared: eq(user(), literal("forms")),
+            egress: {
+                submit: {
+                    objectType: "OAuthConnection",
+                    serviceInstance: "org",
+                    pathPrefix: data,
+                    methods: ["GET", "POST"],
+                },
+            },
+        })({
+            serviceUser,
             instances: [
                 {
                     id: "org",
@@ -75,14 +84,6 @@ const intake = module({
                     clientId,
                 },
             ],
-            egress: {
-                submit: {
-                    objectType: "OAuthConnection",
-                    serviceInstance: "org",
-                    pathPrefix: data,
-                    methods: ["GET", "POST"],
-                },
-            },
         });
         return { connections };
     },

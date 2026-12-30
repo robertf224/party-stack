@@ -2,6 +2,7 @@ import { programAction } from "@party-stack/ontology-spec";
 import { compose, implementation, onEnter, onSchedule, owned, schema as s } from "@party-stack/ontology-spec";
 import { and, eq, lte, now, queryBuilder } from "@party-stack/ontology-spec/query";
 import { expect, test } from "vite-plus/test";
+import { decodeValue } from "../storage/values.js";
 import { moduleObjects } from "./objects.js";
 import { buildModule, decodeRelease, encodeRelease, verifyRelease, verifyGraph, build } from "./index.js";
 
@@ -227,6 +228,10 @@ test("a durable program backs a regular action and ships as one verified artifac
     const copy = decodeRelease(encodeRelease(release), release.id);
     const binding = copy.manifest.implementation.actionTypes!.process!;
     if (binding.kind !== "program") throw new Error("Missing workflow implementation.");
+    const packaged = decodeValue(copy.artifacts[binding.artifact] as string) as { program: object };
+    expect(packaged.program).not.toHaveProperty("receivers");
+    expect(packaged.program).not.toHaveProperty("entry");
+    expect(packaged.program).toHaveProperty("bindings");
     expect(Object.keys(copy.artifacts).sort()).toEqual([binding.artifact, binding.activity].sort());
     expect(moduleObjects(copy.manifest)[0]?.subscriptions.subscription).toMatchObject({
         kind: "onEnter",
@@ -237,9 +242,9 @@ test("a durable program backs a regular action and ships as one verified artifac
     expect(() =>
         buildModule({
             ontology,
-            actionTypes: { process: { ...entry, program: { ...entry.program, receivers: {} } } },
+            actionTypes: { process: { ...entry, program: { ...entry.program, bindings: [] } } },
         })
-    ).toThrow(/receivers/);
+    ).toThrow(/subscriptions/);
     expect(() => buildModule({ ontology, actionTypes: { assign: entry } })).toThrow(/receipt/);
     expect(() =>
         verifyRelease({ ...copy, artifacts: { ...copy.artifacts, [binding.activity]: "{}" } })
@@ -257,8 +262,8 @@ test("durable submissions cannot recurse through applyAction or through a select
     });
     const process = implementation(ontology, {
         actionTypes: {
-            process: workflow(({ forEach }) => {
-                forEach(pending, { actionType: "verify" });
+            process: workflow(({ forEach, applyAction }) => {
+                forEach(pending, (row) => applyAction("verify", { ticket: row.ticket }));
             }),
         },
     });

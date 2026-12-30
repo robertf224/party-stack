@@ -31,9 +31,11 @@ test("a fresh host with neither application package can run workflow and Connect
         },
     });
     const { connections } = connectModule({
-        serviceUser: "issuer",
         manage: eq(user(), literal("alice")),
         useShared: eq(user(), literal("bob")),
+        egress: { data: { objectType: "OAuthConnection", serviceInstance: "api", pathPrefix: "/records" } },
+    })({
+        serviceUser: "issuer",
         instances: [
             {
                 id: "api",
@@ -52,7 +54,6 @@ test("a fresh host with neither application package can run workflow and Connect
                 clientId: "test-client",
             },
         ],
-        egress: { data: { objectType: "OAuthConnection", serviceInstance: "api", pathPrefix: "/records" } },
     });
     const result = spawnSync(
         process.execPath,

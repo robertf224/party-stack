@@ -83,7 +83,8 @@ export function prepareRule(
     const plan = validateSubscription(ir, rule);
     if (plan.kind === "once") throw invalid("Use a single delivery for this subscription.");
     const { action } = plan;
-    if (!supportsActionRetry(backend, action.name))
+    const receipts = source.owner?.externalReceipts?.get(action.name);
+    if (!receipts && !supportsActionRetry(backend, action.name))
         throw invalid("The action must accept idempotent retries.");
     const parameters = (row: Row) =>
         plan.kind === "onSchedule"
@@ -129,8 +130,14 @@ export function prepareRule(
                     ),
             },
             {
-                signature: (row) => fingerprint([backend.sourceId, action.name, parameters(row)]),
-                windowMs: receiptWindow(source),
+                signature: (row) =>
+                    fingerprint([
+                        backend.sourceId,
+                        action.name,
+                        parameters(row),
+                        ...(receipts ? [receipts.sourceId] : []),
+                    ]),
+                windowMs: Math.min(receiptWindow(source), receipts?.resultRetentionMs ?? Infinity),
             },
             managed
         );

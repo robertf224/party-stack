@@ -1,40 +1,41 @@
-import { egress } from "@party-stack/ontology-spec";
-import { Schema } from "effect";
-const text = Schema.NonEmptyString;
-const path = text.check(Schema.isPattern(/^\/(?!\/)[A-Za-z0-9._~/-]*$/));
-const identity = Schema.Struct({
+import { egress, schema as s, StringConstraint } from "@party-stack/ontology-spec";
+
+const matches = (pattern: RegExp) => s.string({ constraint: StringConstraint.regex(pattern.source) });
+const text = matches(/[\s\S]/);
+const path = matches(/^\/(?!\/)[A-Za-z0-9._~/-]*$/);
+const identity = s.struct({
     path,
-    id: Schema.optional(text),
-    title: Schema.optional(text),
+    id: s.optional(text),
+    title: s.optional(text),
     /** Property containing an ISO instant. */
-    expiresAt: Schema.optional(text),
+    expiresAt: s.optional(text),
 });
 export type Subject = typeof identity.Type;
 const credentials = {
     identity,
-    scheme: Schema.optional(text.check(Schema.isPattern(/^[A-Za-z][A-Za-z0-9_.-]*$/))),
+    scheme: s.optional(matches(/^[A-Za-z][A-Za-z0-9_.-]*$/)),
 };
-const service = Schema.Struct({
+export const service = s.struct({
     id: text,
     title: text,
     service: text,
     instanceUrl: text,
     /** The default sends the same Authorization header as HTTPS. A bearer
      * subprotocol is useful for services that support browser WebSockets. */
-    webSocketAuthentication: Schema.optional(Schema.Literal("bearer-subprotocol")),
-    oauth: Schema.optional(
-        Schema.Struct({
-            authorize: Schema.optional(path),
+    webSocketAuthentication: s.optional(s.oneOf(["bearer-subprotocol"])),
+    oauth: s.optional(
+        s.struct({
+            authorize: s.optional(path),
             token: path,
-            revoke: Schema.optional(path),
+            revoke: s.optional(path),
             /** Required for interactive OAuth. A machine client can use its client ID. */
-            identity: Schema.optional(identity),
+            identity: s.optional(identity),
             /** Secrets are provisioned independently. */
-            authentication: Schema.optional(Schema.Literals(["client_secret_post", "client_secret_basic"])),
+            authentication: s.optional(s.oneOf(["client_secret_post", "client_secret_basic"])),
         })
     ),
-    apiKey: Schema.optional(Schema.Struct(credentials)),
-    externalSession: Schema.optional(Schema.Struct({ ...credentials, logout: Schema.optional(path) })),
+    apiKey: s.optional(s.struct(credentials)),
+    externalSession: s.optional(s.struct({ ...credentials, logout: s.optional(path) })),
 });
 /** The public description of a reviewed HTTPS service. */
 export type ConnectInstance = typeof service.Type;
@@ -51,13 +52,7 @@ export interface ConnectorConfiguration {
         >
     >;
 }
-export function endpoint(input: ConnectInstance, i: number): Endpoint {
-    let instance: ConnectInstance;
-    try {
-        instance = Schema.decodeUnknownSync(service, { onExcessProperty: "error" })(input);
-    } catch {
-        throw new TypeError("Invalid public service description.");
-    }
+export function endpoint(instance: ConnectInstance, i: number): Endpoint {
     const { instanceUrl, oauth, externalSession, apiKey } = instance;
     const url = new URL(instanceUrl);
     if (

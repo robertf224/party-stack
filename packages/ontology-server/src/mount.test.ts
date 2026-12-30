@@ -6,7 +6,7 @@ import { loadTrustedJavaScript } from "@party-stack/ontology-host/node";
 import {
     adapter,
     implementation,
-    installedAdapter,
+    installedOntology,
     provide,
     router,
     schema as s,
@@ -134,14 +134,14 @@ test("a remote install pins the reviewed consumer and slot, and never accepts a 
                     }),
                 },
             });
-            const parent = build(provide(implementation(app), { directory: installedAdapter(provider) }));
+            const parent = build(provide(implementation(app), { directory: installedOntology(provider) }));
             const token = login("admin");
             for (const name of ["first", "second"])
                 yield* host.deploy(name, parent, { credential: post("/", {}, token) });
             const release = yield* host.publish(
                 build(adapter(provider, { javascript: "export default () => {}" }))
             );
-            const target = { name: "guest", release, for: { deployment: "first", adapter: "directory" } };
+            const target = { name: "guest", release, for: { deployment: "first", ontology: "directory" } };
             const http = serve(origin, { "/": installations(host) });
             const request = (path: string, input: unknown) => http(post(path, input, token));
             expect(
@@ -280,6 +280,9 @@ test("a mounted OAuth callback uses the signed-in owner's ordinary Connect actio
             const { login, identify, installation } = credentials();
             const redirectUrl = origin + "/tools/account/callback";
             const app = connectModule({
+                manage: eq(user(), literal("admin")),
+                use: literal(true),
+            })({
                 serviceUser: "admin",
                 instances: [
                     {
@@ -300,8 +303,6 @@ test("a mounted OAuth callback uses the signed-in owner's ordinary Connect actio
                         redirectUrl,
                     },
                 ],
-                manage: eq(user(), literal("admin")),
-                use: literal(true),
             });
             let exchanges = 0;
             const host = yield* makeHost({
@@ -340,7 +341,7 @@ test("a mounted OAuth callback uses the signed-in owner's ordinary Connect actio
             const binding = yield* host.bind("account", app.connections.ontology);
             const http = serve(origin, {
                 "/tools": {
-                    "/account": mount(app.http, ({ request }) =>
+                    "/account": mount(app.callbackRouter, ({ request }) =>
                         Effect.flatMap(identify(request), (user) => binding.get({ user }))
                     ),
                 },

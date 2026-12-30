@@ -115,6 +115,7 @@ export const dispatchAction = Effect.fnUntraced(function* (
         ? Effect.provideService(action, CurrentActionCondition, {
               storage: owner.storage,
               operationId: request.id,
+              ...(replay && { beforeRedelivery: withinWindow }),
               check: check ? Effect.andThen(check, withinWindow) : withinWindow,
           })
         : action;

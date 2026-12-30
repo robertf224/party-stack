@@ -9,7 +9,8 @@ the adapter an approved HTTP handle from Connect. It discovers the selected
 objects and actions when the account is opened.
 
 ```ts
-import { adapter, egress } from "@party-stack/ontology/module";
+import { schema as s } from "@party-stack/ontology-spec";
+import { adapter } from "@party-stack/ontology/module";
 import { makeSalesforceAdapter } from "@party-stack/salesforce-ontology/connect";
 import { Effect } from "effect";
 
@@ -31,7 +32,7 @@ const crm = adapter(
                 maxConcurrentRequests: 4,
             });
         }),
-    { imports: { api: egress({ pathPrefix: "/services/data/v65.0", methods: ["GET", "POST"] }) } }
+    { imports: { api: s.egressReference({ pathPrefix: "/services/data/v65.0", methods: ["GET", "POST"] }) } }
 );
 ```
 
@@ -48,18 +49,18 @@ when connecting an account.
 ```ts
 import { schema as s } from "@party-stack/ontology-spec";
 import { createOntology, lookup } from "@party-stack/ontology-spec/program";
-import { adapterRelease, egress, installedAdapter } from "@party-stack/ontology/module";
+import { deploymentReference, installedOntology } from "@party-stack/ontology/module";
 
-const slot = installedAdapter("crm", {
-    imports: { api: egress({ pathPrefix: "/services/data/v65.0", methods: ["GET", "POST"] }) },
+const slot = installedOntology("crm", {
+    imports: { api: s.egressReference({ pathPrefix: "/services/data/v65.0", methods: ["GET", "POST"] }) },
 });
-const connector = { id: s.string(), implementation: adapterRelease() };
+const connector = { id: s.string(), deployment: deploymentReference() };
 
 // Supply { crm: slot } to provide. Inside the action's program,
 // connectorRef identifies an installer-approved Connector object.
 const data = createOntology(slot, {
     api,
-    implementation: lookup(connectorRef).implementation,
+    deployment: lookup(connectorRef).deployment,
 });
 ```
 

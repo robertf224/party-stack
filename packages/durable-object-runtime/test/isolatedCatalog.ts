@@ -1,16 +1,16 @@
 import { schema as s } from "@party-stack/ontology-spec";
 import { createOntology, lookup, deleteObject } from "@party-stack/ontology-spec/program";
 import {
-    adapterRelease,
-    installedAdapter,
+    deploymentReference,
+    installedOntology,
     egress,
     implementation,
     provide,
 } from "@party-stack/ontology/module";
 
 // The app ships before the adapter. Only its requirements are fixed here.
-const directory = installedAdapter("directory", {
-    imports: { api: egress({ methods: ["GET"], pathPrefix: "/data" }), version: s.string() },
+const directory = installedOntology("directory", {
+    imports: { api: s.egressReference({ methods: ["GET"], pathPrefix: "/data" }), version: s.string() },
 });
 const key = { id: s.string(), api: s.egressReference("network") };
 const app = s.ontology({
@@ -33,12 +33,12 @@ const app = s.ontology({
             parameters: {
                 account: objectReference("Account"),
                 version: s.string(),
-                implementation: adapterRelease(),
+                deployment: deploymentReference(),
             },
-            program: ({ account, version, implementation }) => [
+            program: ({ account, version, deployment }) => [
                 createObject("Source", {
                     id: version,
-                    data: createOntology(directory, { api: lookup(account).api, version, implementation }),
+                    data: createOntology(directory, { api: lookup(account).api, version, deployment }),
                 }),
             ],
         }),

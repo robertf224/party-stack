@@ -39,7 +39,7 @@ const definition = mod({
         accounts,
         selected: user,
         preview: s.boolean(),
-        chat: egress({ methods: ["POST"], pathPrefix: "/messages" }),
+        chat: s.egressReference({ methods: ["POST"], pathPrefix: "/messages" }),
     },
     build({ directory, model, enabled, retries, administrator, label }) {
         expectTypeOf(administrator).toEqualTypeOf<{ group: number; role: "author" | "viewer" }>();
@@ -71,6 +71,11 @@ test("a module's plain IR can drive an installer without a factory or its implem
         name: "directory",
         type: { value: { ontology: "directory" } },
         contract: expect.any(String),
+    });
+    expect(copy.imports[1]).not.toHaveProperty("limits");
+    expect(copy.exports?.find((f) => f.name === "chat")).toMatchObject({
+        type: { kind: "egressReference", value: { egress: "chat" } },
+        limits: { methods: ["POST"], pathPrefix: "/messages" },
     });
     expect(copy.exports?.map((f) => f.name)).toEqual(["accounts", "selected", "preview", "chat"]);
     expect(copy.objectKeys.Group?.kind).toBe("integer");

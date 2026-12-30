@@ -1,6 +1,8 @@
 export {
     lookup,
+    when,
     subscribe,
+    continueDelivery,
     createOntology,
     updateObject,
     deleteObject,

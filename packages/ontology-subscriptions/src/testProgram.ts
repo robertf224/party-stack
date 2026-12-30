@@ -1,3 +1,4 @@
+import { compileSubscriptions, type DeliveryPlan } from "@party-stack/ontology-spec";
 import { Effect } from "effect";
 import { activateDeliveries } from "./receivers.js";
 
@@ -15,5 +16,6 @@ export const useProgram = (...args: Parameters<typeof activateDeliveries>) =>
                 }),
         },
         state: runner.state,
-        start: runner.start,
+        start: (program: DeliveryPlan<unknown>, request: Parameters<typeof runner.start>[1]) =>
+            Effect.suspend(() => runner.start(compileSubscriptions(args[0].ir, program), request)),
     }));

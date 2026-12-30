@@ -1,23 +1,25 @@
 import { connectModule } from "@party-stack/connect/server";
 import { makeFoundryAdapter } from "@party-stack/foundry-ontology";
-import {
-    compose,
-    egress,
-    implementation,
-    isolated,
-    owned,
-    provide,
-    schema as s,
-} from "@party-stack/ontology-spec";
+import { compose, implementation, isolated, owned, provide, schema as s } from "@party-stack/ontology-spec";
 import { createOntology } from "@party-stack/ontology-spec/program";
 import { eq, user, literal } from "@party-stack/ontology-spec/query/ir";
 import { adapter } from "@party-stack/ontology/module";
 import { Effect } from "effect";
 
 const upstream = connectModule({
-    serviceUser: "issuer",
     manage: eq(user(), literal("operator")),
     use: literal(true),
+    egress: {
+        api: {
+            objectType: "ApiKeyConnection",
+            serviceInstance: "org",
+            pathPrefix: "/api",
+            methods: ["GET", "POST"],
+            webSocket: true,
+        },
+    },
+})({
+    serviceUser: "issuer",
     instances: [
         {
             id: "org",
@@ -28,15 +30,6 @@ const upstream = connectModule({
             webSocketAuthentication: "bearer-subprotocol",
         },
     ],
-    egress: {
-        api: {
-            objectType: "ApiKeyConnection",
-            serviceInstance: "org",
-            pathPrefix: "/api",
-            methods: ["GET", "POST"],
-            webSocket: true,
-        },
-    },
 });
 
 const remote = adapter(
@@ -53,7 +46,7 @@ const remote = adapter(
         }),
     {
         imports: {
-            api: egress({ pathPrefix: "/api", webSocket: true, methods: ["GET", "POST"] }),
+            api: s.egressReference({ pathPrefix: "/api", webSocket: true, methods: ["GET", "POST"] }),
             ontologyId: s.string(),
         },
     }

@@ -1,7 +1,7 @@
 import { it } from "@effect/vitest";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { exportedOntology, programAction, implementation, schema as s } from "@party-stack/ontology-spec";
-import { deleteObject, lookup, updateObject } from "@party-stack/ontology-spec/program";
+import { continueDelivery, deleteObject, lookup, updateObject } from "@party-stack/ontology-spec/program";
 import {
     and,
     eq,
@@ -207,21 +207,29 @@ it("rejects invalid edit targets, property types and effects while authoring", (
 
 // This module has no workflow dependency and can choose its own public
 // operations. There is no privileged cancellation API.
-const record = {
+const reminder = {
     id: s.string(),
     requestedBy: s.optional(s.string()),
     status: s.string(),
-    next: s.optional(s.subscription()),
 };
+const event = { ...reminder, resumeToken: s.optional(s.string()) };
+const record = { ...reminder, next: s.optional(s.subscription()) };
 const reminders = s.ontology({
     id: "reminders",
     user: s.string(),
     objectTypes: { Reminder: s.objectType({ primaryKey: "id", properties: record }) },
     actionTypes: ({ createObject, objectReference }) => ({
-        add: s.actionType({ parameters: record, program: (p) => [createObject("Reminder", p)] }),
+        add: s.actionType({
+            parameters: event,
+            program: ({ resumeToken, ...fields }) => [
+                createObject("Reminder", { ...fields, next: continueDelivery(resumeToken) }),
+            ],
+        }),
         update: s.actionType({
-            parameters: { ...record, id: objectReference("Reminder") },
-            program: ({ id, ...values }) => [updateObject(id, values)],
+            parameters: { ...event, id: objectReference("Reminder") },
+            program: ({ id, resumeToken, ...values }) => [
+                updateObject(id, { ...values, next: continueDelivery(resumeToken) }),
+            ],
         }),
         discard: s.actionType({
             parameters: { id: objectReference("Reminder") },

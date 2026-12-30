@@ -3,13 +3,16 @@ import { BackendError, type ActionRequest, type OntologyBackendService } from "@
 import { queryHandler } from "@party-stack/ontology-backend";
 import { deploy, makeOwnedBackend } from "@party-stack/ontology-backend/owned";
 import { CurrentUser } from "@party-stack/ontology-backend/policy";
-import { schema as s, program as workflow } from "@party-stack/ontology-spec";
+import { compileSubscriptions, schema as s, program as workflow } from "@party-stack/ontology-spec";
+import { continueDelivery, subscribe, updateObject } from "@party-stack/ontology-spec/program";
 import { and, eq, lte, now } from "@party-stack/ontology-spec/query";
+import { encodeValue } from "@party-stack/ontology-storage/driver";
 import { buildModule, hasOntologyStorage, readModuleState } from "@party-stack/ontology-storage/module";
 import { Runtime } from "@party-stack/runtime";
 import { Fiber, Deferred, Effect, Exit, Scope } from "effect";
 import { TestClock } from "effect/testing";
 import { Temporal } from "temporal-polyfill";
+import { deliverPrivate } from "./delivery.js";
 import { deliveryIndex } from "./deliveryIndex.js";
 import {
     installedDeliveries as installedWorkflows,
@@ -18,6 +21,7 @@ import {
 import { fixture } from "./fixture.js";
 import { fingerprint } from "./identity.js";
 import { legacyLayouts } from "./ledger.js";
+import { reconcileActivities } from "./programs.js";
 import { deliveryScope as workflowScope } from "./receivers.js";
 import { useProgram as activateWorkflows } from "./testProgram.js";
 
@@ -69,7 +73,9 @@ const review = (message: string, timeoutMs?: number) =>
                 .from({ a: "Application" })
                 .where(({ a }) => and(eq(a.candidate, parameters.candidate), eq(a.eligible, true)))
                 .select(({ a }) => ({ application: a.id, clearance }));
-            forEach(applications, { actionType: "credit" });
+            forEach(applications, (row) =>
+                applyAction("credit", { application: row.application, clearance: row.clearance })
+            );
             applyAction("close", { candidate: parameters.candidate, message });
             return { clearance };
         },
@@ -120,6 +126,84 @@ const setup = Effect.gen(function* () {
     });
     return { host, slot, calls: () => calls };
 });
+it("an upgrade replaces obsolete private handlers and validates all remaining installations", ({
+    expect,
+}) => {
+    const previous = encodeValue({ name: "jobs", receive: { obsolete: "progress" } });
+    const current = encodeValue({ name: "jobs" });
+    const other = encodeValue({ name: "mail" });
+    const release = new Map([["jobs", current]]);
+    expect(reconcileActivities([previous, other], release)).toEqual({
+        activities: [{ name: "jobs" }, { name: "mail" }],
+        update: [current, other],
+    });
+    expect(reconcileActivities([current, other], release).update).toBeUndefined();
+    expect(() => reconcileActivities([previous], new Map())).toThrow();
+    expect(() => reconcileActivities([other], new Map([["jobs", other]]))).toThrow();
+    expect(() => reconcileActivities([other, other], release)).toThrow();
+});
+
+it.effect(
+    "each keyed row resumes its own body with only the original snapshot and captured inputs",
+    ({ expect }) =>
+        Effect.gen(function* () {
+            const { host, calls } = yield* setup;
+            const scope = yield* Scope.fork(yield* Effect.scope);
+            const first = yield* Scope.provide(host(), scope);
+            const live = yield* Scope.provide(first.start(), scope);
+            yield* first.runtime.scheduler.start;
+            for (const id of ["a", "b", "c"]) yield* first.application(id);
+            const source = workflow({
+                ontology,
+                parameters: { candidate: s.string() },
+                steps: ({ query, parameters, applyAction, forEach, sleep, when }) => {
+                    const rows = query
+                        .from({ a: "Application" })
+                        .where(({ a }) => eq(a.candidate, parameters.candidate))
+                        .select(({ a }) => ({ application: a.id }));
+                    forEach(rows, (row) => {
+                        const clearance = applyAction("request", { candidate: row.application });
+                        sleep(50);
+                        when(
+                            eq(row.application, "b"),
+                            () => {
+                                applyAction("credit", {
+                                    application: row.application,
+                                    clearance: parameters.candidate,
+                                });
+                            },
+                            () => {
+                                applyAction("credit", { application: row.application, clearance });
+                            }
+                        );
+                    });
+                    applyAction("close", { candidate: parameters.candidate, message: "all done" });
+                },
+            });
+            yield* live.start(source, input);
+            yield* first.wake;
+            expect((yield* live.state(input.id))?.status).toBe("sleeping");
+            expect(calls()).toBe(1);
+            yield* Scope.close(scope, Exit.void);
+            const cold = yield* host();
+            const restarted = yield* cold.start();
+            yield* cold.runtime.scheduler.start;
+            yield* cold.application("late");
+            for (let i = 0; i < 3; i++) {
+                expect(yield* cold.decision()).toBeUndefined();
+                yield* TestClock.adjust(50);
+                yield* cold.wake;
+            }
+            expect(calls()).toBe(3);
+            expect((yield* restarted.state(input.id))?.status).toBe("completed");
+            expect(yield* cold.check("a")).toMatchObject({ clearance: "report-a" });
+            expect(yield* cold.check("b")).toMatchObject({ clearance: "ada" });
+            expect(yield* cold.check("c")).toMatchObject({ clearance: "report-c" });
+            expect(yield* cold.check("late")).toBeUndefined();
+            expect(yield* cold.decision()).toMatchObject({ message: "all done" });
+        })
+);
+
 const provide = Effect.fnUntraced(function* () {
     return yield* (yield* setup).host();
 });
@@ -218,7 +302,7 @@ it.effect(
             expect(calls()).toBe(1);
             expect(yield* next.state(input.id)).toMatchObject({
                 status: "completed",
-                step: 4,
+                step: 5,
                 result: { clearance: "report-ada" },
             });
             expect(yield* fresh.decision()).toEqual({ candidate: "ada", message: "original" });
@@ -284,7 +368,7 @@ it.effect(
             yield* approve();
             yield* runner.start(review("done"), input);
             yield* wake;
-            expect(yield* runner.state(input.id)).toMatchObject({ status: "retrying", step: 2, attempt: 1 });
+            expect(yield* runner.state(input.id)).toMatchObject({ status: "retrying", step: 3, attempt: 1 });
             expect(yield* decision()).toBeUndefined();
             yield* application("delayed");
             yield* TestClock.adjust(1_000);
@@ -418,7 +502,7 @@ it.effect("an action after a wait uses current authorization", ({ expect }) =>
         yield* wake;
         expect(yield* runner.state(input.id)).toMatchObject({
             status: "failed",
-            step: 2,
+            step: 3,
             failure: "Forbidden",
         });
         expect(yield* check("a")).toBeUndefined();
@@ -873,7 +957,8 @@ it.effect(
                     expect(record).not.toHaveProperty("input");
                     expect(record).not.toHaveProperty("values");
                     expect(record).not.toHaveProperty("dispatch");
-                    expect(record.next).toEqual({ subscriptionId: expect.any(String) });
+                    expect(record).not.toHaveProperty("next");
+                    expect(record).not.toHaveProperty("resumeToken");
                     summaries.push(kind + ":" + record.id);
                 })
             ).pipe(Effect.provideService(Runtime, runtime));
@@ -1056,9 +1141,24 @@ it.effect.each(["timeout", "malformed", "rejected"] as const)(
 it.effect("the wake belongs to one continuation and retirement uses the owner's commit", ({ expect }) =>
     Effect.gen(function* () {
         const { owner, runtime } = yield* provide();
+        const event = { id: s.string(), status: s.string(), resumeToken: s.optional(s.string()) };
         const jobs = yield* makeOwnedBackend({
             ir: s.ontology({
                 id: "jobs",
+                actionTypes: ({ createObject, objectReference }) => ({
+                    accepted: s.actionType({
+                        parameters: event,
+                        program: ({ id, status, resumeToken }) => [
+                            createObject("Job", { id, status, wake: subscribe(resumeToken) }),
+                        ],
+                    }),
+                    changed: s.actionType({
+                        parameters: { ...event, id: objectReference("Job") },
+                        program: ({ id, status, resumeToken }) => [
+                            updateObject(id, { status, wake: continueDelivery(resumeToken) }),
+                        ],
+                    }),
+                }),
                 objectTypes: {
                     Job: s.objectType({
                         primaryKey: "id",
@@ -1079,10 +1179,12 @@ it.effect("the wake belongs to one continuation and retirement uses the owner's 
             {
                 retired: false,
                 owner: { backend: jobs, objectType: "Job", property: "wake" },
-                receive: (_, event) =>
-                    storage.inTransaction((tx) =>
-                        tx.put("Job", { id: event.id, wake: event.next, status: event.status })
-                    ),
+                receive: (kind, { id, status, resumeToken }, operation) =>
+                    deliverPrivate(jobs, {
+                        id: operation ?? crypto.randomUUID(),
+                        name: kind,
+                        parameters: { id, status, resumeToken: resumeToken ?? null },
+                    }),
             }
         ).pipe(Effect.provideService(Runtime, runtime));
         const { store } = runner;
@@ -1253,7 +1355,10 @@ it.effect(
             const runtime = yield* open;
             yield* Effect.gen(function* () {
                 const scope = workflowScope("external-owner", ontology);
-                const definition = { program: review("received"), contract: "v1" };
+                const definition = {
+                    program: compileSubscriptions(ontology, review("received")),
+                    contract: "v1",
+                };
                 const prior = yield* Effect.scoped(
                     Effect.gen(function* () {
                         const old = yield* workflowStore(scope);
@@ -1274,6 +1379,24 @@ it.effect(
                 expect(prior.subscriptionId).toBeTruthy();
                 const schema = s.ontology({
                     id: "letters",
+                    actionTypes: ({ createObject, objectReference }) => ({
+                        progress: s.actionType({
+                            parameters: {
+                                id: objectReference("Letter"),
+                                status: s.string(),
+                                resumeToken: s.optional(s.string()),
+                            },
+                            program: ({ id, status, resumeToken }) => [
+                                updateObject(id, { status, ready: continueDelivery(resumeToken) }),
+                            ],
+                        }),
+                        accept: s.actionType({
+                            parameters: { id: s.string(), status: s.string(), resumeToken: s.string() },
+                            program: ({ id, status, resumeToken }) => [
+                                createObject("Letter", { id, status, ready: subscribe(resumeToken) }),
+                            ],
+                        }),
+                    }),
                     objectTypes: {
                         Letter: s.objectType({
                             primaryKey: "id",
@@ -1291,10 +1414,12 @@ it.effect(
                     })).open;
                     const store = yield* workflowStore(
                         scope,
-                        (_, event) =>
-                            backend.storage.inTransaction((tx) =>
-                                tx.put("Letter", { id: event.id, ready: event.next, status: event.status })
-                            ),
+                        (kind, { id, status, resumeToken }, operation) =>
+                            deliverPrivate(backend, {
+                                id: operation ?? crypto.randomUUID(),
+                                name: kind === "accepted" ? "accept" : "progress",
+                                parameters: { id, status, resumeToken: resumeToken ?? null },
+                            }),
                         undefined,
                         { backend, objectType: "Letter", property: "ready" }
                     );

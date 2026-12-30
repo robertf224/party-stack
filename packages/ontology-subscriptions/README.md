@@ -176,8 +176,9 @@ losing its pending deliveries.
 
 A module can keep a private `next` subscription on its own object. The
 subscription holds the current instruction, arguments, and dispatch marker.
-Only the progress fields and the next handle reach the receiver. The engine
-doesn’t create another workflow history. Clearing `next`, deleting the object,
+The private action receives progress fields and a one-use token for `subscribe`.
+The token only works for that delivery, action and owner. The writer schedules
+the wake when the action stores its new handle. Clearing `next`, deleting the object,
 or finishing the run retires its saved state in the same transaction. A
 replacement run with the same key gets a new handle and cannot inherit an
 old claim. Headless deliveries keep a compact result for repeat requests.

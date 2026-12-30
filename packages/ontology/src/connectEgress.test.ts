@@ -15,16 +15,6 @@ import { adapter, build, cachedProxy, compose, implementation, projected, provid
 
 const origin = "https://directory.example";
 const { connections } = connectModule({
-    serviceUser: "issuer",
-    instances: [
-        {
-            id: "org",
-            service: "directory",
-            title: "Directory",
-            instanceUrl: origin,
-            apiKey: { identity: { path: "/identity", expiresAt: "expires" } },
-        },
-    ],
     manage: eq(user(), literal("admin")),
     use: literal(true),
     egress: {
@@ -35,6 +25,17 @@ const { connections } = connectModule({
             webSocket: true,
         },
     },
+})({
+    serviceUser: "issuer",
+    instances: [
+        {
+            id: "org",
+            service: "directory",
+            title: "Directory",
+            instanceUrl: origin,
+            apiKey: { identity: { path: "/identity", expiresAt: "expires" } },
+        },
+    ],
 });
 const inventory = connections.ontology;
 const fields = { objectTypes: { ApiKeyConnection: ["id", "access"] } } as const;

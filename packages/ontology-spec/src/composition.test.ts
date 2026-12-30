@@ -4,6 +4,7 @@ import { createOntology } from "./program.js";
 import { exprIr } from "./query/typed.js";
 import {
     implementation,
+    installedOntology,
     adapter,
     exportedOntology,
     provide,
@@ -212,9 +213,9 @@ it("adapters distinguish fixed imports from typed inputs to a future instance", 
     const remote = adapter(home, "directory", { imports: { service } });
     expect(remote.bindings.service).toEqual(service);
     expect(requirements(remote)).toEqual([]);
-    const template = adapter(home, "directory", { imports: { service: egress() } });
+    const template = adapter(home, "directory", { imports: { service: s.egressReference() } });
     expect(template.bindings).toEqual({});
-    expect(template.parameters).toEqual({ service: egress() });
+    expect(template.parameters).toEqual({ service: s.egressReference() });
     // @ts-expect-error A list of names is not an import.
     expect(() => adapter(home, "directory", { egress: ["service"] })).toThrow(/imports/);
     // @ts-expect-error Supplying a second grant cannot replace the concrete import.
@@ -223,7 +224,7 @@ it("adapters distinguish fixed imports from typed inputs to a future instance", 
 
 it("instance arguments follow the adapter through a cache and exclude fixed bindings", () => {
     const remote = adapter(home, "remote", {
-        imports: { api: egress(), server: s.string(), status: egress("https://public.example") },
+        imports: { api: s.egressReference(), server: s.string(), status: egress("https://public.example") },
     });
     const data = provide(cachedProxy(home), { upstream: remote });
     const api = { egress: "account" } as const;
@@ -252,4 +253,58 @@ it("instance arguments follow the adapter through a cache and exclude fixed bind
     createOntology(data, { api, server: 7 });
     // @ts-expect-error An arbitrary URL grants no access.
     createOntology(remote, { api: "https://public.example", server: "test" });
+});
+
+it("createOntology requires the reviewed deployment and its exact runtime inputs", () => {
+    const imports = { api: s.egressReference(), version: s.string() };
+    const provider = installedOntology(home, { imports });
+    const api = { egress: "account" } as const;
+    const deployment = { name: "supplier", release: "release", generation: 1 };
+    const ref = createOntology(provider, { deployment, api, version: "v1" });
+    expectTypeOf(ref).toEqualTypeOf(createOntology(home));
+    // @ts-expect-error An approved deployment is required.
+    createOntology(provider, { api, version: "v1" });
+    // @ts-expect-error Release coordinates alone do not identify an approved generation.
+    createOntology(provider, { api, version: "v1", deployment: { name: "supplier", release: "release" } });
+    // @ts-expect-error Caller data cannot replace approval coordinates.
+    expect(() => installedOntology(home, { imports: { deployment: s.string() } })).toThrow(/deployment/);
+    // @ts-expect-error Supplying an extra grant is an error even when the origin is known.
+    createOntology(provider, { deployment, api, version: "v1", other: api });
+});
+
+it("functions and actions receive only their declared runtime grants", () => {
+    const calendar = s.ontology({
+        id: "calendar",
+        functions: { next: s.functionSignature({ parameters: {}, returnType: s.string() }) },
+        actionTypes: { sync: s.actionType({ parameters: {} }) },
+    });
+    const supplied = egress("https://example.org");
+    const handler = implementation(calendar, {
+        functions: { next: { imports: { api: s.egressReference(), clock: supplied }, run: () => "soon" } },
+        actionTypes: {
+            sync: {
+                mode: "effect",
+                imports: { submit: s.egressReference({ methods: ["POST"] }) },
+                run: () => {},
+            },
+        },
+    });
+    const api = { egress: "source" } as const;
+    const submit = { egress: "target" } as const;
+    expect(handler.bindings).toEqual({ clock: supplied });
+    expect(Object.keys(handler.parameters).sort()).toEqual(["api", "submit"]);
+    expect(requirements(handler)).toEqual([]);
+    expectTypeOf(createOntology(handler, { api, submit })).toEqualTypeOf(createOntology(calendar));
+    // @ts-expect-error The action requires the submit grant.
+    createOntology(handler, { api });
+    // @ts-expect-error The function requires the api grant.
+    createOntology(handler, { submit });
+    // @ts-expect-error The clock is fixed at build time.
+    createOntology(handler, { api, submit, clock: api });
+    expect(() =>
+        implementation(calendar, {
+            functions: { next: { imports: { api: supplied }, run: () => "soon" } },
+            actionTypes: { sync: { mode: "effect", imports: { api: s.egressReference() }, run: () => {} } },
+        })
+    ).toThrow(/Ambiguous/);
 });

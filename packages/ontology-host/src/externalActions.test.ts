@@ -53,6 +53,30 @@ const graph = build(service);
 const place = { name: "place", id: "local", parameters: { id: "box" } };
 const ship = { name: "ship", id: "remote", parameters: { order: "box" } };
 
+it.effect("a host rejects an invalid external receipt promise before installation", ({ expect }) =>
+    Effect.gen(function* () {
+        for (const receipts of [
+            { sourceId: " ", resultRetentionMs: 1000 },
+            { sourceId: "carrier", resultRetentionMs: -1 },
+            { sourceId: "carrier", resultRetentionMs: 0.1 },
+            { sourceId: "carrier", resultRetentionMs: Number.POSITIVE_INFINITY },
+        ]) {
+            const host = yield* makeHost({
+                providers: [
+                    actionProvider("carrier", {
+                        version: "1",
+                        receipts,
+                        run: () => Effect.die("unexpected"),
+                    }),
+                ],
+            });
+            expect(yield* Effect.flip(host.deploy("shipping", graph))).toMatchObject({
+                kind: "InvalidConfiguration",
+            });
+        }
+    }).pipe(Effect.provide(Platform.layer(MemoryRuntime.layer)))
+);
+
 it.effect("a host resolves external actions before deployment and keeps each action's retry guarantee", () =>
     Effect.gen(function* () {
         const missing = yield* makeHost();

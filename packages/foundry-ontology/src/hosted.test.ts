@@ -9,7 +9,6 @@ import { makeReplica } from "@party-stack/ontology-replica";
 import {
     adapter,
     compose,
-    egress,
     owned,
     implementation,
     provide,
@@ -31,10 +30,20 @@ const baseUrl = "https://stack.example";
 const ontologyId = "example";
 const select = { objectTypeNames: ["Task"], actionTypeNames: [], functionNames: [] };
 const { connections } = connectModule({
-    serviceUser: "issuer",
     manage: eq(user(), literal("admin")),
     use: literal(true),
     useShared: literal(true),
+    egress: {
+        api: {
+            objectType: "ApiKeyConnection",
+            serviceInstance: "org",
+            pathPrefix: "/api",
+            methods: ["GET", "POST"],
+            webSocket: true,
+        },
+    },
+})({
+    serviceUser: "issuer",
     instances: [
         {
             id: "org",
@@ -45,15 +54,6 @@ const { connections } = connectModule({
             apiKey: { identity: { path: "/identity" } },
         },
     ],
-    egress: {
-        api: {
-            objectType: "ApiKeyConnection",
-            serviceInstance: "org",
-            pathPrefix: "/api",
-            methods: ["GET", "POST"],
-            webSocket: true,
-        },
-    },
 });
 const task = {
     rid: "test-task",
@@ -101,7 +101,7 @@ class Peer extends EventTarget {
 // account and ontology, whose schema the adapter can discover only on open.
 const remote = adapter("foundry", "foundry", {
     imports: {
-        api: egress({ pathPrefix: "/api", methods: ["GET", "POST"], webSocket: true }),
+        api: s.egressReference({ pathPrefix: "/api", methods: ["GET", "POST"], webSocket: true }),
         ontologyId: s.string(),
     },
 });

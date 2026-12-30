@@ -1,6 +1,7 @@
 import { Temporal } from "temporal-polyfill";
-import { analyzeDelivery, type DeliveryPlan } from "./delivery.js";
+import { bindSubscriptions, type SubscriptionBindings } from "./delivery.js";
 import { inferredKey, analyzeRows, actionParameters } from "./invocations.js";
+import { literal as destination } from "./query/ir.js";
 import { compileQuery, type TypedQuery } from "./query/typed.js";
 import { inputPath, recordExpression } from "./records.js";
 import type { TypedOntology } from "./author.js";
@@ -246,24 +247,25 @@ export function analyzeSubscription(ir: OntologyIR, rule: SubscriptionDefinition
                       }).epochMilliseconds
                   )
                 : undefined;
-        const program: DeliveryPlan = {
+        const program: SubscriptionBindings = {
             parameters,
-            entry: query ? "wait" : "deliver",
-            receivers: {
-                ...(query && {
-                    wait: {
-                        request: {
-                            kind: "waitFor" as const,
-                            query,
-                            ...(rule.timeoutMs !== undefined && { timeoutMs: rule.timeoutMs }),
-                        },
-                        then: "deliver",
-                    },
-                }),
-                deliver,
-            },
+            bindings: [
+                ...(query
+                    ? [
+                          {
+                              request: {
+                                  kind: "waitFor" as const,
+                                  query,
+                                  ...(rule.timeoutMs !== undefined && { timeoutMs: rule.timeoutMs }),
+                              },
+                              receive: destination(1),
+                          },
+                      ]
+                    : []),
+                { ...deliver, receive: destination(-1) },
+            ],
         };
-        analyzeDelivery(ir, program);
+        bindSubscriptions(ir, program);
         return { kind: rule.kind, action, parameters: rule.parameters, program, at } as const;
     }
     if (rule.kind === "onSchedule") {

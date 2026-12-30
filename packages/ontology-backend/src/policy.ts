@@ -57,6 +57,8 @@ export const CurrentActionCondition = Context.Reference<
     | {
           readonly storage: import("./owned.js").OwnedStorageService;
           readonly operationId: string;
+          /** Time fence repeated after authorization at an external provider handoff. */
+          readonly beforeRedelivery?: Effect.Effect<void, BackendError>;
           readonly check: Effect.Effect<void, BackendError>;
       }
     | undefined

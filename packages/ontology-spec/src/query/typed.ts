@@ -307,7 +307,7 @@ type ParametersOfInstance<P> = P extends { readonly parameters: infer F }
     : P extends { readonly upstream: string; readonly bindings: { readonly upstream: infer U } }
       ? ParametersOfInstance<U>
       : {};
-type InstanceArgument<V> = V extends { readonly kind: "egress" }
+type InstanceArgument<V> = V extends { readonly ir: { readonly kind: "egressReference" } }
     ? import("../utils/values.js").EgressReference
     : V extends Value
       ? V["Type"]

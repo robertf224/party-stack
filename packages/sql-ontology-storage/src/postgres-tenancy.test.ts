@@ -12,7 +12,7 @@ import {
     schema as s,
     type OntologyReference,
 } from "@party-stack/ontology-spec";
-import { createOntology, updateObject } from "@party-stack/ontology-spec/program";
+import { continueDelivery, createOntology, updateObject } from "@party-stack/ontology-spec/program";
 import { sub, selectField, field } from "@party-stack/ontology-spec/query/ir";
 import { build, generateMigration } from "@party-stack/ontology-storage/module";
 import { MemoryBlobBytesStore, Platform } from "@party-stack/runtime";
@@ -398,15 +398,24 @@ test("one catalog deployment isolates workspace schemas and shares each workspac
 
 test("object-owned continuations share a wait and resume across a cold PostgreSQL host", async () => {
     // This application owns its own progress and uses only generic program instructions.
-    const job = { id: s.string(), status: s.string(), next: s.optional(s.subscription()) };
+    const summary = { id: s.string(), status: s.string() };
+    const job = { ...summary, next: s.optional(s.subscription()) };
+    const event = { ...summary, resumeToken: s.optional(s.string()) };
     const log = s.ontology({
         id: "print-history",
         objectTypes: { Job: s.objectType({ primaryKey: "id", properties: job }) },
         actionTypes: (actions) => ({
-            accepted: s.actionType({ parameters: job, program: (p) => [actions.createObject("Job", p)] }),
+            accepted: s.actionType({
+                parameters: event,
+                program: ({ resumeToken, ...fields }) => [
+                    actions.createObject("Job", { ...fields, next: continueDelivery(resumeToken) }),
+                ],
+            }),
             changed: s.actionType({
-                parameters: { ...job, id: actions.objectReference("Job") },
-                program: ({ id, ...changes }) => [updateObject(id, changes)],
+                parameters: { ...event, id: actions.objectReference("Job") },
+                program: ({ id, resumeToken, ...changes }) => [
+                    updateObject(id, { ...changes, next: continueDelivery(resumeToken) }),
+                ],
             }),
         }),
     });

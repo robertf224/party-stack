@@ -1,6 +1,17 @@
 import { ObjectEdit } from "./ir/generated/builders.js";
 import { lookup as readReference } from "./query/ir.js";
-import { refOf, exprIr, projectRecord, type Operand, type Ref } from "./query/typed.js";
+import {
+    caseWhen,
+    eq,
+    refOf,
+    exprIr,
+    lower,
+    projectRecord,
+    subscribe,
+    type Expr,
+    type Operand,
+    type Ref,
+} from "./query/typed.js";
 import type { ObjectSchema, Shape } from "./author.js";
 import type { AtomicProgram } from "./ir/generated/types.js";
 
@@ -10,6 +21,21 @@ export { createOntology, subscribe, user } from "./query/typed.js";
 export function atomicProgram(edits: readonly ObjectEdit[]): AtomicProgram {
     return { kind: "atomic", edits: [...edits] };
 }
+
+/** Build both branches once. At execution the same boolean expression as
+ * CASE chooses one group of edits, evaluated in the enclosing transaction. */
+export function when(
+    condition: Operand<boolean, "row">,
+    yes: () => readonly ObjectEdit[],
+    no?: () => readonly ObjectEdit[]
+) {
+    return ObjectEdit.if({ condition: lower(condition), then: [...yes()], else: no ? [...no()] : [] });
+}
+
+/** A receiving action exchanges its one-use token for the next
+ * subscription. The final event clears the optional owner property. */
+export const continueDelivery = (token: Expr<string | undefined, "row">) =>
+    caseWhen({ when: eq(token, null), then: null }, { else: subscribe(token) });
 
 declare const target: unique symbol;
 /** A parameter identifying an object. Its primary key is the only serialized value. */
@@ -26,7 +52,8 @@ type Optional<D extends ObjectSchema> = {
     [K in keyof D["fields"]]: D["fields"][K] extends { optional: true } ? K : never;
 }[keyof D["fields"]];
 type Values<D extends ObjectSchema> = {
-    [K in keyof D["fields"]]: Operand<D["fields"][K]["Type"], "row">;
+    // Omission leaves a field untouched. Explicit null clears an optional field.
+    [K in keyof D["fields"]]: Operand<D["fields"][K]["Type"] | (K extends Optional<D> ? null : never), "row">;
 };
 type Create<D extends ObjectSchema> = Omit<Values<D>, Optional<D>> & Partial<Pick<Values<D>, Optional<D>>>;
 type Update<D extends ObjectSchema> = Partial<Omit<Values<D>, D["options"]["primaryKey"]>>;

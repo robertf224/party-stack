@@ -30,7 +30,6 @@ const testHost = (egress: PlatformEgress) =>
         },
     }).pipe(Effect.updateService(Platform, (p) => ({ ...p, egress })));
 const { connections, activity: runHistory } = connectModule({
-    serviceUser: installer.user,
     manage: eq(user(), literal("operator")),
     use: literal(true),
     useShared: eq(user(), literal("forms")),
@@ -42,6 +41,8 @@ const { connections, activity: runHistory } = connectModule({
             methods: ["POST"],
         },
     },
+})({
+    serviceUser: installer.user,
     instances: [
         {
             id: "crm",

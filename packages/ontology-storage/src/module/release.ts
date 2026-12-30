@@ -1,6 +1,6 @@
 import {
     Type,
-    analyzeDelivery,
+    bindSubscriptions,
     validateActivityReceiver,
     activityOwner,
     declaredEgress,
@@ -147,13 +147,18 @@ export function contractId(contract: ModuleContract) {
     if (frozenData(ir)) contracts.set(ir, id);
     return id;
 }
-const request = Schema.Union([
-    Schema.Struct({ kind: Schema.Literal("if"), condition: ExpressionSchema }),
+const projectionSchema = Schema.Struct({
+    kind: Schema.Literal("struct"),
+    value: Schema.Struct({
+        fields: Schema.Array(Schema.Struct({ name: text, value: ExpressionSchema })).pipe(Schema.mutable),
+    }),
+});
+const operations = [
     AtomicProgramSchema,
     Schema.Struct({
-        kind: Schema.Literal("stream"),
+        kind: Schema.Literal("call"),
         function: text,
-        parameters: ExpressionSchema,
+        parameters: projectionSchema,
         batchSize: Schema.optional(Schema.Int),
         flushMs: Schema.optional(Schema.Int),
     }),
@@ -162,37 +167,34 @@ const request = Schema.Union([
     Schema.Struct({
         kind: Schema.Literal("applyAction"),
         action: text,
-        parameters: ExpressionSchema,
+        parameters: projectionSchema,
     }),
-    Schema.Struct({ kind: Schema.Literal("call"), function: text, parameters: ExpressionSchema }),
     Schema.Struct({
         kind: Schema.Literal("waitFor"),
         query: QueryDocumentSchema,
         timeoutMs: Schema.optional(Schema.Int),
     }),
     Schema.Struct({
-        kind: Schema.Literal("forEach"),
+        kind: Schema.Literal("snapshot"),
         query: QueryDocumentSchema,
         key: text,
-        action: text,
+        input: text,
     }),
-]);
-const entry = Schema.Struct({
+] as const;
+const installed = Schema.Struct({
     receipt: Schema.optional(text),
     program: Schema.Struct({
         parameters: Schema.Array(
             Schema.Struct({ name: text, displayName: Schema.String, type: TypeDefSchema })
         ),
-        entry: text,
-        receivers: Schema.Record(
-            text,
+        bindings: Schema.Array(
             Schema.Struct({
-                request,
-                then: Schema.optional(text),
+                request: Schema.Union([Schema.Struct({ kind: Schema.Literal("notify") }), ...operations]),
                 save: Schema.optional(text),
-                onTimeout: Schema.optional(text),
-                otherwise: Schema.optional(text),
-                output: Schema.optional(ExpressionSchema),
+                receive: ExpressionSchema,
+                each: Schema.optional(ExpressionSchema),
+                expired: Schema.optional(ExpressionSchema),
+                output: Schema.optional(projectionSchema),
             })
         ),
     }),
@@ -271,6 +273,7 @@ const activity = Schema.Struct({
         Schema.Struct({
             accepted: Schema.optional(text),
             changed: Schema.optional(text),
+            completed: Schema.optional(text),
             batch: Schema.optional(text),
         })
     ),
@@ -296,7 +299,7 @@ const moduleSchema = Schema.Struct({
                 source,
                 external,
                 Schema.Struct({ ...source.fields, ...stateAccess }),
-                Schema.Struct({ activity, ...entry.fields }),
+                Schema.Struct({ activity, ...installed.fields }),
             ])
         )
     ),
@@ -402,18 +405,21 @@ export function readActivity(source: JavaScriptArtifact): ProgramActivity {
         )
             throw new TypeError("A continuation must be private.");
     }
-    for (const [kind, handler] of Object.entries(receive ?? {}))
-        validateActivityReceiver(ir, handler, kind === "batch");
+    for (const kind of ["accepted", "changed", "completed", "batch"] as const) {
+        const handler = receive?.[kind];
+        if (handler) validateActivityReceiver(ir, handler, kind);
+    }
     buildModule(state);
     return definition;
 }
 export function readEntry(
     ir: OntologyIR,
     name: string,
-    source: JavaScriptArtifact
+    source: JavaScriptArtifact,
+    activity: ProgramActivity
 ): Omit<ProgramSource, "activity"> {
     if (typeof source !== "string") throw new TypeError("Expected a portable program artifact.");
-    const parsed = Schema.decodeUnknownSync(entry, strict)(decodeValue(source)) as Omit<
+    const parsed = Schema.decodeUnknownSync(installed, strict)(decodeValue(source)) as Omit<
         ProgramSource,
         "activity"
     >;
@@ -431,7 +437,30 @@ export function readEntry(
             fingerprint(parsed.program.parameters)
     )
         throw new TypeError("A program action needs matching parameters and a compatible receipt.");
-    analyzeDelivery(ir, parsed.program);
+    const completed = activity.receive?.completed;
+    if (completed) {
+        const state = activity.state!.ontology;
+        const handler = state.actionTypes.find((a) => a.name === completed)!;
+        const result = resolveType(state, handler.parameters.find((p) => p.name === "result")!.type);
+        if (result.kind !== "struct") throw new TypeError("Expected a completion result struct.");
+        // Compare the whole projected record across ontology boundaries,
+        // including named types, nested fields and optionality.
+        const fields = result.value.fields;
+        bindSubscriptions(ir, parsed.program, (types) => {
+            if (
+                !types ||
+                types.size !== fields.length ||
+                fields.some((field) => {
+                    const source = types.get(field.name);
+                    return (
+                        !source ||
+                        fingerprint(typeIdentity(ir, source)) !== fingerprint(typeIdentity(state, field.type))
+                    );
+                })
+            )
+                throw new TypeError("Every terminal output must match the completion receiver's result.");
+        });
+    } else bindSubscriptions(ir, parsed.program);
     return parsed;
 }
 
@@ -457,9 +486,9 @@ function checkEntries(ir: OntologyIR, entries: ReadonlyMap<string, ProgramSource
         }
         components.set(activity.name, key);
         visiting.add(name);
-        for (const { request } of Object.values(entry.program.receivers)) {
+        for (const { request } of entry.program.bindings) {
             if ("action" in request) visit(request.action);
-            if (request.kind === "stream") {
+            if (request.kind === "call") {
                 const state = activity.state?.ontology;
                 const handler = state?.actionTypes.find((t) => t.name === activity.receive?.batch);
                 const target = handler?.parameters.find((p) => p.name === "items")?.type;
@@ -467,11 +496,11 @@ function checkEntries(ir: OntologyIR, entries: ReadonlyMap<string, ProgramSource
                     ir,
                     ir.functions.find((f) => f.name === request.function)!.returnType
                 );
+                if (result.kind !== "stream") continue;
                 if (
                     !state ||
                     !handler ||
                     target?.kind !== "list" ||
-                    result.kind !== "stream" ||
                     fingerprint(typeIdentity(ir, result.value.elementType)) !==
                         fingerprint(typeIdentity(state, target.value.elementType))
                 )
@@ -536,9 +565,10 @@ export function buildModule<IR extends OntologyIR>(input: OntologyImplementation
                 const source = encodeValue(receiver);
                 const artifact = addSource(source);
                 const activity = addSource(privateSource);
+                const definition = readActivity(privateSource);
                 entries.set(name, {
-                    ...readEntry(ontology, name, source),
-                    activity: readActivity(privateSource),
+                    ...readEntry(ontology, name, source, definition),
+                    activity: definition,
                 });
                 return [name, { artifact, kind: "program" as const, activity }];
             }
@@ -666,7 +696,7 @@ export function verifyRelease(value: unknown, expectedId?: string): ModuleReleas
             )
                 throw new TypeError("Invalid private artifact.");
             const activity = readActivity(artifacts[binding.activity]!);
-            const receiver = readEntry(manifest.ontology, name, artifacts[binding.artifact]!);
+            const receiver = readEntry(manifest.ontology, name, artifacts[binding.artifact]!, activity);
             entries.set(name, { activity, ...receiver });
             referenced.add(binding.activity);
         }

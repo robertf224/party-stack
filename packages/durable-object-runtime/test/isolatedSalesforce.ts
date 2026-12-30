@@ -1,25 +1,26 @@
 import { connectModule } from "@party-stack/connect/server";
-import {
-    compose,
-    egress,
-    implementation,
-    owned,
-    provide,
-    router,
-    schema as s,
-} from "@party-stack/ontology-spec";
+import { compose, implementation, owned, provide, router, schema as s } from "@party-stack/ontology-spec";
 import { createOntology, lookup } from "@party-stack/ontology-spec/program";
 import { eq, input, field, literal, or, selectField, sub, user } from "@party-stack/ontology-spec/query/ir";
-import { adapterRelease, installedAdapter } from "@party-stack/ontology/module";
+import { deploymentReference, installedOntology } from "@party-stack/ontology/module";
 
 const origin = "https://forms.example.my.salesforce.com";
 const admin = eq(user(), literal("issuer"));
 const members = or(admin, eq(user(), literal("alice")), eq(user(), literal("bob")));
-const { connections, http } = connectModule({
-    serviceUser: "issuer",
+const { connections, callbackRouter } = connectModule({
     manage: admin,
     use: members,
     useShared: members,
+    egress: {
+        api: {
+            objectType: "OAuthConnection",
+            serviceInstance: "org",
+            pathPrefix: "/services/data",
+            methods: ["GET", "POST"],
+        },
+    },
+})({
+    serviceUser: "issuer",
     instances: [
         {
             id: "org",
@@ -51,22 +52,14 @@ const { connections, http } = connectModule({
             redirectUrl: "https://forms.example/callback",
         },
     ],
-    egress: {
-        api: {
-            objectType: "OAuthConnection",
-            serviceInstance: "org",
-            pathPrefix: "/services/data",
-            methods: ["GET", "POST"],
-        },
-    },
 });
 
 // Neither a URL, account credential nor connector code is required to
 // author a form. The installer approves a separate package for this slot.
-const crm = installedAdapter("crm", {
-    imports: { api: egress({ pathPrefix: "/services/data/v65.0", methods: ["GET", "POST"] }) },
+const crm = installedOntology("crm", {
+    imports: { api: s.egressReference({ pathPrefix: "/services/data/v65.0", methods: ["GET", "POST"] }) },
 });
-const connector = { id: s.string(), implementation: adapterRelease() };
+const connector = { id: s.string(), deployment: deploymentReference() };
 
 const fields = { id: s.string(), shared: s.optional(s.string()) };
 const forms = s.ontology({
@@ -98,7 +91,7 @@ const forms = s.ontology({
             program: ({ owner, api, connector }) => [
                 actions.createObject("Target", {
                     owner,
-                    data: createOntology(crm, { api, implementation: lookup(connector).implementation }),
+                    data: createOntology(crm, { api, deployment: lookup(connector).deployment }),
                 }),
             ],
             prediction: () => [],
@@ -144,7 +137,7 @@ const forms = s.ontology({
                         sub("configured", {
                             from: { source: { objectType: "Connector" }, binding: "c" },
                             where: eq(field("c", "id"), input("connector")),
-                            select: ["id", "implementation"].map((k) => selectField(k, field("c", k))),
+                            select: ["id", "deployment"].map((k) => selectField(k, field("c", k))),
                         }),
                     ],
                 },
@@ -161,6 +154,6 @@ const app = implementation(forms, {
 const deployment = provide(owned(compose({ id: "office", imports: { connections, app } })), { crm });
 // Re-export Connect's callback on the composed ontology. The server
 // chooses its own public origin and supplies the session at mount time.
-export default { ...deployment, router: router(deployment.ontology, http.routes) } as ReturnType<
+export default { ...deployment, router: router(deployment.ontology, callbackRouter.routes) } as ReturnType<
     typeof provide
 >;

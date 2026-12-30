@@ -1,4 +1,5 @@
-import { adapter, egress } from "@party-stack/ontology/module";
+import { schema as s } from "@party-stack/ontology-spec";
+import { adapter } from "@party-stack/ontology/module";
 import { makeSalesforceAdapter } from "@party-stack/salesforce-ontology/connect";
 import { Effect } from "effect";
 // The application supplies one approved account handle. Only the adapter
@@ -17,5 +18,5 @@ export default adapter(
                 maxConcurrentRequests: 1,
             });
         }),
-    { imports: { api: egress({ pathPrefix: "/services/data/v65.0", methods: ["GET", "POST"] }) } }
+    { imports: { api: s.egressReference({ pathPrefix: "/services/data/v65.0", methods: ["GET", "POST"] }) } }
 );

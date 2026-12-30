@@ -5,6 +5,7 @@ import {
     implementation,
     recordExpression,
     schema as s,
+    compileSubscriptions,
     type ProgramSource,
 } from "@party-stack/ontology-spec";
 import { updateObject } from "@party-stack/ontology-spec/program";
@@ -81,7 +82,7 @@ const entry: ProgramSource = {
         receive: { accepted: "log", changed: "track" },
     },
     receipt: "ticket",
-    program: {
+    program: compileSubscriptions(tickets, {
         parameters: tickets.actionTypes
             .find((a) => a.name === "submit")!
             .parameters.map(({ name, displayName, type }) => ({ name, displayName, type })),
@@ -107,7 +108,7 @@ const entry: ProgramSource = {
             },
             accept: reply("accepted"),
         },
-    },
+    }),
 };
 const app = (submit: ProgramSource = entry) => build(implementation(tickets, { actionTypes: { submit } }));
 const submit = (id: string) => ({ name: "submit", id, parameters: { id } });

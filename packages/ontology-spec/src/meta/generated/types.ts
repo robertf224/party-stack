@@ -757,11 +757,19 @@ export type DeleteObjectEdit = {
     object: InputReferenceExpression;
 };
 
-/** One object edit in an atomic program. */
+/** Evaluate the predicate once and execute the selected edits in the current transaction. */
+export type ConditionalEdit = {
+    condition: Expression;
+    then: Array<ObjectEdit>;
+    else: Array<ObjectEdit>;
+};
+
+/** An object edit or conditional group of edits in an atomic program. */
 export type ObjectEdit = v.Union<{
     createObject: CreateObjectEdit;
     updateObject: UpdateObjectEdit;
     deleteObject: DeleteObjectEdit;
+    if: ConditionalEdit;
 }>;
 
 /** A single transaction, also usable as a durable program instruction or a replica prediction. */

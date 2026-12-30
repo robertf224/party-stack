@@ -19,7 +19,7 @@ ACL schema in the core ontology.
 
 ## Hosted Connect
 
-Use `connectModule` for a server installation. It exports `connections`, a public account projection, an activity projection and an HTTP callback router. The release contains the OAuth implementation, registration data, actions, subscriptions and renewal workflow. Supply an encrypted-values keyring in the platform, a platform JavaScript executor, authenticated installation and a plain HTTPS transport. No host callback receives the credential store.
+Use `connectModule` to define access policies and name the grants on each account type. The resulting module exposes a serializable `.ir` for installation forms. Call it with a service user, endpoints and public application registrations. Each installation exports `connections`, a public account projection, an activity projection and an HTTP callback router. The release contains the OAuth implementation, registration data, actions, subscriptions and renewal workflow. Supply an encrypted-values keyring in the platform, a platform JavaScript executor, authenticated installation and a plain HTTPS transport. No host callback receives the credential store.
 
 ### Share a service account and keep personal logins private
 
@@ -34,11 +34,21 @@ import { Platform } from "@party-stack/runtime";
 import { Effect } from "effect";
 
 const origin = "https://example.my.salesforce.com";
-const { connections, http, activity } = connectModule({
-    serviceUser: "connect",
+const crm = connectModule({
     manage: eq(user(), literal("operator")),
     use: eq(user(), literal("member")),
     useShared: eq(user(), literal("forms")),
+    egress: {
+        submit: {
+            serviceInstance: "org",
+            objectType: "OAuthConnection",
+            methods: ["POST"],
+            pathPrefix: "/services/data/v65.0/sobjects/Lead",
+        },
+    },
+});
+const { connections, callbackRouter, activity } = crm({
+    serviceUser: "connect",
     instances: [
         {
             id: "org",
@@ -60,14 +70,6 @@ const { connections, http, activity } = connectModule({
             flow: "client-credentials",
         },
     ],
-    egress: {
-        submit: {
-            serviceInstance: "org",
-            objectType: "OAuthConnection",
-            methods: ["POST"],
-            pathPrefix: "/services/data/v65.0/sobjects/Lead",
-        },
-    },
 });
 
 const platform = Platform.layer(runtimeLayer, { executor, egress: { allow: [origin] } });
@@ -136,7 +138,7 @@ Omit `shared` to store a personal key. An existing personal key stays private ev
 
 ### Connect a personal account
 
-For an interactive provider, declare `oauth.authorize`, `oauth.token` and `oauth.identity` on the instance. The identity path returns an account ID (`sub` by default). Register an `authorization-code` application with a fixed `redirectUrl`, and provision its client secret if the provider requires one. Mount the module's `http` router under that callback prefix and resolve the actual application session on each request.
+For an interactive provider, declare `oauth.authorize`, `oauth.token` and `oauth.identity` on the instance. The identity path returns an account ID (`sub` by default). Register an `authorization-code` application with a fixed `redirectUrl`, and provision its client secret if the provider requires one. Mount the module's `callbackRouter` under that callback prefix and resolve the actual application session on each request.
 
 ```ts
 const { result } = await member.actions.beginAuthorization({

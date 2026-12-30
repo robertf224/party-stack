@@ -6,6 +6,7 @@ import {
     fixedEgress,
     type EgressBinding,
     type EgressRequirement,
+    type EgressLimits,
 } from "./egress.js";
 import { linkTypeId, validate, type OntologyIR, type TypeDef, type FieldDef } from "./ir/index.js";
 import {
@@ -59,7 +60,7 @@ export interface ModuleComposition<IR extends OntologyIR = OntologyIR> {
  * for the source bundler. Driver credentials always stay on the host. */
 export type AdapterSource = string | { readonly javascript: JavaScriptArtifact; readonly export?: string };
 type InlineAdapter = (...args: never[]) => unknown;
-type AdapterInput = AdapterSource | InlineAdapter | { readonly installed: true };
+type AdapterInput = AdapterSource | InlineAdapter;
 export interface AdapterModule<IR extends OntologyIR = OntologyIR> extends ModuleComposition<IR> {
     readonly ontology: IR;
     readonly adapter: AdapterInput;
@@ -85,7 +86,11 @@ type GrantInputs = Readonly<Record<string, EgressBinding | EgressRequirement | V
 type FixedInputs<E> = { readonly [K in keyof E as E[K] extends EgressBinding ? K : never]: E[K] };
 type InstanceInputs<E> = { readonly [K in keyof E as E[K] extends EgressBinding ? never : K]: E[K] };
 type AdapterEnvironment<E> = {
-    readonly [K in keyof E]: E[K] extends Value ? E[K]["Type"] : EgressReference<K & string>;
+    readonly [K in keyof E]: E[K] extends { ir: { kind: "egressReference" } }
+        ? EgressReference<K & string>
+        : E[K] extends Value
+          ? E[K]["Type"]
+          : EgressReference<K & string>;
 };
 type AdapterOptions<E extends GrantInputs> = { readonly imports: E };
 type WithEnvironment<
@@ -133,6 +138,23 @@ export interface AdapterBuilder<Open extends InlineAdapter = InlineAdapter> {
     ): Adapted<M, E>;
 }
 
+function providerContract(contract: OntologyIR | Adaptable | string) {
+    if (typeof contract !== "string") return "ontology" in contract ? contract : { ontology: contract };
+    if (!contract.trim() || contract.trim() !== contract)
+        throw new TypeError("Expected a dynamic ontology ID.");
+    return {
+        ontology: {
+            id: contract,
+            types: [],
+            objectTypes: [],
+            linkTypes: [],
+            actionTypes: [],
+            functions: [],
+        },
+        dynamic: true as const,
+    };
+}
+
 function adapterModule(
     contract: OntologyIR | Adaptable | string,
     implementation: AdapterInput,
@@ -140,24 +162,7 @@ function adapterModule(
 ) {
     if (typeof implementation === "string" && !implementation.trim())
         throw new TypeError("An adapter must have a binding name.");
-    if (typeof contract === "string" && (!contract.trim() || contract.trim() !== contract))
-        throw new TypeError("Expected a dynamic ontology ID.");
-    const module =
-        typeof contract === "string"
-            ? {
-                  ontology: {
-                      id: contract,
-                      types: [],
-                      objectTypes: [],
-                      linkTypes: [],
-                      actionTypes: [],
-                      functions: [],
-                  },
-                  dynamic: true as const,
-              }
-            : "ontology" in contract
-              ? contract
-              : { ontology: contract };
+    const module = providerContract(contract);
     if (options && !("imports" in options))
         throw new TypeError("Declare adapter imports beside the handler.");
     const fixed: Record<string, EgressBinding> = Object.create(null);
@@ -166,7 +171,7 @@ function adapterModule(
         if (!name.trim() || name !== name.trim() || !input || typeof input !== "object")
             throw new TypeError("Expected a named adapter import.");
         if ("origin" in input) fixed[name] = input;
-        else if ("ir" in input || ("kind" in input && input.kind === "egress")) parameters[name] = input;
+        else if ("ir" in input) parameters[name] = input;
         else throw new TypeError("Expected an egress binding or a typed instance input.");
     }
     const bindings = checkedGrants(fixed);
@@ -182,29 +187,38 @@ export const makeAdapterBuilder = <Open extends InlineAdapter = InlineAdapter>()
     adapterModule as AdapterBuilder<Open>;
 export const adapter = makeAdapterBuilder();
 
-/** Public coordinates only. The installed deployment and the issuing
- * ontology grant authority. Knowing these fields does not. */
-export const adapterRelease = () => struct({ name: string(), release: string(), generation: integer() });
+/** Public coordinates of an approved deployment. A readable reference
+ * to its consumer instance is still required to open it. */
+export const deploymentReference = () => struct({ name: string(), release: string(), generation: integer() });
 type RuntimeInputs = Readonly<Record<string, EgressRequirement | Value>>;
-/** A slot for a separately deployed adapter. The parent fixes the contract
- * and input permissions. Only the package and the arguments vary by instance. */
-export function installedAdapter<const C extends OntologyIR | string, const E extends RuntimeInputs = {}>(
+export interface InstalledOntology extends ModuleComposition {
+    readonly installed: true;
+    readonly ontology: OntologyIR;
+    readonly dynamic?: true;
+    readonly parameters: RuntimeInputs;
+}
+/** An ontology import selected on creation. Supply a contract to accept
+ * implementations of that ontology or an ID for a schema discovered on
+ * first open. Only the selected package receives the other inputs. */
+export function installedOntology<const C extends OntologyIR | string, const E extends RuntimeInputs = {}>(
     contract: C,
-    options?: AdapterOptions<E>
-): Adapted<
-    C extends string
-        ? { readonly ontology: OntologyIR & { readonly id: C }; readonly dynamic: true }
-        : { readonly ontology: C },
-    E & { readonly implementation: ReturnType<typeof adapterRelease> }
->;
-export function installedAdapter(
+    options?: { readonly imports: E & { readonly deployment?: never } }
+): {
+    readonly installed: true;
+    readonly ontology: C extends string ? OntologyIR & { readonly id: C } : C;
+    readonly parameters: E & { readonly deployment: ReturnType<typeof deploymentReference> };
+} & (C extends string ? { readonly dynamic: true } : {});
+export function installedOntology(
     contract: OntologyIR | string,
-    options?: AdapterOptions<RuntimeInputs>
-): AdapterModule {
-    if (options?.imports && Object.hasOwn(options.imports, "implementation"))
-        throw new TypeError("The installed adapter selects its implementation at instantiation.");
-    const fields = { ...options?.imports, implementation: adapterRelease() };
-    return adapterModule(contract, { installed: true }, { imports: fields });
+    options?: { readonly imports: RuntimeInputs }
+): InstalledOntology {
+    if (options && (!options.imports || Object.hasOwn(options.imports, "deployment")))
+        throw new TypeError("Supply a deployment reference when creating the ontology.");
+    return immutableDefinition({
+        ...providerContract(contract),
+        installed: true,
+        parameters: { ...options?.imports, deployment: deploymentReference() },
+    });
 }
 /** A storage name selects a host-provided implementation, never a URL or credentials. */
 export type StorageLayout =
@@ -250,6 +264,7 @@ export function owned<const IR extends OntologyIR, const S extends StorageLayout
 export function owned<
     const M extends ModuleNode & {
         readonly adapter?: never;
+        readonly installed?: never;
         readonly upstream?: never;
         readonly compose?: never;
         readonly storage?: never;
@@ -346,7 +361,7 @@ type Resource<T> = T extends ModuleContract
     : T extends { target: infer U extends OntologyIR }
       ? U
       : never;
-type Argument<T> = T extends EgressRequirement | { ir: { kind: "egressReference" } }
+type Argument<T> = T extends { ir: { kind: "egressReference" } }
     ? EgressBinding
     : T extends ModuleContract | { target: string | OntologyIR }
       ? ModuleProvider
@@ -371,7 +386,7 @@ export interface ModuleField extends FieldDef {
     readonly contract?: string;
     readonly range?: string;
     /** An omitted restriction passes on the installer's original grant. */
-    readonly limits?: EgressRequirement["limits"];
+    readonly limits?: EgressLimits;
 }
 /** Data for a registry or installation UI. It contains no build code, bound
  * services or credentials. Exports are open only for build-time helpers. */
@@ -594,6 +609,8 @@ export type ModuleNode = (
     | (Omit<OntologyImplementation, "functions" | "actionTypes"> & {
           readonly storage?: StorageLayout;
           readonly history?: OwnedHistory;
+          /** Per-instance handler grants are supplied by the creating action. */
+          readonly parameters?: RuntimeInputs;
           /** Inline code survives assembly. The source bundler must replace it before publishing. */
           readonly actionTypes?: Readonly<
               Record<
@@ -611,6 +628,7 @@ export type ModuleNode = (
           >;
       })
     | AdapterModule
+    | InstalledOntology
     | (PackagedModule & { readonly storage?: StorageLayout; readonly history?: OwnedHistory })
     | UpstreamModule
     | ComposedModule
@@ -668,7 +686,11 @@ type Slots<M> =
             : M extends { readonly ontology: infer O }
               ? OntologyReferenceTargets<O> | EgressReferenceTargets<O>
               : never);
-type Unbound<M> = Exclude<Slots<M>, M extends { readonly bindings: infer P } ? Keys<P> : never>;
+type Unbound<M> = Exclude<
+    Slots<M>,
+    | (M extends { readonly bindings: infer P } ? Keys<P> : never)
+    | (M extends { readonly parameters: infer P } ? Keys<P> : never)
+>;
 
 /** The same slot map drives partial provision, resolution and the loader.
  * An inferred slot can also carry an explicit version/contract. */
@@ -697,7 +719,7 @@ export function moduleSlots(node: ModuleNode) {
     for (const slot of fixed) {
         if (properties.has(slot))
             throw new TypeError("An egress property already declares binding " + slot + ".");
-        egress.add(slot);
+        if (!("parameters" in node && Object.hasOwn(node.parameters ?? {}, slot))) egress.add(slot);
     }
     for (const slot of egress)
         if (targets.has(slot) || Object.hasOwn(imports ?? {}, slot))

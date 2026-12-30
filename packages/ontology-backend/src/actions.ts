@@ -25,6 +25,7 @@ import type {
     Expression,
     OntologyIR,
     ObjectTypeDef,
+    ObjectEdit,
     TypeDef,
     QueryDocument,
 } from "@party-stack/ontology-spec";
@@ -415,63 +416,88 @@ export const executeAction = Effect.fn("Action.execute")(function* (options: Act
     // A prediction can describe a remote or opaque action. Never use one
     // to modify the authority, including during an atomic continuation.
     const program = options.prediction ? (action.prediction ?? action.program) : action.program;
-    for (const [index, step] of (program?.edits ?? []).entries()) {
-        let type: ObjectTypeDef | undefined;
-        let keys: Key[] = [];
-        if (step.kind === "createObject") type = ir.objectTypes.find((t) => t.name === step.value.objectType);
-        else {
-            const parameter = action.parameters.find((p) => p.name === step.value.object.name);
-            const target = parameter && getActionTargetType(ir, unwrapType(parameter.type).type);
-            type = target && ir.objectTypes.find((t) => t.name === target.objectType);
-            const value = parameters[step.value.object.name];
-            // A list target applies the step to each referenced object; an absent list changes nothing.
-            keys = target?.many
-                ? yield* Effect.forEach(Array.isArray(value) ? value : [], keyOf)
-                : [yield* keyOf(value)];
-        }
-        if (!type)
-            return yield* failure(
-                "Action program references an unknown object type.",
-                "InvalidConfiguration"
-            );
-        if (step.kind === "deleteObject") {
-            for (const key of keys) yield* tx.delete(type.name, key);
-            continue;
-        }
-        const changes = [];
-        for (const assignment of step.value.values) {
-            const value = yield* expressions.evaluate(assignment.value, [
-                "program",
-                "edits",
-                index,
-                ...assignment.property,
-            ]);
-            if (value === undefined) continue;
-            const target = targetType(ir, type, assignment.property);
-            if (target && expressions.grants && !expressions.grants.canWrite(target, value))
-                return yield* failure("The action cannot assign this ontology reference.", "Forbidden");
-            changes.push({
-                path: assignment.property,
-                value:
-                    value === null && target && resolveType(ir, target).kind === "optional"
-                        ? undefined
-                        : value,
-            });
-        }
-        if (step.kind === "updateObject") for (const key of keys) yield* tx.patch(type.name, key, changes);
-        else {
-            let value: Record<string, unknown> = {};
-            for (const change of changes) value = patchAtPath(value, change.path, change.value);
-            if (value[type.primaryKey] === undefined) {
-                const pk = type.properties.find((p) => p.name === type!.primaryKey);
-                if (!pk || unwrapValueType(ir, pk.type).kind !== "string") continue;
-                value[type.primaryKey] = `optimistic:${request.id}:${type.name}:${index}`;
+    const executeEdits = Effect.fnUntraced(function* (
+        edits: readonly ObjectEdit[],
+        path: readonly (number | string)[]
+    ): Effect.fn.Return<void, BackendError> {
+        for (const [index, step] of edits.entries()) {
+            if (step.kind === "if") {
+                // Use CASE's predicate semantics and evaluate it only once,
+                // even when an edit changes the object it reads.
+                const condition = yield* expressions.evaluate(step.value.condition, [
+                    "program",
+                    "edits",
+                    ...path,
+                    index,
+                    "condition",
+                ]);
+                const branch = (yield* scalar(() => booleanValue(condition))) ? "then" : "else";
+                yield* executeEdits(step.value[branch], [...path, index, branch]);
+                continue;
             }
-            const key = yield* keyOf(value[type.primaryKey]);
-            if (yield* tx.get(type.name, key)) return yield* failure("Object already exists.", "Conflict");
-            yield* tx.put(type.name, value);
+            let type: ObjectTypeDef | undefined;
+            let keys: Key[] = [];
+            if (step.kind === "createObject")
+                type = ir.objectTypes.find((t) => t.name === step.value.objectType);
+            else {
+                const parameter = action.parameters.find((p) => p.name === step.value.object.name);
+                const target = parameter && getActionTargetType(ir, unwrapType(parameter.type).type);
+                type = target && ir.objectTypes.find((t) => t.name === target.objectType);
+                const value = parameters[step.value.object.name];
+                // A list target applies the step to each referenced object; an absent list changes nothing.
+                keys = target?.many
+                    ? yield* Effect.forEach(Array.isArray(value) ? value : [], keyOf)
+                    : [yield* keyOf(value)];
+            }
+            if (!type)
+                return yield* failure(
+                    "Action program references an unknown object type.",
+                    "InvalidConfiguration"
+                );
+            if (step.kind === "deleteObject") {
+                for (const key of keys) yield* tx.delete(type.name, key);
+                continue;
+            }
+            const changes = [];
+            for (const assignment of step.value.values) {
+                const value = yield* expressions.evaluate(assignment.value, [
+                    "program",
+                    "edits",
+                    ...path,
+                    index,
+                    ...assignment.property,
+                ]);
+                if (value === undefined) continue;
+                const target = targetType(ir, type, assignment.property);
+                if (target && expressions.grants && !expressions.grants.canWrite(target, value))
+                    return yield* failure("The action cannot assign this ontology reference.", "Forbidden");
+                changes.push({
+                    path: assignment.property,
+                    value:
+                        value === null && target && resolveType(ir, target).kind === "optional"
+                            ? undefined
+                            : value,
+                });
+            }
+            if (step.kind === "updateObject")
+                for (const key of keys) yield* tx.patch(type.name, key, changes);
+            else {
+                let value: Record<string, unknown> = {};
+                for (const change of changes) value = patchAtPath(value, change.path, change.value);
+                if (value[type.primaryKey] === undefined) {
+                    const pk = type.properties.find((p) => p.name === type!.primaryKey);
+                    if (!pk || unwrapValueType(ir, pk.type).kind !== "string") continue;
+                    const position = [...path, index].join(".");
+                    value[type.primaryKey] = `optimistic:${request.id}:${type.name}:${position}`;
+                }
+                const key = yield* keyOf(value[type.primaryKey]);
+                if (yield* tx.get(type.name, key))
+                    return yield* failure("Object already exists.", "Conflict");
+                yield* tx.put(type.name, value);
+            }
         }
-    }
+    });
+    if (program) yield* executeEdits(program.edits, []);
     const mutator = options.mutators?.[request.name];
     const result = mutator
         ? yield* mutator(
