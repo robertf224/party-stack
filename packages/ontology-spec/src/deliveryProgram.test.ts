@@ -347,3 +347,18 @@ test("immediate, predictive and durable transactions serialize the same instruct
     expect(action.prediction).toEqual(instruction);
     expect(action).not.toHaveProperty("logic");
 });
+
+test("an empty prediction disables replay of a nonempty authoritative program", () => {
+    const ir = s.ontology({
+        objectTypes: { Card: s.objectType({ primaryKey: "id", properties: { id: s.string() } }) },
+        actionTypes: ({ createObject }) => ({
+            add: s.actionType({
+                parameters: { id: s.string() },
+                program: (p) => [createObject("Card", p)],
+                prediction: () => [],
+            }),
+        }),
+    });
+    expect(ir.actionTypes[0]?.prediction).toEqual({ kind: "atomic", edits: [] });
+    expect(ir.actionTypes[0]?.program?.edits).toHaveLength(1);
+});

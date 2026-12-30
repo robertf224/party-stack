@@ -628,7 +628,11 @@ function validateAction(
     for (const role of ["program", "prediction"] as const) {
         const body = action[role];
         if (body === undefined) continue;
-        if (body?.kind !== "atomic" || !Array.isArray(body.edits) || !body.edits.length) {
+        if (
+            body?.kind !== "atomic" ||
+            !Array.isArray(body.edits) ||
+            (role === "program" && !body.edits.length)
+        ) {
             errors.push({ message: "Expected a nonempty atomic program.", path: [...path, role] });
             continue;
         }

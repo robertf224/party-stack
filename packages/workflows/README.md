@@ -35,7 +35,9 @@ const activity = jobs.activity(app);
 
 Package the implementation with the ordinary module builder. A release contains the action's delivery graph, typed private state, two private receiver actions and a read projection. The host needs no workflow installation hook. Each delivery checks the submitting user's current access. The activity projection shows only that user's runs. A failed permission check can therefore prevent a later action from running.
 
-A committed start and its private acceptance record share a transaction. Each continuation owns one `wake` subscription. On a time boundary, a change to the waiting query or an expired lease, the delivery engine checks the current handle and version under the owner lock. It commits a replacement wake before running the instruction. Finishing removes the handle. Clients see only the activity projection.
+A committed start and its private acceptance record share a transaction. Each `WorkflowRun` owns a single private `next` subscription. On a time boundary, a change to the waiting query or an expired lease, the delivery engine checks the current handle and version under the owner lock. It replaces the subscription before running the instruction. Finishing clears the property. The runtime keeps the program counter, saved values and dispatch receipt in a private checkpoint with no independent wake.
+
+An application can use `programAction` to choose its own owner and policies. Both lifecycle actions accept `next` and save it to an optional subscription property. Exporting an action that removes the owner or clears the property retires the continuation in that same transaction. A late reply cannot restart the program. An external operation already sent can still take effect. The default workflow module exposes read access only. See the [reminder example](../ontology-host/src/atomic.test.ts).
 
 Use `when(condition, yes, no?)` for branches. Both callbacks describe instructions at build time. Only one path executes. A result is available after a join only if every incoming path provides it.
 

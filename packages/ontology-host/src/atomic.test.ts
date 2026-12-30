@@ -1,7 +1,7 @@
 import { it } from "@effect/vitest";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
-import { implementation, schema as s } from "@party-stack/ontology-spec";
-import { lookup, updateObject } from "@party-stack/ontology-spec/program";
+import { exportedOntology, programAction, implementation, schema as s } from "@party-stack/ontology-spec";
+import { deleteObject, lookup, updateObject } from "@party-stack/ontology-spec/program";
 import {
     and,
     eq,
@@ -204,3 +204,117 @@ it("rejects invalid edit targets, property types and effects while authoring", (
         })
     ).toThrow(/Only object edits/);
 });
+
+// This module has no workflow dependency and can choose its own public
+// operations. There is no privileged cancellation API.
+const record = {
+    id: s.string(),
+    requestedBy: s.optional(s.string()),
+    status: s.string(),
+    next: s.optional(s.subscription()),
+};
+const reminders = s.ontology({
+    id: "reminders",
+    user: s.string(),
+    objectTypes: { Reminder: s.objectType({ primaryKey: "id", properties: record }) },
+    actionTypes: ({ createObject, objectReference }) => ({
+        add: s.actionType({ parameters: record, program: (p) => [createObject("Reminder", p)] }),
+        update: s.actionType({
+            parameters: { ...record, id: objectReference("Reminder") },
+            program: ({ id, ...values }) => [updateObject(id, values)],
+        }),
+        discard: s.actionType({
+            parameters: { id: objectReference("Reminder") },
+            program: ({ id }) => [deleteObject(id)],
+        }),
+    }),
+    policy: {
+        objects: {
+            select: [
+                sub("reminders", {
+                    from: { source: { objectType: "Reminder" }, binding: "r" },
+                    where: eq(field("r", "requestedBy"), user()),
+                    select: ["id", "status"].map((k) => selectField(k, field("r", k))),
+                }),
+            ],
+        },
+        actions: [
+            {
+                actionType: "discard",
+                check: exists({
+                    from: { source: { objectType: "Reminder" }, binding: "r" },
+                    where: and(eq(field("r", "id"), input("id")), eq(field("r", "requestedBy"), user())),
+                }),
+            },
+        ],
+    },
+});
+const selection = { objectTypes: { Reminder: ["id", "status"] }, actionTypes: ["discard"] };
+const exported = exportedOntology(reminders, selection);
+const schedule = programAction(
+    {
+        name: "reminders",
+        state: implementation(reminders),
+        exports: selection,
+        receive: { accepted: "add", changed: "update" },
+    },
+    { receipt: "runId" }
+);
+const scheduled = implementation(ir, {
+    actionTypes: {
+        start: schedule(({ sleep, parameters, atomic }) => {
+            sleep(500);
+            atomic(({ updateObject }) => [updateObject(parameters.task, { status: "sent" })]);
+        }),
+    },
+});
+it.effect(
+    "a module deletes a waiting owner through its own policy without cancelling a sibling",
+    ({ expect }) =>
+        Effect.gen(function* () {
+            const host = yield* authenticatedHost();
+            yield* host.deploy("sandbox", decodeGraph(encodeGraph(build(scheduled))), session("owner"));
+            const binding = yield* host.bind("sandbox", ir);
+            const alice = yield* binding.get({ user: "alice" });
+            const bob = yield* binding.get({ user: "bob" });
+            const mine = yield* alice.openExport(exported);
+            const theirs = yield* bob.openExport(exported);
+            const submit = Effect.fnUntraced(function* (id: string) {
+                yield* alice.backend.applyAction({ id: "new-" + id, name: "add", parameters: { id } });
+                const receipt = yield* alice.backend.applyAction({
+                    id: "start-" + id,
+                    name: "start",
+                    parameters: { id, task: id },
+                });
+                return (receipt.result as { runId: string }).runId;
+            });
+            const first = yield* submit("a");
+            const second = yield* submit("b");
+            const rows = mine.backend.query(objectSubset("Reminder"));
+            const wait = Effect.fnUntraced(function* (expected: string, count: number) {
+                for (let i = 0; i < 200; i++) {
+                    const current = (yield* rows).rows;
+                    if (current.length === count && current.every((r) => r.value.status === expected))
+                        return current;
+                    yield* TestClock.adjust(0);
+                }
+                throw new Error("Expected " + count + " reminders in " + expected);
+            });
+            const waiting = yield* wait("sleeping", 2);
+            expect(waiting[0]!.value).not.toHaveProperty("next");
+            expect(mine.ir.actionTypes.map((t) => t.name)).toEqual(["discard"]);
+            const remove = { id: "discard-a", name: "discard", parameters: { id: first } };
+            expect((yield* Effect.result(theirs.backend.applyAction(remove)))._tag).toBe("Failure");
+            expect((yield* rows).rows).toHaveLength(2);
+            yield* mine.backend.applyAction(remove);
+            expect((yield* rows).rows.map((r) => r.key)).toEqual([second]);
+            yield* TestClock.adjust(500);
+            expect((yield* wait("completed", 1))[0]!.key).toBe(second);
+            yield* TestClock.adjust(60_000);
+            const tasks = yield* alice.backend.query(objectSubset("Task"));
+            expect(Object.fromEntries(tasks.rows.map((r) => [r.key, r.value.status]))).toEqual({
+                a: "open",
+                b: "sent",
+            });
+        }).pipe(Effect.provide(platform))
+);

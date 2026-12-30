@@ -6,10 +6,19 @@ import {
     CurrentUser,
     CurrentQueryAuthorization,
 } from "@party-stack/ontology-backend/policy";
+import { transactionMode, type Table, type TablesService } from "@party-stack/ontology-storage/tables";
 import { Clock, Effect } from "effect";
 import type { ActionRequest, OntologyBackendService } from "@party-stack/ontology-backend";
 import type { OwnedBackendService, QueryMaintenance } from "@party-stack/ontology-backend/owned";
 import type { OntologyIR } from "@party-stack/ontology-spec";
+
+// A local mutation checks delivery inside its writer and must serialize
+// with cancellation. An external action checks its grant in a read snapshot
+// immediately before handoff. It cannot upgrade that snapshot to a writer.
+export const readAtDispatch = <A extends object>(tables: TablesService, table: Table<A>, id: string) =>
+    Effect.flatMap(transactionMode(tables), (mode) =>
+        tables.get(table, id, { forUpdate: mode === "readwrite" })
+    );
 
 export type SubscriptionSource = {
     /** The service principal's authorized backend, for both reads and actions. */

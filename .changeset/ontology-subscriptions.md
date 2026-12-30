@@ -62,3 +62,5 @@ Use `once` for a single scheduled or query-triggered delivery. Durable action pr
 Use `makeSalesforceAdapter` from `@party-stack/salesforce-ontology/connect` to share one connection across metadata discovery and data access. Discovery reuses each sObject describe within a read. The Salesforce client reports failed or incomplete Composite batches. Missing or hidden actions can still be absent.
 
 Regenerate definitions and client code for the updated action IR. Replace `logic` with `program: { kind: "atomic", edits }`. Ordinary actions and durable programs now share the same atomic block. Use `prediction` for distinct client edits, including actions implemented by an adapter. Owned backends never execute a prediction as the authoritative program.
+
+The workflow and streaming examples now keep the next subscription on their own private object. A custom program activity can accept `next` in its two lifecycle actions and export a policy-controlled action that clears the subscription. Deleting an owner also cancels its pending work. The runtime checkpoints execution independently of the visible run history.

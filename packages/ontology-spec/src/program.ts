@@ -8,7 +8,6 @@ export { createOntology, instantiate, subscribe, user } from "./query/typed.js";
 
 /** Compile one shared instruction. Atomic edits never initiate external I/O. */
 export function atomicProgram(edits: readonly ObjectEdit[]): AtomicProgram {
-    if (!edits.length) throw new TypeError("An atomic block needs at least one edit.");
     return { kind: "atomic", edits: [...edits] };
 }
 

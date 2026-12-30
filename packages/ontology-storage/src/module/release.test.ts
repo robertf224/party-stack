@@ -340,3 +340,32 @@ test("a Wasm dependency is pinned with its handler and cannot change after verif
     for (const invalid of [[], ["not-wasm"], [empty, empty], ["AAAA"], [empty + "\n"]])
         expect(() => pack(invalid)).toThrow(/WebAssembly/);
 });
+
+test("a continuation and lifecycle actions stay private in the packaged contract", () => {
+    const input = s.ontology({
+        id: "posts",
+        objectTypes: {},
+        actionTypes: () => ({
+            submit: s.actionType({ parameters: {}, returnType: s.struct({ runId: s.string() }) }),
+        }),
+    });
+    const fields = { id: s.string(), next: s.optional(s.subscription()) };
+    const state = makeImplementation(
+        s.ontology({
+            id: "activity",
+            objectTypes: { Receipt: s.objectType({ primaryKey: "id", properties: fields }) },
+            actionTypes: ({ createObject }) => ({
+                save: s.actionType({ parameters: fields, program: (p) => [createObject("Receipt", p)] }),
+            }),
+        })
+    );
+    const make = (exports: ProgramActivity["exports"], changed?: string) => {
+        const run = testAction({ state, name: "posts", exports, receive: { accepted: "save", changed } });
+        return buildModule(
+            makeImplementation(input, { actionTypes: { submit: run(({ sleep }) => sleep(100)) } })
+        );
+    };
+    expect(() => make({ objectTypes: { Receipt: ["id"] } })).toThrow(/both lifecycle/i);
+    expect(() => make({ objectTypes: ["Receipt"] }, "save")).toThrow(/continuation must be private/i);
+    expect(() => make({ actionTypes: ["save"] }, "save")).toThrow(/receivers must be private/i);
+});

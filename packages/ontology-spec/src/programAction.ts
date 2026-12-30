@@ -1,6 +1,7 @@
 import * as s from "./author.js";
 import { type DeliveryPlan } from "./delivery.js";
 import { checkArguments } from "./invocations.js";
+import { handleTypes, resolveType } from "./utils/types.js";
 import type { ModuleExports } from "./composition.js";
 import type { ProgramScope } from "./deliveryProgram.js";
 import type { OntologyIR } from "./ir/index.js";
@@ -8,13 +9,15 @@ import type { OntologyDefinition } from "./model.js";
 import type { OntologyImplementation } from "./module.js";
 
 /** Private state is an ordinary, independently versioned ontology. Only the
- * selected read contract is addressable. A callback can edit its own state
+ * selected contract is addressable. A callback can edit its own state
  * through portable actions. No callback receives the parent's transaction. */
 export interface ProgramActivity {
     readonly name: string;
     readonly state?: Pick<OntologyImplementation, "ontology" | "version" | "indexes" | "migrations">;
-    readonly exports?: Pick<ModuleExports, "objectTypes">;
-    /** Action parameters select fields of the delivery event by name. */
+    readonly exports?: Pick<ModuleExports, "objectTypes" | "actionTypes">;
+    /** Action parameters select fields of the delivery event by name.
+     * Accept `next` in both lifecycle actions to store the continuation on
+     * the run object. Deleting it or clearing the property stops delivery. */
     readonly receive?: {
         readonly accepted?: string;
         readonly changed?: string;
@@ -99,7 +102,7 @@ export function validateActivityReceiver(ir: OntologyIR, handler: string, batch 
     if (batch && items?.kind !== "list") throw new TypeError("A batch receiver must accept a list of items.");
     const available: Readonly<Record<string, { ir: import("./ir/index.js").TypeDef }>> = batch
         ? { ...deliveryBatchFields, items: { ir: items! } }
-        : deliveryFields;
+        : { ...deliveryFields, next: s.optional(s.subscription()) };
     const fields = new Map(
         action.parameters.map(({ name }) => {
             if (!Object.hasOwn(available, name)) throw new TypeError("Unknown event parameter " + name + ".");
@@ -107,4 +110,38 @@ export function validateActivityReceiver(ir: OntologyIR, handler: string, batch 
         })
     );
     checkArguments(ir, action.parameters, fields);
+}
+
+/** A private activity can store the next subscription on its own record.
+ * Its only handle is the queue's owner. Infer the slot from the schema,
+ * just as for ordinary subscription properties. */
+export function activityOwner({ state, receive }: ProgramActivity) {
+    if (!state) return;
+    const ir = state.ontology;
+    const named = new Map(ir.types.map((t) => [t.name, t.type]));
+    let owner: { objectType: string; property: string } | undefined;
+    for (const object of ir.objectTypes) {
+        for (const field of object.properties) {
+            if (!Array.from(handleTypes(field.type, named)).some((t) => t.kind === "subscription")) continue;
+            const type = resolveType(ir, field.type);
+            const pk = object.properties.find((p) => p.name === object.primaryKey);
+            if (
+                owner ||
+                !pk ||
+                resolveType(ir, pk.type).kind !== "string" ||
+                type.kind !== "optional" ||
+                resolveType(ir, type.value.type).kind !== "subscription"
+            )
+                throw new TypeError(
+                    "A delivery needs a single optional subscription on a string-keyed owner."
+                );
+            owner = { objectType: object.name, property: field.name };
+        }
+    }
+    for (const handler of [receive?.accepted, receive?.changed]) {
+        const parameters = ir.actionTypes.find((a) => a.name === handler)?.parameters;
+        if (!!owner !== !!parameters?.some((p) => p.name === "next"))
+            throw new TypeError("Both lifecycle actions must save the next subscription on its owner.");
+    }
+    return owner;
 }

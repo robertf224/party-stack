@@ -8,13 +8,13 @@ import {
 import { updateObject } from "@party-stack/ontology-spec/program";
 import { user, eq as equals, queryBuilder } from "@party-stack/ontology-spec/query";
 import { user as viewer, eq, field, literal, selectField, sub } from "@party-stack/ontology-spec/query/ir";
-import { workflowRun } from "@party-stack/workflows";
 
 // The agent owns its output. There is no client-facing action to append
 // arbitrary text on behalf of the assistant.
 const id = s.string();
 const requestedBy = s.optional(s.string());
 const turn = { id, requestedBy, status: s.string(), failure: s.optional(s.string()) };
+const pending = { ...turn, next: s.optional(s.subscription()) };
 const packet = { batchId: id, id, requestedBy, offset: s.integer(), items: s.list(s.string()) };
 const mine = (name: string, objectType: string, shape: object, owner = "requestedBy") =>
     sub(name, {
@@ -26,20 +26,20 @@ const answers = s.ontology({
     id: "assistant.output",
     user: id,
     objectTypes: {
-        Turn: s.objectType({ primaryKey: "id", properties: turn }),
+        Turn: s.objectType({ primaryKey: "id", properties: pending }),
         TextBatch: s.objectType({ primaryKey: "batchId", properties: packet }),
     },
     actionTypes: ({ createObject, objectReference }) => ({
-        start: s.actionType({ parameters: turn, program: (p) => [createObject("Turn", p)] }),
+        start: s.actionType({ parameters: pending, program: (p) => [createObject("Turn", p)] }),
         progress: s.actionType({
-            parameters: { ...turn, id: objectReference("Turn") },
+            parameters: { ...pending, id: objectReference("Turn") },
             program: ({ id, ...changes }) => [updateObject(id, changes)],
         }),
         append: s.actionType({ parameters: packet, program: (p) => [createObject("TextBatch", p)] }),
     }),
     policy: { objects: { select: [mine("turns", "Turn", turn), mine("text", "TextBatch", packet)] } },
 });
-const selection = { objectTypes: ["Turn", "TextBatch"] };
+const selection = { objectTypes: { Turn: Object.keys(turn), TextBatch: Object.keys(packet) } };
 export const output = exportedOntology(answers, selection);
 const reply = programAction(
     {
@@ -66,7 +66,7 @@ export const chat = s.ontology({
             parameters: { id, text: s.string() },
             program: (p) => [createObject("Article", { ...p, owner: user<string>() })],
         }),
-        ask: s.actionType({ parameters: question, returnType: workflowRun() }),
+        ask: s.actionType({ parameters: question, returnType: s.struct({ runId: id }) }),
     }),
     functions: {
         lookup: s.functionSignature({ parameters: { topic: id }, returnType: s.string() }),

@@ -937,7 +937,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
     // Resolving defaults alone doesn't predict the result of the action.
     const predictors = new Set(options.customActions);
     for (const action of options.ir.actionTypes)
-        if (action.prediction ?? action.program) predictors.add(action.name);
+        if ((action.prediction ?? action.program)?.edits.length) predictors.add(action.name);
     const encryptedProperties = new Map<string, readonly string[]>();
     const rowReaders = new Map<string, RowReader>();
     yield* Effect.sync(() => {

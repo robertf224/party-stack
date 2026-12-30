@@ -1205,3 +1205,102 @@ it.effect(
             }).pipe(Effect.provideService(Runtime, runtime));
         })
 );
+
+it.effect(
+    "transferring a wake to module state preserves the exact handle and deletion retires the lease",
+    ({ expect }) =>
+        Effect.gen(function* () {
+            const { open } = yield* fixture();
+            const runtime = yield* open;
+            yield* Effect.gen(function* () {
+                const scope = workflowScope("external-owner", ontology);
+                const definition = { program: review("received"), contract: "v1" };
+                const prior = yield* Effect.scoped(
+                    Effect.gen(function* () {
+                        const old = yield* workflowStore(scope);
+                        yield* old.add(
+                            "v1",
+                            definition,
+                            "first",
+                            "input",
+                            input.parameters,
+                            undefined,
+                            "alice",
+                            12345
+                        );
+                        const row = yield* old.database.storage.read((tx) => tx.get("WorkflowRun", "first"));
+                        return row?.wake as { subscriptionId: string };
+                    })
+                );
+                expect(prior.subscriptionId).toBeTruthy();
+                const schema = s.ontology({
+                    id: "letters",
+                    objectTypes: {
+                        Letter: s.objectType({
+                            primaryKey: "id",
+                            properties: { id: s.string(), ready: s.optional(s.subscription()) },
+                        }),
+                    },
+                });
+                const install = Effect.gen(function* () {
+                    const backend = yield* (yield* deploy(buildModule({ ontology: schema }), {
+                        namespace: "letters",
+                    })).open;
+                    const store = yield* workflowStore(
+                        scope,
+                        (_, event) =>
+                            backend.storage.inTransaction((tx) =>
+                                tx.put("Letter", { id: event.id, ready: event.wake })
+                            ),
+                        undefined,
+                        { backend, objectType: "Letter", property: "ready" }
+                    );
+                    const read = backend.storage.read((tx) => tx.get("Letter", "first"));
+                    return { backend, store, read };
+                });
+                yield* Effect.scoped(
+                    Effect.gen(function* () {
+                        const { store, read } = yield* install;
+                        expect(yield* read).toEqual({ id: "first", ready: prior });
+                        expect(
+                            yield* store.database.storage.read((tx) => tx.get("WorkflowRun", "first"))
+                        ).not.toHaveProperty("wake");
+                        expect(yield* store.state("first")).toMatchObject({ deadline: 12345 });
+                    })
+                );
+                yield* TestClock.adjust(12345);
+                yield* Effect.scoped(
+                    Effect.gen(function* () {
+                        const { backend, store, read } = yield* install;
+                        const claim = yield* store.claim({ id: "first", version: 0 }, prior.subscriptionId);
+                        expect(claim?.run.step).toBe(0);
+                        const check = store.check!("first", claim!.run.version);
+                        // An external action authorizes on a read snapshot. A local
+                        // mutation checks the same lease under its writer lock.
+                        yield* backend.storage.read(() => check);
+                        yield* backend.storage.transaction(() => check);
+                        expect((yield* read)?.ready).not.toEqual(prior);
+                        const drop = backend.storage.transaction((tx) => tx.delete("Letter", "first"));
+                        const rollback = yield* Effect.result(
+                            backend.storage.transaction((tx) =>
+                                tx.delete("Letter", "first").pipe(Effect.andThen(Effect.fail("rollback")))
+                            )
+                        );
+                        expect(rollback._tag).toBe("Failure");
+                        expect(yield* store.state("first")).toMatchObject({ status: "running" });
+                        yield* drop;
+                        expect(yield* Effect.isFailure(backend.storage.read(() => check))).toBe(true);
+                        expect(yield* Effect.isFailure(backend.storage.transaction(() => check))).toBe(true);
+                        expect(yield* store.state("first")).toBeUndefined();
+                        expect(yield* store.definition("v1")).toBeUndefined();
+                        expect(yield* store.update({ ...claim!.run, status: "completed" })).toBe(false);
+                        expect(yield* read).toBeUndefined();
+                    })
+                );
+                const { store } = yield* install;
+                expect(store.initial?.active).toBe(0);
+                yield* TestClock.adjust(60_000);
+                expect(yield* store.due).toEqual([]);
+            }).pipe(Effect.provideService(Runtime, runtime));
+        })
+);

@@ -15,16 +15,17 @@ export const workflowRun = () => s.struct({ runId: s.string() });
 // The application decides which fields and which viewers get an activity
 // feed. Neither the host nor the delivery queue knows about WorkflowRun.
 const fields = Object.keys(properties) as (keyof typeof properties)[];
+const record = { ...properties, next: s.optional(s.subscription()) };
 const ontology = s.ontology({
     ...contract,
-    objectTypes: { WorkflowRun: s.objectType({ primaryKey: "id", properties }) },
+    objectTypes: { WorkflowRun: s.objectType({ primaryKey: "id", properties: record }) },
     actionTypes: ({ createObject, objectReference }) => ({
         accept: s.actionType({
-            parameters: properties,
+            parameters: record,
             program: (event) => [createObject("WorkflowRun", event)],
         }),
         progress: s.actionType({
-            parameters: { ...properties, id: objectReference("WorkflowRun") },
+            parameters: { ...record, id: objectReference("WorkflowRun") },
             program: ({ id, ...changes }) => [updateObject(id, changes)],
         }),
     }),

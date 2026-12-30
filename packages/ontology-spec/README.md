@@ -85,7 +85,7 @@ Programs compile to an atomic block of object edits. The callback supplies `crea
 and `objectReference`. Import `updateObject` and `deleteObject` from the program entry.
 An owned backend executes `program`. A replica uses `prediction` when present and
 otherwise uses `program`. Supply a separate prediction for an externally implemented
-action or when the server does more than the client can predict. Policy projection publishes only visible
+action or when the server does more than the client can predict. To disable speculative edits for one action, return `[]` from its `prediction`. Policy projection publishes only visible
 edits as a prediction. Low-level tools use `{ kind: "atomic", edits: [...] }` for both.
 
 Generated union constructors are named after their union. Use `Type.list(Type.string())`,

@@ -1,6 +1,7 @@
 import { type BackendError, type BackendErrorKind } from "@party-stack/ontology-backend";
 import {
     deploy,
+    type OwnedBackendService,
     type OwnedReadTransaction,
     type OwnedStorageTransaction,
 } from "@party-stack/ontology-backend/owned";
@@ -13,7 +14,14 @@ import { Clock, Effect } from "effect";
 import { Temporal } from "temporal-polyfill";
 import { deliveryIndex, type Activation } from "./deliveryIndex.js";
 import { fingerprint } from "./identity.js";
-import { records, executionRelease, previousExecution, type Execution, type Source } from "./ledger.js";
+import {
+    records,
+    checkpointRelease,
+    executionRelease,
+    previousExecution,
+    type Execution,
+    type Source,
+} from "./ledger.js";
 import type { Dispatch } from "./delivery.js";
 import type { Submission } from "./events.js";
 import type { DeliveryPlan, Subscription } from "@party-stack/ontology-spec";
@@ -90,7 +98,7 @@ const itemId = (run: Run, index: number) => JSON.stringify([run.id, run.step, in
 // dispatch marker are checkpointed together in the private receipt ledger.
 type Continuation = Pick<Run, "user" | "attempt" | "values" | "started" | "dispatch" | "batch" | "result">;
 const instant = (ms: number) => Temporal.Instant.fromEpochMilliseconds(ms);
-const finished = (run: Run) =>
+const finished = (run: Pick<Run, "status">) =>
     run.status === "completed" || run.status === "failed" || run.status === "uncertain";
 function resumeData(run: Run): Continuation {
     return finished(run)
@@ -170,6 +178,11 @@ export const installedDeliveries = (scope: string) =>
     Effect.flatMap(address(scope), ({ tables, namespace }) => hasOntologyStorage(tables, namespace));
 
 const initialized = Table.make<boolean>({ name: "party-stack:subscription:initialized" });
+export interface ContinuationOwner {
+    readonly backend: OwnedBackendService;
+    readonly objectType: string;
+    readonly property: string;
+}
 export type Receive = (
     kind: "accepted" | "changed" | "batch",
     event: Readonly<Record<string, unknown>>
@@ -180,22 +193,45 @@ export type DeliveryStore = Effect.Success<ReturnType<typeof deliveryStore>>;
 export const deliveryStore = Effect.fn("Delivery.store")(function* (
     scope: string,
     receive?: Receive,
-    resume?: Resume
+    resume?: Resume,
+    owner?: ContinuationOwner
 ) {
     const { tables, namespace, partition } = yield* address(scope);
     // Keep the execution ledger private. Its module has its own schema
     // and upgrade fence but enlists in the domain's existing transaction.
-    const installation = yield* deploy(executionRelease, {
+    const installation = yield* deploy(owner ? checkpointRelease : executionRelease, {
         namespace,
         adopt: [previousExecution.revision],
         history: { maxCommits: 0 },
     });
     const database = yield* installation.open;
     const { storage } = database;
-    const wakes = yield* deliveryIndex(database, {
+    // Hosted code supplies ordinary receiver actions. The engine supplies
+    // the next unforgeable subscription, never the saved inputs or grants.
+    const wakes = yield* deliveryIndex(owner?.backend ?? database, {
         partition,
-        objectType: records.receipt,
-        property: "wake",
+        objectType: owner?.objectType ?? records.receipt,
+        property: owner?.property ?? "wake",
+        detached: owner ? (id) => retire(id, true) : undefined,
+    });
+    const currentHandle = (row: Execution) =>
+        owner
+            ? owner.backend.storage.read((tx) =>
+                  Effect.map(
+                      tx.get(owner.objectType, row.id),
+                      (value) => value?.[owner.property] as Subscription | undefined
+                  )
+              )
+            : Effect.succeed(row.wake);
+    const save = (tx: OwnedStorageTransaction, row: Execution) => {
+        if (!owner) return tx.put(records.receipt, row);
+        const { wake: _, ...checkpoint } = row;
+        return tx.put(records.receipt, checkpoint);
+    };
+    const notify = Effect.fnUntraced(function* (kind: "accepted" | "changed", row: Execution) {
+        if (receive) yield* receive(kind, row);
+        if (owner && (yield* currentHandle(row))?.subscriptionId !== row.wake?.subscriptionId)
+            return yield* invalid("The receiver did not store the next subscription.");
     });
     const initial = yield* storage.read(readSource);
     if (initial && !initial.adopted)
@@ -223,7 +259,7 @@ export const deliveryStore = Effect.fn("Delivery.store")(function* (
                               row.status === "running"
                           )
                         : undefined;
-                    yield* tx.put(records.receipt, { ...row, ...(wake && { wake }), continuation });
+                    yield* save(tx, { ...row, ...(wake && { wake }), continuation });
                 }
                 yield* tx.put(records.source, { ...source, adopted: true });
             })
@@ -231,26 +267,35 @@ export const deliveryStore = Effect.fn("Delivery.store")(function* (
     // A previous installation can predate the private state projection.
     // Seed it exactly once from retained receipts. Taking the source lock
     // serializes admission with this first installation, including retries.
-    if (receive && !(yield* tables.get(initialized, partition))) {
+    const marker = owner ? JSON.stringify([partition, owner.objectType, owner.property]) : partition;
+    if (receive && !(yield* tables.get(initialized, marker))) {
         yield* storage.transaction((tx) =>
             Effect.gen(function* () {
                 yield* lockSource(tx);
-                if (yield* tables.get(initialized, partition, { forUpdate: true })) return;
+                if (yield* tables.get(initialized, marker, { forUpdate: true })) return;
                 if (yield* tx.get(records.source, "domain")) {
-                    for (const row of yield* tx.loadSubset(records.receipt, {}))
-                        yield* receive("accepted", row.value as Execution);
+                    const projected = owner && (yield* tables.get(initialized, partition));
+                    for (const { value } of yield* tx.loadSubset(records.receipt, {})) {
+                        const row = value as Execution;
+                        const wake =
+                            owner && !finished(row) ? yield* wakes.existing(row.id, row.version) : row.wake;
+                        yield* notify(projected ? "changed" : "accepted", { ...row, wake });
+                    }
                 }
-                yield* tables.put(initialized, partition, true);
+                yield* tables.put(initialized, marker, true);
             })
         );
     }
     const retrieve = Effect.fnUntraced(function* (
         value: Record<string, unknown> | undefined,
-        locked: boolean
+        locked: boolean,
+        expected?: string
     ) {
         if (!value) return;
         const row = value as Execution;
-        const slot = row.wake ? yield* wakes.read(row.id, row.wake, row.version, locked) : undefined;
+        const wake = finished(row) ? undefined : yield* currentHandle(row);
+        if (expected !== undefined && expected !== wake?.subscriptionId) return;
+        const slot = finished(row) ? undefined : yield* wakes.read(row.id, wake, row.version, locked);
         return decode(row, slot);
     });
     const readRun = (tx: OwnedReadTransaction, id: string) =>
@@ -262,8 +307,8 @@ export const deliveryStore = Effect.fn("Delivery.store")(function* (
     const persist = Effect.fnUntraced(function* (tx: OwnedStorageTransaction, run: Run, accepted = false) {
         const wake = finished(run) ? undefined : yield* wakes.arm(run.id, run, run.status === "running");
         const record = encode(run, yield* Clock.currentTimeMillis, wake);
-        yield* tx.put(records.receipt, record);
-        if (receive) yield* receive(accepted ? "accepted" : "changed", record);
+        yield* save(tx, record);
+        yield* notify(accepted ? "accepted" : "changed", record);
     });
     const add = Effect.fnUntraced(function* (
         program: string,
@@ -327,12 +372,17 @@ export const deliveryStore = Effect.fn("Delivery.store")(function* (
     // Deleting the owner removes the exact same receipt and membership
     // that dispatch would claim. Join the owner's transaction, including
     // retirement initiated by the destination action itself.
-    const retire = (id: string) =>
+    const retire = (id: string, detached = false): Effect.Effect<void, BackendError> =>
         storage.inTransaction((tx) =>
             Effect.gen(function* () {
                 const current = yield* lockSource(tx);
-                const run = yield* locked(tx, id);
-                if (!run) return;
+                const row = (yield* tx.get(records.receipt, id, { forUpdate: true })) as
+                    | Execution
+                    | undefined;
+                // A terminal receiver clears its own property. Its checkpoint
+                // has already committed the outcome and released the claim.
+                if (!row || (detached && finished(row))) return;
+                const run = decode(row);
                 if (run.batch)
                     for (let i = run.batch.index; i < run.batch.count; i++)
                         yield* tx.delete(records.item, itemId(run, i));
@@ -345,15 +395,14 @@ export const deliveryStore = Effect.fn("Delivery.store")(function* (
                 }
             })
         );
-    // Compare the exact handle under the owner lock. In particular, a
-    // lease renewal can replace a handle without changing its version.
+    // Compare the current handle under the owner lock. Heartbeats can
+    // also extend a lease, so always re-read the actual due time.
     const claim = (row: { id: string; version: number }, delivery: string) =>
         storage.transaction((tx) =>
             Effect.gen(function* () {
                 const current = yield* tx.get(records.receipt, row.id, { forUpdate: true });
-                if (!delivery || (current as Execution | undefined)?.wake?.subscriptionId !== delivery)
-                    return;
-                const prior = yield* retrieve(current, true);
+                if (!delivery) return;
+                const prior = yield* retrieve(current, true, delivery);
                 if (!prior || prior.version !== row.version) return;
                 const ms = yield* Clock.currentTimeMillis;
                 if (prior.deadline === undefined || prior.deadline > ms) return;
@@ -484,8 +533,9 @@ export const deliveryStore = Effect.fn("Delivery.store")(function* (
                     });
                 const now = yield* Clock.currentTimeMillis;
                 if (prior.deadline === undefined || prior.deadline - now <= 30_000) {
-                    const wake = yield* wakes.arm(prior.id, { ...prior, deadline: now + 60_000 }, true);
-                    yield* tx.put(records.receipt, encode(prior, now, wake));
+                    // Renewal changes only the physical lease. It cannot
+                    // advance the program or replace the owner's handle.
+                    yield* wakes.renew(prior.id, prior.version, now + 60_000);
                 }
                 return true;
             })
@@ -494,6 +544,7 @@ export const deliveryStore = Effect.fn("Delivery.store")(function* (
         storage.read((tx) => Effect.map(tx.get(type, id), (row) => row?.payload as A | undefined));
     return {
         due,
+        check: owner ? wakes.check : undefined,
         recover,
         emit: (run: Run, offset: number, items: readonly unknown[]) => retain(run, { offset, items }),
         renew: (run: Run) => retain(run),

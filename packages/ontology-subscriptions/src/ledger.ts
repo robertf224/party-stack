@@ -129,6 +129,20 @@ export const previousExecution = revisionOf(legacyExecution);
 // Old executions embedded the lease, interests and incoming writes in
 // the continuation. Keep them through the schema switch until the adoption
 // transaction can issue real handles. New executions never write this field.
+const receipt = {
+    ...properties,
+    version: s.double(),
+    program: details.program,
+    input: details.input,
+    continuation: details.continuation,
+    legacySchedule: s.optional(
+        s.struct({
+            at: s.optional(s.timestamp()),
+            interests: details.interests,
+            dirty: details.dirty,
+        })
+    ),
+};
 const layout = {
     ...contract,
     objectTypes: {
@@ -140,19 +154,8 @@ const layout = {
         WorkflowRun: s.objectType({
             primaryKey: "id",
             properties: {
-                ...properties,
-                version: s.double(),
+                ...receipt,
                 wake: s.optional(s.subscription()),
-                program: details.program,
-                input: details.input,
-                continuation: details.continuation,
-                legacySchedule: s.optional(
-                    s.struct({
-                        at: s.optional(s.timestamp()),
-                        interests: details.interests,
-                        dirty: details.dirty,
-                    })
-                ),
             },
         }),
     },
@@ -166,7 +169,7 @@ export const previousLedger = s.ontology({
     ...layout,
     actionTypes: { resume: s.actionType({ parameters: { id: s.string(), version: s.double() } }) },
 });
-export const executionOntology = s.ontology({
+const ledger = {
     ...layout,
     objectTypes: {
         ...layout.objectTypes,
@@ -176,6 +179,16 @@ export const executionOntology = s.ontology({
             // owner-bound receipts participate in reference counting.
             properties: { id: s.string(), payload: s.unknown(), owners: s.optional(s.double()) },
         }),
+    },
+} as const;
+export const executionOntology = s.ontology(ledger);
+// There is exactly one subscription per continuation. When an application
+// owns it, its receipt is a checkpoint, never another scheduled object.
+const checkpointOntology = s.ontology({
+    ...ledger,
+    objectTypes: {
+        ...ledger.objectTypes,
+        WorkflowRun: s.objectType({ primaryKey: "id", properties: receipt }),
     },
 });
 const migrations = [
@@ -211,5 +224,16 @@ export const executionRelease = buildModule(
     implementation(executionOntology, {
         migrations,
         indexes: ({ ordered }) => ({ byUser: ordered("WorkflowRun", (r) => [r.requestedBy]) }),
+    })
+);
+
+export const checkpointRelease = buildModule(
+    implementation(checkpointOntology, {
+        migrations: [
+            ...migrations,
+            generateMigration(executionOntology, checkpointOntology, {
+                objects: { WorkflowRun: ({ wake: _, ...row }) => row },
+            }),
+        ] as const,
     })
 );

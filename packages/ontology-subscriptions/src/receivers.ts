@@ -34,6 +34,7 @@ import {
     invalid,
     type Definition,
     type DeliveryStore,
+    type ContinuationOwner,
     type Receive,
     type Claim,
     deliveryStore,
@@ -127,7 +128,7 @@ export const deliveryScope = (identity: string, ir: OntologyIR) => fingerprint([
  * A caller can close this scope at any instruction and reopen from durable state. */
 export const activateDeliveries = Effect.fn("Delivery.activate")(function* (
     options: DeliveryOptions | HostedDeliveries,
-    projection?: { readonly receive?: Receive; readonly retired: boolean }
+    projection?: { readonly owner?: ContinuationOwner; readonly receive?: Receive; readonly retired: boolean }
 ): Effect.fn.Return<
     { runner: DeliveryRunner; store: DeliveryStore },
     BackendError | RuntimeError | OntologyStorageError,
@@ -167,7 +168,12 @@ export const activateDeliveries = Effect.fn("Delivery.activate")(function* (
     };
     const revisionOf = ({ contract, program, functions }: Definition) =>
         fingerprint(functions ? [contract, program, functions] : [contract, program]);
-    const store: DeliveryStore = yield* deliveryStore(scope, projection?.receive, (lease) => resume(lease));
+    const store: DeliveryStore = yield* deliveryStore(
+        scope,
+        projection?.receive,
+        (lease) => resume(lease),
+        projection?.owner
+    );
     const cache = new Map<string, Plan>();
     const start: DeliveryRunner["start"] = (program, request) =>
         Effect.gen(function* () {
@@ -542,7 +548,7 @@ export const activateDeliveries = Effect.fn("Delivery.activate")(function* (
                 { id, name, parameters },
                 run.dispatch && marker,
                 owner,
-                hosted ? options.guard?.(run.id) : undefined
+                hosted ? (options.guard?.(run.id) ?? store.check?.(run.id, run.version)) : undefined
             )
         );
         if (reply._tag === "Failure") return yield* failed(running, reply.failure, undefined, !!run.dispatch);

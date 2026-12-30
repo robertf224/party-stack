@@ -2,6 +2,7 @@ import {
     Type,
     analyzeDelivery,
     validateActivityReceiver,
+    activityOwner,
     declaredEgress,
     actionEgress,
     usesActionState,
@@ -260,7 +261,10 @@ const activity = Schema.Struct({
     ),
     exports: Schema.optional(
         Schema.Struct({
-            objectTypes: Schema.Union([Schema.Array(text), Schema.Record(text, Schema.Array(text))]),
+            objectTypes: Schema.optional(
+                Schema.Union([Schema.Array(text), Schema.Record(text, Schema.Array(text))])
+            ),
+            actionTypes: Schema.optional(Schema.Array(text)),
         })
     ),
     receive: Schema.optional(
@@ -372,7 +376,7 @@ function validateEgress(
 }
 
 /** A private installation is data. A receiver may only update its own
- * ontology through portable actions and publish an explicit read projection. */
+ * ontology through portable actions and publish an explicit projection. */
 export function readActivity(source: JavaScriptArtifact): ProgramActivity {
     if (typeof source !== "string") throw new TypeError("Expected a private program artifact.");
     const definition = Schema.decodeUnknownSync(activity, strict)(decodeValue(source)) as ProgramActivity;
@@ -385,7 +389,19 @@ export function readActivity(source: JavaScriptArtifact): ProgramActivity {
     const ir = state.ontology;
     if (!ir.id || ir.functions.length || referenceTargets(ir).size || egressTargets(ir).size)
         throw new TypeError("A private receiver must be a closed, transactional ontology.");
-    if (selection) exportedOntology(ir, selection);
+    const owner = activityOwner(definition);
+    if (selection) {
+        const surface = exportedOntology(ir, selection);
+        if (surface.actionTypes.some((a) => Object.values(receive ?? {}).includes(a.name)))
+            throw new TypeError("Lifecycle receivers must be private.");
+        if (
+            owner &&
+            surface.objectTypes.some(
+                (t) => t.name === owner.objectType && t.properties.some((p) => p.name === owner.property)
+            )
+        )
+            throw new TypeError("A continuation must be private.");
+    }
     for (const [kind, handler] of Object.entries(receive ?? {}))
         validateActivityReceiver(ir, handler, kind === "batch");
     buildModule(state);

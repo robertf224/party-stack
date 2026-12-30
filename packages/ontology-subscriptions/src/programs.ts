@@ -12,6 +12,7 @@ import {
     receiptScope,
 } from "@party-stack/ontology-backend/policy";
 import {
+    activityOwner,
     analyzeDelivery,
     exportedOntology,
     type ModuleRelease,
@@ -31,7 +32,7 @@ import { Table } from "@party-stack/ontology-storage/tables";
 import { Runtime } from "@party-stack/runtime";
 import { Effect, Context } from "effect";
 import { deliverPrivate } from "./delivery.js";
-import { invalid, type Receive, type Run } from "./deliveryStore.js";
+import { invalid, type ContinuationOwner, type Receive, type Run } from "./deliveryStore.js";
 import { fingerprint } from "./identity.js";
 import {
     activateDeliveries,
@@ -74,7 +75,9 @@ function callbacks(activity: ProgramActivity, backend: OwnedBackendService): Rec
         if (!handler) return Effect.void;
         // Omission in an action preserves the old property. A lifecycle
         // event is a snapshot, so an absent optional field must clear it.
-        const parameters = Object.fromEntries(handler.fields.map((key) => [key, event[key] ?? null]));
+        const parameters = Object.fromEntries(
+            handler.fields.map((key) => [key, event[key === "next" ? "wake" : key] ?? null])
+        );
         return deliverPrivate(backend, { id: crypto.randomUUID(), name: handler.name, parameters });
     };
 }
@@ -224,6 +227,7 @@ export function preparePrograms(input: ModuleRelease, environments?: HostedDeliv
             const scope = deliveryScope(identity, ir);
             const storeKey = fingerprint([runtime.owner, runtime.namespace, scope]);
             let receive: Receive | undefined;
+            let owner: ContinuationOwner | undefined;
             if (state) {
                 const installation = yield* deploy(buildModule(state), {
                     namespace: "component-" + storeKey,
@@ -231,6 +235,8 @@ export function preparePrograms(input: ModuleRelease, environments?: HostedDeliv
                 });
                 const backend = yield* installation.open;
                 receive = callbacks(activity, backend);
+                const slot = activityOwner(activity);
+                if (slot) owner = { backend, ...slot };
                 if (activity.exports)
                     outputs.push({
                         backend,
@@ -248,7 +254,7 @@ export function preparePrograms(input: ModuleRelease, environments?: HostedDeliv
                     environments,
                     prepareAtomic,
                 },
-                { receive, retired: !declared.has(name) }
+                { receive, owner, retired: !declared.has(name) }
             );
             if (!declared.has(name) && !store.initial?.active) continue;
             yield* Effect.acquireRelease(

@@ -5,9 +5,11 @@ import { Table } from "@party-stack/ontology-storage/tables";
 import { Runtime } from "@party-stack/runtime";
 import { Effect, Clock } from "effect";
 import { deadlineQueue } from "./deadlines.js";
+import { readAtDispatch } from "./delivery.js";
 import { interestsIndex, observeInterests } from "./interests.js";
 import type { OwnedBackendService } from "@party-stack/ontology-backend/owned";
 import type { Subscription } from "@party-stack/ontology-spec";
+import type { OntologyStorageError } from "@party-stack/ontology-storage";
 
 // Each group owns one inverted-index entry, clock and IVM checkpoint. Bound
 // its fanout so even a very popular condition has bounded commit work.
@@ -21,7 +23,7 @@ const available = field("observation", "available");
 const follows = field("observation", "follows");
 
 /** A resumable computation owns just one next delivery. Its owner row is
- * the receipt, so there is no separate result membership or delivery log. */
+ * either the application object or, for headless work, the receipt. */
 export interface Activation {
     version: number;
     readonly deadline?: number;
@@ -49,10 +51,15 @@ const invalid = () =>
 
 /** Index the next activation of a single delivery or a longer program.
  * Invalidations never need the recipient's data. Only a transaction writing
- * the receipt itself can remove or replace the corresponding handle. */
+ * the owner itself can remove or replace the corresponding handle. */
 export const deliveryIndex = Effect.fnUntraced(function* (
     owner: OwnedBackendService,
-    config: { partition: string; objectType: string; property: string }
+    config: {
+        partition: string;
+        objectType: string;
+        property: string;
+        detached?: (id: string) => Effect.Effect<void, BackendError | OntologyStorageError>;
+    }
 ) {
     const { tables, scheduler } = yield* Runtime;
     const { partition, objectType, property } = config;
@@ -140,6 +147,7 @@ export const deliveryIndex = Effect.fnUntraced(function* (
                     return;
                 }
                 if (!slot) return;
+                if (config.detached) yield* config.detached(id);
                 yield* release(slot.observation, false);
                 yield* tables.delete(slots, id);
                 if (slot.interests.length) yield* forgetQueryState(tables, waitState(id).scope);
@@ -162,14 +170,14 @@ export const deliveryIndex = Effect.fnUntraced(function* (
     });
     const read = Effect.fnUntraced(function* (
         id: string,
-        handle: Subscription,
+        handle: Subscription | undefined,
         version: number,
         locked: boolean
     ) {
         const slot = yield* tables
             .get(slots, id, { forUpdate: locked })
             .pipe(Effect.mapError((error) => classifyBackendFailure("storage", error)));
-        if (slot?.subscriptionId !== handle.subscriptionId || slot.version !== version)
+        if (!handle || slot?.subscriptionId !== handle.subscriptionId || slot.version !== version)
             return yield* invalid();
         return {
             version: slot.version,
@@ -226,6 +234,27 @@ export const deliveryIndex = Effect.fnUntraced(function* (
         );
     return {
         arm,
+        // Recheck ownership after the request queues for its destination.
+        check: (id: string, version: number) =>
+            Effect.gen(function* () {
+                const slot = yield* readAtDispatch(tables, slots, id);
+                if (!slot?.claimed || slot.version !== version) return yield* invalid();
+            }).pipe(Effect.mapError((error) => classifyBackendFailure("storage", error))),
+        renew: (id: string, version: number, managedAt: number) =>
+            Effect.gen(function* () {
+                const slot = yield* tables.get(slots, id, { forUpdate: true });
+                if (!slot?.claimed || slot.version !== version) return yield* invalid();
+                yield* tables.put(slots, id, { ...slot, managedAt });
+                yield* scheduler.refresh;
+            }),
+        // Recover the already indexed handle when transferring a receipt
+        // into an application's own subscription property during an upgrade.
+        existing: (id: string, version: number) =>
+            Effect.flatMap(tables.get(slots, id), (slot) =>
+                slot?.version === version
+                    ? Effect.succeed({ subscriptionId: slot.subscriptionId })
+                    : Effect.fail(invalid())
+            ),
         // Only the small set of active leases is visited during activation.
         claims: Effect.map(tables.query(slots, { where: eq(leased, true) }), (rows) =>
             rows.map((row) => ({ id: String(row.key), version: row.value.version }))

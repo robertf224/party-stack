@@ -27,6 +27,7 @@ import {
 import { Runtime, RuntimeError } from "@party-stack/runtime";
 import { Effect, Schema } from "effect";
 import { deadlineQueue } from "./deadlines.js";
+import { readAtDispatch, type SubscriptionSource } from "./delivery.js";
 import { installedDeliveries } from "./deliveryStore.js";
 import { fingerprint } from "./identity.js";
 import { interestsIndex, observeInterests } from "./interests.js";
@@ -35,7 +36,6 @@ import { subscriptionScope, subscriptionState } from "./owned.js";
 import { activateDeliveries, deliveryScope } from "./receivers.js";
 import { intervalQuery, entryKey, prepareRule } from "./rule.js";
 import { prepareMembers, retireRule, saveBaseline, stateOf } from "./runner.js";
-import type { SubscriptionSource } from "./delivery.js";
 import type { ObservedQuery, RunState } from "./types.js";
 
 interface Registration {
@@ -117,7 +117,7 @@ export const manageSubscriptions = Effect.fn("Subscription.manage")(function* (
                   functions: {},
                   forUser: sourceFor,
                   guard: (id) =>
-                      Effect.flatMap(tables.get(registrations, id, { forUpdate: true }), (row) =>
+                      Effect.flatMap(readAtDispatch(tables, registrations, id), (row) =>
                           row?.definition.kind === "once" ? Effect.void : Effect.fail(rejected())
                       ).pipe(Effect.mapError(rejected)),
               })
@@ -223,7 +223,7 @@ export const manageSubscriptions = Effect.fn("Subscription.manage")(function* (
         // Retirement takes this same lock before deleting the registration.
         // Check inside the destination action, after the user's claims have
         // resolved. A completed delete wins even if dispatch was queued.
-        const guard = Effect.flatMap(tables.get(checkpoints, id, { forUpdate: true }), (row) =>
+        const guard = Effect.flatMap(readAtDispatch(tables, checkpoints, id), (row) =>
             row ? Effect.void : Effect.fail(rejected())
         ).pipe(Effect.mapError(rejected));
         const install = yield* Effect.try({

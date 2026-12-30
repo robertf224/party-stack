@@ -260,7 +260,9 @@ the first call. A retry continues with the saved items. No transaction stays
 open during a wait.
 
 The workflow module maintains its `WorkflowRun` activity log in the same
-transaction as the private checkpoint. Its read-only projection is keyed by the
+transaction as the private checkpoint. Its private `next` property owns the
+one active subscription. A module may expose a policy-checked action to
+clear it and stop future work. The default read-only projection is keyed by the
 `runId` in the receipt. An authenticated requester sees their own submissions.
 A module can export the activity provider alongside its application. Compose
 the two to publish run summaries in the same API. Both views use the same
