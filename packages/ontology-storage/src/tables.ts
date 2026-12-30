@@ -1545,6 +1545,36 @@ export const beforeCommit = (
     });
 
 /**
+ * Collect inputs from all joined writers in this transaction attempt. The
+ * participant runs once on the final batch, including changes from concurrent
+ * fibers. Neither a rejected attempt nor a retry inherits a previous batch.
+ */
+export function beforeCommitBatch<A>(
+    tables: TablesService,
+    prepare: (entries: readonly A[]) => Effect.Effect<void, unknown>
+) {
+    const id = Symbol();
+    return (entry: A) =>
+        Effect.map(CurrentTransactions, (active) => {
+            const state = active.get(tables[TransactionIdentity] ?? tables);
+            if (!state?.writable) return false;
+            const pending = state.bindings.get(id) as A[] | undefined;
+            if (pending) pending.push(entry);
+            else {
+                const batch = [entry];
+                state.bindings.set(id, batch);
+                (state.beforeCommit ??= new Set()).add(
+                    Effect.suspend(() => {
+                        state.bindings.delete(id);
+                        return prepare(batch);
+                    })
+                );
+            }
+            return true;
+        });
+}
+
+/**
  * Run a notification after this service's active transaction commits, or immediately
  * outside a transaction. The same Effect is coalesced within a transaction attempt.
  * Only for repeatable notifications. Persist any required work in the transaction.

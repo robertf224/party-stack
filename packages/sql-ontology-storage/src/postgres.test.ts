@@ -3,6 +3,7 @@ import { executeQuery } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { deployFixture, ownedFixture, upgradeFixture } from "@party-stack/ontology-backend/testing";
 import {
+    adapter,
     inputPath,
     schema as s,
     implementation as makeImplementation,
@@ -10,7 +11,9 @@ import {
     StringConstraint,
     type TypeDef,
     type OntologyIR,
+    type OntologyReference,
 } from "@party-stack/ontology-spec";
+import { instantiate } from "@party-stack/ontology-spec/program";
 import { cast } from "@party-stack/ontology-spec/query";
 import * as q from "@party-stack/ontology-spec/query/ir";
 import {
@@ -2292,3 +2295,66 @@ test("a checked projection previews only the selected page, rolls back a failed 
         })
     );
 }, 30000);
+
+test("two transactions releasing the last owners of one instance cannot strand its private inputs", async () => {
+    await run(
+        Effect.gen(function* () {
+            const tables = yield* make({ prefix: prefix() });
+            const resource = adapter("directory", "example", { imports: { version: s.string() } });
+            const ir = s.ontology({
+                id: "app",
+                objectTypes: {
+                    Entry: s.objectType({
+                        primaryKey: "id",
+                        properties: { id: s.string(), data: s.ontologyReference("directory") },
+                    }),
+                },
+                actionTypes: ({ createObject }) => ({
+                    add: s.actionType({
+                        parameters: { version: s.string() },
+                        program: ({ version }) => [
+                            createObject("Entry", { id: version, data: instantiate(resource, { version }) }),
+                        ],
+                    }),
+                }),
+            });
+            const owner = yield* ownedFixture({
+                tables,
+                namespace: "directory",
+                ir,
+                history: { maxCommits: 0 },
+                instanceParameters: new Map([
+                    [
+                        "directory",
+                        {
+                            inputs: {
+                                imports: [{ name: "version", displayName: "version", type: s.string().ir }],
+                                types: [],
+                                objectKeys: {},
+                            },
+                        },
+                    ],
+                ]),
+            });
+            yield* owner.applyAction({ id: "first", name: "add", parameters: { version: "first" } });
+            const entry = yield* owner.storage.read((tx) => tx.get("Entry", "first"));
+            const ref = entry!.data as OntologyReference;
+            yield* owner.storage.transaction((tx) => tx.put("Entry", { id: "second", data: ref }));
+            const ready = yield* Deferred.make<void>();
+            let arrived = 0;
+            const remove = (id: string) =>
+                owner.storage.transaction((tx) =>
+                    Effect.gen(function* () {
+                        yield* tx.delete("Entry", id);
+                        if (++arrived === 2) yield* Deferred.succeed(ready, undefined);
+                        yield* Deferred.await(ready);
+                    })
+                );
+            yield* Effect.all([remove("first"), remove("second")], { concurrency: 2 }).pipe(
+                Effect.timeout("10 seconds")
+            );
+            expect(yield* Effect.isFailure(owner.instanceInputs!(ref))).toBe(true);
+            expect(yield* owner.storage.read((tx) => tx.loadSubset("Entry"))).toEqual([]);
+        })
+    );
+}, 20000);

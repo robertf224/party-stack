@@ -14,7 +14,7 @@ export interface TransactionState {
     beforeCommit?: Set<Effect.Effect<void, unknown>>;
     /** Set lazily by services that need to reconcile committed state. */
     afterCommit?: Set<Effect.Effect<void>>;
-    /** One wrapper per object-storage service touched in this physical transaction. */
+    /** Wrappers and pending batches scoped to this physical transaction attempt. */
     readonly bindings: Map<symbol, unknown>;
     readonly invalidate: (cause: Cause.Cause<OntologyStorageError>) => void;
     readonly mutation: <A>(

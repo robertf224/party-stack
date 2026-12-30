@@ -57,6 +57,7 @@ import { openHistory } from "./history.js";
 import { parameterEncryption, type EncryptionFor } from "./inputEncryption.js";
 import { instanceInputs, type InstanceParameters } from "./instanceInputs.js";
 import { subscriptionOwner, subscriptionDrafts } from "./subscriptions.js";
+import type { ChangeTarget } from "./handleFields.js";
 export type { SubscriptionWriter } from "./subscriptions.js";
 export { sharedReadScope } from "./ivm/interests.js";
 export type { Projection } from "./ivm/authorized.js";
@@ -412,15 +413,6 @@ const ReceiptSchema = Schema.Struct({
     receipt: ActionReceiptSchema,
     completedAt: Schema.Finite,
 });
-interface ChangeTarget {
-    /** Bulk writes already returned canonical rows. A later write to this key
-     * replaces the entire entry, dropping the earlier value. */
-    readonly value?: Record<string, unknown>;
-    readonly kind: "put" | "delete";
-    readonly objectType: string;
-    readonly key: Key;
-}
-
 /**
  * The authoritative core: atomic mutation batches, durable receipts and a pull journal over
  * tables. The outer constructor registers its maintenance once.
@@ -455,7 +447,6 @@ const makeOwnedCore = Effect.fnUntraced(function* (
         writes: options.store,
     });
     const tables = options.tables;
-    const instances = instanceInputs(options.ir, tables, options.namespace, options.instanceParameters);
     const store = options.store;
     const planner = queryPlanner({
         supports: store?.supports && ((document) => ({ ...store.supports!(document), watch: "unsupported" })),
@@ -564,6 +555,14 @@ const makeOwnedCore = Effect.fnUntraced(function* (
               }
             : {}),
     });
+    const instances = instanceInputs(
+        options.ir,
+        tables,
+        options.namespace,
+        options.instanceParameters,
+        read(storage),
+        generation
+    );
     const mutation = (native: StorageTransaction) => {
         const changes = new Map<string, ChangeTarget>();
         // This gate belongs only to this transaction. Include patch reads and
@@ -740,6 +739,7 @@ const makeOwnedCore = Effect.fnUntraced(function* (
             if (subscriptions && changes.size)
                 yield* boundary(subscriptions.reconcile(read(native), changes));
             if (changes.size) {
+                yield* instances.reconcile(changes);
                 if (replay) yield* boundary(append(native, changes));
                 if (observers.size) yield* invalidateWrites(changes);
                 yield* afterCommit(tables, notifyWrites);
@@ -1156,6 +1156,7 @@ const makeOwnedCore = Effect.fnUntraced(function* (
         const { resultSchema, result } = yield* actionResult(invocation, outcome.result, "not-committed");
         yield* commitUploads;
         if (subscriptions) yield* boundary(subscriptions.reconcile(read(native), changes, issuance?.drafts));
+        yield* instances.reconcile(changes);
         const affected = new Map<string, Set<Key>>();
         for (const change of changes.values()) {
             const keys = affected.get(change.objectType) ?? new Set<Key>();
@@ -1185,6 +1186,7 @@ const makeOwnedCore = Effect.fnUntraced(function* (
     yield* boundary(
         tables.transaction((tx) =>
             Effect.gen(function* () {
+                yield* instances.initialize;
                 yield* tx.ensureIndex(receipts, { name: "completedAt", field: field("completedAt") });
                 if (replay) yield* projections.ensureIndexes;
             })

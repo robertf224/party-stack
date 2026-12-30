@@ -1,3 +1,6 @@
+// Prepare the real guest bundle at test collection. The checks below time the
+// installation and admission paths, independently of the nested Vite build.
+import "./guestSource.js";
 import { it } from "@effect/vitest";
 import {
     adapter,

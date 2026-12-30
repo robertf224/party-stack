@@ -38,7 +38,7 @@ export type {
 } from "./model.js";
 export { indexSweep } from "./indexUsage.js";
 export type { QueryIndexUsage, IndexInfo, IndexMaintenance } from "./indexUsage.js";
-export { Tables, beforeCommit, afterCommit, transactionMode } from "./tables.js";
+export { Tables, beforeCommit, beforeCommitBatch, afterCommit, transactionMode } from "./tables.js";
 export type {
     TablesService,
     Transaction,

@@ -1,8 +1,7 @@
-import { handleTypes } from "@party-stack/ontology-spec/utils";
-import { collectReferences } from "@party-stack/ontology-storage";
 import { Runtime } from "@party-stack/runtime";
 import { Effect, Predicate } from "effect";
 import { BackendError } from "./errors.js";
+import { handleFields, type ChangeTarget } from "./handleFields.js";
 import { CurrentUser, CurrentActionAuthorization } from "./policy.js";
 import type { Projection } from "./ivm/authorized.js";
 import type { OwnedReadTransaction } from "./owned.js";
@@ -10,13 +9,6 @@ import type { OntologyIR, Subscription } from "@party-stack/ontology-spec";
 import type { Key, OntologyStorageError } from "@party-stack/ontology-storage";
 import type { TablesService } from "@party-stack/ontology-storage/tables";
 import type { Scope } from "effect";
-
-interface Target {
-    readonly objectType: string;
-    readonly key: Key;
-    readonly kind: "put" | "delete";
-    readonly value?: Record<string, unknown>;
-}
 
 interface SubscriptionCreator {
     readonly user: import("@party-stack/ontology-spec/utils").UserId;
@@ -70,39 +62,23 @@ export function subscriptionDrafts(creator?: SubscriptionCreator) {
 /** Compile the typed handle paths once. The ordinary writer and schema
  * upgrade check use the same traversal, including nested records and lists. */
 export function subscriptionFields(ir: OntologyIR) {
-    const types = new Map(ir.types.map((t) => [t.name, t.type]));
     const fields = new Map<
         string,
         (value?: Record<string, unknown>) => Effect.Effect<ReadonlyMap<string, string>, BackendError>
     >();
-    for (const type of ir.objectTypes) {
-        const properties = type.properties.filter((p) =>
-            Array.from(handleTypes(p.type, types)).some((h) => h.kind === "subscription")
-        );
-        if (!properties.length) continue;
-        fields.set(type.name, (value) =>
+    for (const [name, read] of handleFields(ir, "subscription")) {
+        fields.set(name, (value) =>
             Effect.gen(function* () {
                 const slots = new Map<string, string>();
-                if (value)
-                    for (const property of properties) {
-                        const handles = collectReferences(
-                            ir,
-                            property.type,
-                            value[property.name],
-                            (type, item, path) => (type.kind === "subscription" ? { item, path } : undefined),
-                            [property.name]
-                        );
-                        for (const { item, path } of handles) {
-                            const id =
-                                Predicate.isObject(item) && "subscriptionId" in item
-                                    ? item.subscriptionId
-                                    : undefined;
-                            if (typeof id !== "string" || !id || slots.has(id))
-                                return yield* invalid("A subscription belongs to exactly one property.");
-                            slots.set(id, JSON.stringify(path));
-                        }
-                    }
-
+                for (const { item, path } of read(value)) {
+                    const id =
+                        Predicate.isObject(item) && "subscriptionId" in item
+                            ? item.subscriptionId
+                            : undefined;
+                    if (typeof id !== "string" || !id || slots.has(id))
+                        return yield* invalid("A subscription belongs to exactly one property.");
+                    slots.set(id, JSON.stringify(path));
+                }
                 return slots;
             })
         );
@@ -152,7 +128,7 @@ export function subscriptionOwner(ir: OntologyIR, tables: TablesService) {
         );
     const reconcile = Effect.fnUntraced(function* (
         tx: OwnedReadTransaction,
-        changes: ReadonlyMap<string, Target>,
+        changes: ReadonlyMap<string, ChangeTarget>,
         drafts?: ReturnType<typeof subscriptionDrafts>["drafts"]
     ) {
         for (const change of changes.values()) {

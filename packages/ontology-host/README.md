@@ -550,6 +550,12 @@ context borrow one active adapter. Sharing a service credential still keeps
 different local callers separate. The issuer rechecks access to the stored
 reference and its account on use, including on socket traffic.
 
+The private inputs live as long as some object in the issuing ontology holds
+the reference. Copies and moves in one transaction preserve the same inputs.
+Deleting or replacing the final copy retires them at commit. A replay receipt
+cannot revive them. This leaves the child’s storage and any external account
+alone. On upgrade, existing inputs are matched to their live owners once.
+
 To let a customer supply the adapter after the application has shipped,
 declare a slot with the inputs it can receive. The slot can also sit behind a
 proxy or replica. Import `installedAdapter` and `adapterRelease` from
