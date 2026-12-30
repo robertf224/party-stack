@@ -1,4 +1,4 @@
-import { SourcedOntologyReference } from "@party-stack/ontology-spec/effect";
+import { ExpressionSchema, SourcedOntologyReference } from "@party-stack/ontology-spec/effect";
 import { Schema, SchemaGetter } from "effect";
 import { protocolValueCodec } from "./protocol.js";
 
@@ -16,6 +16,9 @@ export type OntologyAddress = string | ReferenceAddress;
 
 /** The authenticated binding and capabilities needed to reopen a protocol client. The definition
  * itself is served as meta ontology rows on the `meta` resource; the hashes identify it. */
+const accesses = Schema.Array(
+    Schema.Struct({ objectType: Schema.NonEmptyString, key: Schema.optional(ExpressionSchema) })
+);
 const binding = {
     /** Version 3 unifies query and subscription RPCs. 2 serves the definition on the `meta` resource instead of here;
      * a retained version 1 description is still read, with the definition it was accepted with. */
@@ -41,14 +44,7 @@ const binding = {
             Schema.Struct({
                 name: Schema.String,
                 supportsIdempotency: Schema.Boolean,
-                objectAccess: Schema.optional(
-                    Schema.Array(
-                        Schema.Struct({
-                            objectType: Schema.String,
-                            parameter: Schema.optional(Schema.String),
-                        })
-                    )
-                ),
+                access: Schema.optional(Schema.Struct({ reads: accesses, writes: accesses })),
                 validate: Schema.Boolean,
                 resolveParameters: Schema.Boolean,
             })

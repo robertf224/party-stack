@@ -98,6 +98,32 @@ returning a lazy `Stream.fromPubSub` inside `Effect.succeed` does not establish 
 guarantee: acquire its subscription first. Parent acceptance is a separate replica
 handoff operation; an ordinary action receipt reports authoritative commitment.
 
+## Request capacity and outbox dependencies
+
+`makeOntologyBackend({ maxConcurrentRequests: 6, ... })` limits finite requests
+across the callers of that backend. The default is six. Queries, actions,
+functions, validation, parameter resolution, journal pulls and version checks
+share slots. An open subscription does not hold one. Backends on the same
+transport can pass the same `requestBudget(6)` as `requestBudget` instead.
+
+An adapter can certify all the objects an idempotent action reads and writes.
+For example, a move that reads a destination project and updates a task can
+declare this on its action binding.
+
+```ts
+const access = {
+    reads: [{ objectType: "Project", key: inputPath("destination") }],
+    writes: [{ objectType: "Task", key: inputPath("task") }],
+};
+```
+
+`key` is a deterministic expression over parameters. A list reserves each
+key. Omit `key` for the whole type, including the possibility of a new row.
+Include reads for policies, validation and side effects. Leave `access` unset
+if the target has any additional ordering constraints you cannot represent.
+The owned backend derives it for supported declarative actions. A speculative
+implementation alone cannot certify remote behavior.
+
 ## Live queries
 
 A database can maintain a result without participating in replication. Supply

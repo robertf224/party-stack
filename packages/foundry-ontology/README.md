@@ -143,7 +143,6 @@ The adapter receives only the permission read from `row.access.api`.
 
 ```ts
 import { makeFoundryAdapter } from "@party-stack/foundry-ontology";
-import { requestBudget } from "@party-stack/ontology-backend";
 import { makeInstancePool } from "@party-stack/ontology-host";
 import { makeReplica } from "@party-stack/ontology-replica";
 import { moduleFingerprint } from "@party-stack/ontology-storage/module";
@@ -168,7 +167,7 @@ const instances = Effect.gen(function* () {
                 context: view.context,
                 egress: grant,
                 select: { objectTypeNames: ["Task"], actionTypeNames: [], functionNames: [] },
-                requestBudget: requestBudget(4),
+                maxConcurrentRequests: 4,
             });
             const runtime = yield* platform.acquire({
                 owner: user,

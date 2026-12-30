@@ -4,10 +4,10 @@ export interface ActionWaitOptions {
     readonly until?: "accepted" | "confirmed";
 }
 export interface ReplicaOutboxPolicy {
-    /** Maximum simultaneous upstream actions. Defaults to 1. Only disjoint,
+    /** Maximum simultaneous upstream actions. Defaults to 1. Only independent,
      * retry-safe actions certified by the backend can share a dispatch.
      * An admitted sibling may commit even when another fails. */
-    readonly concurrency?: number;
+    readonly maxConcurrentActions?: number;
     /** Additional automatic attempts after the first dispatch. Defaults to 3. */
     readonly maxRetries?: number;
     /** Exponential retry delay, capped at 60 seconds. Defaults to 1 second. */

@@ -1,4 +1,4 @@
-import { Semaphore, type Effect } from "effect";
+import { Context, Semaphore, Effect } from "effect";
 
 /** Local capacity for finite upstream requests made by replicas. Reuse one
  * budget across bindings which consume the same transport pool. This is
@@ -14,12 +14,37 @@ export interface RequestBudget {
     readonly background: RequestBudget["run"];
 }
 
+// An outbox must wait for admission before starting the attempt timeout.
+// The resulting backend call, sometimes through a cache, belongs to that
+// same request. A nested call against a different transport still queues.
+// A fork that outlives the outer attempt must acquire a new permit.
+type Lease = { readonly pool: object; active: boolean; readonly parent?: Lease };
+const admitted = Context.Reference<Lease | undefined>("@party-stack/ontology-backend/RequestLease", {
+    defaultValue: () => undefined,
+});
+
 export function requestBudget(concurrency = 6): RequestBudget {
     if (!Number.isSafeInteger(concurrency) || concurrency < 1)
         throw new RangeError("Request concurrency must be a positive integer.");
     const all = Semaphore.makeUnsafe(concurrency);
     const refresh = Semaphore.makeUnsafe(Math.max(1, concurrency - 1));
-    const run: RequestBudget["run"] = (effect) => all.withPermit(effect);
+    const run: RequestBudget["run"] = (effect) =>
+        Effect.flatMap(admitted, (parent) => {
+            for (let prior = parent; prior; prior = prior.parent)
+                if (prior.pool === all && prior.active) return effect;
+            return all.withPermit(
+                Effect.suspend(() => {
+                    const lease = { pool: all, active: true, parent };
+                    return Effect.provideService(effect, admitted, lease).pipe(
+                        Effect.ensuring(
+                            Effect.sync(() => {
+                                lease.active = false;
+                            })
+                        )
+                    );
+                })
+            );
+        });
     return {
         concurrency,
         run,

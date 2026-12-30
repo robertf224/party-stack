@@ -1,10 +1,6 @@
 import { createOntologyClient } from "@party-stack/foundry-client";
 import { makeObjectSetWatcher, type WatcherOptions } from "@party-stack/foundry-client/object-set-watcher";
-import {
-    requestBudget,
-    type OntologyBackendService,
-    type RequestBudget,
-} from "@party-stack/ontology-backend";
+import { requestBudget, type OntologyBackendService } from "@party-stack/ontology-backend";
 import { Effect, Stream } from "effect";
 import { classifyFoundryFailure } from "./adapter/foundryErrors.js";
 import {
@@ -26,12 +22,12 @@ interface Data {
     maxOverfetchFactor?: number;
     /** See `FoundryOntologyBackendOptions.maxUnboundedRows`. Default 10,000. */
     maxUnboundedRows?: number;
-    requestBudget?: RequestBudget;
+    maxConcurrentRequests?: number;
 }
 interface Metadata {
     refetchInterval?: number | false;
     streamingFunctions?: readonly string[];
-    requestBudget?: RequestBudget;
+    maxConcurrentRequests?: number;
 }
 
 /** Use the selected Connect egress; credentials remain at its authority. */
@@ -73,6 +69,7 @@ export const makeFoundryBackend = Effect.fnUntraced(function* (
 ) {
     return yield* dataBackend(options.egress, {
         ...options,
+        requestBudget: requestBudget(options.maxConcurrentRequests),
         client: yield* makeFoundryConnectionClient(options),
     });
 });
@@ -81,7 +78,7 @@ export const makeFoundryMetadataBackend = Effect.fnUntraced(function* (options: 
         client: yield* makeFoundryConnectionClient(options),
         refetchInterval: options.refetchInterval,
         streamingFunctions: options.streamingFunctions,
-        requestBudget: options.requestBudget,
+        requestBudget: requestBudget(options.maxConcurrentRequests),
     });
 });
 
@@ -97,7 +94,7 @@ export interface FoundryAdapterOptions extends Connection, Data, Metadata {
  * The final consumer closes the socket even if the adapter is retained. */
 export const makeFoundryAdapter = Effect.fn("Foundry.adapter")(function* (options: FoundryAdapterOptions) {
     const client = yield* makeFoundryConnectionClient(options);
-    const shared = options.requestBudget ?? requestBudget();
+    const shared = requestBudget(options.maxConcurrentRequests);
     const watch =
         options.watch === false
             ? false

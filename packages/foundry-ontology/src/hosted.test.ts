@@ -1,5 +1,5 @@
 import { connectModule } from "@party-stack/connect/server";
-import { requestBudget, BackendError } from "@party-stack/ontology-backend";
+import { BackendError } from "@party-stack/ontology-backend";
 import { pull } from "@party-stack/ontology-backend/meta";
 import { objectDocument, queryMaterializer } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
@@ -238,7 +238,7 @@ const fixture = Effect.fnUntraced(function* (types: readonly (typeof task)[] = [
             egress: yield* owner.egress!.open(ref),
             context: { user },
             select,
-            requestBudget: requestBudget(1),
+            maxConcurrentRequests: 1,
         };
         const adapter = yield* makeFoundryAdapter(options);
         return { connectionId, options, adapter, ref, revoke: approve([]) };
@@ -271,7 +271,7 @@ test("a real metadata replica compiles a Foundry adapter from a hosted connectio
             );
             expect(replica.ir.objectTypes.map((t) => t.name)).toEqual(["Task"]);
             const backend = yield* adapter.backend(replica.ir);
-            expect(backend.requestBudget).toBe(options.requestBudget);
+            expect(backend.requestBudget?.concurrency).toBe(options.maxConcurrentRequests);
             expect(adapter.definition.meta.requestBudget).toBe(backend.requestBudget);
             const snapshot = yield* backend.query(objectSubset("Task"));
             expect(snapshot.rows.map((row) => row.key)).toEqual(["hello"]);
@@ -422,7 +422,7 @@ const sharedWatch = async (idleRetentionMs: number) => {
                         egress,
                         context: view.context,
                         select,
-                        requestBudget: requestBudget(1),
+                        maxConcurrentRequests: 1,
                     });
                     const runtime = yield* platform.acquire({
                         owner: key.user,

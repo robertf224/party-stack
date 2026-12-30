@@ -477,7 +477,7 @@ function bindActions(ir: OntologyIR, action: NonNullable<ActionAdapter["action"]
     }
     const actionCapabilities = Array.from(bindings, ([name, binding]) => ({
         name,
-        ...(binding.objectAccess?.length && { objectAccess: binding.objectAccess }),
+        ...(binding.access && { access: binding.access }),
         supportsIdempotency: binding.supportsIdempotency,
         validate: !!binding.validate,
         resolveParameters: !!binding.resolveParameters,
@@ -723,6 +723,9 @@ export function makeOntologyBackend(
         ActionAdapter &
         QueryAdapter & {
             readonly ir: OntologyIR;
+            /** Maximum simultaneous finite requests, shared by all replicas
+             * of this backend. Defaults to six. Long-lived watches are exempt. */
+            readonly maxConcurrentRequests?: number;
             readonly context?: Record<string, unknown>;
             readonly watch?: Watch;
         }
@@ -734,6 +737,7 @@ export function makeOntologyBackend(
         scan,
         group,
         action: _lookup,
+        maxConcurrentRequests,
         supports,
         capabilityKey,
         estimateRows,
@@ -743,6 +747,9 @@ export function makeOntologyBackend(
         openDelivery,
         ...provider
     } = options.action ? { ...options, ...bindActions(options.ir, options.action) } : options;
+    if (maxConcurrentRequests !== undefined && provider.requestBudget !== undefined)
+        throw new TypeError("A shared transport already defines maxConcurrentRequests.");
+    const requests = provider.requestBudget ?? requestBudget(maxConcurrentRequests);
     const planner = queryPlanner({ supports, capabilityKey, estimateRows, indexes });
     const support = planner.support;
     const planScan = (
@@ -962,7 +969,27 @@ export function makeOntologyBackend(
     };
     return {
         ...provider,
-        requestBudget: provider.requestBudget ?? requestBudget(),
+        requestBudget: requests,
+        // Acquire at the finite request boundary, including ordinary direct
+        // calls. Keep support probes synchronous and watches permit-free.
+        applyAction: (request) => requests.dispatch(Effect.suspend(() => provider.applyAction(request))),
+        executeFunction: (...args) => requests.run(Effect.suspend(() => provider.executeFunction(...args))),
+        validateAction:
+            provider.validateAction &&
+            ((...args) => requests.run(Effect.suspend(() => provider.validateAction!(...args)))),
+        resolveActionParameters:
+            provider.resolveActionParameters &&
+            ((...args) => requests.run(Effect.suspend(() => provider.resolveActionParameters!(...args)))),
+        changes: provider.changes && {
+            ...provider.changes,
+            pull: (options) => requests.run(Effect.suspend(() => provider.changes!.pull(options))),
+        },
+        check:
+            provider.check &&
+            ((document) => {
+                const check = provider.check!(document);
+                return check && { ...check, version: requests.run(check.version) };
+            }),
         liveQuery:
             (openDelivery || maintain) &&
             liveQueryHandler(
@@ -985,7 +1012,11 @@ export function makeOntologyBackend(
                 watch: watch ? (choice?.watch ?? "exact") : "unsupported",
             };
         },
-        query: queryHandler(run, (subset, settings) => read(subset, undefined, settings?.readLimits)),
+        query: queryHandler(
+            (document, settings) => requests.run(Effect.suspend(() => run(document, settings))),
+            (subset, settings) =>
+                requests.run(Effect.suspend(() => read(subset, undefined, settings?.readLimits)))
+        ),
     };
 }
 

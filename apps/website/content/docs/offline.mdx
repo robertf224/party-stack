@@ -195,6 +195,18 @@ recommends it. Polling does not drive action retries or cache maintenance.
 
 ## Pending actions
 
+`outbox.maxConcurrentActions` defaults to one. A higher limit lets the owner
+send independent, idempotent actions together. Two edits can read the same
+project. A write to that project waits for earlier reads and writes. The owner
+checks both the backend's access declaration and dependencies observed during
+local prediction, including empty queries. Unproven actions stay serial.
+
+`demand.maxConcurrentLoads` and `outbox.maxConcurrentActions` apply to each
+replica. Replicas using the same backend also share its `maxConcurrentRequests`
+limit (default six on `makeOntologyBackend`). With four loads and three writes
+ready, at most six requests can run at once. Time spent waiting for a slot does
+not count toward the action timeout.
+
 A persistent owner keeps queued actions through restarts. The SDK's action Promise
 waits for the final result; `ontology.outbox.entries` lets a UI inspect paused work.
 

@@ -521,9 +521,7 @@ const project = Effect.fnUntraced(function* (
         // action's declared object access. Never delegate a narrower ordering proof.
         actionCapabilities: backend.actionCapabilities
             ?.filter((a) => ir.actionTypes.some((t) => t.name === a.name))
-            .map(({ objectAccess, ...rest }) =>
-                supports && objectAccess ? { ...rest, objectAccess } : rest
-            ),
+            .map(({ access, ...rest }) => (supports && access ? { ...rest, access } : rest)),
 
         query: queryHandler(
             (document, settings) =>

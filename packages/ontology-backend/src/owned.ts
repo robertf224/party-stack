@@ -50,12 +50,12 @@ import {
 import { Runtime } from "@party-stack/runtime";
 import { Clock, Effect, PubSub, Redacted, Schema, Semaphore, Stream } from "effect";
 import { Temporal } from "temporal-polyfill";
+import { analyzeActionAccess } from "./actionAccess.js";
 import { executeAction, resolveReadActionParameters } from "./actions.js";
 import { makeDeliveryManager, scanSelectedRows } from "./delivery.js";
 import { openHistory } from "./history.js";
 import { parameterEncryption, type EncryptionFor } from "./inputEncryption.js";
 import { instanceInputs, type InstanceParameters } from "./instanceInputs.js";
-import { programObjectAccess } from "./objectAccess.js";
 import { subscriptionOwner, subscriptionDrafts } from "./subscriptions.js";
 export type { SubscriptionWriter } from "./subscriptions.js";
 export { sharedReadScope } from "./ivm/interests.js";
@@ -1416,19 +1416,18 @@ const makeOwnedCore = Effect.fnUntraced(function* (
         return { run, validate };
     });
     const capabilities = options.ir.actionTypes.map((action) => {
-        const objectAccess = options.customActions.has(action.name)
+        const access = options.customActions.has(action.name)
             ? undefined
-            : programObjectAccess(options.ir, action);
+            : analyzeActionAccess(options.ir, action);
         return {
             name: action.name,
             supportsIdempotency: !external.has(action.name),
             validate: true,
             resolveParameters: true,
-            ...(objectAccess && { objectAccess }),
+            ...(access && { access }),
         };
     });
-    const actionCapabilities =
-        external.size || capabilities.some((a) => a.objectAccess) ? capabilities : undefined;
+    const actionCapabilities = external.size || capabilities.some((a) => a.access) ? capabilities : undefined;
     return {
         name: "owned",
         networks: [],

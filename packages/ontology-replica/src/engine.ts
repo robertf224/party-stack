@@ -99,9 +99,9 @@ import {
     Tracer,
 } from "effect";
 import {
-    objectAccess,
+    compileActionDependencies,
     recordKey,
-    type ObjectAccess,
+    type ActionDependencies,
     independentActions,
     nextDispatch,
     unresolvedDispatch,
@@ -710,11 +710,13 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
         return yield* fault("InvalidConfiguration", "Stale coverage age must be nonnegative or Infinity.");
     // Age-based revalidation only. A change journal keeps coverage exact instead.
     const serveStale = maxStaleAge > 0 && !parentSession && !fullJournal;
-    const requestedConcurrency = options.outbox?.concurrency ?? 1;
+    const requestedConcurrency = options.outbox?.maxConcurrentActions ?? 1;
     if (!Number.isSafeInteger(requestedConcurrency) || requestedConcurrency < 1)
         return yield* fault("InvalidConfiguration", "Outbox concurrency must be a positive integer.");
     const concurrency = Math.min(requestedConcurrency, requests.concurrency);
-    const capabilities = new Map(adapter.actionCapabilities?.map((item) => [item.name, item]));
+    const dependenciesByAction = new Map(
+        adapter.actionCapabilities?.map((item) => [item.name, compileActionDependencies(item)])
+    );
     const maxRetries = options.outbox?.maxRetries ?? 3;
     const retryDelayMs = options.outbox?.retryDelayMs ?? 1_000;
     if (
@@ -1090,7 +1092,13 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
     }>({
         name: name("roots"),
     });
-    const actionRows = Table.make<{ action: string; objectType: string; key: Key; identity: string }>({
+    const actionRows = Table.make<{
+        action: string;
+        objectType: string;
+        key: Key;
+        identity: string;
+        write?: boolean;
+    }>({
         name: name("action-rows"),
     });
     const actionQueries = Table.make<{ action: string; subset: CompiledSubset }>({
@@ -2007,17 +2015,17 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
     // Roots are keyed by [invocation, row identity or canonical query]. Read
     // them once per rebase, then diff within this same transaction. Never
     // retain this index across transactions, restarts or schema migrations.
-    type ActionRoots = { rows: Set<Key>; queries: Set<Key> };
+    type ActionRoots = { rows: Map<Key, boolean>; queries: Set<Key> };
     const readActionRoots = Effect.fnUntraced(function* (tx: Transaction, entries: readonly PendingAction[]) {
         const byAction = new Map<string, ActionRoots>();
         for (const entry of entries) {
             if (entry.state === "blocked") break;
-            byAction.set(entry.invocation.id, { rows: new Set(), queries: new Set() });
+            byAction.set(entry.invocation.id, { rows: new Map(), queries: new Set() });
         }
         const filter =
             byAction.size === entries.length ? {} : { where: inArray(field("action"), [...byAction.keys()]) };
         for (const { key, value } of yield* tx.query(actionRows, filter))
-            byAction.get(value.action)?.rows.add(key);
+            byAction.get(value.action)?.rows.set(key, value.write !== false);
         for (const { key, value } of yield* tx.query(actionQueries, filter))
             byAction.get(value.action)?.queries.add(key);
         return byAction;
@@ -2130,8 +2138,13 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                         if (!previousRoots && Exit.isSuccess(exit)) yield* clearActionRoots(tx, action);
                         for (const [id, row] of keys) {
                             const key = JSON.stringify([action, id]);
-                            if (!previousRoots?.rows.delete(key))
-                                yield* tx.put(actionRows, key, { action, ...row, identity: id });
+                            // A rejected prediction can add dependencies, but cannot
+                            // weaken a previous write into a read. Old rows without
+                            // modes are conservatively treated as writes.
+                            const write = staged.has(id) || Exit.isFailure(exit);
+                            if (previousRoots?.rows.get(key) !== write)
+                                yield* tx.put(actionRows, key, { action, ...row, identity: id, write });
+                            previousRoots?.rows.delete(key);
                         }
                         for (const [id, subset] of queries) {
                             const key = JSON.stringify([action, id]);
@@ -2139,7 +2152,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                                 yield* tx.put(actionQueries, key, { action, subset });
                         }
                         if (previousRoots && Exit.isSuccess(exit)) {
-                            for (const key of previousRoots.rows) yield* tx.delete(actionRows, key);
+                            for (const key of previousRoots.rows.keys()) yield* tx.delete(actionRows, key);
                             for (const key of previousRoots.queries) yield* tx.delete(actionQueries, key);
                         }
                     })
@@ -3806,7 +3819,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
             limit: Math.min(512, 4 * concurrency),
         });
         if (candidates[0]?.value.invocation.id !== first.invocation.id) return [];
-        const access = new Map<string, ObjectAccess>();
+        const access = new Map<string, ActionDependencies>();
         const requests = new Map<string, PendingAction>();
         for (const { value: entry } of candidates) {
             if (
@@ -3818,7 +3831,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                 attachmentIds(entry.invocation).length
             )
                 break;
-            const keys = objectAccess(capabilities.get(entry.invocation.name), entry.invocation);
+            const keys = dependenciesByAction.get(entry.invocation.name)?.(entry.invocation.parameters);
             if (!keys) break;
             const id = entry.invocation.id;
             access.set(id, keys);
@@ -3829,9 +3842,13 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
         // reserves its entire type, even if the read selected no rows.
         const where = inArray(field("action"), [...requests.keys()]);
         for (const { value } of yield* tx.query(actionQueries, { where }))
-            access.get(value.action)!.set(value.subset.objectType, "all");
+            access.get(value.action)!.reads.set(value.subset.objectType, "all");
         for (const { value } of yield* tx.query(actionRows, { where }))
-            recordKey(access.get(value.action)!, value.objectType, value.key);
+            recordKey(
+                access.get(value.action)![value.write === false ? "reads" : "writes"],
+                value.objectType,
+                value.key
+            );
         return independentActions(access, concurrency).map((id) => requests.get(id)!);
     });
     const claim = Effect.fnUntraced(function* (

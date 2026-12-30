@@ -1,5 +1,6 @@
-import { BackendError, makeOntologyBackend, requestBudget } from "@party-stack/ontology-backend";
+import { BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
+import { inputPath } from "@party-stack/ontology-spec";
 import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import { eq, evaluateQuery, field } from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
@@ -496,7 +497,7 @@ const simulate = (
                         })
                 );
             const backend = makeOntologyBackend({
-                requestBudget: requestBudget(scenario.capacity),
+                maxConcurrentRequests: scenario.capacity,
                 ir,
                 name: "stale-oracle",
                 sourceId: "stale-oracle",
@@ -508,7 +509,7 @@ const simulate = (
                             supportsIdempotency: scenario.idempotent ?? false,
                             validate: false,
                             resolveParameters: false,
-                            objectAccess: [{ objectType: "Item", parameter: "id" }],
+                            access: { reads: [], writes: [{ objectType: "Item", key: inputPath("id") }] },
                         },
                     ],
                 }),
@@ -647,7 +648,7 @@ const simulate = (
                     tables,
                     backend,
                     startSync: scenario.background,
-                    outbox: { concurrency: scenario.concurrent ? 3 : 1 },
+                    outbox: { maxConcurrentActions: scenario.concurrent ? 3 : 1 },
                     objectCacheGc: false,
                     ...(scenario.serial ? { scheduling: "serial" as const } : {}),
                     demand: {

@@ -1,4 +1,4 @@
-import { queryHandler, requestBudget } from "@party-stack/ontology-backend";
+import { queryHandler } from "@party-stack/ontology-backend";
 import { makeOntologyBackend } from "@party-stack/ontology-backend";
 import { BackendError } from "@party-stack/ontology-backend";
 import { liveQuery, materializeQuery, objectDocument } from "@party-stack/ontology-backend/query";
@@ -586,7 +586,7 @@ test("a cold read through stacked cache replicas completes with one upstream req
                     ir,
                     name: "single-slot",
                     sourceId: "single-slot",
-                    requestBudget: requestBudget(1),
+                    maxConcurrentRequests: 1,
                     supportsIdempotency: false,
                     scan: () =>
                         Effect.sync(() => {

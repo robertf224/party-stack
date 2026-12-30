@@ -1,19 +1,26 @@
+import { inputPath, compileRecord, recordExpression } from "@party-stack/ontology-spec";
 import { getActionTargetType, unwrapType } from "@party-stack/ontology-spec/utils";
-import type { ActionObjectAccess } from "./index.js";
+import type { ActionAccess, ObjectAccess } from "./index.js";
 import type { Expression, OntologyIR } from "@party-stack/ontology-spec";
 
 /** Only the authoritative interpreter can make this inference. In particular
  * an adapter's optimistic program is not evidence about the remote writes.
  * All direct object inputs count, even those only read by a lookup. */
-export function programObjectAccess(
+export function analyzeActionAccess(
     ir: OntologyIR,
     action: OntologyIR["actionTypes"][number]
-): readonly ActionObjectAccess[] | undefined {
+): ActionAccess | undefined {
     if (!action.logic.length || ir.policy) return;
     const keys = new Map<string, string>();
+    const reads = new Map<string, ObjectAccess>();
+    const writes: ObjectAccess[] = [];
+    const written = new Set<string>();
     for (const param of action.parameters) {
         const ref = getActionTargetType(ir, unwrapType(param.type).type);
-        if (ref) keys.set(param.name, ref.objectType);
+        if (ref) {
+            keys.set(param.name, ref.objectType);
+            reads.set(param.name, { objectType: ref.objectType, key: inputPath(param.name) });
+        }
     }
     // Prove that every storage read in an expression uses an input already
     // accounted for above. Indirect references and relationship queries need
@@ -76,12 +83,29 @@ export function programObjectAccess(
             if (!type) return;
             const ids = step.value.values.filter((v) => v.property[0] === type.primaryKey);
             const id = ids[0];
-            if (ids.length !== 1 || id?.property.length !== 1 || id.value.kind !== "inputReference") return;
-            const name = id.value.value.name;
-            if (keys.has(name) && keys.get(name) !== type.name) return;
-            keys.set(name, type.name);
-        } else if (!keys.has(step.value.object.name)) return;
+            // Unknown or generated keys reserve this type. Expressions
+            // evaluated from input alone can retain a precise identity.
+            if (ids.length !== 1 || id?.property.length !== 1) {
+                writes.push({ objectType: type.name });
+                continue;
+            }
+            const key = id.value;
+            try {
+                compileRecord(recordExpression({ key }));
+                writes.push({ objectType: type.name, key });
+                if (key.kind === "inputReference" && keys.get(key.value.name) === type.name)
+                    written.add(key.value.name);
+            } catch {
+                writes.push({ objectType: type.name });
+            }
+        } else {
+            const name = step.value.object.name;
+            const target = keys.get(name);
+            if (!target) return;
+            if (!written.has(name)) writes.push({ objectType: target, key: inputPath(name) });
+            written.add(name);
+        }
     }
-    if (!keys.size) return;
-    return [...keys].map(([parameter, objectType]) => ({ objectType, parameter }));
+    for (const name of written) reads.delete(name);
+    return { reads: [...reads.values()], writes };
 }

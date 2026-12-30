@@ -31,9 +31,9 @@ the state involved. Each fact below cites where to verify it.
   no new work past a `blocked` action. A confirmed wait behind it fails and leaves the action
   queued. The owner supplies the blocker in `pendingForView` because sequence numbers are
   local to each queue. A selected view omitting the blocker carries only a boolean.
-- **Independent dispatch.** `outbox.concurrency` defaults to one. A group requires
-  a complete backend declaration of `objectAccess` and idempotency, plus disjoint
-  reads and writes recorded by local predictions. A predicate reserves its entire
+- **Independent dispatch.** `outbox.maxConcurrentActions` defaults to one. A group requires
+  a complete backend declaration of `access` and idempotency. Include local
+  predictions. Reads may overlap, writes conflict with both reads and writes. A predicate reserves its entire
   object type, even if it matched nothing. Attachments, unproven actions, ordered
   parent sessions and discard-all stay serial. Claim the group atomically. Save
   each receipt separately and immediately. A failure may stop new work, but an
