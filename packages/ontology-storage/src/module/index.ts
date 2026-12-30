@@ -71,3 +71,13 @@ export {
 export { planComposition, type CompositionPlan } from "./composition.js";
 
 export { readEntry, readActivity } from "./release.js";
+export {
+    mergeActionDependencies,
+    compileActionDependencies,
+    independentActions,
+    recordKey,
+    type ActionAccess,
+    type ObjectAccess,
+    type KeyAccess,
+    type ActionDependencies,
+} from "./access.js";

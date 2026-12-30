@@ -5,6 +5,7 @@ import type { ObjectSubset } from "@party-stack/ontology-spec/query/ir";
 import type { attachment, Encrypted } from "@party-stack/ontology-spec/values";
 import type { Cursor, Key, Row } from "@party-stack/ontology-storage";
 import type { ByteInput, ByteRange } from "@party-stack/ontology-storage/blobs";
+import type { ActionAccess, ObjectAccess } from "@party-stack/ontology-storage/module";
 import type { Scope, Effect, Stream } from "effect";
 
 export {
@@ -298,20 +299,7 @@ export type SubsetWatchEvent = void | "reset" | { readonly changes: readonly Sub
 
 export type { SpeculativeReplication } from "./protocol.js";
 
-/** An action key expression is evaluated against its invocation parameters.
- * Omit the key to cover the entire type, including rows that don't yet exist. */
-export interface ObjectAccess {
-    readonly objectType: string;
-    readonly key?: import("@party-stack/ontology-spec").Expression;
-}
-
-/** A complete upper bound. Include authorization reads and indirect effects.
- * A write also reserves the old value of that key. Omit the entire analysis
- * when the authority cannot prove it, for example for arbitrary JS handlers. */
-export interface ActionAccess {
-    readonly reads: readonly ObjectAccess[];
-    readonly writes: readonly ObjectAccess[];
-}
+export type { ObjectAccess, ActionAccess };
 
 /** Capabilities advertised by a bound action. A client must not infer the
  * safety of retrying one action from another, or from a parent session. */

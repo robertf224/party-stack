@@ -74,6 +74,12 @@ import {
     type BlobStorageService,
 } from "@party-stack/ontology-storage/blobs";
 import {
+    compileActionDependencies,
+    recordKey,
+    type ActionDependencies,
+    independentActions,
+} from "@party-stack/ontology-storage/module";
+import {
     getVisible,
     getBaseline,
     loadVisible,
@@ -98,14 +104,7 @@ import {
     Stream,
     Tracer,
 } from "effect";
-import {
-    compileActionDependencies,
-    recordKey,
-    type ActionDependencies,
-    independentActions,
-    nextDispatch,
-    unresolvedDispatch,
-} from "./actionPlan.js";
+import { nextDispatch, unresolvedDispatch } from "./actionPlan.js";
 import {
     hasWindow,
     isLeadingWindow,

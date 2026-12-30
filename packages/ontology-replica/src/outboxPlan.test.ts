@@ -13,15 +13,15 @@ import { lookup, updateObject } from "@party-stack/ontology-spec/program";
 import { concat } from "@party-stack/ontology-spec/query";
 import { evaluateQuery } from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
-import { Deferred, Effect, Exit, Fiber, Schema, Scope, Stream } from "effect";
-import { TestClock } from "effect/testing";
-import { expect } from "vitest";
 import {
     independentActions,
     compileActionDependencies,
     type ActionDependencies,
     recordKey,
-} from "./actionPlan.js";
+} from "@party-stack/ontology-storage/module";
+import { Deferred, Effect, Exit, Fiber, Schema, Scope, Stream } from "effect";
+import { TestClock } from "effect/testing";
+import { expect } from "vitest";
 import { makeCachedProxy, makeReplica } from "./testing.js";
 import type { ReplicaOutboxPolicy } from "./policies.js";
 import type { ActionReceipt } from "@party-stack/ontology-backend";
