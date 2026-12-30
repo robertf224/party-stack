@@ -148,8 +148,8 @@ import { makeInstancePool } from "@party-stack/ontology-host";
 import { makeReplica } from "@party-stack/ontology-replica";
 import { moduleFingerprint } from "@party-stack/ontology-storage/module";
 import { Platform, Runtime } from "@party-stack/runtime";
-import { Effect } from "effect";
-import type { EgressReference } from "@party-stack/ontology-spec";
+import { Effect, Stream } from "effect";
+import type { EgressReference, QueryDocument } from "@party-stack/ontology-spec";
 
 type Address = { user: string; access: EgressReference; ontologyId: string };
 
@@ -161,11 +161,12 @@ const instances = Effect.gen(function* () {
         Effect.fnUntraced(function* (address: Address) {
             const { user, access, ontologyId } = address;
             const view = yield* accounts.get({ user });
+            const grant = yield* view.egress!.open(access);
             const adapter = yield* makeFoundryAdapter({
                 baseUrl,
                 ontologyId,
                 context: view.context,
-                egress: yield* view.egress!.open(access),
+                egress: grant,
                 select: { objectTypeNames: ["Task"], actionTypeNames: [], functionNames: [] },
                 requestBudget: requestBudget(4),
             });
@@ -173,20 +174,39 @@ const instances = Effect.gen(function* () {
                 owner: user,
                 namespace: moduleFingerprint([deploymentId, baseUrl, address]),
             });
-            return yield* makeReplica(adapter).pipe(Effect.provideService(Runtime, runtime));
+            const replica = yield* makeReplica(adapter).pipe(Effect.provideService(Runtime, runtime));
+
+            // Only this host sees the raw cache. Check the current grant
+            // when a request arrives and when delivering a cached batch.
+            return (query: QueryDocument) =>
+                Stream.unwrap(grant.check.pipe(Effect.map(() => replica.liveQuery(query)))).pipe(
+                    Stream.tap(() => grant.check)
+                );
         }),
         { idleRetentionMs: 60_000 }
     );
 });
 ```
 
-Keep the pool in the host scope. In each request or stream scope call
-`yield* pool.get({ user, access: row.access.api, ontologyId })`. The pool
-owns both the grant and the replica so closing the first request leaves
-other consumers connected. Include tenant and any additional visibility
-scope in the address if a pool spans them. Keep secrets out of the address.
-Use `pool.invalidate(address)` to retire a running instance. Reopen under
-the current grants after an identity change.
+Keep the pool in the host scope. In each request scope, use the verified
+account and the handle from a readable row.
+
+```ts
+const watch = yield * pool.get({ user, access: row.access.api, ontologyId });
+yield * Stream.runForEach(watch(query), deliver);
+```
+
+The pool owns the grant and replica. Closing the first request leaves the
+other readers connected. Include tenant and every other visibility scope in
+the address if a pool spans them. Keep secrets out of the address.
+
+`grant.check` tests access to the handle in the current host policy.
+It does not call Foundry or prove upstream permission or freshness. A
+remote-only change requires a provider signal or a fresh authorized read.
+Keep this policy separate from any offline download permission. Use
+`pool.invalidate(address)` to retire an instance and supply a cleanup
+effect to erase persistent state if required. Reopen under the current
+grants after an identity change.
 
 The first upstream watch opens the socket. Equivalent object sets share a
 registration. Closing the last watch closes the socket. Retaining a bare

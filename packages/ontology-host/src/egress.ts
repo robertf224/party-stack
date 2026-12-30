@@ -188,6 +188,11 @@ export function bindEgress(
         const scope = yield* Effect.scope;
         const lifetime = new AbortController();
         yield* Effect.addFinalizer(() => Effect.sync(() => lifetime.abort()));
+        const active = Effect.suspend(() =>
+            lifetime.signal.aborted
+                ? Effect.fail(failure("SessionExpired", "The egress handle expired."))
+                : check
+        );
         const credential = Effect.fnUntraced(function* (
             mode: "sign" | "refresh" | "check",
             version?: string
@@ -204,15 +209,13 @@ export function bindEgress(
                 Effect.mapError(() => failure("Unauthenticated", "Connection authentication required."))
             );
             // A refresh may have suspended while the caller lost access.
-            yield* check;
+            yield* active;
             if (mode === "check" && value.version !== version) return yield* denied();
             return value;
         });
         const fetch: OpenedEgress["fetch"] = (path, options) =>
             admit(
                 Effect.gen(function* () {
-                    if (lifetime.signal.aborted)
-                        return yield* failure("SessionExpired", "The egress handle expired.");
                     const abort = new AbortController();
                     const outgoing = yield* Effect.try({
                         try: () =>
@@ -225,7 +228,7 @@ export function bindEgress(
                             ),
                         catch: invalid,
                     });
-                    yield* check;
+                    yield* active;
                     if (outgoing.signal.aborted) return yield* unreachable();
                     const send = Effect.fnUntraced(function* (header?: string) {
                         if (header)
@@ -268,11 +271,6 @@ export function bindEgress(
                     },
                     catch: invalid,
                 });
-                const active = Effect.suspend(() =>
-                    lifetime.signal.aborted
-                        ? Effect.fail(failure("SessionExpired", "The egress handle expired."))
-                        : check
-                );
                 const handshake = auth
                     ? yield* admit(active.pipe(Effect.andThen(credential("sign"))))
                     : undefined;
@@ -308,7 +306,7 @@ export function bindEgress(
                 yield* admit(allowed).pipe(Effect.onError(() => Effect.ignore(channel.close())));
                 return guardSocket(channel, (work) => admit(allowed.pipe(Effect.andThen(work))));
             });
-        return Object.freeze({ fetch, webSocket });
+        return Object.freeze({ check: admit(active), fetch, webSocket });
     });
     const fixed: Record<string, ReturnType<OpenEgress>> = Object.create(null);
     const bindings = node.egress ?? {};
@@ -328,6 +326,7 @@ export function bindEgress(
                         Effect.andThen(() => forward(ref)),
                         Effect.map((upstream): OpenedEgress =>
                             Object.freeze({
+                                check: admit(check.pipe(Effect.andThen(upstream.check))),
                                 fetch: (path: string, init?: EgressRequest) =>
                                     admit(check.pipe(Effect.andThen(() => upstream.fetch(path, init)))),
                                 webSocket: (path: string) =>

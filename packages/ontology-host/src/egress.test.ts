@@ -285,9 +285,13 @@ it.live("a policy grants and revokes code access while the connection stays visi
         yield* admin.backend.applyAction(set(true));
         expect(yield* lookup()).toBe("saved");
         const client = yield* alice.egress!.open(handle);
+        yield* client.check;
+        const released = yield* Effect.scoped(alice.egress!.open(handle));
+        expect((yield* Effect.flip(released.check)).kind).toBe("SessionExpired");
         const names = yield* alice.projected({ objectTypes: { Connection: ["id"] } });
         expect(yield* Effect.isFailure(names.egress!.open(handle))).toBe(true);
         yield* admin.backend.applyAction(set(false));
+        expect((yield* Effect.flip(client.check)).kind).toBe("NotFound");
         expect(yield* Effect.isFailure(client.fetch("/api/me"))).toBe(true);
         expect(yield* Effect.isFailure(lookup())).toBe(true);
         expect((yield* visible()).rows).toEqual([{ id: "one" }]);
@@ -473,6 +477,7 @@ it.live(
                         })
                     );
                     yield* host.deploy("docs", changePolicy);
+                    expect((yield* Effect.flip(fresh.check)).kind).toBe("ViewReplaced");
                     expect((yield* Effect.flip(fresh.fetch("/api/old"))).kind).toBe("ViewReplaced");
                     const updated = yield* session(host);
                     const next = yield* updated.egress!.open(handle);

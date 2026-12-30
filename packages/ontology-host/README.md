@@ -121,8 +121,13 @@ values. Field ordering has no effect. Scope the pool to one deployment and
 include every identity that affects visibility. For example, the
 [Foundry adapter](../foundry-ontology/README.md#one-adapter-per-connection-and-access-scope)
 keys instances by the authorized user, the egress reference from Connect
-and the target ontology. A subscription and its delivery progress are durable
-data. A live socket belongs to the running adapter and reopens on demand.
+and the target ontology. The pool controls lifetime. Its key conveys no
+permission. Check the caller's grant on access, even when a cache can answer
+locally. On trusted egress handles, `yield* grant.check` rechecks the
+deployment, scope and readable source property without a network request.
+
+A subscription and its delivery progress are durable data. A live socket
+belongs to the running adapter and reopens on demand.
 
 ## Scheduled actions
 

@@ -25,6 +25,10 @@ import type { AnyTypedQuery } from "@party-stack/ontology-spec/query";
 
 type Values = Record<string, unknown>;
 export interface OpenedEgress {
+    /** Recheck this host's current permission without contacting the remote
+     * service. Needed when a warm consumer can skip fetch or socket setup.
+     * This says nothing about upstream data freshness or token validity. */
+    readonly check: Effect.Effect<void, BackendError>;
     readonly webSocket: (
         path: string
     ) => Effect.Effect<EffectEgressSocket<BackendError>, BackendError, Scope.Scope>;
@@ -256,6 +260,7 @@ const prepare = (
                         access?.open(ref) ?? Effect.fail(failure("NotFound", "Resource not found.")),
                         (remote) =>
                             Object.freeze({
+                                check: request(remote.check),
                                 fetch: (path: string, options?: EgressRequest) =>
                                     request(remote.fetch(path, options)),
                                 webSocket: (path: string) =>

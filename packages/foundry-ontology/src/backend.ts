@@ -1,9 +1,16 @@
 import { createOntologyClient } from "@party-stack/foundry-client";
 import { makeObjectSetWatcher, type WatcherOptions } from "@party-stack/foundry-client/object-set-watcher";
-import { requestBudget, type RequestBudget } from "@party-stack/ontology-backend";
-import { Effect } from "effect";
+import {
+    requestBudget,
+    type OntologyBackendService,
+    type RequestBudget,
+} from "@party-stack/ontology-backend";
+import { Effect, Stream } from "effect";
 import { classifyFoundryFailure } from "./adapter/foundryErrors.js";
-import { makeFoundryOntologyBackend } from "./adapter/makeFoundryOntologyBackend.js";
+import {
+    makeFoundryOntologyBackend,
+    type FoundryOntologyBackendOptions,
+} from "./adapter/makeFoundryOntologyBackend.js";
 import { makeFoundryMetadataBackend as makeMetadataBackend } from "./meta/backend.js";
 import { transport, type FoundryConnection } from "./transport.js";
 import type { DefinitionSelection } from "@party-stack/ontology-backend/meta";
@@ -35,6 +42,28 @@ export const makeFoundryConnectionClient = Effect.fnUntraced(function* (options:
         ...(yield* transport(options)),
     });
 });
+// Joining a warm object set needs no new socket or frame. Both admission
+// and messages already in a consumer's backlog can bypass the transport.
+// Check the host grant at those boundaries as well.
+const dataBackend = Effect.fnUntraced(function* (
+    egress: Connection["egress"],
+    options: FoundryOntologyBackendOptions
+) {
+    const backend = yield* makeFoundryOntologyBackend(options);
+    const watch = backend.watch;
+    if (!watch || !("webSocket" in egress)) return backend;
+    const guarded: typeof watch = (document) => {
+        const subscribe = watch(document);
+        return (
+            subscribe &&
+            egress.check.pipe(
+                Effect.andThen(subscribe),
+                Effect.map((events) => events.pipe(Stream.tap(() => egress.check)))
+            )
+        );
+    };
+    return { ...backend, watch: guarded } satisfies OntologyBackendService;
+});
 export const makeFoundryBackend = Effect.fnUntraced(function* (
     options: Connection &
         Data & {
@@ -42,7 +71,7 @@ export const makeFoundryBackend = Effect.fnUntraced(function* (
             watch?: boolean;
         }
 ) {
-    return yield* makeFoundryOntologyBackend({
+    return yield* dataBackend(options.egress, {
         ...options,
         client: yield* makeFoundryConnectionClient(options),
     });
@@ -87,7 +116,7 @@ export const makeFoundryAdapter = Effect.fn("Foundry.adapter")(function* (option
         definition: { kind: "dynamic" as const, meta, select },
         context,
         backend: (ir: OntologyIR) =>
-            makeFoundryOntologyBackend({
+            dataBackend(options.egress, {
                 client,
                 context,
                 ir,

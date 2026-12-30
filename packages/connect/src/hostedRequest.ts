@@ -6,7 +6,7 @@ import type { OpenedEgress } from "@party-stack/ontology-backend/owned";
 export interface HostedEgress {
     /** Pin SDK URLs to this origin before handing the relative path to the grant. */
     readonly origin: string;
-    readonly client: OpenedEgress;
+    readonly client: Pick<OpenedEgress, "fetch" | "webSocket">;
 }
 const forbidden = () =>
     new BackendError({

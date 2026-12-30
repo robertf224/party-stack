@@ -63,6 +63,7 @@ interface RemoteSocket {
     close(): Promise<void>;
 }
 interface RemoteClient {
+    check(read?: Rpc.Stub<Read>): Promise<void | Failure>;
     webSocket(path: string, read?: Rpc.Stub<Read>): Promise<RemoteSocket | Failure>;
     send(path: string, request: Request, read?: Rpc.Stub<Read>): Promise<Response | Failure>;
     close(): Promise<void>;
@@ -131,6 +132,13 @@ export const serveEgress: (invocation: Invocation) => Effect.Effect<EgressBindin
                     const result = yield* Effect.result(acquire);
                     if (result._tag === "Failure") return sanitize(result.failure);
                     const client: RemoteClient = {
+                        check: (snapshot) =>
+                            run(
+                                result.success.check.pipe(
+                                    withSnapshot(snapshot),
+                                    Effect.catch((error) => Effect.succeed(sanitize(error)))
+                                )
+                            ),
                         webSocket: (path, snapshot) =>
                             run(
                                 Effect.gen(function* () {
@@ -230,6 +238,11 @@ export const receiveEgress = Effect.fnUntraced(function* (view: () => OntologyVi
         );
         if (typeof handle === "string") return yield* failure(handle);
         return Object.freeze({
+            check: Effect.tryPromise({ try: async () => await handle.check(read), catch: failed }).pipe(
+                Effect.flatMap((value) =>
+                    typeof value === "string" ? Effect.fail(failure(value)) : Effect.void
+                )
+            ),
             webSocket: (path: string) =>
                 Effect.gen(function* () {
                     const channel = yield* Effect.acquireRelease(

@@ -15,6 +15,7 @@ it.effect("the grant and its transaction reader keep one locator even when a han
             imports: {},
             openEgress: (ref, read) =>
                 Effect.succeed({
+                    check: Effect.void,
                     webSocket: () => Effect.die("unexpected socket"),
                     fetch: () =>
                         Effect.gen(function* () {

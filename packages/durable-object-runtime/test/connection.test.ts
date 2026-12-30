@@ -36,6 +36,8 @@ it("a connection DO shares across RPCs, stops on last release and reopens the sa
     const next = await cold.watch();
     expect(await cold.refresh(next)).toBe(true);
     await cold.revoke();
+    await expect(Promise.resolve(cold.watch())).rejects.toThrow(/Resource not found/);
+    expect(await cold.status()).toMatchObject({ registrations: 1, sockets: 1, listeners: 1 });
     expect(await cold.refresh(next)).toBe(false);
     await cold.stop(next);
     await expect.poll(async () => (await cold.status()).active).toBe(0);

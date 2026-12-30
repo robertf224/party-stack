@@ -14,6 +14,7 @@ import { MemoryRuntime, Platform, Runtime, type PlatformEgress } from "@party-st
 import { Effect, Exit, Scope, Stream, Schema, Queue } from "effect";
 import { expect, test } from "vite-plus/test";
 import { makeFoundryAdapter } from "./backend.js";
+import type { QueryDocument } from "@party-stack/ontology-spec";
 
 const baseUrl = "https://stack.example";
 const ontologyId = "example";
@@ -243,6 +244,10 @@ test("overlapping data generations share only their own account's live registrat
                 [url, { protocols: ["Bearer-b"] }],
             ]);
             yield* alice.revoke;
+            // A warm registration can accept another subscriber without
+            // sending a frame. Reuse must not bypass the grant.
+            expect(yield* Effect.isFailure(open(alice, yield* Effect.scope))).toBe(true);
+            expect(peers[0]!.registrations).toEqual([["Task"]]);
             peers[0]!.refresh();
             expect(yield* Effect.isFailure(Stream.runHead(b))).toBe(true);
             expect(peers[0]!.readyState).toBe(3);
@@ -332,18 +337,19 @@ test("the connection instance owns the grant across two overlapping request scop
 test("one replica holds the connection for overlapping live queries until the last request releases it", async () => {
     await run(
         Effect.gen(function* () {
-            const { binding, peers, enroll, setTask, metadata } = yield* fixture();
-            const { ref } = yield* enroll("alice", "a");
+            const { binding, peers, enroll, setTask, metadata, requests } = yield* fixture();
+            const { ref, revoke } = yield* enroll("alice", "a");
             const platform = yield* Platform;
             const address = { user: "alice", access: ref, ontologyId };
             let activations = 0;
             const pool = yield* makeInstancePool(
                 Effect.fnUntraced(function* (key: typeof address) {
                     const view = yield* binding.get({ user: key.user });
+                    const egress = yield* view.egress!.open(key.access);
                     const adapter = yield* makeFoundryAdapter({
                         baseUrl,
                         ontologyId: key.ontologyId,
-                        egress: yield* view.egress!.open(key.access),
+                        egress,
                         context: view.context,
                         select,
                         requestBudget: requestBudget(1),
@@ -353,16 +359,24 @@ test("one replica holds the connection for overlapping live queries until the la
                         namespace: moduleFingerprint(["deployment", baseUrl, key]),
                     });
                     activations++;
-                    return yield* makeReplica(adapter).pipe(Effect.provideService(Runtime, runtime));
+                    const replica = yield* makeReplica(adapter).pipe(Effect.provideService(Runtime, runtime));
+                    // The pool owns a trusted object. A new request can read
+                    // complete coverage without touching the remote backend.
+                    return (query: QueryDocument) =>
+                        Stream.unwrap(
+                            egress.check.pipe(
+                                Effect.map(() => replica.liveQuery(query, { waitFor: "complete" }))
+                            )
+                        ).pipe(Stream.tap(() => egress.check));
                 }),
                 { idleRetentionMs: 0 }
             );
             const document = objectDocument(objectSubset("Task"), ["id"]);
             const observe = Effect.fnUntraced(function* () {
-                const replica = yield* pool.get(address);
+                const watch = yield* pool.get(address);
                 const output = yield* Queue.unbounded<unknown, BackendError>();
                 const material = queryMaterializer();
-                yield* replica.liveQuery(document, { waitFor: "complete" }).pipe(
+                yield* watch(document).pipe(
                     // Freshness can advance without a row change.
                     Stream.filter((batch) => batch.reset || Object.keys(batch.roots).length > 0),
                     Stream.runForEach((batch) => Queue.offer(output, material.update(batch).data.rows)),
@@ -385,11 +399,42 @@ test("one replica holds the connection for overlapping live queries until the la
             setTask("next");
             peers[0]!.refresh();
             expect(yield* b).toEqual([{ id: "next" }]);
+            yield* revoke;
+            const count = requests.length;
+            // The cache has a complete result. No I/O with Foundry is needed
+            // either to answer from cache or to reject this request.
+            const denied = yield* Effect.scoped(Effect.flip(Effect.flatten(observe())));
+            expect(denied).toMatchObject({ kind: "NotFound", operation: "egress.open" });
+            expect(requests).toHaveLength(count);
+            expect(activations).toBe(1);
             yield* Scope.close(second, Exit.void);
             expect(peers[0]!.readyState).toBe(3);
             // One object lookup and one link lookup for all consumers.
             expect(metadata).toHaveLength(2);
             expect(metadata).toEqual(expect.arrayContaining([false, true]));
+        })
+    );
+}, 15000);
+
+test("a buffered watch event cannot be delivered under a revoked grant", async () => {
+    await run(
+        Effect.gen(function* () {
+            const { enroll, peers, requests } = yield* fixture();
+            const { adapter, revoke } = yield* enroll("alice", "a");
+            const backend = yield* adapter.backend(yield* pull(adapter.definition.meta, select));
+            const watch = backend.watch!(objectDocument(objectSubset("Task")))!;
+            const slow = yield* watch;
+            const fast = yield* watch;
+            const count = requests.length;
+            peers[0]!.refresh();
+            // The fast reader witnesses the fan-out. Leave the slow reader's
+            // copy queued across a change of policy.
+            expect((yield* Stream.runHead(fast))._tag).toBe("Some");
+            yield* revoke;
+            const error = yield* Effect.flip(Stream.runHead(slow));
+            expect(error.kind).toBe("NotFound");
+            expect(error.operation).toBe("egress.open");
+            expect(requests).toHaveLength(count);
         })
     );
 }, 15000);
