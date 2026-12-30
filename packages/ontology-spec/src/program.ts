@@ -4,7 +4,7 @@ import { refOf, exprIr, projectRecord, type Operand, type Ref } from "./query/ty
 import type { ObjectSchema, Shape } from "./author.js";
 import type { AtomicProgram } from "./ir/generated/types.js";
 
-export { createOntology, instantiate, subscribe, user } from "./query/typed.js";
+export { createOntology, subscribe, user } from "./query/typed.js";
 
 /** Compile one shared instruction. Atomic edits never initiate external I/O. */
 export function atomicProgram(edits: readonly ObjectEdit[]): AtomicProgram {

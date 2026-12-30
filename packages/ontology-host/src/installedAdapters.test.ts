@@ -12,7 +12,7 @@ import {
     replica,
     schema as s,
 } from "@party-stack/ontology-spec";
-import { instantiate, lookup } from "@party-stack/ontology-spec/program";
+import { createOntology, lookup } from "@party-stack/ontology-spec/program";
 import { build, decodeGraph, encodeGraph } from "@party-stack/ontology-storage/module";
 import { Platform, MemoryRuntime } from "@party-stack/runtime";
 import { Effect, Stream } from "effect";
@@ -55,7 +55,7 @@ const app = s.ontology({
             program: ({ account, version, implementation }) => [
                 createObject("Source", {
                     id: version,
-                    data: instantiate(slot, { api: lookup(account).api, version, implementation }),
+                    data: createOntology(slot, { api: lookup(account).api, version, implementation }),
                 }),
             ],
         }),

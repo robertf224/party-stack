@@ -177,7 +177,7 @@ export interface OwnedTransaction extends OwnedReadTransaction {
     /** The action interpreter gets issuance authority only for actions
      * that explicitly declare a subscribe expression. */
     readonly subscribe?: ReturnType<typeof subscriptionDrafts>["subscribe"];
-    readonly instantiate?: ReturnType<ReturnType<typeof instanceInputs>["create"]>;
+    readonly captureOntologyInputs?: ReturnType<ReturnType<typeof instanceInputs>["create"]>;
     put(objectType: string, value: Record<string, unknown>): Effect.Effect<void, BackendError>;
     /** Update explicit paths without reading or replacing unrelated private fields. */
     patch(
@@ -1135,7 +1135,7 @@ const makeOwnedCore = Effect.fnUntraced(function* (
                           {
                               ...permittedRead,
                               subscribe: issuance?.subscribe,
-                              instantiate: options.instanceParameters?.size
+                              captureOntologyInputs: options.instanceParameters?.size
                                   ? instances.create(permittedRead)
                                   : undefined,
                               put: tx.put,

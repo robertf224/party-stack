@@ -539,12 +539,16 @@ const cached = provide(cachedProxy(Directory), { upstream: data });
 // Inside the action program. Source.data has type s.ontologyReference(Directory).
 createObject("Source", {
     id,
-    data: instantiate(cached, { api: lookup(account).access, version }),
+    data: createOntology(cached, { api: lookup(account).access, version }),
 });
 ```
 
-Import `instantiate` and `lookup` from `@party-stack/ontology-spec/program`.
-Bind `cached` on the parent under the ID of `Directory`. The release chooses
+Import `createOntology` and `lookup` from `@party-stack/ontology-spec/program`.
+Calling a module during assembly builds its exports. Bind `cached` on the
+parent under the ID of `Directory`. At runtime `createOntology` allocates
+one logical instance of that ontology. Pass just the definition for a
+plain reference, or the provider and its inputs as above. Both forms
+emit the same instruction. They never run the module builder again. The release chooses
 the implementation. The action writes the reference and its private inputs in
 one transaction. Opening it passes the adapter `env.version` and an `env.api`
 handle that `egress.open` can use. Multiple callers in the same security
@@ -568,7 +572,7 @@ const imports = { api: egress({ pathPrefix: "/people", methods: ["GET"] }), vers
 const directory = installedAdapter(Directory, { imports });
 
 // In the application, with implementation declared as an adapterRelease() parameter.
-const data = instantiate(directory, { implementation, api: lookup(account).access, version });
+const data = createOntology(directory, { implementation, api: lookup(account).access, version });
 
 // On the host, after deploying "app". The customer supplies a standalone
 // bundled adapter with the same contract and inputs.
@@ -619,7 +623,7 @@ const foundry = adapter(
 ```
 
 Bind `foundry` behind a `s.ontologyReference("foundry")` field and create
-it with `instantiate(foundry, { api, ontologyId })`. Package this entry with
+it with `createOntology(foundry, { api, ontologyId })`. Package this entry with
 `bundleDeployment`. The host validates the discovered definition and exposes
 it when opening the handle. A fixed contract can declare projections at
 installation. A discovered contract is available only after resolving its inputs.

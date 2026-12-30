@@ -102,7 +102,7 @@ const keyOf = (value: unknown) =>
 /** Portable action expressions read only the supplied transaction. No collection, remote demand or runtime lifecycle. */
 export const actionExpressions = (options: {
     readonly ir: OntologyIR;
-    readonly tx: OwnedReadTransaction & Pick<OwnedTransaction, "subscribe" | "instantiate">;
+    readonly tx: OwnedReadTransaction & Pick<OwnedTransaction, "subscribe" | "captureOntologyInputs">;
     readonly request: ActionRequest;
     readonly context?: Record<string, unknown>;
     readonly prediction?: boolean;
@@ -201,7 +201,9 @@ export const actionExpressions = (options: {
                 grants.read(type.properties, value);
                 return new Loaded(
                     reference.objectType,
-                    tx.instantiate ? withObjectSources({ ir, objectType: type, object: value, key }) : value
+                    tx.captureOntologyInputs
+                        ? withObjectSources({ ir, objectType: type, object: value, key })
+                        : value
                 );
             }
             case "related": {
@@ -239,7 +241,7 @@ export const actionExpressions = (options: {
                 grants?.read(target.properties, row.value);
                 return new Loaded(
                     target.name,
-                    grants && tx.instantiate
+                    grants && tx.captureOntologyInputs
                         ? withObjectSources({ ir, objectType: target, object: row.value, key: row.key })
                         : row.value
                 );
@@ -284,7 +286,7 @@ export const actionExpressions = (options: {
                 const ref = { ontology: e.value.ontology, id };
                 const inputs = e.value.inputs ? unwrapped(yield* child(e.value.inputs, "inputs")) : undefined;
                 if (!options.prediction) {
-                    if (tx.instantiate) yield* tx.instantiate(ref, inputs);
+                    if (tx.captureOntologyInputs) yield* tx.captureOntologyInputs(ref, inputs);
                     else if (inputs !== undefined)
                         return yield* failure("Instance inputs require a hosted action.", "NotImplemented");
                 }

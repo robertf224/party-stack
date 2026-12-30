@@ -1,6 +1,7 @@
 import { expect, expectTypeOf, it } from "vitest";
 import { board } from "./generate/parityFixture.js";
-import { instantiate } from "./program.js";
+import { createOntology } from "./program.js";
+import { exprIr } from "./query/typed.js";
 import {
     implementation,
     adapter,
@@ -226,13 +227,29 @@ it("instance arguments follow the adapter through a cache and exclude fixed bind
     });
     const data = provide(cachedProxy(home), { upstream: remote });
     const api = { egress: "account" } as const;
-    instantiate(data, { api, server: "test" });
+    const ref = createOntology(data, { api, server: "test" });
+    expect(ref[exprIr]).toEqual(createOntology(remote, { api, server: "test" })[exprIr]);
+    expect(ref[exprIr]).toMatchObject({
+        kind: "createOntology",
+        value: { ontology: "home", inputs: { kind: "struct" } },
+    });
+    const plain = createOntology(home);
+    const fixed = createOntology(adapter(home, "fixed"));
+    expectTypeOf(fixed).toEqualTypeOf(plain);
+    expect(fixed[exprIr]).toEqual(plain[exprIr]);
+    expect(plain[exprIr]).toEqual(createOntology("home")[exprIr]);
+    // @ts-expect-error The provider requires instance inputs even through a proxy.
+    createOntology(data);
+    // @ts-expect-error A bare ID cannot declare how inputs should be checked.
+    expect(() => createOntology("home", { api, server: "test" })).toThrow(/provider/);
+    // @ts-expect-error A bare definition does not describe the provider's imports.
+    expect(() => createOntology(home, { api, server: "test" })).toThrow(/provider/);
     // @ts-expect-error A missing grant cannot be silently supplied by the platform.
-    instantiate(remote, { server: "test" });
+    createOntology(remote, { server: "test" });
     // @ts-expect-error The configured upstream is part of the release.
-    instantiate(data, { api, server: "test", status: api });
+    createOntology(data, { api, server: "test", status: api });
     // @ts-expect-error Plain data still uses the declared value type.
-    instantiate(data, { api, server: 7 });
+    createOntology(data, { api, server: 7 });
     // @ts-expect-error An arbitrary URL grants no access.
-    instantiate(remote, { api: "https://public.example", server: "test" });
+    createOntology(remote, { api: "https://public.example", server: "test" });
 });

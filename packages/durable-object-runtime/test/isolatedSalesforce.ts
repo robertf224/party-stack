@@ -8,7 +8,7 @@ import {
     router,
     schema as s,
 } from "@party-stack/ontology-spec";
-import { instantiate, lookup } from "@party-stack/ontology-spec/program";
+import { createOntology, lookup } from "@party-stack/ontology-spec/program";
 import { eq, input, field, literal, or, selectField, sub, user } from "@party-stack/ontology-spec/query/ir";
 import { adapterRelease, installedAdapter } from "@party-stack/ontology/module";
 
@@ -98,7 +98,7 @@ const forms = s.ontology({
             program: ({ owner, api, connector }) => [
                 actions.createObject("Target", {
                     owner,
-                    data: instantiate(crm, { api, implementation: lookup(connector).implementation }),
+                    data: createOntology(crm, { api, implementation: lookup(connector).implementation }),
                 }),
             ],
             prediction: () => [],

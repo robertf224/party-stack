@@ -1,6 +1,6 @@
 import { it } from "@effect/vitest";
 import { adapter, schema as s, type OntologyReference } from "@party-stack/ontology-spec";
-import { instantiate } from "@party-stack/ontology-spec/program";
+import { createOntology } from "@party-stack/ontology-spec/program";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { moduleFingerprint } from "@party-stack/ontology-storage/module";
 import { Table, type TablesService } from "@party-stack/ontology-storage/tables";
@@ -25,7 +25,7 @@ const ir = s.ontology({
         add: s.actionType({
             parameters: { version: s.string() },
             program: ({ version }) => [
-                createObject("Source", { id: version, data: instantiate(guest, { version }) }),
+                createObject("Source", { id: version, data: createOntology(guest, { version }) }),
             ],
         }),
         unused: s.actionType({ parameters: {} }),
@@ -47,7 +47,8 @@ const start = (tables: TablesService, instanceParameters = parameters) =>
         ir,
         instanceParameters,
         mutators: {
-            unused: (tx) => tx.instantiate!({ ontology: "directory", id: "dropped" }, { version: "draft" }),
+            unused: (tx) =>
+                tx.captureOntologyInputs!({ ontology: "directory", id: "dropped" }, { version: "draft" }),
         },
     });
 const folder = (id: string, ...refs: OntologyReference[]) => ({

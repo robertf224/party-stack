@@ -302,25 +302,6 @@ export const caseWhen = <const A extends CaseArgs>(
 export const user = <T extends string | number | undefined = string | number | undefined>(): Expr<T> =>
     expr(IRExpression.user());
 export const now = (): Expr<timestamp> => expr(IRExpression.now());
-/** Allocate a logical identity in an action. No child is started by this expression. */
-export const createOntology = <
-    const Id extends string,
-    Model extends OntologyDefinition = OntologyDefinition,
->(
-    target: Id | (OntologyIR & { readonly id?: Id; readonly Type?: Model }),
-    inputs?: Readonly<Record<string, unknown>>
-): Expr<OntologyReference<Id, Model>> =>
-    expr(
-        IRExpression.createOntology({
-            ontology: referenceTarget(target),
-            ...(inputs && {
-                inputs: IRExpression.struct({
-                    fields: Object.entries(inputs).map(([name, value]) => ({ name, value: lower(value) })),
-                }),
-            }),
-        }),
-        ...Object.values(inputs ?? {})
-    );
 type ParametersOfInstance<P> = P extends { readonly parameters: infer F }
     ? F
     : P extends { readonly upstream: string; readonly bindings: { readonly upstream: infer U } }
@@ -334,21 +315,47 @@ type InstanceArgument<V> = V extends { readonly kind: "egress" }
 type InstanceArguments<P> = {
     readonly [K in keyof ParametersOfInstance<P>]: AnyOperand<InstanceArgument<ParametersOfInstance<P>[K]>>;
 };
-/** Bind a compiled export to values from this action. The implementation stays in the
- * release graph. The program and the resulting handle carry no code or credentials. */
-export function instantiate<
+/** Allocate an ontology reference in an action. A definition or ID suffices
+ * for a plain reference. Pass the provider when capturing typed instance
+ * inputs. Only the inputs and target ID enter the program. Opening the
+ * reference starts the provider selected by the deployment. */
+export function createOntology<
+    const Id extends string,
+    Model extends OntologyDefinition = OntologyDefinition,
+>(
+    target: Id | (OntologyIR & { readonly id?: Id; readonly Type?: Model })
+): Expr<OntologyReference<Id, Model>>;
+export function createOntology<
     const P extends { readonly ontology: OntologyIR },
     const A extends InstanceArguments<P>,
 >(
     provider: P,
-    inputs: A & Record<Exclude<keyof A, keyof InstanceArguments<P>>, never>
+    ...args: keyof InstanceArguments<P> extends never
+        ? []
+        : [inputs: A & Record<Exclude<keyof A, keyof InstanceArguments<P>>, never>]
 ): Expr<
     OntologyReference<
         P["ontology"]["id"] & string,
         P["ontology"] extends { readonly Type: infer O extends OntologyDefinition } ? O : OntologyDefinition
     >
-> {
-    return createOntology(referenceTarget(provider.ontology), inputs);
+>;
+export function createOntology(
+    target: string | OntologyIR | { readonly ontology: OntologyIR },
+    inputs?: Readonly<Record<string, unknown>>
+): Expr<OntologyReference> {
+    const provider = typeof target === "object" && "ontology" in target;
+    if (inputs && !provider) throw new TypeError("Instance inputs require an ontology provider.");
+    return expr(
+        IRExpression.createOntology({
+            ontology: referenceTarget(provider ? target.ontology : target),
+            ...(inputs && {
+                inputs: IRExpression.struct({
+                    fields: Object.entries(inputs).map(([name, value]) => ({ name, value: lower(value) })),
+                }),
+            }),
+        }),
+        ...Object.values(inputs ?? {})
+    );
 }
 /** The expression describes an allocation. Only the committing action issues the handle. */
 export const subscribe = (

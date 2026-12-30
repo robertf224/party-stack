@@ -9,7 +9,7 @@ import {
     provide,
     schema as s,
 } from "@party-stack/ontology-spec";
-import { instantiate } from "@party-stack/ontology-spec/program";
+import { createOntology } from "@party-stack/ontology-spec/program";
 import { eq, user, literal } from "@party-stack/ontology-spec/query/ir";
 import { adapter } from "@party-stack/ontology/module";
 import { Effect } from "effect";
@@ -71,7 +71,7 @@ const directory = s.ontology({
         publish: s.actionType({
             parameters: { account: s.string(), api: s.egressReference("api"), ontologyId: s.string() },
             program: ({ account, api, ontologyId }) => [
-                createObject("Source", { account, data: instantiate(remote, { api, ontologyId }) }),
+                createObject("Source", { account, data: createOntology(remote, { api, ontologyId }) }),
             ],
         }),
     }),

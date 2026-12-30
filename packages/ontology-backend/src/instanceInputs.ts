@@ -20,7 +20,7 @@ export type InstanceParameters = ReadonlyMap<
 >;
 const invalid = () =>
     new BackendError({
-        operation: "instantiate",
+        operation: "createOntology",
         kind: "InvalidRequest",
         message: "Invalid instance inputs.",
         retryable: false,

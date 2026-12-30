@@ -36,7 +36,7 @@ const crm = adapter(
 ```
 
 Use `provide(app, { crm })` before bundling the deployment. In an owned
-action, `instantiate(crm, { api })` takes the handle from an authorized
+action, `createOntology(crm, { api })` takes the handle from an authorized
 `OAuthConnection.access` property. Save the result in an
 `s.ontologyReference("crm")` field. The form can open the saved reference
 to query `Lead` or apply `createLead`. It never receives an OAuth token.
@@ -47,7 +47,7 @@ when connecting an account.
 
 ```ts
 import { schema as s } from "@party-stack/ontology-spec";
-import { instantiate, lookup } from "@party-stack/ontology-spec/program";
+import { createOntology, lookup } from "@party-stack/ontology-spec/program";
 import { adapterRelease, egress, installedAdapter } from "@party-stack/ontology/module";
 
 const slot = installedAdapter("crm", {
@@ -57,7 +57,7 @@ const connector = { id: s.string(), implementation: adapterRelease() };
 
 // Supply { crm: slot } to provide. Inside the action's program,
 // connectorRef identifies an installer-approved Connector object.
-const data = instantiate(slot, {
+const data = createOntology(slot, {
     api,
     implementation: lookup(connectorRef).implementation,
 });

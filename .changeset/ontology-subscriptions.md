@@ -55,7 +55,7 @@ Use schema types in module imports and exports. An installer can read `module(..
 
 Open one `makeFoundryAdapter` per connection and authorization scope. Hosted parameterized adapters share activations within that scope. Its dynamic definition and backend factory share a request budget and demand-driven WebSocket. A hosted Connect service can sign WebSocket subprotocols. Use `workerWebSocket()` on Workers. Isolated functions and adapters can use the same scoped message channel as trusted code. Each consumed stream item renews the callback budget. Pending calls, response bodies and open handles remain bounded.
 
-Use `instantiate(adapter, inputs)` in an action to issue an ontology reference with checked runtime inputs. The host rechecks the stored reference and its grants, and can discover an account-specific schema on first open. Use `http` to forward requests and approve WebSocket upgrades from an action implementation. Connect owns signing and renewal. Inbound routes map request fields to ordinary action or function parameters.
+Use `createOntology(definition)` or `createOntology(provider, inputs)` in an action to issue an ontology reference. The provider checks input types at authoring time. The host rechecks the stored reference and its grants, and can discover an account-specific schema on first open. Use `http` to forward requests and approve WebSocket upgrades from an action implementation. Connect owns signing and renewal. Inbound routes map request fields to ordinary action or function parameters.
 
 Use `once` for a single scheduled or query-triggered delivery. Durable action programs can branch with `when` and commit local edits and a continuation together with `atomic`. Programs and single deliveries use the same durable execution graph.
 
@@ -65,7 +65,7 @@ Regenerate definitions and client code for the updated action IR. Replace `logic
 
 The workflow and streaming examples now keep the next subscription on their own private object. A custom program activity can accept `next` in its two lifecycle actions and export a policy-controlled action that clears the subscription. Deleting an owner also cancels its pending work. The scheduler saves private resume data on the subscription itself. Existing waits retain their handles when upgrading. On completion only the module retains its history.
 
-Install a separately packaged adapter for an application's `installedAdapter` slot. Use `adapterRelease()` as an action parameter and pass the approved deployment coordinates to `instantiate`. The app fixes the contract and grants. A customer package runs in an isolated executor, with access checked against both installations on every use.
+Install a separately packaged adapter for an application's `installedAdapter` slot. Use `adapterRelease()` as an action parameter and pass the approved deployment coordinates to `createOntology`. The app fixes the contract and grants. A customer package runs in an isolated executor, with access checked against both installations on every use.
 
 Retire private instance inputs transactionally when the last stored reference disappears. Copies, moves and rollback preserve live instances. On first open, existing records are matched against the current objects. The storage helper `beforeCommitBatch` groups work across writers in the same transaction.
 

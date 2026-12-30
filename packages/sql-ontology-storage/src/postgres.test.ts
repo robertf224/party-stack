@@ -13,7 +13,7 @@ import {
     type OntologyIR,
     type OntologyReference,
 } from "@party-stack/ontology-spec";
-import { instantiate } from "@party-stack/ontology-spec/program";
+import { createOntology } from "@party-stack/ontology-spec/program";
 import { cast } from "@party-stack/ontology-spec/query";
 import * as q from "@party-stack/ontology-spec/query/ir";
 import {
@@ -2313,7 +2313,10 @@ test("two transactions releasing the last owners of one instance cannot strand i
                     add: s.actionType({
                         parameters: { version: s.string() },
                         program: ({ version }) => [
-                            createObject("Entry", { id: version, data: instantiate(resource, { version }) }),
+                            createObject("Entry", {
+                                id: version,
+                                data: createOntology(resource, { version }),
+                            }),
                         ],
                     }),
                 }),

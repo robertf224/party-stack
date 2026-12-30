@@ -1,5 +1,5 @@
 import { schema as s } from "@party-stack/ontology-spec";
-import { instantiate, lookup, deleteObject } from "@party-stack/ontology-spec/program";
+import { createOntology, lookup, deleteObject } from "@party-stack/ontology-spec/program";
 import {
     adapterRelease,
     installedAdapter,
@@ -38,7 +38,7 @@ const app = s.ontology({
             program: ({ account, version, implementation }) => [
                 createObject("Source", {
                     id: version,
-                    data: instantiate(directory, { api: lookup(account).api, version, implementation }),
+                    data: createOntology(directory, { api: lookup(account).api, version, implementation }),
                 }),
             ],
         }),

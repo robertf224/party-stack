@@ -17,7 +17,7 @@ import {
     type EgressReference,
 } from "@party-stack/ontology-spec";
 import { SourcedEgressReference, SourcedOntologyReference } from "@party-stack/ontology-spec/effect";
-import { instantiate } from "@party-stack/ontology-spec/program";
+import { createOntology } from "@party-stack/ontology-spec/program";
 import { compileQuery, queryBuilder, eq as equal } from "@party-stack/ontology-spec/query";
 import { eq, literal, user } from "@party-stack/ontology-spec/query/ir";
 import { build, moduleFingerprint } from "@party-stack/ontology-storage/module";
@@ -118,7 +118,7 @@ const directory = s.ontology({
         publish: s.actionType({
             parameters: { account: s.string(), api: s.egressReference("api"), ontologyId: s.string() },
             program: ({ account, api, ontologyId }) => [
-                createObject("Source", { account, data: instantiate(remote, { api, ontologyId }) }),
+                createObject("Source", { account, data: createOntology(remote, { api, ontologyId }) }),
             ],
         }),
     }),

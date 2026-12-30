@@ -13,7 +13,7 @@ import {
     type EgressReference,
     type OntologyReference,
 } from "@party-stack/ontology-spec";
-import { instantiate, lookup, deleteObject } from "@party-stack/ontology-spec/program";
+import { createOntology, lookup, deleteObject } from "@party-stack/ontology-spec/program";
 import { field, sub, selectField } from "@party-stack/ontology-spec/query/ir";
 import { build, encodeGraph, decodeGraph, module } from "@party-stack/ontology-storage/module";
 import { Platform, MemoryRuntime } from "@party-stack/runtime";
@@ -61,7 +61,7 @@ const catalog = s.ontology({
             program: ({ id, account, version }) => [
                 createObject("Source", {
                     id,
-                    data: instantiate(resources.data, { api: lookup(account).access, version }),
+                    data: createOntology(resources.data, { api: lookup(account).access, version }),
                 }),
             ],
         }),
