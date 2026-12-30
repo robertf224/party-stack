@@ -290,7 +290,11 @@ export function analyzeQueryDocument(
                     issue("Only action assignments can allocate ontology references.", path);
                 if (!e.value.ontology || e.value.ontology.trim() !== e.value.ontology)
                     issue("Expected a stable target ontology ID.", path);
-                return Type.ontologyReference(e.value);
+                if (e.value.inputs) {
+                    if (e.value.inputs.kind !== "struct") issue("Expected named instance inputs.", path);
+                    child(e.value.inputs, "inputs");
+                }
+                return Type.ontologyReference(e.value.ontology);
             case "uuid":
             case "now":
                 if (options.execution === "action")

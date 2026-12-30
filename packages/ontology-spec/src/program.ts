@@ -3,7 +3,7 @@ import { lookup as readReference } from "./query/ir.js";
 import { refOf, exprIr, projectRecord, type Operand, type Ref } from "./query/typed.js";
 import type { ObjectSchema, Shape } from "./author.js";
 
-export { createOntology, subscribe, user } from "./query/typed.js";
+export { createOntology, instantiate, subscribe, user } from "./query/typed.js";
 
 declare const target: unique symbol;
 /** A parameter identifying an object. Its primary key is the only serialized value. */

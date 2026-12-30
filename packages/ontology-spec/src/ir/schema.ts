@@ -1061,6 +1061,20 @@ export default {
             }),
         },
         {
+            name: "CreateOntologyExpression",
+            description: "Allocate a reference and bind the instance's declared inputs in this transaction.",
+            type: IRType.struct({
+                fields: [
+                    { name: "ontology", displayName: "Ontology", type: IRType.string({}) },
+                    {
+                        name: "inputs",
+                        displayName: "Inputs",
+                        type: IRType.optional({ type: IRType.reference({ name: "Expression" }) }),
+                    },
+                ],
+            }),
+        },
+        {
             name: "SubscribeExpression",
             description: "Install a query subscription under the authenticated caller in an action.",
             type: IRType.struct({
@@ -1143,7 +1157,7 @@ export default {
                     },
                     {
                         name: "createOntology",
-                        type: IRType.reference({ name: "OntologyReferenceTypeDef" }),
+                        type: IRType.reference({ name: "CreateOntologyExpression" }),
                     },
                     {
                         name: "uuid",

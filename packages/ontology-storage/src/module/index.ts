@@ -3,7 +3,8 @@ export { guestAction, actionOwner, type ActionExecutionInput } from "./operation
 export { moduleInventory, type ManagedObject } from "./inventory.js";
 export { fingerprint as moduleFingerprint } from "./identity.js";
 export { supportedRevision } from "./components.js";
-export { releaseInterface } from "./interface.js";
+export { instanceParameters } from "./graph.js";
+export { releaseInterface, moduleFields } from "./interface.js";
 export { module, checkModuleInputs } from "./assembly.js";
 export { dependencyLayers } from "./dependencies.js";
 export { planObjectAction, moduleObjects, moduleSubscriptions, type ModuleObject } from "./objects.js";

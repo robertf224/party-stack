@@ -325,9 +325,16 @@ it.live(
                                     executeFunction: () =>
                                         Effect.scoped(
                                             Effect.gen(function* () {
-                                                if (!env.service || !("egress" in env.service))
+                                                if (
+                                                    !env.service ||
+                                                    typeof env.service !== "object" ||
+                                                    !("egress" in env.service) ||
+                                                    typeof env.service.egress !== "string"
+                                                )
                                                     return yield* Effect.die("missing service");
-                                                const api = yield* egress.open(env.service);
+                                                const api = yield* egress.open(
+                                                    env.service as EgressReference
+                                                );
                                                 expect(yield* Effect.isFailure(api.fetch("/outside"))).toBe(
                                                     true
                                                 );

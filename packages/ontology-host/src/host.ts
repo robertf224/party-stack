@@ -12,6 +12,7 @@ import { SourcedOntologyReference } from "@party-stack/ontology-spec/effect";
 import { callerType, replicaOwner, resolveType, userId, type UserId } from "@party-stack/ontology-spec/utils";
 import {
     compositionPlan,
+    instanceParameters,
     contractId,
     nodeContract,
     nodeOntology,
@@ -47,9 +48,11 @@ import {
 } from "./egress.js";
 import { makeInstances } from "./instances.js";
 import { isolatedJavaScript } from "./isolated.js";
+import { bindParameters, type ReadInputs, type Arguments } from "./parameters.js";
 import { makeParentObject, type ReferenceGrant } from "./parentObject.js";
 import { describePlan, type DeploymentPlan } from "./plan.js";
 import { validateContext } from "./policyDefinition.js";
+import { makeInstancePool } from "./pool.js";
 import { indexProviders, type HostProvider } from "./providers.js";
 import { replicaBackend } from "./replica.js";
 import { activateModule, openModuleOutput, checkInstallation, requiresPersistence } from "./subscriptions.js";
@@ -62,7 +65,12 @@ import type {
     ReferenceSnapshot,
 } from "./binding.js";
 import type { BackendError, OntologyBackendService } from "@party-stack/ontology-backend";
-import type { ModuleContract, EgressReference, OntologyIR } from "@party-stack/ontology-spec";
+import type {
+    ModuleContract,
+    EgressReference,
+    OntologyReference,
+    OntologyIR,
+} from "@party-stack/ontology-spec";
 
 type Values = Record<string, unknown>;
 /** Only the credential verifier can supply an installer identity. This service
@@ -129,7 +137,24 @@ interface Frame {
     readonly child: (target: string) => Path;
 }
 type Edge = ReleaseNode["imports"][string];
+// The path needed to reconstruct a grant is serializable. It contains
+// neither a caller's live scope nor an open backend or HTTP transport.
+interface Issuer {
+    readonly node: string;
+    readonly owner: string;
+    readonly storageOwner: string;
+    readonly reference?: Invocation["reference"];
+    readonly ref: OntologyReference;
+}
+type Issued = Pick<Path, "grant" | "args" | "parentAccess" | "issuers">;
+type Issue = (
+    ref: OntologyReference,
+    outer?: Effect.Effect<void, BackendError>,
+    snapshot?: ReferenceSnapshot
+) => Effect.Effect<Issued, BackendError, Scope.Scope>;
 interface Path {
+    readonly args?: Arguments;
+    readonly issuers?: readonly Issuer[];
     readonly enclosing?: Frame;
     /** Reopened independently of any caller, within one verified instance. */
     readonly detached?: true;
@@ -409,6 +434,7 @@ export const makeHost = Effect.fn("Host.make")(function* <C = never>(
             view: BoundOntology;
             check: Effect.Effect<void, BackendError>;
             follow: FollowReference;
+            issue: Issue;
             observe?: ObserveInputs;
         },
         BackendError,
@@ -468,6 +494,8 @@ export const makeHost = Effect.fn("Host.make")(function* <C = never>(
             enclosing: frame,
             detached: path.detached,
             grant: path.grant,
+            args: path.args,
+            issuers: path.issuers,
             inherited: owner,
             storageOwner: partition.owner,
         });
@@ -520,6 +548,8 @@ export const makeHost = Effect.fn("Host.make")(function* <C = never>(
         const request: InstanceRequest = Object.freeze({ ...invocation, partition });
         // A callback can outlive the initial lookup. Run the complete
         // grant again for every dispatch, including through parent references.
+        let readInputs: ReadInputs | undefined;
+        const params = yield* bindParameters(node.parameters, path.args);
         let dispatchHttp: DispatchHttp | undefined;
         let upstreamEgress: BoundOntology["egress"];
         let egressGrant: EgressCheck = () => Effect.fail(failure("NotFound", "Resource not found."));
@@ -542,7 +572,7 @@ export const makeHost = Effect.fn("Host.make")(function* <C = never>(
             receiptAccess,
             context,
             imports: Object.freeze(imports),
-            egress: egress.fixed,
+            egress: params ? Object.freeze({ ...egress.fixed, ...params.fixed }) : egress.fixed,
             openEgress: egress.sourced,
             open: (ref: Parameters<FollowReference>[0], read?: ReferenceSnapshot) =>
                 openReference?.(ref, undefined, read) ??
@@ -582,6 +612,24 @@ export const makeHost = Effect.fn("Host.make")(function* <C = never>(
             observe = composed.observe;
             upstreamFollow = composed.follow;
             upstreamEgress = composed.egress;
+        } else if (impl.kind === "adapter" && params && path.issuers && !path.detached) {
+            // A referenced adapter can own subscriptions and a request budget. Give
+            // all borrowers of this exact authorized instance one scoped activation.
+            const shared = yield* adapterInstances.get({
+                deployment,
+                principal: actor,
+                node: path.node,
+                inherited: owner,
+                storageOwner: partition.owner,
+                reference,
+                issuers: path.issuers,
+            });
+            dependency = shared.check;
+            backend = shared.view.backend;
+            source = surface = shared.view.ir;
+            upstreamFollow = shared.follow;
+            upstreamEgress = shared.view.egress;
+            yield* check;
         } else if (impl.kind === "adapter") {
             let factory: BackendAdapter["open"];
             if ("artifact" in impl) factory = yield* loadAdapter(graph, impl);
@@ -600,7 +648,18 @@ export const makeHost = Effect.fn("Host.make")(function* <C = never>(
                 ir
             );
             const effect = yield* attempt(
-                () => factory(Object.freeze({ ...request, ...bindings })),
+                () =>
+                    factory(
+                        Object.freeze({
+                            ...request,
+                            ...bindings,
+                            ...(params && {
+                                env: Object.freeze({ ...bindings.env, ...params.data }),
+                                open: (ref: OntologyReference) =>
+                                    params.imports.get(ref) ?? bindings.open(ref),
+                            }),
+                        })
+                    ),
                 "Adapter initialization failed."
             );
             if (!Effect.isEffect(effect))
@@ -622,6 +681,7 @@ export const makeHost = Effect.fn("Host.make")(function* <C = never>(
                             lock.read(active.pipe(Effect.andThen(work)), true);
                         const installed = yield* activateModule(bundle, {
                             ...execution,
+                            instanceParameters: instanceParameters(graph, node),
                             history: impl.storage === "memory" ? { maxCommits: 0 } : impl.history,
                             expected: current ? revisionGuard(current) : null,
                             installation: {
@@ -637,11 +697,12 @@ export const makeHost = Effect.fn("Host.make")(function* <C = never>(
                                 egress: backgroundEgress(node, deployment, network, admit),
                             },
                         });
-                        return { ...installed, ir };
+                        return { ...installed, ir, instanceInputs: installed.backend.instanceInputs };
                     }).pipe(Effect.provideService(Runtime, runtime)),
                 impl.storage
             );
             dispatchHttp = instance.dispatchHttp;
+            readInputs = instance.instanceInputs;
             const outputs = instance.outputs;
             if (!node.exports && outputs?.size && user !== undefined)
                 openExport = (contract) => openModuleOutput(outputs, contract, user, guard);
@@ -687,6 +748,7 @@ export const makeHost = Effect.fn("Host.make")(function* <C = never>(
             const {
                 node: target,
                 reference: upstreamReference,
+                issuers,
                 inherited,
                 storageOwner,
             } = resolvePath(node.imports.upstream!);
@@ -695,6 +757,10 @@ export const makeHost = Effect.fn("Host.make")(function* <C = never>(
                     // The first request can end long before this cache is evicted.
                     // Retain the installation lock for as long as the upstream is live.
                     const upstreamLock = yield* RcMap.get(locks, deployment.name);
+                    const restored =
+                        issuers && path.args
+                            ? yield* restore(graph, deployment, upstreamLock, actor, issuers)
+                            : undefined;
                     const {
                         view,
                         check: checkUpstream,
@@ -702,6 +768,7 @@ export const makeHost = Effect.fn("Host.make")(function* <C = never>(
                     } = yield* open({
                         graph,
                         lock: upstreamLock,
+                        ...restored,
                         detached: true,
                         deployment,
                         node: target,
@@ -750,50 +817,79 @@ export const makeHost = Effect.fn("Host.make")(function* <C = never>(
         egressGrant = (ref, snapshot) =>
             projected.verifyEgress(ref, snapshot).pipe(Effect.provideService(CurrentInvocation, handler));
         yield* check;
-        const follow: FollowReference = (ref, outer, snapshot) => {
-            // Each hop keeps its own invocation and grant. Never consult an
-            // idle cache alone when deciding whether a handle is still valid.
-            const read = Effect.gen(function* () {
+        const sourceRow = (
+            ref: OntologyReference,
+            outer?: Effect.Effect<void, BackendError>,
+            snapshot?: ReferenceSnapshot
+        ) =>
+            Effect.gen(function* () {
                 if (outer) yield* outer;
                 yield* access;
                 return yield* projected.verify(ref, snapshot);
             }).pipe(Effect.provideService(CurrentInvocation, handler));
-            const grant = Effect.asVoid(read);
-            if (upstreamFollow) return upstreamFollow(ref, grant);
+        const issue: Issue = Effect.fnUntraced(function* (ref, outer, snapshot) {
+            const read = sourceRow(ref, outer, snapshot);
+            // The child's admission always checks its parent first. Only a
+            // private input lookup needs authorization before entering it.
+            if (readInputs) yield* read;
+            const source = ref.source;
+            const type = projected.view.ir.objectTypes.find((t) => t.name === source?.objectType);
+            if (!source || !type) return yield* failure("NotFound", "Resource not found.");
+            const inputs = readInputs ? yield* readInputs(ref) : undefined;
+            const checks = inputs?.handles.map(({ ref: argument }) =>
+                "egress" in argument ? egressGrant(argument) : Effect.asVoid(sourceRow(argument))
+            );
+            const parentAccess = checks?.length
+                ? Effect.asVoid(read.pipe(Effect.andThen(Effect.all(checks))))
+                : Effect.asVoid(read);
+            return {
+                parentAccess,
+                issuers: [
+                    ...(path.issuers ?? []),
+                    { node: path.node, reference, owner, storageOwner: partition.owner, ref },
+                ],
+                ...(inputs && {
+                    args: {
+                        ...inputs,
+                        // A socket can dispatch after the request that opened it.
+                        // Require both the instance grant and the captured handle then.
+                        egress: (value) => egress.sourced(value, undefined, Effect.asVoid(read)),
+                        open: (value: OntologyReference) => openReference!(value, Effect.asVoid(read)),
+                    },
+                }),
+                grant: {
+                    source,
+                    type,
+                    read,
+                    watch: () => projected.watchSource(source.objectType),
+                    refresh: () => projected.refreshSource(source.objectType),
+                    handles: { attachments: backend.attachments, encrypted: backend.encrypted },
+                    // Lend exactly the authorizing row, including in a nested
+                    // function that still owns the parent's read transaction.
+                    egress: {
+                        open: (value) =>
+                            value.source?.objectType === source.objectType &&
+                            value.source.primaryKey === source.primaryKey
+                                ? egress.sourced(value, () => read)
+                                : Effect.fail(failure("NotFound", "Resource not found.")),
+                    },
+                },
+            };
+        });
+        const follow: FollowReference = (ref, outer, snapshot) => {
+            if (upstreamFollow) return upstreamFollow(ref, Effect.asVoid(sourceRow(ref, outer, snapshot)));
             return Effect.gen(function* () {
-                // open checks the parent grant both before allocating and
-                // after activation, even if the target is already warm.
                 const edge = Object.hasOwn(node.imports, ref.ontology) && node.imports[ref.ontology];
-                const target = edge && edge.reference && edge.target;
-                const source = ref.source;
-                const type = projected.view.ir.objectTypes.find((t) => t.name === source?.objectType);
-                if (!target || !source || !type) return yield* failure("NotFound", "Resource not found.");
+                if (!edge || !edge.reference) return yield* failure("NotFound", "Resource not found.");
                 const child = yield* open({
                     graph,
                     deployment,
-                    node: target,
+                    node: edge.target,
                     lock,
                     principal: actor,
-                    parentAccess: grant,
                     enclosing: frame,
                     crossed: true,
-                    grant: {
-                        source,
-                        type,
-                        read,
-                        watch: () => projected.watchSource(source.objectType),
-                        refresh: () => projected.refreshSource(source.objectType),
-                        handles: { attachments: backend.attachments, encrypted: backend.encrypted },
-                        // Lend exactly the authorizing row, including in a nested
-                        // function that still owns the parent's read transaction.
-                        egress: {
-                            open: (value) =>
-                                value.source?.objectType === source.objectType &&
-                                value.source.primaryKey === source.primaryKey
-                                    ? egress.sourced(value, () => read)
-                                    : Effect.fail(failure("NotFound", "Resource not found.")),
-                        },
-                    },
+                    ...(yield* issue(ref, outer, snapshot)),
                     reference: Object.freeze({ ontology: ref.ontology, id: ref.id }),
                     inherited: owner,
                     storageOwner: partition.owner,
@@ -823,8 +919,54 @@ export const makeHost = Effect.fn("Host.make")(function* <C = never>(
             projection,
             impl.kind === "owned" ? "owned" : "upstream"
         );
-        return { view, check, follow, observe: projected.observe };
+        return { view, check, follow, issue, observe: projected.observe };
     });
+
+    // Rebuild each authority in the activation's own scope. A saved handle
+    // identifies a path, never permission to bypass any link on that path.
+    function restore(
+        graph: ReleaseGraph,
+        deployment: Deployment,
+        lock: Admission,
+        principal: Values,
+        issuers: readonly Issuer[]
+    ): Effect.Effect<Issued, BackendError, Scope.Scope> {
+        return Effect.gen(function* () {
+            let issued: Issued = {};
+            for (const entry of issuers) {
+                const parent = yield* open({
+                    graph,
+                    deployment,
+                    lock,
+                    principal,
+                    node: entry.node,
+                    inherited: entry.owner,
+                    storageOwner: entry.storageOwner,
+                    reference: entry.reference,
+                    detached: true,
+                    ...issued,
+                });
+                issued = yield* parent.issue(entry.ref);
+            }
+            return issued;
+        });
+    }
+    type AdapterAddress = Pick<
+        Path,
+        "deployment" | "principal" | "node" | "inherited" | "storageOwner" | "reference"
+    > & { readonly issuers: readonly Issuer[] };
+    const adapterInstances = yield* makeInstancePool(
+        (input: AdapterAddress) =>
+            Effect.gen(function* () {
+                const { deployment, principal, issuers } = input;
+                const lock = yield* RcMap.get(locks, deployment.name);
+                yield* catalog.check(deployment);
+                const graph = yield* catalog.resolve(deployment.release);
+                const args = yield* restore(graph, deployment, lock, principal, issuers);
+                return yield* open({ ...input, graph, lock, detached: true, ...args });
+            }),
+        { idleRetentionMs: ttl }
+    );
 
     const bind = <const C extends ModuleContract>(name: string, contract: C) =>
         Effect.gen(function* () {

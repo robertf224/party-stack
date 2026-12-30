@@ -173,7 +173,8 @@ export function bindEgress(
         slot: string,
         edge: EgressBinding,
         ref?: EgressReference,
-        snapshot?: ReferenceSnapshot
+        snapshot?: ReferenceSnapshot,
+        issued: Effect.Effect<void, BackendError> = Effect.void
     ) {
         if (deployment.egress !== network.version || !network.permits(edge))
             return yield* failure("InvalidConfiguration", "Egress approval changed. Redeploy before use.");
@@ -189,7 +190,7 @@ export function bindEgress(
             const apply = dispatch();
             return handler && apply ? apply(handler.actionType, exchange, caller()) : Effect.fail(denied());
         };
-        const check = ref ? verify(ref, snapshot) : Effect.void;
+        const check = ref ? issued.pipe(Effect.andThen(verify(ref, snapshot))) : Effect.void;
         yield* admit(check);
         const scope = yield* Effect.scope;
         const lifetime = new AbortController();
@@ -374,16 +375,21 @@ export function bindEgress(
     const fixed: Record<string, ReturnType<OpenEgress>> = Object.create(null);
     const bindings = node.egress ?? {};
     for (const [slot, edge] of Object.entries(bindings)) if (!edge.reference) fixed[slot] = open(slot, edge);
-    const sourced: OpenEgress = (value, snapshot) =>
+    const sourced = (
+        value: EgressReference,
+        snapshot?: ReferenceSnapshot,
+        issued: Effect.Effect<void, BackendError> = Effect.void
+    ): ReturnType<OpenEgress> =>
         Schema.decodeUnknownEffect(SourcedEgressReference)(value).pipe(
             Effect.mapError(denied),
             Effect.flatMap(({ egress, source }) => {
                 const edge = Object.hasOwn(bindings, egress) && bindings[egress];
                 const ref = Object.freeze({ egress, source: Object.freeze(source) });
-                if (edge) return edge.reference ? open(egress, edge, ref, snapshot) : Effect.fail(denied());
+                if (edge)
+                    return edge.reference ? open(egress, edge, ref, snapshot, issued) : Effect.fail(denied());
                 // A composition or cache may narrow its upstream's policy. Each layer
                 // must still grant the property at dispatch, including the authority.
-                const check = verify(ref, snapshot);
+                const check = issued.pipe(Effect.andThen(verify(ref, snapshot)));
                 return admit(
                     check.pipe(
                         Effect.andThen(() => forward(ref)),

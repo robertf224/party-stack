@@ -33,6 +33,14 @@ import type {
 
 type Values = Record<string, unknown>;
 type Grant = OntologyReference | EgressReference;
+const isGrant = (value: unknown): value is Grant =>
+    !!value &&
+    typeof value === "object" &&
+    (("egress" in value && typeof value.egress === "string") ||
+        ("ontology" in value &&
+            typeof value.ontology === "string" &&
+            "id" in value &&
+            typeof value.id === "string"));
 type Remote = EffectEgressClient;
 interface View {
     readonly egress?: {
@@ -42,7 +50,7 @@ interface View {
     readonly query?: (doc: QueryDocument, options: { inputs?: Values }) => Effect.Effect<unknown, unknown>;
 }
 interface Context {
-    readonly env: Readonly<Record<string, Grant>>;
+    readonly env: Readonly<Record<string, unknown>>;
     readonly context: Values;
     readonly parentObject: ParentObject | null;
 }
@@ -166,7 +174,7 @@ const dispatchFor = (env: Context["env"], root: View, scope: Scope.Scope) => {
                 : request.port === 0 && Object.hasOwn(env, slot) && !reference
                   ? env[slot]
                   : undefined;
-        if (!handle) return yield* denied();
+        if (!isGrant(handle)) return yield* denied();
         if (request.kind === "open") {
             if (!("ontology" in handle)) return yield* denied();
             return views.push(yield* retain(view.open(handle))) - 1;

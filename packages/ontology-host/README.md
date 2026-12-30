@@ -520,6 +520,33 @@ An adapter can consume the same binding through
 `adapter(books, "catalog", { imports: { service: egress(origin + "/api/status") } })`.
 A trusted adapter uses `yield* providerEnvironment(driver)` inside an invocation.
 
+To supply different credentials to different instances, declare a required input
+on the adapter. Install the adapter or an intermediate replica behind an
+ontology reference. An ordinary action can then bind the readable account's
+egress handle and a typed value when it creates the reference.
+
+```ts
+const data = adapter(Directory, directoryAdapter, {
+    imports: { api: egress({ pathPrefix: "/people", methods: ["GET"] }), version: s.string() },
+});
+const cached = provide(cachedProxy(Directory), { upstream: data });
+
+// Inside the action program. Source.data has type s.ontologyReference(Directory).
+createObject("Source", {
+    id,
+    data: instantiate(cached, { api: lookup(account).access, version }),
+});
+```
+
+Import `instantiate` and `lookup` from `@party-stack/ontology-spec/program`.
+Bind `cached` on the parent under the ID of `Directory`. The release chooses
+the implementation. The action writes the reference and its private inputs in
+one transaction. Opening it passes the adapter `env.version` and an `env.api`
+handle that `egress.open` can use. Multiple callers in the same security
+context borrow one active adapter. Sharing a service credential still keeps
+different local callers separate. The issuer rechecks access to the stored
+reference and its account on use, including on socket traffic.
+
 A property such as `egress: s.egressReference("saved")` declares a row-selected
 slot. Bind it on the module that owns the property, for example
 `provide(inventory, { saved: egress(origin + "/api") })`.

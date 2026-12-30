@@ -5,6 +5,7 @@ import {
     moduleSlots,
     type ModuleRelease,
     egress,
+    egressMethods,
     type ModuleInterface,
     type ModuleRequirements,
     type ModuleField,
@@ -142,19 +143,19 @@ const port = Schema.Struct({
     range: Schema.optional(versionRange),
     limits: Schema.optional(
         Schema.Struct({
-            methods: Schema.optional(Schema.Array(name)),
+            methods: Schema.optional(Schema.Array(Schema.Literals(egressMethods))),
             pathPrefix: Schema.optional(name),
             webSocket: Schema.optional(Schema.Boolean),
         })
     ),
 });
-const contract = Schema.Struct({
+export const moduleInterfaceSchema = Schema.Struct({
     imports: Schema.Array(port),
     exports: Schema.optional(Schema.Array(port)),
     types: Schema.Array(named),
     objectKeys: Schema.Record(name, TypeDefSchema),
 });
-const decode = Schema.decodeUnknownSync(contract);
+const decode = Schema.decodeUnknownSync(moduleInterfaceSchema);
 
 /** Validate the data part of a module independently of the code that built
  * it. Value fields reuse the ontology codecs, including named types, object

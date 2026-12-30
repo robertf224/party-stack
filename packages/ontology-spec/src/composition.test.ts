@@ -1,5 +1,6 @@
 import { expect, expectTypeOf, it } from "vitest";
 import { board } from "./generate/parityFixture.js";
+import { instantiate } from "./program.js";
 import {
     implementation,
     adapter,
@@ -205,15 +206,33 @@ it("disambiguates imported names without changing the versioned provider contrac
     ).toMatchObject({ kind: "objectReference", value: { objectType: "Agent" } });
 });
 
-it("adapters import concrete capabilities and never inherit an unfilled requirement", () => {
+it("adapters distinguish fixed imports from typed inputs to a future instance", () => {
     const service = egress("https://contacts.example", { methods: ["GET"], pathPrefix: "/customers" });
     const remote = adapter(home, "directory", { imports: { service } });
     expect(remote.bindings.service).toEqual(service);
     expect(requirements(remote)).toEqual([]);
-    // @ts-expect-error Only a bound destination can be wired into a handler.
-    expect(() => adapter(home, "directory", { imports: { service: egress() } })).toThrow(/bound egress/);
+    const template = adapter(home, "directory", { imports: { service: egress() } });
+    expect(template.bindings).toEqual({});
+    expect(template.parameters).toEqual({ service: egress() });
     // @ts-expect-error A list of names is not an import.
     expect(() => adapter(home, "directory", { egress: ["service"] })).toThrow(/imports/);
     // @ts-expect-error Supplying a second grant cannot replace the concrete import.
     expect(() => provide(remote, { service: egress("https://other.example") })).toThrow();
+});
+
+it("instance arguments follow the adapter through a cache and exclude fixed bindings", () => {
+    const remote = adapter(home, "remote", {
+        imports: { api: egress(), server: s.string(), status: egress("https://public.example") },
+    });
+    const data = provide(cachedProxy(home), { upstream: remote });
+    const api = { egress: "account" } as const;
+    instantiate(data, { api, server: "test" });
+    // @ts-expect-error A missing grant cannot be silently supplied by the platform.
+    instantiate(remote, { server: "test" });
+    // @ts-expect-error The configured upstream is part of the release.
+    instantiate(data, { api, server: "test", status: api });
+    // @ts-expect-error Plain data still uses the declared value type.
+    instantiate(data, { api, server: 7 });
+    // @ts-expect-error An arbitrary URL grants no access.
+    instantiate(remote, { api: "https://public.example", server: "test" });
 });

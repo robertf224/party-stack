@@ -10,11 +10,10 @@ const responseHeaders = [
     "last-modified",
     "retry-after",
 ];
-export function egressUrl(origin: string, edge: Pick<EgressBinding, "pathPrefix">, path: string) {
+export function checkEgressPath(prefix: string, path: string) {
     // The application supplies an absolute path, never a URL. Admit a small
     // portable path alphabet. Keep escapes and user data in the query string.
     const route = typeof path === "string" && path.split("?", 1)[0];
-    const prefix = edge.pathPrefix;
     if (
         !route ||
         !/^\/[A-Za-z0-9._@~:/-]*$/.test(route) ||
@@ -24,6 +23,11 @@ export function egressUrl(origin: string, edge: Pick<EgressBinding, "pathPrefix"
         (route !== prefix && !route.startsWith(prefix.endsWith("/") ? prefix : prefix + "/"))
     )
         throw invalid();
+    return route;
+}
+
+export function egressUrl(origin: string, edge: Pick<EgressBinding, "pathPrefix">, path: string) {
+    const route = checkEgressPath(edge.pathPrefix, path);
     const url = new URL(path, origin);
     if (url.origin !== origin || url.pathname !== route) throw invalid();
     return url;

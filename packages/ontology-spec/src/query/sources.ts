@@ -84,7 +84,6 @@ export function resolveQuerySources(
             case "user":
             case "contextReference":
             case "localReference":
-            case "createOntology":
             case "uuid":
             case "now":
                 return e;
@@ -115,6 +114,8 @@ export function resolveQuerySources(
                     },
                 };
             }
+            case "createOntology":
+                return e.value.inputs ? { ...e, value: { ...e.value, inputs: visit(e.value.inputs) } } : e;
             case "struct":
                 return {
                     ...e,

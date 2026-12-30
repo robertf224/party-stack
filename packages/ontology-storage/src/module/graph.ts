@@ -23,6 +23,7 @@ import {
     type ReferenceOrigin,
 } from "./composition.js";
 import { fingerprint } from "./identity.js";
+import { describeModule, moduleFields, moduleInterfaceSchema } from "./interface.js";
 import {
     buildModule,
     verifyRelease,
@@ -35,6 +36,10 @@ import {
 export { contractId };
 import type {
     ModuleNode,
+    ModuleInterface,
+    ModuleField,
+    NamedTypeDef,
+    TypeDef,
     ModuleProvider,
     ModuleRelease,
     OntologyIR,
@@ -52,6 +57,7 @@ const surface = Schema.Struct({
     types: Schema.optional(names),
 });
 const instance = Schema.Struct({
+    parameters: Schema.optionalKey(moduleInterfaceSchema),
     implementation: Schema.Union([
         Schema.Struct({
             kind: Schema.Literal("owned"),
@@ -261,6 +267,19 @@ export function verifyGraph(input: unknown, expectedId?: string): ReleaseGraph {
             throw new TypeError(
                 "An intermediate replica requires an already authorized upstream with the same public contract."
             );
+        if (node.parameters) {
+            if (
+                impl.kind !== "adapter" ||
+                !origin ||
+                node.parameters.exports ||
+                !node.parameters.imports.length
+            )
+                throw new TypeError("Instance inputs require a referenced adapter.");
+            for (const name of moduleFields(node.parameters, "imports").names) {
+                if (Object.hasOwn(node.imports, name) || Object.hasOwn(node.egress ?? {}, name))
+                    throw new TypeError("Ambiguous adapter input " + name + ".");
+            }
+        }
         if (impl.kind === "adapter") {
             if ("artifact" in impl) {
                 const source =
@@ -406,6 +425,7 @@ export function verifyGraph(input: unknown, expectedId?: string): ReleaseGraph {
         return contract.id;
     }
     verify(root);
+    for (const node of Object.values(graph.nodes)) instanceParameters(graph, node);
     // A retained upstream can be a projection or composition over a fixed
     // sibling. Both have the same instance address. Reopen such dependencies
     // from their own roots too, so a second hop cannot smuggle in self, a
@@ -499,8 +519,13 @@ export function build(
             exports: selection,
             storage,
             history,
+            parameters,
             ...source
-        } = definition as ModuleNode & { storage?: StorageLayout; history?: OwnedHistory };
+        } = definition as ModuleNode & {
+            storage?: StorageLayout;
+            history?: OwnedHistory;
+            parameters?: import("@party-stack/ontology-spec").AdapterModule["parameters"];
+        };
         for (const scope of scopes ?? []) {
             if (typeof scope !== "symbol" || lexical.has(scope)) throw new TypeError("Invalid module scope.");
             lexical.set(scope, current);
@@ -668,6 +693,7 @@ export function build(
         const semver = bundle?.manifest.version ?? version;
         const node: ReleaseNode = {
             implementation,
+            ...(parameters && Object.keys(parameters).length && { parameters: describeModule(parameters) }),
             ...(semver !== undefined && { version: semver }),
             imports: Object.fromEntries(edges),
             ...(localNodes && { locals: localNodes }),
@@ -761,4 +787,59 @@ export function decodeDeployment(text: string, expectedId?: string) {
     return typeof value === "object" && value !== null && Object.hasOwn(value, "nodes")
         ? verifyGraph(value, expectedId)
         : verifyRelease(value, expectedId);
+}
+
+/** Each crossed reference introduces a new set of parameters. Only fixed
+ * resources constructed inside that boundary inherit its inputs. */
+export function instanceParameters(graph: ReleaseGraph, owner: ReleaseNode) {
+    const result = new Map<string, ModuleInterface>();
+    for (const [target, edge] of Object.entries(owner.imports)) {
+        if (!edge.reference) continue;
+        const fields = new Map<string, ModuleField>();
+        const types = new Map<string, NamedTypeDef>();
+        const keys = new Map<string, TypeDef>();
+        function merge<T>(out: Map<string, T>, name: string, item: T) {
+            if (out.has(name) && fingerprint(out.get(name)) !== fingerprint(item))
+                throw new TypeError("Conflicting instance inputs for " + name + ".");
+            out.set(name, item);
+        }
+        const visited = new Set<string>();
+        function collect(id: string) {
+            if (visited.has(id)) return;
+            visited.add(id);
+            const node = graph.nodes[id]!;
+            if (node.parameters) {
+                for (const field of node.parameters.imports) merge(fields, field.name, field);
+                for (const type of node.parameters.types) merge(types, type.name, type);
+                for (const [name, key] of Object.entries(node.parameters.objectKeys)) merge(keys, name, key);
+            }
+            for (const local of Object.values(node.locals ?? {})) collect(local);
+            for (const item of Object.values(node.imports))
+                if (!item.scope && !item.reference) collect(item.target);
+        }
+        collect(edge.target);
+        if (!fields.size) continue;
+        if (owner.implementation.kind !== "owned")
+            throw new TypeError("Only an owned action can allocate a parameterized instance.");
+        const spec = {
+            imports: [...fields.values()].sort((a, b) => (a.name < b.name ? -1 : 1)),
+            types: [...types.values()],
+            objectKeys: Object.fromEntries(keys),
+        };
+        moduleFields(spec, "imports");
+        for (const field of fields.values()) {
+            if (field.type.kind !== "ontologyReference") continue;
+            const name = field.type.value.ontology;
+            const binding = Object.hasOwn(owner.imports, name) && owner.imports[name];
+            if (
+                !binding ||
+                !binding.reference ||
+                (field.contract && field.contract !== binding.contract) ||
+                !satisfiesModuleVersion(graph.nodes[binding.target]!.version, field.range)
+            )
+                throw new TypeError("Incompatible instance reference input " + field.name + ".");
+        }
+        result.set(target, spec);
+    }
+    return result;
 }

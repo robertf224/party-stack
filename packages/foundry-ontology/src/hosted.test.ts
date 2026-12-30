@@ -6,9 +6,18 @@ import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { adapterProvider, makeHost, makeInstancePool } from "@party-stack/ontology-host";
 import { loadTrustedJavaScript } from "@party-stack/ontology-host/node";
 import { makeReplica } from "@party-stack/ontology-replica";
-import { adapter, implementation, provide, schema as s } from "@party-stack/ontology-spec";
+import {
+    adapter,
+    compose,
+    egress,
+    owned,
+    implementation,
+    provide,
+    schema as s,
+    type EgressReference,
+} from "@party-stack/ontology-spec";
 import { SourcedEgressReference, SourcedOntologyReference } from "@party-stack/ontology-spec/effect";
-import { createOntology } from "@party-stack/ontology-spec/program";
+import { instantiate } from "@party-stack/ontology-spec/program";
 import { compileQuery, queryBuilder, eq as equal } from "@party-stack/ontology-spec/query";
 import { eq, literal, user } from "@party-stack/ontology-spec/query/ir";
 import { build, moduleFingerprint } from "@party-stack/ontology-storage/module";
@@ -25,6 +34,7 @@ const { connections } = connectModule({
     serviceUser: "issuer",
     manage: eq(user(), literal("admin")),
     use: literal(true),
+    useShared: literal(true),
     instances: [
         {
             id: "org",
@@ -87,6 +97,45 @@ class Peer extends EventTarget {
     }
 }
 
+const shape = s.ontology({
+    id: "foundry",
+    objectTypes: {
+        Task: s.objectType({ primaryKey: "id", properties: { id: s.string() } }),
+        Team: s.objectType({ primaryKey: "id", properties: { id: s.string() } }),
+    },
+});
+const remote = adapter(shape, "foundry", {
+    imports: { api: egress({ pathPrefix: "/api", methods: ["GET", "POST"], webSocket: true }) },
+});
+// A workspace address points to one Connect account. Installing a connector
+// pins the contract. Publishing a connection only stores the reference.
+const directory = s.ontology({
+    id: "directory",
+    user: s.optional(s.string()),
+    objectTypes: {
+        Source: s.objectType({
+            primaryKey: "account",
+            properties: { account: s.string(), data: s.ontologyReference("foundry") },
+        }),
+    },
+    actionTypes: ({ createObject }) => ({
+        publish: s.actionType({
+            parameters: { account: s.string(), api: s.egressReference("api") },
+            program: ({ account, api }) => [
+                createObject("Source", { account, data: instantiate(remote, { api }) }),
+            ],
+        }),
+    }),
+});
+const workspaceModule = provide(
+    owned(
+        compose({
+            id: "workspace",
+            imports: { connections, directory: implementation(directory) },
+        })
+    ),
+    { foundry: remote }
+);
 const fixture = Effect.fnUntraced(function* (types: readonly (typeof task)[] = [task]) {
     const peers: Peer[] = [];
     let currentId = "hello";
@@ -127,17 +176,33 @@ const fixture = Effect.fnUntraced(function* (types: readonly (typeof task)[] = [
                 return peer as unknown as WebSocket;
             }),
     };
+    const opens: string[] = [];
     const host = yield* makeHost({
+        providers: [
+            adapterProvider("foundry", {
+                version: "1",
+                open: Effect.fnUntraced(function* ({ env, egress, ontology, principal }) {
+                    const client = yield* egress.open(env.api as EgressReference);
+                    opens.push(String(principal.user));
+                    return yield* (yield* makeFoundryAdapter({
+                        baseUrl,
+                        ontologyId,
+                        egress: client,
+                        context: principal,
+                    })).backend(ontology);
+                }),
+            }),
+        ],
         installation: {
             authenticate: (proof: string) => Effect.succeed(proof === "proof" ? "issuer" : undefined),
             authorize: () => Effect.succeed(true),
         },
         loadJavaScript: loadTrustedJavaScript,
     }).pipe(Effect.updateService(Platform, (p) => ({ ...p, egress: network })));
-    yield* host.deploy("accounts", build(connections), { credential: "proof" });
-    const binding = yield* host.bind("accounts", connections.ontology);
+    yield* host.deploy("accounts", build(workspaceModule), { credential: "proof" });
+    const binding = yield* host.bind("accounts", workspaceModule.ontology);
     const admin = yield* binding.get({ user: "admin" });
-    const enroll = Effect.fnUntraced(function* (user: string, token: string) {
+    const enroll = Effect.fnUntraced(function* (user: string, token: string, shared = false) {
         const owner = yield* binding.get({ user });
         const apiKey = yield* owner.backend.encrypted!.encrypt!({
             actionType: "connectApiKey",
@@ -147,7 +212,7 @@ const fixture = Effect.fnUntraced(function* (types: readonly (typeof task)[] = [
         const receipt = yield* owner.backend.applyAction({
             id: crypto.randomUUID(),
             name: "connectApiKey",
-            parameters: { serviceInstanceId: "org", apiKey },
+            parameters: { serviceInstanceId: "org", apiKey, shared },
         });
         const { connectionId } = receipt.result as { connectionId: string };
         const approve = (allow: string[]) =>
@@ -188,6 +253,7 @@ const fixture = Effect.fnUntraced(function* (types: readonly (typeof task)[] = [
         enroll,
         binding,
         metadata,
+        opens,
         setTask: (id: string) => {
             currentId = id;
         },
@@ -476,24 +542,36 @@ test("a buffered watch event cannot be delivered under a revoked grant", async (
     );
 }, 15000);
 
-// A workspace address points to one Connect account. Installing a connector
-// pins the contract. Publishing a connection only stores the reference.
-const directory = s.ontology({
-    id: "directory",
-    user: s.string(),
-    objectTypes: {
-        Source: s.objectType({
-            primaryKey: "account",
-            properties: { account: s.string(), data: s.ontologyReference("foundry") },
-        }),
-    },
-    actionTypes: ({ createObject }) => ({
-        publish: s.actionType({
-            parameters: { account: s.string() },
-            program: ({ account }) => [createObject("Source", { account, data: createOntology("foundry") })],
-        }),
-    }),
+const publish = Effect.fnUntraced(function* (
+    workspace: import("@party-stack/ontology-host").BoundOntology,
+    credential: { connectionId: string; ref: EgressReference }
+) {
+    const account = credential.connectionId;
+    yield* workspace.backend.applyAction({
+        name: "publish",
+        id: "publish-" + account,
+        parameters: { account, api: credential.ref },
+    });
+    const sources = compileQuery(
+        queryBuilder<typeof directory.Type>()
+            .from({ source: "Source" })
+            .select(({ source }) => ({ data: source.data })),
+        { ir: workspace.ir }
+    );
+    const result = sources.unwrap(yield* workspace.backend.query(sources.document));
+    const records = Schema.decodeUnknownSync(Schema.Array(Schema.Struct({ data: SourcedOntologyReference })))(
+        result
+    );
+    const ref = records[0]!.data;
+    expect(ref).toEqual({
+        ontology: "foundry",
+        id: expect.any(String),
+        source: { objectType: "Source", primaryKey: account, property: "data" },
+    });
+
+    return ref;
 });
+
 test("an ontology reference opens a hosted adapter that multiplexes two object types on one authorized socket", async () => {
     await run(
         Effect.gen(function* () {
@@ -504,88 +582,20 @@ test("an ontology reference opens a hosted adapter that multiplexes two object t
                 displayName: "Team",
                 pluralDisplayName: "Teams",
             };
-            const { binding, enroll, peers, requests } = yield* fixture([task, team]);
+            const { binding: root, enroll, peers, requests, opens } = yield* fixture([task, team]);
             const alice = yield* enroll("alice", "a");
-            const contract = {
-                ...(yield* pull(alice.adapter.definition.meta, {
-                    ...select,
-                    objectTypeNames: ["Task", "Team"],
-                })),
-                id: "foundry",
-            };
-            let opened = 0;
-            // One pool for this installation, origin, target ontology and adapter.
-            // This app uses immutable account IDs as the source records' keys.
-            const pool = yield* makeInstancePool(
-                Effect.fnUntraced(function* ({ user, account }: { user: string; account: string }) {
-                    const accounts = yield* binding.get({ user });
-                    // The locator is public. The issuer checks the user's current
-                    // access to this exact field and slot before granting it.
-                    const egress = yield* accounts.egress!.open({
-                        egress: "api",
-                        source: { objectType: "ApiKeyConnection", primaryKey: account, property: "access" },
-                    });
-                    opened++;
-                    return {
-                        egress,
-                        adapter: yield* makeFoundryAdapter({
-                            baseUrl,
-                            ontologyId,
-                            egress,
-                            context: accounts.context,
-                        }),
-                    };
-                })
-            );
-            const host = yield* makeHost({
-                providers: [
-                    adapterProvider("foundry", {
-                        version: "1",
-                        open: Effect.fnUntraced(function* ({ parentObject, context, ontology }) {
-                            if (
-                                parentObject?.objectType !== "Source" ||
-                                typeof parentObject.primaryKey !== "string" ||
-                                typeof context.user !== "string"
-                            )
-                                return yield* new BackendError({
-                                    kind: "NotFound",
-                                    operation: "open",
-                                    message: "Missing source.",
-                                    retryable: false,
-                                });
-                            const source = yield* pool.get({
-                                user: context.user,
-                                account: parentObject.primaryKey,
-                            });
-                            yield* source.egress.check;
-                            return yield* source.adapter.backend(ontology);
-                        }),
-                    }),
-                ],
-            });
-            const app = provide(implementation(directory), { foundry: adapter(contract, "foundry") });
-            yield* host.deploy("directory", build(app));
-            const root = yield* host.bind("directory", directory);
             const workspace = yield* root.get({ user: "alice" });
-            const account = alice.connectionId;
-            yield* workspace.backend.applyAction({ name: "publish", id: "publish", parameters: { account } });
-            const sources = compileQuery(
-                queryBuilder<typeof directory.Type>()
-                    .from({ source: "Source" })
-                    .select(({ source }) => ({ data: source.data })),
-                { ir: workspace.ir }
-            );
-            const result = sources.unwrap(yield* workspace.backend.query(sources.document));
-            const records = Schema.decodeUnknownSync(
-                Schema.Array(Schema.Struct({ data: SourcedOntologyReference }))
-            )(result);
-            const ref = records[0]!.data;
-            expect(ref).toEqual({
-                ontology: "foundry",
-                id: expect.any(String),
-                source: { objectType: "Source", primaryKey: account, property: "data" },
-            });
-            expect(opened).toBe(0);
+            const denied = yield* root.get({ user: "ben" });
+            const attempt = (api: EgressReference) =>
+                denied.backend.applyAction({
+                    id: crypto.randomUUID(),
+                    name: "publish",
+                    parameters: { account: "forged", api },
+                });
+            expect(yield* Effect.isFailure(attempt({ egress: "api" }))).toBe(true);
+            expect(yield* Effect.isFailure(attempt(alice.ref))).toBe(true);
+            const ref = yield* publish(workspace, alice);
+            expect(opens).toEqual([]);
             const first = yield* Scope.fork(yield* Effect.scope);
             const second = yield* Scope.fork(yield* Effect.scope);
             const open = Effect.fnUntraced(function* (user: string) {
@@ -596,7 +606,7 @@ test("an ontology reference opens a hosted adapter that multiplexes two object t
                 [Scope.provide(open("alice"), first), Scope.provide(open("alice"), second)],
                 { concurrency: 2 }
             );
-            expect(opened).toBe(1);
+            expect(opens).toEqual(["alice"]);
             expect(peers).toHaveLength(0);
             const watch = (type: string) => objectDocument(objectSubset(type));
             yield* Scope.provide(a.backend.watch!(watch("Task"))!, first);
@@ -618,6 +628,33 @@ test("an ontology reference opens a hosted adapter that multiplexes two object t
             expect(requests).toHaveLength(before);
             yield* Scope.close(second, Exit.void);
             yield* Effect.promise(() => peers[0]!.closed);
+        })
+    );
+}, 15000);
+
+test("a shared service credential keeps separate actor scopes while personal credentials stay private", async () => {
+    await run(
+        Effect.gen(function* () {
+            const { binding, enroll, requests, opens } = yield* fixture();
+            const service = yield* enroll("issuer", "service", true);
+            const alice = yield* binding.get({ user: "alice" });
+            const bob = yield* binding.get({ user: "bob" });
+            const published = yield* publish(alice, service);
+            const first = yield* alice.open(published);
+            const second = yield* bob.open(published);
+            expect(opens).toEqual(["alice", "bob"]);
+            expect(first.replicaIdentity?.access).not.toBe(second.replicaIdentity?.access);
+            const start = requests.length;
+            for (const endpoint of [first, second]) {
+                expect((yield* endpoint.backend.query(objectSubset("Task"))).rows[0]?.key).toBe("hello");
+            }
+            expect(requests.slice(start).map((r) => r.header)).toEqual(["Bearer service", "Bearer service"]);
+            yield* service.revoke;
+            const before = requests.length;
+            for (const endpoint of [first, second]) {
+                expect(yield* Effect.isFailure(endpoint.backend.query(objectSubset("Task")))).toBe(true);
+            }
+            expect(requests).toHaveLength(before);
         })
     );
 }, 15000);

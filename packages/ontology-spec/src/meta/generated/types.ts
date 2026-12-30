@@ -663,6 +663,12 @@ export type MapExpression = {
 /** Generates a UUID value. */
 export type UuidExpression = Record<never, never>;
 
+/** Allocate a reference and bind the instance's declared inputs in this transaction. */
+export type CreateOntologyExpression = {
+    ontology: string;
+    inputs?: Expression;
+};
+
 /** Install a query subscription under the authenticated caller in an action. */
 export type SubscribeExpression = {
     expression: Expression;
@@ -691,7 +697,7 @@ export type Expression = v.Union<{
     struct: StructExpression;
     map: MapExpression;
     subscribe: SubscribeExpression;
-    createOntology: OntologyReferenceTypeDef;
+    createOntology: CreateOntologyExpression;
     uuid: UuidExpression;
     user: UserExpression;
     now: NowExpression;

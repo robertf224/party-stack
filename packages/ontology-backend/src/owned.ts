@@ -54,6 +54,7 @@ import { executeAction, resolveReadActionParameters } from "./actions.js";
 import { makeDeliveryManager, scanSelectedRows } from "./delivery.js";
 import { openHistory } from "./history.js";
 import { parameterEncryption, type EncryptionFor } from "./inputEncryption.js";
+import { instanceInputs, type InstanceParameters } from "./instanceInputs.js";
 import { programObjectAccess } from "./objectAccess.js";
 import { subscriptionOwner, subscriptionDrafts } from "./subscriptions.js";
 export type { SubscriptionWriter } from "./subscriptions.js";
@@ -175,6 +176,7 @@ export interface OwnedTransaction extends OwnedReadTransaction {
     /** The action interpreter gets issuance authority only for actions
      * that explicitly declare a subscribe expression. */
     readonly subscribe?: ReturnType<typeof subscriptionDrafts>["subscribe"];
+    readonly instantiate?: ReturnType<ReturnType<typeof instanceInputs>["create"]>;
     put(objectType: string, value: Record<string, unknown>): Effect.Effect<void, BackendError>;
     /** Update explicit paths without reading or replacing unrelated private fields. */
     patch(
@@ -294,6 +296,7 @@ export interface OwnedStoreAdapter
 
 /** The core's options: rows, actions, journal, receipts and delivery over tables. */
 interface OwnedCoreOptions {
+    readonly instanceParameters?: InstanceParameters;
     /** A private capability for this authority. Its keys never cross the provider boundary. */
     readonly encryptedValues?: EncryptedValuesService;
     /** The same platform keyring with an independent encryption domain per implementation. */
@@ -377,6 +380,7 @@ export type ExternalAction =
       };
 
 interface OwnedCoreService extends OntologyBackendService {
+    readonly instanceInputs?: ReturnType<typeof instanceInputs>["read"];
     readonly storage: OwnedStorageService;
 }
 const selectionIdentity = Table.make<unknown>({ name: "delivery-selection" });
@@ -451,6 +455,7 @@ const makeOwnedCore = Effect.fnUntraced(function* (
         writes: options.store,
     });
     const tables = options.tables;
+    const instances = instanceInputs(options.ir, tables, options.namespace, options.instanceParameters);
     const store = options.store;
     const planner = queryPlanner({
         supports: store?.supports && ((document) => ({ ...store.supports!(document), watch: "unsupported" })),
@@ -1130,6 +1135,9 @@ const makeOwnedCore = Effect.fnUntraced(function* (
                           {
                               ...permittedRead,
                               subscribe: issuance?.subscribe,
+                              instantiate: options.instanceParameters?.size
+                                  ? instances.create(permittedRead)
+                                  : undefined,
                               put: tx.put,
                               patch: tx.patch,
                               delete: tx.delete,
@@ -1425,6 +1433,7 @@ const makeOwnedCore = Effect.fnUntraced(function* (
         name: "owned",
         networks: [],
         storage: trustedStorage,
+        ...(options.instanceParameters?.size && { instanceInputs: instances.read }),
         sourceId: source,
         maintenance,
         supportsIdempotency: !external.size,
@@ -2147,6 +2156,7 @@ export const makeOwnedBackend = Effect.fn("OwnedBackend.make")(function* (
                         : makeEncryptedValues(JSON.stringify(["component", namespace, id]), encryptionKeyring)
             : undefined;
     const core: OwnedCoreService = yield* makeOwnedCore({
+        instanceParameters: options.instanceParameters,
         indexIdleMs: maintenancePolicy?.indexIdleMs,
         store: options.store,
         rowRetention,

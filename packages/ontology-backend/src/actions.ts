@@ -12,7 +12,7 @@ import {
     resolveLookupReference,
     certain,
 } from "@party-stack/ontology-spec/utils";
-import { eq, field } from "@party-stack/ontology-storage";
+import { eq, field, withObjectSources } from "@party-stack/ontology-storage";
 import { Table } from "@party-stack/ontology-storage/tables";
 import { Effect, Schema } from "effect";
 import { Temporal } from "temporal-polyfill";
@@ -102,7 +102,7 @@ const keyOf = (value: unknown) =>
 /** Portable action expressions read only the supplied transaction. No collection, remote demand or runtime lifecycle. */
 export const actionExpressions = (options: {
     readonly ir: OntologyIR;
-    readonly tx: OwnedReadTransaction & Pick<OwnedTransaction, "subscribe">;
+    readonly tx: OwnedReadTransaction & Pick<OwnedTransaction, "subscribe" | "instantiate">;
     readonly request: ActionRequest;
     readonly context?: Record<string, unknown>;
     readonly prediction?: boolean;
@@ -195,8 +195,14 @@ export const actionExpressions = (options: {
                 const value = yield* tx.get(reference.objectType, key);
                 if (!value && !reference.optional)
                     return yield* failure(`Missing loaded "${reference.objectType}" object.`, "NotFound");
-                if (value && grants) grants.read((yield* object(reference.objectType)).properties, value);
-                return value ? new Loaded(reference.objectType, value) : undefined;
+                if (!value) return undefined;
+                if (!grants) return new Loaded(reference.objectType, value);
+                const type = yield* object(reference.objectType);
+                grants.read(type.properties, value);
+                return new Loaded(
+                    reference.objectType,
+                    tx.instantiate ? withObjectSources({ ir, objectType: type, object: value, key }) : value
+                );
             }
             case "related": {
                 const source = yield* child(e.value.source, "source");
@@ -228,8 +234,15 @@ export const actionExpressions = (options: {
                         "To-one relationship returned multiple objects.",
                         "InvalidResponse"
                     );
-                if (rows[0]) grants?.read(target.properties, rows[0].value);
-                return rows[0] ? new Loaded(target.name, rows[0].value) : undefined;
+                const row = rows[0];
+                if (!row) return undefined;
+                grants?.read(target.properties, row.value);
+                return new Loaded(
+                    target.name,
+                    grants && tx.instantiate
+                        ? withObjectSources({ ir, objectType: target, object: row.value, key: row.key })
+                        : row.value
+                );
             }
             case "struct": {
                 const entries = [];
@@ -269,6 +282,12 @@ export const actionExpressions = (options: {
                     ? "optimistic:" + JSON.stringify([request.id, location])
                     : crypto.randomUUID();
                 const ref = { ontology: e.value.ontology, id };
+                const inputs = e.value.inputs ? unwrapped(yield* child(e.value.inputs, "inputs")) : undefined;
+                if (!options.prediction) {
+                    if (tx.instantiate) yield* tx.instantiate(ref, inputs);
+                    else if (inputs !== undefined)
+                        return yield* failure("Instance inputs require a hosted action.", "NotImplemented");
+                }
                 return grants?.create(ref) ?? ref;
             }
             case "uuid": {

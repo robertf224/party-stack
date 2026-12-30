@@ -9,6 +9,7 @@ import type { OntologyIR, StorageLayout } from "@party-stack/ontology-spec";
 interface Instance {
     readonly backend: OntologyBackendService;
     readonly ir: OntologyIR;
+    readonly instanceInputs?: import("./parameters.js").ReadInputs;
     readonly dispatchHttp?: import("./egress.js").DispatchHttp;
     readonly outputs?: import("./subscriptions.js").ModuleOutputs;
     /** A cached read can skip the provider, but can never skip its access check. */

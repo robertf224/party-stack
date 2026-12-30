@@ -63,6 +63,8 @@ export interface AdapterModule<IR extends OntologyIR = OntologyIR> extends Modul
     readonly ontology: IR;
     readonly adapter: AdapterInput;
     readonly egress?: readonly string[];
+    /** Unbound imports travel with a reference instance, never in deployment credentials. */
+    readonly parameters?: Readonly<Record<string, EgressRequirement | Value>>;
 }
 type Adaptable = ModuleComposition & {
     readonly ontology: OntologyIR;
@@ -76,7 +78,12 @@ type Adaptable = ModuleComposition & {
     readonly upstream?: never;
     readonly compose?: never;
 };
-type GrantInputs = Readonly<Record<string, EgressBinding>>;
+type GrantInputs = Readonly<Record<string, EgressBinding | EgressRequirement | Value>>;
+type FixedInputs<E> = { readonly [K in keyof E as E[K] extends EgressBinding ? K : never]: E[K] };
+type InstanceInputs<E> = { readonly [K in keyof E as E[K] extends EgressBinding ? never : K]: E[K] };
+type AdapterEnvironment<E> = {
+    readonly [K in keyof E]: E[K] extends Value ? E[K]["Type"] : EgressReference<K & string>;
+};
 type AdapterOptions<E extends GrantInputs> = { readonly imports: E };
 type WithEnvironment<
     Open extends InlineAdapter,
@@ -87,13 +94,14 @@ type WithEnvironment<
     ? Open
     : (
           request: Omit<Parameters<Open>[0], "env"> & {
-              readonly env: ModuleEnvironment<I, IR, readonly Keys<E>[]>;
+              readonly env: ModuleEnvironment<I, IR> & AdapterEnvironment<E>;
           }
       ) => ReturnType<Open>;
 type Adapted<M, E extends GrantInputs> = Omit<M, "adapter" | "egress"> & {
     readonly adapter: AdapterInput;
-    readonly egress: readonly Keys<E>[];
-    readonly bindings: E;
+    readonly egress: readonly Keys<FixedInputs<E>>[];
+    readonly bindings: FixedInputs<E>;
+    readonly parameters: InstanceInputs<E>;
 };
 
 export interface AdapterBuilder<Open extends InlineAdapter = InlineAdapter> {
@@ -128,12 +136,22 @@ export const makeAdapterBuilder =
         const module = "ontology" in contract ? contract : { ontology: contract };
         if (options && !("imports" in options))
             throw new TypeError("Declare adapter imports beside the handler.");
-        const bindings = checkedGrants(options?.imports ?? {});
+        const fixed: Record<string, EgressBinding> = Object.create(null);
+        const parameters: Record<string, EgressRequirement | Value> = Object.create(null);
+        for (const [name, input] of Object.entries(options?.imports ?? {})) {
+            if (!name.trim() || name !== name.trim() || !input || typeof input !== "object")
+                throw new TypeError("Expected a named adapter import.");
+            if ("origin" in input) fixed[name] = input;
+            else if ("ir" in input || ("kind" in input && input.kind === "egress")) parameters[name] = input;
+            else throw new TypeError("Expected an egress binding or a typed instance input.");
+        }
+        const bindings = checkedGrants(fixed);
         return immutableDefinition({
             ...module,
             adapter: implementation,
             egress: Object.keys(bindings).sort(),
             bindings,
+            parameters,
         });
     };
 export const adapter = makeAdapterBuilder();

@@ -307,8 +307,49 @@ export const createOntology = <
     const Id extends string,
     Model extends OntologyDefinition = OntologyDefinition,
 >(
-    target: Id | (OntologyIR & { readonly id?: Id; readonly Type?: Model })
-): Expr<OntologyReference<Id, Model>> => expr(IRExpression.createOntology(referenceTarget(target)));
+    target: Id | (OntologyIR & { readonly id?: Id; readonly Type?: Model }),
+    inputs?: Readonly<Record<string, unknown>>
+): Expr<OntologyReference<Id, Model>> =>
+    expr(
+        IRExpression.createOntology({
+            ontology: referenceTarget(target),
+            ...(inputs && {
+                inputs: IRExpression.struct({
+                    fields: Object.entries(inputs).map(([name, value]) => ({ name, value: lower(value) })),
+                }),
+            }),
+        }),
+        ...Object.values(inputs ?? {})
+    );
+type ParametersOfInstance<P> = P extends { readonly parameters: infer F }
+    ? F
+    : P extends { readonly upstream: string; readonly bindings: { readonly upstream: infer U } }
+      ? ParametersOfInstance<U>
+      : {};
+type InstanceArgument<V> = V extends { readonly kind: "egress" }
+    ? import("../utils/values.js").EgressReference
+    : V extends Value
+      ? V["Type"]
+      : never;
+type InstanceArguments<P> = {
+    readonly [K in keyof ParametersOfInstance<P>]: AnyOperand<InstanceArgument<ParametersOfInstance<P>[K]>>;
+};
+/** Bind a compiled export to values from this action. The implementation stays in the
+ * release graph. The program and the resulting handle carry no code or credentials. */
+export function instantiate<
+    const P extends { readonly ontology: OntologyIR },
+    const A extends InstanceArguments<P>,
+>(
+    provider: P,
+    inputs: A & Record<Exclude<keyof A, keyof InstanceArguments<P>>, never>
+): Expr<
+    OntologyReference<
+        P["ontology"]["id"] & string,
+        P["ontology"] extends { readonly Type: infer O extends OntologyDefinition } ? O : OntologyDefinition
+    >
+> {
+    return createOntology(referenceTarget(provider.ontology), inputs);
+}
 /** The expression describes an allocation. Only the committing action issues the handle. */
 export const subscribe = (
     definition: import("../subscriptions.js").SubscriptionDefinition | Expr<unknown, "row">

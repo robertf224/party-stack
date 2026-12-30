@@ -176,8 +176,15 @@ function projectExpression(opts: {
                 : hasPath(opts.context, [name]);
             return visible ? opts.expression : undefined;
         }
+        case "createOntology": {
+            const { inputs } = opts.expression.value;
+            if (!inputs) return opts.expression;
+            const visible = projectExpression({ ...opts, expression: inputs });
+            return visible
+                ? { kind: "createOntology", value: { ...opts.expression.value, inputs: visible } }
+                : undefined;
+        }
         case "literal":
-        case "createOntology":
         case "uuid":
         case "now":
         case "localReference":
