@@ -991,10 +991,9 @@ export function exportedOntology(ir: OntologyIR, selection?: ModuleExports): Ont
         ir.policy?.actions?.map((a) => [a.actionType, new Set(a.bind?.map((b) => b.parameter))])
     );
     const actionTypes = selected(ir.actionTypes, selection.actionTypes, byName).map(
-        ({ meta: _, logic: _logic, ...a }) => ({
+        ({ meta: _, program: _program, prediction: _prediction, ...a }) => ({
             ...a,
             parameters: a.parameters.filter((p) => !bound.get(a.name)?.has(p.name)),
-            logic: [],
         })
     );
     const functions = selected(ir.functions, selection.functions, byName);

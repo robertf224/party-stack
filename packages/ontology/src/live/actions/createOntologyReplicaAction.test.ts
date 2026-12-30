@@ -116,7 +116,6 @@ const action: OntologyIR["actionTypes"][number] = {
             defaultValue: Expression.now({}),
         },
     ],
-    logic: [],
 };
 
 const ir: OntologyIR = {

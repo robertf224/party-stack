@@ -113,9 +113,7 @@ const rootCases: { name: string; path: (string | number)[]; ir: OntologyIR }[] =
         path: ["actionTypes", 0, "parameters", 0, "type"],
         ir: {
             ...empty(),
-            actionTypes: [
-                { name: "act", displayName: "Act", parameters: [field("value", nested())], logic: [] },
-            ],
+            actionTypes: [{ name: "act", displayName: "Act", parameters: [field("value", nested())] }],
         },
     },
     {
@@ -123,9 +121,7 @@ const rootCases: { name: string; path: (string | number)[]; ir: OntologyIR }[] =
         path: ["actionTypes", 0, "returnType"],
         ir: {
             ...empty(),
-            actionTypes: [
-                { name: "act", displayName: "Act", parameters: [], logic: [], returnType: nested() },
-            ],
+            actionTypes: [{ name: "act", displayName: "Act", parameters: [], returnType: nested() }],
         },
     },
     {
@@ -316,7 +312,6 @@ it.effect.prop(
                     displayName: "Action",
                     parameters: [field("value", type)],
                     returnType: type,
-                    logic: [],
                 })),
                 functions: roots.map((type, index) => ({
                     name: `query${index}`,

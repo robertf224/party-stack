@@ -47,7 +47,7 @@ const definition = (): OntologyIR => ({
             ],
         },
     ],
-    actionTypes: [{ name: "save", displayName: "Save", parameters: [property("title")], logic: [] }],
+    actionTypes: [{ name: "save", displayName: "Save", parameters: [property("title")] }],
 });
 const document = (): QueryDocument => ({
     select: [

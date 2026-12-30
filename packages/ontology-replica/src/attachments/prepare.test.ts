@@ -24,7 +24,6 @@ const ir: OntologyIR = {
                     type: Type.attachment({}),
                 },
             ],
-            logic: [],
         },
     ],
     functions: [],

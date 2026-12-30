@@ -38,7 +38,7 @@ const ir: OntologyIR = {
     actionTypes: ["increment", "fail"].map((name) => ({
         name,
         displayName: name,
-        logic: [],
+
         parameters: [
             { name: "id", displayName: "Id", type: Type.string({}) },
             { name: "amount", displayName: "Amount", type: Type.integer({}) },
@@ -291,7 +291,7 @@ test("owned action transactions reject uploads collected before commit and retai
                         {
                             name: "create",
                             displayName: "Create",
-                            logic: [],
+
                             parameters: [
                                 { name: "id", displayName: "ID", type: Type.string({}) },
                                 { name: "photo", displayName: "Photo", type: Type.attachment({}) },
@@ -515,14 +515,14 @@ test("action results commit with edits and survive receipt recovery without reex
                             name: "result",
                             displayName: "Result",
                             parameters: [],
-                            logic: [],
+
                             returnType: Type.timestamp({}),
                         },
                         {
                             name: "invalidResult",
                             displayName: "Invalid result",
                             parameters: [],
-                            logic: [],
+
                             returnType: Type.integer({}),
                         },
                     ],

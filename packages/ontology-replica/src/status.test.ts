@@ -84,7 +84,7 @@ test("network and connection state remain independent and either can pause remot
                     namespace: "separate-availability",
                     ir: {
                         ...ir,
-                        actionTypes: [{ name: "write", displayName: "Write", parameters: [], logic: [] }],
+                        actionTypes: [{ name: "write", displayName: "Write", parameters: [] }],
                     },
                     tables: yield* Memory.make(),
                     startSync: false,

@@ -1,4 +1,4 @@
-import { Type, ActionLogicStep, Expression, type OntologyIR } from "@party-stack/ontology";
+import { Type, ObjectEdit, Expression, type OntologyIR } from "@party-stack/ontology";
 
 export const ir: OntologyIR = {
     types: [],
@@ -24,15 +24,18 @@ export const ir: OntologyIR = {
                 { name: "id", displayName: "ID", type: Type.string({}) },
                 { name: "title", displayName: "Title", type: Type.string({}) },
             ],
-            logic: [
-                ActionLogicStep.createObject({
-                    objectType: "Note",
-                    values: [
-                        { property: ["id"], value: Expression.inputReference({ name: "id" }) },
-                        { property: ["title"], value: Expression.inputReference({ name: "title" }) },
-                    ],
-                }),
-            ],
+            program: {
+                kind: "atomic",
+                edits: [
+                    ObjectEdit.createObject({
+                        objectType: "Note",
+                        values: [
+                            { property: ["id"], value: Expression.inputReference({ name: "id" }) },
+                            { property: ["title"], value: Expression.inputReference({ name: "title" }) },
+                        ],
+                    }),
+                ],
+            },
         },
     ],
 };

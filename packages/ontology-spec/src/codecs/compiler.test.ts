@@ -47,7 +47,7 @@ const definition = (): OntologyIR => ({
         {
             name: "createEntry",
             displayName: "Create Entry",
-            logic: [],
+
             parameters: [
                 { ...field("id", Type.integer({})), defaultValue: Expression.literal({ value: 1 }) },
                 field("at", Type.optional({ type: Type.timestamp({}) })),

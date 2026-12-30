@@ -284,7 +284,7 @@ const updateDuringCapture = (outboxMode: "unobserved" | "empty" | "pending") =>
         Effect.gen(function* () {
             const definition: OntologyIR = {
                 ...ir,
-                actionTypes: [{ name: "save", displayName: "Save", parameters: [], logic: [] }],
+                actionTypes: [{ name: "save", displayName: "Save", parameters: [] }],
             };
             const inspectActions = outboxMode !== "unobserved";
             const entered = yield* Deferred.make<void>();

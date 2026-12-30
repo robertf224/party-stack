@@ -6,7 +6,7 @@ import { analyzeQueryDocument } from "./query/validate.js";
 import { analyzeRecord, compileRecord, recordExpression, type RecordExpression } from "./records.js";
 import { resolveType } from "./utils/types.js";
 import type {
-    ActionLogicStep,
+    AtomicProgram,
     ActionTypeDef,
     Expression,
     FieldDef,
@@ -20,7 +20,7 @@ import type {
  * it cannot consume a result that never arrived. */
 export type DeliveryRequest =
     | { readonly kind: "if"; readonly condition: Expression }
-    | { readonly kind: "atomic"; readonly logic: readonly ActionLogicStep[] }
+    | AtomicProgram
     | {
           readonly kind: "applyAction";
           readonly action: string;
@@ -113,12 +113,12 @@ function analyzeRequest(ir: OntologyIR, fields: FieldDef[], step: DeliveryReques
             };
         }
         case "atomic": {
-            if (!step.logic.length) throw new TypeError("An atomic block needs at least one edit.");
+            if (!step.edits.length) throw new TypeError("An atomic block needs at least one edit.");
             const action: ActionTypeDef = {
                 name: "atomic",
                 displayName: "Atomic",
                 parameters: [...fields],
-                logic: [...step.logic],
+                program: step,
             };
             const errors = validateTransaction(ir, action);
             if (errors.length) throw new TypeError("Invalid atomic block. " + errors[0]!.message);

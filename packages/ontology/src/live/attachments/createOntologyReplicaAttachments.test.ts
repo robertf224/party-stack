@@ -43,7 +43,6 @@ const actionIr: OntologyIR = {
                     type: Type.attachment({}),
                 },
             ],
-            logic: [],
         },
     ],
 };

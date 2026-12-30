@@ -164,7 +164,6 @@ test.each(["predicate", "flag"] as const)(
                         { name: "id", displayName: "ID", type: Type.string({}) },
                         { name: "owner", displayName: "Owner", type: Type.string({}) },
                     ],
-                    logic: [],
                 },
             ],
             policy: {

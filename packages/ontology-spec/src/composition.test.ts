@@ -74,7 +74,7 @@ it("exports a closed signature, including referenced value types without implici
     expect(exportedOntology(board).actionTypes.map((t) => t.name)).toEqual(
         board.actionTypes.map((t) => t.name)
     );
-    expect(exportedOntology(board).actionTypes.every((t) => t.logic.length === 0)).toBe(true);
+    expect(exportedOntology(board).actionTypes.every((t) => !t.program)).toBe(true);
     expect(() => exportedOntology(board, { objectTypes: ["Task"] })).toThrow(/Private object reference/);
     expect(() => exportedOntology(board, { actionTypes: ["edit"] })).toThrow(/Private object reference/);
     expect(() => exportedOntology(board, { objectTypes: { Task: ["priority"] } })).toThrow(/primary key/);
@@ -82,8 +82,8 @@ it("exports a closed signature, including referenced value types without implici
     expect(() => exportedOntology(board, { objectTypes: ["Unknown"] })).toThrow(/Unknown/);
     expect(() => exportedOntology(board, { types: ["Address", "Address"] })).toThrow(/Duplicate/);
     const commands = exportedOntology(board, { actionTypes: ["add"], objectTypes: ["User"] });
-    expect(commands.actionTypes[0]!.logic).toEqual([]);
-    expect(board.actionTypes[0]!.logic.length).toBeGreaterThan(0);
+    expect(commands.actionTypes[0]!.program).toBeUndefined();
+    expect(board.actionTypes[0]!.program!.edits.length).toBeGreaterThan(0);
 });
 
 it("types a closed app projection with the original values and key", () => {
@@ -149,8 +149,8 @@ it("infers the public surface of a disjoint composition without copying action i
     expectTypeOf<keyof O["objectTypes"]>().toEqualTypeOf<"Event" | "Project">();
     expectTypeOf<O["objectTypes"]["Event"]["properties"]["id"]>().toEqualTypeOf<number>();
     expectTypeOf<O["actionTypes"]["create"]>().toEqualTypeOf<typeof projects.Type.actionTypes.create>();
-    expect(app.ontology.actionTypes[0]!.logic).toEqual([]);
-    expect(projects.actionTypes[0]!.logic.length).toBe(1);
+    expect(app.ontology.actionTypes[0]!.program).toBeUndefined();
+    expect(projects.actionTypes[0]!.program!.edits.length).toBe(1);
     expect(app.ontology).toEqual(compose({ id: "app", imports: { events, projects } }).ontology);
     expect(() => compose({ id: "bad", imports: { a: projects, b: projects } })).toThrow(/Ambiguous/);
     expect(() => compose({ id: "bad", imports: { home } })).toThrow(/context/);

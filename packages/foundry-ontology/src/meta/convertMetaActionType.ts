@@ -788,7 +788,7 @@ function convertLogicStep(
         uniqueIdentifierParametersByLinkId: Map<string, string>;
         nowParameterName?: string;
     }
-): ActionTypeDef["logic"][number] | null {
+): NonNullable<ActionTypeDef["prediction"]>["edits"][number] | null {
     switch (rule.type) {
         case "createObject":
             return {
@@ -893,6 +893,6 @@ export function convertFoundryMetaActionType(
             })),
             ...syntheticParameters.parameters,
         ],
-        logic: fullLogicRules,
+        ...(fullLogicRules.length && { prediction: { kind: "atomic", edits: fullLogicRules } }),
     };
 }

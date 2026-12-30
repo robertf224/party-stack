@@ -53,7 +53,7 @@ const ir: OntologyIR = {
             ],
         },
     ],
-    actionTypes: [{ name: "increment", displayName: "Increment", logic: [], parameters: [] }],
+    actionTypes: [{ name: "increment", displayName: "Increment", parameters: [] }],
 };
 const setup = Effect.fnUntraced(function* () {
     return yield* ownedFixture({
@@ -214,7 +214,7 @@ test("RPC preserves scoped journals and mixed per-action retry guarantees", asyn
                     ...ir,
                     actionTypes: [
                         ...ir.actionTypes,
-                        { name: "export", displayName: "Export", logic: [], parameters: [] },
+                        { name: "export", displayName: "Export", parameters: [] },
                     ],
                 };
                 const backend = makeOntologyBackend({

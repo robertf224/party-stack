@@ -57,7 +57,6 @@ test("action checks look up typed project references without exposing administra
                         type: Type.objectReference({ objectType: "Project" }),
                     },
                 ],
-                logic: [],
             },
         ],
         policy: {
@@ -414,7 +413,7 @@ test("projection filters rows before limits, blocks hidden-field probes, and own
             {
                 name: "save",
                 displayName: "Save",
-                logic: [],
+
                 parameters: [
                     { name: "id", displayName: "ID", type: Type.string({}) },
                     { name: "owner", displayName: "Owner", type: Type.string({}) },
@@ -537,7 +536,7 @@ test("parameter resolution uses projected defaults and authorized row/property r
             {
                 name: "edit",
                 displayName: "Edit",
-                logic: [],
+
                 parameters: [
                     { name: "item", displayName: "Item", type: Type.objectReference({ objectType: "Item" }) },
                     { name: "owner", displayName: "Owner", type: Type.string({}) },
@@ -664,7 +663,7 @@ test.each([
                 })),
             },
         ],
-        actionTypes: [{ name: "touch", displayName: "Touch", parameters: [], logic: [] }],
+        actionTypes: [{ name: "touch", displayName: "Touch", parameters: [] }],
         policy: {
             objects: {
                 select: [
@@ -774,9 +773,7 @@ test.each([
                 })),
             },
         ],
-        actionTypes: [
-            { name: "touch", displayName: "Touch", parameters: [], logic: [], returnType: Type.string({}) },
-        ],
+        actionTypes: [{ name: "touch", displayName: "Touch", parameters: [], returnType: Type.string({}) }],
         functions: [{ name: "summary", displayName: "Summary", parameters: [], returnType: Type.string({}) }],
         policy: {
             objects: {

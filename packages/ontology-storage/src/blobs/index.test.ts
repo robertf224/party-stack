@@ -598,7 +598,7 @@ it("attachment dependencies follow nested ontology unions, results, maps and lis
             {
                 name: "upload",
                 displayName: "Upload",
-                logic: [],
+
                 parameters: [
                     {
                         name: "payload",

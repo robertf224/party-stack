@@ -1,7 +1,7 @@
 import { liveQueryHandler, queryHandler } from "@party-stack/ontology-backend";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
-import { Type, ActionLogicStep, Expression, type OntologyIR } from "@party-stack/ontology-spec";
+import { Type, ObjectEdit, Expression, type OntologyIR } from "@party-stack/ontology-spec";
 import { queryBuilder } from "@party-stack/ontology-spec/query";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { INTERNET, MemoryBlobBytesStore } from "@party-stack/runtime";
@@ -46,12 +46,17 @@ const ir: OntologyIR = {
                 { name: "note", displayName: "Note", type: Type.objectReference({ objectType: "Note" }) },
                 { name: "title", displayName: "Title", type: Type.string({}) },
             ],
-            logic: [
-                ActionLogicStep.updateObject({
-                    object: { name: "note" },
-                    values: [{ property: ["title"], value: Expression.inputReference({ name: "title" }) }],
-                }),
-            ],
+            program: {
+                kind: "atomic",
+                edits: [
+                    ObjectEdit.updateObject({
+                        object: { name: "note" },
+                        values: [
+                            { property: ["title"], value: Expression.inputReference({ name: "title" }) },
+                        ],
+                    }),
+                ],
+            },
         },
     ],
 };

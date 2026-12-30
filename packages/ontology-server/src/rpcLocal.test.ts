@@ -41,7 +41,6 @@ const ir: OntologyIR = {
                 { name: "item", displayName: "Item", type: Type.objectReference({ objectType: "Item" }) },
                 property("title"),
             ],
-            logic: [],
         },
     ],
 };

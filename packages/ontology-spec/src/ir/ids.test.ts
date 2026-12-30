@@ -35,7 +35,6 @@ const definition: OntologyIR = {
                 { name: "title", displayName: "Title", type: Type.string({}) },
                 { id: "stable-owner", name: "owner", displayName: "Owner", type: Type.string({}) },
             ],
-            logic: [],
         },
     ],
     functions: [],

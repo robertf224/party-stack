@@ -18,7 +18,7 @@ const ir: OntologyIR = {
             properties: [{ name: "id", displayName: "ID", type: Type.string({}) }],
         },
     ],
-    actionTypes: [{ name: "seed", displayName: "Seed", parameters: [], logic: [] }],
+    actionTypes: [{ name: "seed", displayName: "Seed", parameters: [] }],
 };
 
 test("delivery installs distinct base rows and their metadata in bounded storage batches", async () => {

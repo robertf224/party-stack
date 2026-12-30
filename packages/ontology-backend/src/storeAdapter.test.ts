@@ -309,7 +309,7 @@ const events = {
             ],
         },
     ],
-    actionTypes: [{ name: "ingest", displayName: "Ingest", logic: [], parameters: [] }],
+    actionTypes: [{ name: "ingest", displayName: "Ingest", parameters: [] }],
 };
 const event = (id: string, time = -101) => ({
     id,

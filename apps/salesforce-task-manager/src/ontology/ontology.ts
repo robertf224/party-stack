@@ -283,7 +283,7 @@ const ontology: OntologyIR = {
                         "The meeting time in epoch milliseconds corresponding to the selected start time.",
                 },
             ],
-            logic: [],
+
             description: "Confirms a meeting time that’s part of a request to Get Meeting Time Slots.",
         },
         {
@@ -2639,277 +2639,280 @@ const ontology: OntologyIR = {
                     },
                 },
             ],
-            logic: [
-                {
-                    kind: "createObject",
-                    value: {
-                        objectType: "Task",
-                        values: [
-                            {
-                                property: ["WhoId"],
-                                value: {
-                                    kind: "inputReference",
+            prediction: {
+                kind: "atomic",
+                edits: [
+                    {
+                        kind: "createObject",
+                        value: {
+                            objectType: "Task",
+                            values: [
+                                {
+                                    property: ["WhoId"],
                                     value: {
-                                        name: "WhoId",
+                                        kind: "inputReference",
+                                        value: {
+                                            name: "WhoId",
+                                        },
                                     },
                                 },
-                            },
-                            {
-                                property: ["WhatId"],
-                                value: {
-                                    kind: "inputReference",
+                                {
+                                    property: ["WhatId"],
                                     value: {
-                                        name: "WhatId",
+                                        kind: "inputReference",
+                                        value: {
+                                            name: "WhatId",
+                                        },
                                     },
                                 },
-                            },
-                            {
-                                property: ["Subject"],
-                                value: {
-                                    kind: "inputReference",
+                                {
+                                    property: ["Subject"],
                                     value: {
-                                        name: "Subject",
+                                        kind: "inputReference",
+                                        value: {
+                                            name: "Subject",
+                                        },
                                     },
                                 },
-                            },
-                            {
-                                property: ["ActivityDate"],
-                                value: {
-                                    kind: "inputReference",
+                                {
+                                    property: ["ActivityDate"],
                                     value: {
-                                        name: "ActivityDate",
+                                        kind: "inputReference",
+                                        value: {
+                                            name: "ActivityDate",
+                                        },
                                     },
                                 },
-                            },
-                            {
-                                property: ["Status"],
-                                value: {
-                                    kind: "inputReference",
+                                {
+                                    property: ["Status"],
                                     value: {
-                                        name: "Status",
+                                        kind: "inputReference",
+                                        value: {
+                                            name: "Status",
+                                        },
                                     },
                                 },
-                            },
-                            {
-                                property: ["Priority"],
-                                value: {
-                                    kind: "inputReference",
+                                {
+                                    property: ["Priority"],
                                     value: {
-                                        name: "Priority",
+                                        kind: "inputReference",
+                                        value: {
+                                            name: "Priority",
+                                        },
                                     },
                                 },
-                            },
-                            {
-                                property: ["OwnerId"],
-                                value: {
-                                    kind: "inputReference",
+                                {
+                                    property: ["OwnerId"],
                                     value: {
-                                        name: "OwnerId",
+                                        kind: "inputReference",
+                                        value: {
+                                            name: "OwnerId",
+                                        },
                                     },
                                 },
-                            },
-                            {
-                                property: ["Description"],
-                                value: {
-                                    kind: "inputReference",
+                                {
+                                    property: ["Description"],
                                     value: {
-                                        name: "Description",
+                                        kind: "inputReference",
+                                        value: {
+                                            name: "Description",
+                                        },
                                     },
                                 },
-                            },
-                            {
-                                property: ["CallDurationInSeconds"],
-                                value: {
-                                    kind: "inputReference",
+                                {
+                                    property: ["CallDurationInSeconds"],
                                     value: {
-                                        name: "CallDurationInSeconds",
+                                        kind: "inputReference",
+                                        value: {
+                                            name: "CallDurationInSeconds",
+                                        },
                                     },
                                 },
-                            },
-                            {
-                                property: ["CallType"],
-                                value: {
-                                    kind: "inputReference",
+                                {
+                                    property: ["CallType"],
                                     value: {
-                                        name: "CallType",
+                                        kind: "inputReference",
+                                        value: {
+                                            name: "CallType",
+                                        },
                                     },
                                 },
-                            },
-                            {
-                                property: ["CallDisposition"],
-                                value: {
-                                    kind: "inputReference",
+                                {
+                                    property: ["CallDisposition"],
                                     value: {
-                                        name: "CallDisposition",
+                                        kind: "inputReference",
+                                        value: {
+                                            name: "CallDisposition",
+                                        },
                                     },
                                 },
-                            },
-                            {
-                                property: ["CallObject"],
-                                value: {
-                                    kind: "inputReference",
+                                {
+                                    property: ["CallObject"],
                                     value: {
-                                        name: "CallObject",
+                                        kind: "inputReference",
+                                        value: {
+                                            name: "CallObject",
+                                        },
                                     },
                                 },
-                            },
-                            {
-                                property: ["ReminderDateTime"],
-                                value: {
-                                    kind: "inputReference",
+                                {
+                                    property: ["ReminderDateTime"],
                                     value: {
-                                        name: "ReminderDateTime",
+                                        kind: "inputReference",
+                                        value: {
+                                            name: "ReminderDateTime",
+                                        },
                                     },
                                 },
-                            },
-                            {
-                                property: ["IsReminderSet"],
-                                value: {
-                                    kind: "inputReference",
+                                {
+                                    property: ["IsReminderSet"],
                                     value: {
-                                        name: "IsReminderSet",
+                                        kind: "inputReference",
+                                        value: {
+                                            name: "IsReminderSet",
+                                        },
                                     },
                                 },
-                            },
-                            {
-                                property: ["IsRecurrence"],
-                                value: {
-                                    kind: "inputReference",
+                                {
+                                    property: ["IsRecurrence"],
                                     value: {
-                                        name: "IsRecurrence",
+                                        kind: "inputReference",
+                                        value: {
+                                            name: "IsRecurrence",
+                                        },
                                     },
                                 },
-                            },
-                            {
-                                property: ["RecurrenceStartDateOnly"],
-                                value: {
-                                    kind: "inputReference",
+                                {
+                                    property: ["RecurrenceStartDateOnly"],
                                     value: {
-                                        name: "RecurrenceStartDateOnly",
+                                        kind: "inputReference",
+                                        value: {
+                                            name: "RecurrenceStartDateOnly",
+                                        },
                                     },
                                 },
-                            },
-                            {
-                                property: ["RecurrenceEndDateOnly"],
-                                value: {
-                                    kind: "inputReference",
+                                {
+                                    property: ["RecurrenceEndDateOnly"],
                                     value: {
-                                        name: "RecurrenceEndDateOnly",
+                                        kind: "inputReference",
+                                        value: {
+                                            name: "RecurrenceEndDateOnly",
+                                        },
                                     },
                                 },
-                            },
-                            {
-                                property: ["RecurrenceTimeZoneSidKey"],
-                                value: {
-                                    kind: "inputReference",
+                                {
+                                    property: ["RecurrenceTimeZoneSidKey"],
                                     value: {
-                                        name: "RecurrenceTimeZoneSidKey",
+                                        kind: "inputReference",
+                                        value: {
+                                            name: "RecurrenceTimeZoneSidKey",
+                                        },
                                     },
                                 },
-                            },
-                            {
-                                property: ["RecurrenceType"],
-                                value: {
-                                    kind: "inputReference",
+                                {
+                                    property: ["RecurrenceType"],
                                     value: {
-                                        name: "RecurrenceType",
+                                        kind: "inputReference",
+                                        value: {
+                                            name: "RecurrenceType",
+                                        },
                                     },
                                 },
-                            },
-                            {
-                                property: ["RecurrenceInterval"],
-                                value: {
-                                    kind: "inputReference",
+                                {
+                                    property: ["RecurrenceInterval"],
                                     value: {
-                                        name: "RecurrenceInterval",
+                                        kind: "inputReference",
+                                        value: {
+                                            name: "RecurrenceInterval",
+                                        },
                                     },
                                 },
-                            },
-                            {
-                                property: ["RecurrenceDayOfWeekMask"],
-                                value: {
-                                    kind: "inputReference",
+                                {
+                                    property: ["RecurrenceDayOfWeekMask"],
                                     value: {
-                                        name: "RecurrenceDayOfWeekMask",
+                                        kind: "inputReference",
+                                        value: {
+                                            name: "RecurrenceDayOfWeekMask",
+                                        },
                                     },
                                 },
-                            },
-                            {
-                                property: ["RecurrenceDayOfMonth"],
-                                value: {
-                                    kind: "inputReference",
+                                {
+                                    property: ["RecurrenceDayOfMonth"],
                                     value: {
-                                        name: "RecurrenceDayOfMonth",
+                                        kind: "inputReference",
+                                        value: {
+                                            name: "RecurrenceDayOfMonth",
+                                        },
                                     },
                                 },
-                            },
-                            {
-                                property: ["RecurrenceInstance"],
-                                value: {
-                                    kind: "inputReference",
+                                {
+                                    property: ["RecurrenceInstance"],
                                     value: {
-                                        name: "RecurrenceInstance",
+                                        kind: "inputReference",
+                                        value: {
+                                            name: "RecurrenceInstance",
+                                        },
                                     },
                                 },
-                            },
-                            {
-                                property: ["RecurrenceMonthOfYear"],
-                                value: {
-                                    kind: "inputReference",
+                                {
+                                    property: ["RecurrenceMonthOfYear"],
                                     value: {
-                                        name: "RecurrenceMonthOfYear",
+                                        kind: "inputReference",
+                                        value: {
+                                            name: "RecurrenceMonthOfYear",
+                                        },
                                     },
                                 },
-                            },
-                            {
-                                property: ["RecurrenceRegeneratedType"],
-                                value: {
-                                    kind: "inputReference",
+                                {
+                                    property: ["RecurrenceRegeneratedType"],
                                     value: {
-                                        name: "RecurrenceRegeneratedType",
+                                        kind: "inputReference",
+                                        value: {
+                                            name: "RecurrenceRegeneratedType",
+                                        },
                                     },
                                 },
-                            },
-                            {
-                                property: ["TaskSubtype"],
-                                value: {
-                                    kind: "inputReference",
+                                {
+                                    property: ["TaskSubtype"],
                                     value: {
-                                        name: "TaskSubtype",
+                                        kind: "inputReference",
+                                        value: {
+                                            name: "TaskSubtype",
+                                        },
                                     },
                                 },
-                            },
-                            {
-                                property: ["Event_Type__c"],
-                                value: {
-                                    kind: "inputReference",
+                                {
+                                    property: ["Event_Type__c"],
                                     value: {
-                                        name: "Event_Type__c",
+                                        kind: "inputReference",
+                                        value: {
+                                            name: "Event_Type__c",
+                                        },
                                     },
                                 },
-                            },
-                            {
-                                property: ["Customer_POC__c"],
-                                value: {
-                                    kind: "inputReference",
+                                {
+                                    property: ["Customer_POC__c"],
                                     value: {
-                                        name: "Customer_POC__c",
+                                        kind: "inputReference",
+                                        value: {
+                                            name: "Customer_POC__c",
+                                        },
                                     },
                                 },
-                            },
-                            {
-                                property: ["Mission__c"],
-                                value: {
-                                    kind: "inputReference",
+                                {
+                                    property: ["Mission__c"],
                                     value: {
-                                        name: "Mission__c",
+                                        kind: "inputReference",
+                                        value: {
+                                            name: "Mission__c",
+                                        },
                                     },
                                 },
-                            },
-                        ],
+                            ],
+                        },
                     },
-                },
-            ],
+                ],
+            },
         },
         {
             meta: {
@@ -2933,16 +2936,19 @@ const ontology: OntologyIR = {
                     },
                 },
             ],
-            logic: [
-                {
-                    kind: "deleteObject",
-                    value: {
-                        object: {
-                            name: "recordId",
+            prediction: {
+                kind: "atomic",
+                edits: [
+                    {
+                        kind: "deleteObject",
+                        value: {
+                            object: {
+                                name: "recordId",
+                            },
                         },
                     },
-                },
-            ],
+                ],
+            },
         },
         {
             meta: {
@@ -4082,7 +4088,7 @@ const ontology: OntologyIR = {
                     description: "Stores the lead record details to retrieve or create.",
                 },
             ],
-            logic: [],
+
             description:
                 "Searches for an existing lead record. If one isn’t found, creates a new lead record.",
         },
@@ -6391,261 +6397,264 @@ const ontology: OntologyIR = {
                     },
                 },
             ],
-            logic: [
-                {
-                    kind: "updateObject",
-                    value: {
-                        object: {
-                            name: "recordId",
+            prediction: {
+                kind: "atomic",
+                edits: [
+                    {
+                        kind: "updateObject",
+                        value: {
+                            object: {
+                                name: "recordId",
+                            },
+                            values: [
+                                {
+                                    property: ["WhoId"],
+                                    value: {
+                                        kind: "inputReference",
+                                        value: {
+                                            name: "WhoId",
+                                        },
+                                    },
+                                },
+                                {
+                                    property: ["WhatId"],
+                                    value: {
+                                        kind: "inputReference",
+                                        value: {
+                                            name: "WhatId",
+                                        },
+                                    },
+                                },
+                                {
+                                    property: ["Subject"],
+                                    value: {
+                                        kind: "inputReference",
+                                        value: {
+                                            name: "Subject",
+                                        },
+                                    },
+                                },
+                                {
+                                    property: ["ActivityDate"],
+                                    value: {
+                                        kind: "inputReference",
+                                        value: {
+                                            name: "ActivityDate",
+                                        },
+                                    },
+                                },
+                                {
+                                    property: ["Status"],
+                                    value: {
+                                        kind: "inputReference",
+                                        value: {
+                                            name: "Status",
+                                        },
+                                    },
+                                },
+                                {
+                                    property: ["Priority"],
+                                    value: {
+                                        kind: "inputReference",
+                                        value: {
+                                            name: "Priority",
+                                        },
+                                    },
+                                },
+                                {
+                                    property: ["OwnerId"],
+                                    value: {
+                                        kind: "inputReference",
+                                        value: {
+                                            name: "OwnerId",
+                                        },
+                                    },
+                                },
+                                {
+                                    property: ["Description"],
+                                    value: {
+                                        kind: "inputReference",
+                                        value: {
+                                            name: "Description",
+                                        },
+                                    },
+                                },
+                                {
+                                    property: ["CallDurationInSeconds"],
+                                    value: {
+                                        kind: "inputReference",
+                                        value: {
+                                            name: "CallDurationInSeconds",
+                                        },
+                                    },
+                                },
+                                {
+                                    property: ["CallType"],
+                                    value: {
+                                        kind: "inputReference",
+                                        value: {
+                                            name: "CallType",
+                                        },
+                                    },
+                                },
+                                {
+                                    property: ["CallDisposition"],
+                                    value: {
+                                        kind: "inputReference",
+                                        value: {
+                                            name: "CallDisposition",
+                                        },
+                                    },
+                                },
+                                {
+                                    property: ["CallObject"],
+                                    value: {
+                                        kind: "inputReference",
+                                        value: {
+                                            name: "CallObject",
+                                        },
+                                    },
+                                },
+                                {
+                                    property: ["ReminderDateTime"],
+                                    value: {
+                                        kind: "inputReference",
+                                        value: {
+                                            name: "ReminderDateTime",
+                                        },
+                                    },
+                                },
+                                {
+                                    property: ["IsReminderSet"],
+                                    value: {
+                                        kind: "inputReference",
+                                        value: {
+                                            name: "IsReminderSet",
+                                        },
+                                    },
+                                },
+                                {
+                                    property: ["RecurrenceStartDateOnly"],
+                                    value: {
+                                        kind: "inputReference",
+                                        value: {
+                                            name: "RecurrenceStartDateOnly",
+                                        },
+                                    },
+                                },
+                                {
+                                    property: ["RecurrenceEndDateOnly"],
+                                    value: {
+                                        kind: "inputReference",
+                                        value: {
+                                            name: "RecurrenceEndDateOnly",
+                                        },
+                                    },
+                                },
+                                {
+                                    property: ["RecurrenceTimeZoneSidKey"],
+                                    value: {
+                                        kind: "inputReference",
+                                        value: {
+                                            name: "RecurrenceTimeZoneSidKey",
+                                        },
+                                    },
+                                },
+                                {
+                                    property: ["RecurrenceType"],
+                                    value: {
+                                        kind: "inputReference",
+                                        value: {
+                                            name: "RecurrenceType",
+                                        },
+                                    },
+                                },
+                                {
+                                    property: ["RecurrenceInterval"],
+                                    value: {
+                                        kind: "inputReference",
+                                        value: {
+                                            name: "RecurrenceInterval",
+                                        },
+                                    },
+                                },
+                                {
+                                    property: ["RecurrenceDayOfWeekMask"],
+                                    value: {
+                                        kind: "inputReference",
+                                        value: {
+                                            name: "RecurrenceDayOfWeekMask",
+                                        },
+                                    },
+                                },
+                                {
+                                    property: ["RecurrenceDayOfMonth"],
+                                    value: {
+                                        kind: "inputReference",
+                                        value: {
+                                            name: "RecurrenceDayOfMonth",
+                                        },
+                                    },
+                                },
+                                {
+                                    property: ["RecurrenceInstance"],
+                                    value: {
+                                        kind: "inputReference",
+                                        value: {
+                                            name: "RecurrenceInstance",
+                                        },
+                                    },
+                                },
+                                {
+                                    property: ["RecurrenceMonthOfYear"],
+                                    value: {
+                                        kind: "inputReference",
+                                        value: {
+                                            name: "RecurrenceMonthOfYear",
+                                        },
+                                    },
+                                },
+                                {
+                                    property: ["RecurrenceRegeneratedType"],
+                                    value: {
+                                        kind: "inputReference",
+                                        value: {
+                                            name: "RecurrenceRegeneratedType",
+                                        },
+                                    },
+                                },
+                                {
+                                    property: ["Event_Type__c"],
+                                    value: {
+                                        kind: "inputReference",
+                                        value: {
+                                            name: "Event_Type__c",
+                                        },
+                                    },
+                                },
+                                {
+                                    property: ["Customer_POC__c"],
+                                    value: {
+                                        kind: "inputReference",
+                                        value: {
+                                            name: "Customer_POC__c",
+                                        },
+                                    },
+                                },
+                                {
+                                    property: ["Mission__c"],
+                                    value: {
+                                        kind: "inputReference",
+                                        value: {
+                                            name: "Mission__c",
+                                        },
+                                    },
+                                },
+                            ],
                         },
-                        values: [
-                            {
-                                property: ["WhoId"],
-                                value: {
-                                    kind: "inputReference",
-                                    value: {
-                                        name: "WhoId",
-                                    },
-                                },
-                            },
-                            {
-                                property: ["WhatId"],
-                                value: {
-                                    kind: "inputReference",
-                                    value: {
-                                        name: "WhatId",
-                                    },
-                                },
-                            },
-                            {
-                                property: ["Subject"],
-                                value: {
-                                    kind: "inputReference",
-                                    value: {
-                                        name: "Subject",
-                                    },
-                                },
-                            },
-                            {
-                                property: ["ActivityDate"],
-                                value: {
-                                    kind: "inputReference",
-                                    value: {
-                                        name: "ActivityDate",
-                                    },
-                                },
-                            },
-                            {
-                                property: ["Status"],
-                                value: {
-                                    kind: "inputReference",
-                                    value: {
-                                        name: "Status",
-                                    },
-                                },
-                            },
-                            {
-                                property: ["Priority"],
-                                value: {
-                                    kind: "inputReference",
-                                    value: {
-                                        name: "Priority",
-                                    },
-                                },
-                            },
-                            {
-                                property: ["OwnerId"],
-                                value: {
-                                    kind: "inputReference",
-                                    value: {
-                                        name: "OwnerId",
-                                    },
-                                },
-                            },
-                            {
-                                property: ["Description"],
-                                value: {
-                                    kind: "inputReference",
-                                    value: {
-                                        name: "Description",
-                                    },
-                                },
-                            },
-                            {
-                                property: ["CallDurationInSeconds"],
-                                value: {
-                                    kind: "inputReference",
-                                    value: {
-                                        name: "CallDurationInSeconds",
-                                    },
-                                },
-                            },
-                            {
-                                property: ["CallType"],
-                                value: {
-                                    kind: "inputReference",
-                                    value: {
-                                        name: "CallType",
-                                    },
-                                },
-                            },
-                            {
-                                property: ["CallDisposition"],
-                                value: {
-                                    kind: "inputReference",
-                                    value: {
-                                        name: "CallDisposition",
-                                    },
-                                },
-                            },
-                            {
-                                property: ["CallObject"],
-                                value: {
-                                    kind: "inputReference",
-                                    value: {
-                                        name: "CallObject",
-                                    },
-                                },
-                            },
-                            {
-                                property: ["ReminderDateTime"],
-                                value: {
-                                    kind: "inputReference",
-                                    value: {
-                                        name: "ReminderDateTime",
-                                    },
-                                },
-                            },
-                            {
-                                property: ["IsReminderSet"],
-                                value: {
-                                    kind: "inputReference",
-                                    value: {
-                                        name: "IsReminderSet",
-                                    },
-                                },
-                            },
-                            {
-                                property: ["RecurrenceStartDateOnly"],
-                                value: {
-                                    kind: "inputReference",
-                                    value: {
-                                        name: "RecurrenceStartDateOnly",
-                                    },
-                                },
-                            },
-                            {
-                                property: ["RecurrenceEndDateOnly"],
-                                value: {
-                                    kind: "inputReference",
-                                    value: {
-                                        name: "RecurrenceEndDateOnly",
-                                    },
-                                },
-                            },
-                            {
-                                property: ["RecurrenceTimeZoneSidKey"],
-                                value: {
-                                    kind: "inputReference",
-                                    value: {
-                                        name: "RecurrenceTimeZoneSidKey",
-                                    },
-                                },
-                            },
-                            {
-                                property: ["RecurrenceType"],
-                                value: {
-                                    kind: "inputReference",
-                                    value: {
-                                        name: "RecurrenceType",
-                                    },
-                                },
-                            },
-                            {
-                                property: ["RecurrenceInterval"],
-                                value: {
-                                    kind: "inputReference",
-                                    value: {
-                                        name: "RecurrenceInterval",
-                                    },
-                                },
-                            },
-                            {
-                                property: ["RecurrenceDayOfWeekMask"],
-                                value: {
-                                    kind: "inputReference",
-                                    value: {
-                                        name: "RecurrenceDayOfWeekMask",
-                                    },
-                                },
-                            },
-                            {
-                                property: ["RecurrenceDayOfMonth"],
-                                value: {
-                                    kind: "inputReference",
-                                    value: {
-                                        name: "RecurrenceDayOfMonth",
-                                    },
-                                },
-                            },
-                            {
-                                property: ["RecurrenceInstance"],
-                                value: {
-                                    kind: "inputReference",
-                                    value: {
-                                        name: "RecurrenceInstance",
-                                    },
-                                },
-                            },
-                            {
-                                property: ["RecurrenceMonthOfYear"],
-                                value: {
-                                    kind: "inputReference",
-                                    value: {
-                                        name: "RecurrenceMonthOfYear",
-                                    },
-                                },
-                            },
-                            {
-                                property: ["RecurrenceRegeneratedType"],
-                                value: {
-                                    kind: "inputReference",
-                                    value: {
-                                        name: "RecurrenceRegeneratedType",
-                                    },
-                                },
-                            },
-                            {
-                                property: ["Event_Type__c"],
-                                value: {
-                                    kind: "inputReference",
-                                    value: {
-                                        name: "Event_Type__c",
-                                    },
-                                },
-                            },
-                            {
-                                property: ["Customer_POC__c"],
-                                value: {
-                                    kind: "inputReference",
-                                    value: {
-                                        name: "Customer_POC__c",
-                                    },
-                                },
-                            },
-                            {
-                                property: ["Mission__c"],
-                                value: {
-                                    kind: "inputReference",
-                                    value: {
-                                        name: "Mission__c",
-                                    },
-                                },
-                            },
-                        ],
                     },
-                },
-            ],
+                ],
+            },
         },
     ],
     functions: [

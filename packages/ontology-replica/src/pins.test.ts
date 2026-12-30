@@ -1075,7 +1075,7 @@ test("a definition reset clears only the changed type, and downloads drop and re
                 // An action-only change caches no rows differently: nothing is cleared.
                 const withAction: OntologyIR = {
                     ...ir,
-                    actionTypes: [{ name: "archive", displayName: "Archive", parameters: [], logic: [] }],
+                    actionTypes: [{ name: "archive", displayName: "Archive", parameters: [] }],
                 };
                 yield* f.network.set(false);
                 yield* Effect.scoped(

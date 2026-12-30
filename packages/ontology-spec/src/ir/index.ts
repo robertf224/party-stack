@@ -5,7 +5,7 @@ export {
     StringConstraint,
     AttachmentContentConstraint,
     Expression,
-    ActionLogicStep,
+    ObjectEdit,
 } from "./generated/builders.js";
 export * from "./validate.js";
 export * from "./omitInvalid.js";

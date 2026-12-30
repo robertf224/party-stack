@@ -27,7 +27,7 @@ const ir: OntologyIR = {
             ],
         },
     ],
-    actionTypes: [{ name: "increment", displayName: "Increment", parameters: [], logic: [] }],
+    actionTypes: [{ name: "increment", displayName: "Increment", parameters: [] }],
 };
 
 test("partial synthetic receipt identities survive restart and do not hide automation effects from readers", async () => {

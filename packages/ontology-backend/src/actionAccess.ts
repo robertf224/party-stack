@@ -10,7 +10,7 @@ export function analyzeActionAccess(
     ir: OntologyIR,
     action: OntologyIR["actionTypes"][number]
 ): ActionAccess | undefined {
-    if (!action.logic.length || ir.policy) return;
+    if (!action.program?.edits.length || ir.policy) return;
     const keys = new Map<string, string>();
     const reads = new Map<string, ObjectAccess>();
     const writes: ObjectAccess[] = [];
@@ -76,7 +76,7 @@ export function analyzeActionAccess(
         }
     }
     if (!action.parameters.every((p) => !p.defaultValue || local(p.defaultValue))) return;
-    for (const step of action.logic) {
+    for (const step of action.program.edits) {
         if (step.kind !== "deleteObject" && !step.value.values.every((v) => local(v.value))) return;
         if (step.kind === "createObject") {
             const type = ir.objectTypes.find((t) => t.name === step.value.objectType);

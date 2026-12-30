@@ -30,7 +30,6 @@ const ir: OntologyIR = {
             displayName: "Create lead",
             meta: { salesforce: { kind: "crud", objectType: "Lead", operation: "create" } },
             parameters: [text("LastName"), text("Company")],
-            logic: [],
         },
     ],
 };

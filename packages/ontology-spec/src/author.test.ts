@@ -258,8 +258,8 @@ it("accepts the whole action parameter record when it already matches the create
         }),
     });
     expect(validate(ir).kind).toBe("ok");
-    expect(ir.actionTypes[0]!.logic).toEqual(ir.actionTypes[1]!.logic);
-    expect(ir.actionTypes[0]!.logic).toHaveLength(1);
+    expect(ir.actionTypes[0]!.program?.edits).toEqual(ir.actionTypes[1]!.program?.edits);
+    expect(ir.actionTypes[0]!.program?.edits).toHaveLength(1);
 });
 
 it("compiles typed action programs with numeric named keys and literal lists", async () => {
@@ -296,7 +296,7 @@ it("compiles typed action programs with numeric named keys and literal lists", a
         task: number;
         text: string;
     }>();
-    expect(tasks.actionTypes[0]?.logic[0]).toMatchObject({
+    expect(tasks.actionTypes[0]?.program!.edits[0]).toMatchObject({
         kind: "createObject",
         value: {
             values: [
@@ -306,7 +306,7 @@ it("compiles typed action programs with numeric named keys and literal lists", a
             ],
         },
     });
-    expect(tasks.actionTypes[1]?.logic[0]).toMatchObject({
+    expect(tasks.actionTypes[1]?.program!.edits[0]).toMatchObject({
         kind: "updateObject",
         value: {
             values: [
@@ -315,7 +315,7 @@ it("compiles typed action programs with numeric named keys and literal lists", a
             ],
         },
     });
-    expect(tasks.actionTypes[2]?.logic[0]).toEqual({
+    expect(tasks.actionTypes[2]?.program!.edits[0]).toEqual({
         kind: "deleteObject",
         value: { object: { name: "task" } },
     });

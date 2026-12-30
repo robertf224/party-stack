@@ -1,5 +1,5 @@
 import { it } from "@effect/vitest";
-import { Type, Expression, StringConstraint, QuerySelection } from "@party-stack/ontology-spec";
+import { schema as s, Type, Expression, StringConstraint, QuerySelection } from "@party-stack/ontology-spec";
 import { OntologyIRSchema } from "@party-stack/ontology-spec/effect";
 import { Arbitrary, Effect, Schema } from "effect";
 import { Temporal } from "temporal-polyfill";
@@ -98,7 +98,7 @@ test("definition identity ignores the order of action and function parameters", 
         names.map((name) => ({ name, displayName: name, type: Type.string({}) }));
     const withParameters = (names: string[]): OntologyIR => ({
         ...definition,
-        actionTypes: [{ name: "submit", displayName: "Submit", parameters: parameters(names), logic: [] }],
+        actionTypes: [{ name: "submit", displayName: "Submit", parameters: parameters(names) }],
         functions: [
             {
                 name: "lookup",
@@ -147,7 +147,7 @@ test("definition identity ignores the order of struct fields wherever a definiti
                         type: Type.list({ elementType: struct(names) }),
                     },
                 ],
-                logic: [],
+
                 returnType: struct(names),
             },
         ],
@@ -183,7 +183,6 @@ test("definition identity ignores the order of struct fields wherever a definiti
                         defaultValue: Expression.literal({ value }),
                     },
                 ],
-                logic: [],
             },
         ],
     });
@@ -207,7 +206,6 @@ test("definition identity preserves typed literal values and meaningful array or
                         defaultValue: Expression.literal({ value }),
                     },
                 ],
-                logic: [],
             },
         ],
     });
@@ -282,7 +280,7 @@ const decorated = (label: string): OntologyIR => ({
                     defaultValue: Expression.literal({ value: { title: "data", description: "data" } }),
                 },
             ],
-            logic: [],
+
             returnType: Type.struct({
                 fields: [{ name: "result", displayName: label, type: Type.boolean({}) }],
             }),
@@ -316,6 +314,34 @@ test("contract identity ignores presentation only on explicitly known definition
     expect(ontologyDefinitionContractSignature(decorated("Old"))).toBe(
         ontologyDefinitionContractSignature(decorated("New"))
     );
+});
+
+test("a compiled action matches a published prediction without collapsing implementation identity", () => {
+    const make = (value: string, predict?: string) =>
+        s.ontology({
+            objectTypes: {
+                Note: s.objectType({ primaryKey: "id", properties: { id: s.string(), text: s.string() } }),
+            },
+            actionTypes: ({ createObject }) => ({
+                post: s.actionType({
+                    parameters: { id: s.string() },
+                    program: ({ id }) => [createObject("Note", { id, text: value })],
+                    prediction:
+                        predict === undefined
+                            ? undefined
+                            : ({ id }) => [createObject("Note", { id, text: predict })],
+                }),
+            }),
+        });
+    const client = make("queued");
+    const { program, ...contract } = client.actionTypes[0]!;
+    const projected = { ...client, actionTypes: [{ ...contract, prediction: program }] };
+    const authority = make("accepted", "queued");
+    const signature = ontologyDefinitionContractSignature(client);
+    expect(ontologyDefinitionContractSignature(projected)).toBe(signature);
+    expect(ontologyDefinitionContractSignature(authority)).toBe(signature);
+    expect(ontologyDefinitionContractSignature(make("accepted"))).not.toBe(signature);
+    expect(ontologyDefinitionSignature(client)).not.toBe(ontologyDefinitionSignature(authority));
 });
 
 test("contract identity preserves property types, enum values, provider metadata and policy", () => {
@@ -373,7 +399,6 @@ const withLiteral = (value: unknown): OntologyIR => ({
                     defaultValue: Expression.literal({ value }),
                 },
             ],
-            logic: [],
         },
     ],
 });

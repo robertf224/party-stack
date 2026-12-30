@@ -94,7 +94,7 @@ export const pinOntology: OntologyIR = {
         {
             name: "updatePins",
             displayName: "Update downloads",
-            logic: [],
+
             parameters: [property("change", Type.unknown({}))],
         },
     ],
@@ -330,7 +330,7 @@ export const systemOntology: OntologyIR = {
         ...commands.map(({ name, displayName, command }) => ({
             name,
             displayName,
-            logic: [],
+
             parameters: [
                 property("id", Type.string({})),
                 ...(command === "edit" ? [property("invocation", Type.unknown({}))] : []),

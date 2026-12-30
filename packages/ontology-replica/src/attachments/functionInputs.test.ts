@@ -21,7 +21,6 @@ const ir: OntologyIR = {
             name: "save",
             displayName: "Save",
             parameters: [{ name: "page", displayName: "Page", type: image }],
-            logic: [],
         },
     ],
     linkTypes: [],
@@ -220,7 +219,7 @@ it.effect("proxies reject duplicate, unreferenced and incorrectly typed function
 
 it.effect("actions reject invalid upload references before dispatch", () =>
     Effect.gen(function* () {
-        const actionIR = { ...ir, actionTypes: [{ ...ir.functions[0]!, logic: [] }] };
+        const actionIR = { ...ir, actionTypes: [{ ...ir.functions[0]! }] };
         const attachment = { id: "file" };
         const upload = { attachment, blob: photo };
         const parameters = { bundle: { pages: [attachment] } };

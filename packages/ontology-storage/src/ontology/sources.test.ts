@@ -100,7 +100,7 @@ test("detaches nested metadata without interpreting type descriptions as actual 
             { name: "file", displayName: "File", type: Type.attachment({}) },
             { name: "text", displayName: "Text", type: Type.encrypted({ type: Type.string({}) }) },
         ],
-        logic: [],
+
         meta: { options: { labels: ["initial"] }, updated: new Date(0), optional: undefined },
     };
     const copy = withObjectSources({

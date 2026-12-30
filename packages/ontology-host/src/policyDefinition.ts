@@ -124,7 +124,11 @@ export const projectPolicyDefinition = Effect.fnUntraced(function* (options: {
         if (validation.kind === "err") {
             for (const issue of validation.value) {
                 const path = issue.path;
-                if (path?.[0] === "actionTypes" && typeof path[1] === "number" && path[2] === "logic") {
+                if (
+                    path?.[0] === "actionTypes" &&
+                    typeof path[1] === "number" &&
+                    (path[2] === "program" || path[2] === "prediction")
+                ) {
                     const name = candidate.actionTypes[path[1]]!.name;
                     invalidPredictions.set(name, [...(invalidPredictions.get(name) ?? []), path]);
                 }
@@ -132,7 +136,7 @@ export const projectPolicyDefinition = Effect.fnUntraced(function* (options: {
         }
     }
     visible.actionTypes = visible.actionTypes.map((action) =>
-        invalidPredictions.has(action.name) ? { ...action, logic: [] } : action
+        invalidPredictions.has(action.name) ? { ...action, prediction: undefined } : action
     );
     for (const action of visible.actionTypes) {
         const source = ir.actionTypes.find((candidate) => candidate.name === action.name)!;

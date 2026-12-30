@@ -94,7 +94,7 @@ export const deliveryBatchFields = {
 };
 export function validateActivityReceiver(ir: OntologyIR, handler: string, batch = false) {
     const action = ir.actionTypes.find((t) => t.name === handler);
-    if (!action?.logic?.length) throw new TypeError("Missing portable receiver " + handler + ".");
+    if (!action?.program?.edits.length) throw new TypeError("Missing portable receiver " + handler + ".");
     const items = action.parameters.find((p) => p.name === "items")?.type;
     if (batch && items?.kind !== "list") throw new TypeError("A batch receiver must accept a list of items.");
     const available: Readonly<Record<string, { ir: import("./ir/index.js").TypeDef }>> = batch

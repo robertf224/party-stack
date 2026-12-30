@@ -30,7 +30,7 @@ const ir: OntologyIR = {
     actionTypes: ["increment", "fail"].map((name) => ({
         name,
         displayName: name,
-        logic: [],
+
         parameters: [],
     })),
 };

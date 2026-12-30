@@ -301,16 +301,16 @@ export const Expression = {
     ) => ({ kind: "timeBucket" as const, value }),
 };
 
-export type ActionLogicStep = t.ActionLogicStep;
+export type ObjectEdit = t.ObjectEdit;
 
-export const ActionLogicStep = {
-    createObject: <const Value extends Extract<t.ActionLogicStep, { kind: "createObject" }>["value"]>(
+export const ObjectEdit = {
+    createObject: <const Value extends Extract<t.ObjectEdit, { kind: "createObject" }>["value"]>(
         value: Value
     ) => ({ kind: "createObject" as const, value }),
-    updateObject: <const Value extends Extract<t.ActionLogicStep, { kind: "updateObject" }>["value"]>(
+    updateObject: <const Value extends Extract<t.ObjectEdit, { kind: "updateObject" }>["value"]>(
         value: Value
     ) => ({ kind: "updateObject" as const, value }),
-    deleteObject: <const Value extends Extract<t.ActionLogicStep, { kind: "deleteObject" }>["value"]>(
+    deleteObject: <const Value extends Extract<t.ObjectEdit, { kind: "deleteObject" }>["value"]>(
         value: Value
     ) => ({ kind: "deleteObject" as const, value }),
 };

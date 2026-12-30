@@ -27,7 +27,7 @@ const ir: OntologyIR = {
             ],
         },
     ],
-    actionTypes: [{ name: "increment", displayName: "Increment", parameters: [], logic: [] }],
+    actionTypes: [{ name: "increment", displayName: "Increment", parameters: [] }],
 };
 const execute = Effect.fnUntraced(function* (tx: OwnedTransaction) {
     const previous = yield* tx.get("Counter", "one");

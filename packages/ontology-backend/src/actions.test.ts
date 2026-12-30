@@ -1,4 +1,4 @@
-import { Type, ActionLogicStep, Expression, type OntologyIR } from "@party-stack/ontology-spec";
+import { Type, ObjectEdit, Expression, type OntologyIR } from "@party-stack/ontology-spec";
 import * as q from "@party-stack/ontology-spec/query/ir";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Effect, Cause, Fiber } from "effect";
@@ -44,25 +44,28 @@ describe("executeAction", () => {
                             type: Type.string({}),
                         },
                     ],
-                    logic: [
-                        {
-                            kind: "createObject",
-                            value: {
-                                objectType: "Task",
-                                values: [
-                                    {
-                                        property: ["Subject"],
-                                        value: {
-                                            kind: "inputReference",
+                    program: {
+                        kind: "atomic",
+                        edits: [
+                            {
+                                kind: "createObject",
+                                value: {
+                                    objectType: "Task",
+                                    values: [
+                                        {
+                                            property: ["Subject"],
                                             value: {
-                                                name: "Subject",
+                                                kind: "inputReference",
+                                                value: {
+                                                    name: "Subject",
+                                                },
                                             },
                                         },
-                                    },
-                                ],
+                                    ],
+                                },
                             },
-                        },
-                    ],
+                        ],
+                    },
                 },
             ],
             functions: [],
@@ -96,7 +99,7 @@ test.each(["defect", "interrupt"] as const)(
             types: [],
             linkTypes: [],
             functions: [],
-            actionTypes: [{ name: "write", displayName: "Write", parameters: [], logic: [] }],
+            actionTypes: [{ name: "write", displayName: "Write", parameters: [] }],
             objectTypes: [
                 {
                     name: "Item",
@@ -163,7 +166,7 @@ test("native mutators query their transaction through Query IR and see preceding
         types: [],
         linkTypes: [],
         functions: [],
-        actionTypes: [{ name: "write", displayName: "Write", parameters: [], logic: [] }],
+        actionTypes: [{ name: "write", displayName: "Write", parameters: [] }],
         objectTypes: [
             {
                 name: "Item",
@@ -238,18 +241,21 @@ test("applies delete and update steps to each object of a list target", async ()
                 name: "deleteTasks",
                 displayName: "Delete Tasks",
                 parameters: [{ name: "tasks", displayName: "Tasks", type: Type.list({ elementType: task }) }],
-                logic: [ActionLogicStep.deleteObject({ object: { name: "tasks" } })],
+                program: { kind: "atomic", edits: [ObjectEdit.deleteObject({ object: { name: "tasks" } })] },
             },
             {
                 name: "completeTasks",
                 displayName: "Complete Tasks",
                 parameters: [{ name: "tasks", displayName: "Tasks", type: Type.list({ elementType: task }) }],
-                logic: [
-                    ActionLogicStep.updateObject({
-                        object: { name: "tasks" },
-                        values: [{ property: ["Done"], value: Expression.literal({ value: true }) }],
-                    }),
-                ],
+                program: {
+                    kind: "atomic",
+                    edits: [
+                        ObjectEdit.updateObject({
+                            object: { name: "tasks" },
+                            values: [{ property: ["Done"], value: Expression.literal({ value: true }) }],
+                        }),
+                    ],
+                },
             },
         ],
         functions: [],

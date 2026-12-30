@@ -134,7 +134,6 @@ const ir = {
                 { name: "metadata", displayName: "Metadata", type: Type.reference({ name: "Metadata" }) },
                 { name: "subtitle", displayName: "Subtitle", type: Type.optional({ type: Type.string({}) }) },
             ],
-            logic: [],
         },
     ],
     functions: [

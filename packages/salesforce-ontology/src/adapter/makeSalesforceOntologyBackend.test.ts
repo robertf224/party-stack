@@ -48,7 +48,6 @@ describe("makeSalesforceOntologyBackend", () => {
                         type: Type.string({}),
                     },
                 ],
-                logic: [],
             },
             {
                 meta: {
@@ -67,7 +66,6 @@ describe("makeSalesforceOntologyBackend", () => {
                         type: Type.string({}),
                     },
                 ],
-                logic: [],
             },
             {
                 meta: {
@@ -95,7 +93,6 @@ describe("makeSalesforceOntologyBackend", () => {
                         }),
                     },
                 ],
-                logic: [],
             },
             {
                 meta: {
@@ -116,7 +113,6 @@ describe("makeSalesforceOntologyBackend", () => {
                         }),
                     },
                 ],
-                logic: [],
             },
             {
                 meta: {
@@ -134,7 +130,6 @@ describe("makeSalesforceOntologyBackend", () => {
                         type: Type.string({}),
                     },
                 ],
-                logic: [],
             },
         ],
         functions: [
@@ -704,7 +699,7 @@ describe("makeSalesforceOntologyBackend", () => {
                 ...ir,
                 actionTypes: [
                     ...ir.actionTypes,
-                    { name: "unconfigured", displayName: "Unconfigured", parameters: [], logic: [] },
+                    { name: "unconfigured", displayName: "Unconfigured", parameters: [] },
                 ],
             },
             client: makeTestClient({ invokeFlowAction, createRecord }),

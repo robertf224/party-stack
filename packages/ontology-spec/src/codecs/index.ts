@@ -18,7 +18,7 @@ export {
     validateSubscription,
     OntologyIRSchema,
     QueryDocumentSchema,
-    ActionLogicStepSchema,
+    AtomicProgramSchema,
     ExpressionSchema,
     TypeDefSchema,
 } from "./ir.js";

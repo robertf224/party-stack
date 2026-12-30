@@ -73,7 +73,7 @@ const editable: OntologyIR = {
             name: "patchOntology",
             displayName: "Edit ontology definition",
             parameters: [text("expectedVersion"), ...parameters],
-            logic: [],
+
             returnType: Type.struct([text("version")]),
         },
     ],

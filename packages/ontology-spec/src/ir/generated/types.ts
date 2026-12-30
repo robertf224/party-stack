@@ -804,28 +804,34 @@ export type PropertyAssignment = {
 };
 
 /** Creates an object and assigns property values. */
-export type CreateObjectActionLogicStep = {
+export type CreateObjectEdit = {
     objectType: string;
     values: Array<PropertyAssignment>;
 };
 
 /** Updates a referenced object and assigns property values. */
-export type UpdateObjectActionLogicStep = {
+export type UpdateObjectEdit = {
     object: InputReferenceExpression;
     values: Array<PropertyAssignment>;
 };
 
 /** Deletes a referenced object. */
-export type DeleteObjectActionLogicStep = {
+export type DeleteObjectEdit = {
     object: InputReferenceExpression;
 };
 
-/** A logic step performed by an action. */
-export type ActionLogicStep = v.Union<{
-    createObject: CreateObjectActionLogicStep;
-    updateObject: UpdateObjectActionLogicStep;
-    deleteObject: DeleteObjectActionLogicStep;
+/** One object edit in an atomic program. */
+export type ObjectEdit = v.Union<{
+    createObject: CreateObjectEdit;
+    updateObject: UpdateObjectEdit;
+    deleteObject: DeleteObjectEdit;
 }>;
+
+/** A single transaction, also usable as a durable program instruction or a replica prediction. */
+export type AtomicProgram = {
+    kind: "atomic";
+    edits: Array<ObjectEdit>;
+};
 
 /** An action type in the ontology. */
 export type ActionTypeDef = {
@@ -841,12 +847,14 @@ export type ActionTypeDef = {
     icon?: IconDescriptor;
     /** Optional display color independent of the icon. */
     color?: string;
-    /** The action type's parametero. */
+    /** Parameters accepted by the action. */
     parameters: Array<ActionParameterDef>;
     /** Authoritative action result. Omission means void; optimistic execution has no result. */
     returnType?: TypeDef;
-    /** The action type's local logic stepo. */
-    logic: Array<ActionLogicStep>;
+    /** Local transaction. Replicas can replay it unless an explicit prediction is supplied. */
+    program?: AtomicProgram;
+    /** A replica-only program. An authority never runs this program to commit a request. */
+    prediction?: AtomicProgram;
     /** Optional description. */
     description?: string;
     deprecated?: Deprecation;

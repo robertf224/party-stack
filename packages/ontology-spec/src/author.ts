@@ -1,10 +1,10 @@
 import { TypeDef as IRType, StringConstraint, AttachmentContentConstraint } from "./ir/generated/builders.js";
 import { referenceTarget } from "./ir/ontologyReference.js";
 import { validate } from "./ir/validate.js";
-import { createFor, type ObjectParameter, type UserReference } from "./program.js";
+import { atomicProgram, createFor, type ObjectParameter, type UserReference } from "./program.js";
 import { exprIr, inputReferences, user as userExpression, type Expr, type Ref } from "./query/typed.js";
 import { resolveType } from "./utils/types.js";
-import type { ActionLogicStep } from "./ir/generated/types.js";
+import type { ObjectEdit } from "./ir/generated/types.js";
 import type {
     ActionParameterDef,
     ActionTypeDef,
@@ -313,16 +313,31 @@ type Inputs<F extends Fields> = {
     [K in keyof F]: Ref<F[K]["Type"]> &
         (F[K] extends ObjectParameter<infer D> ? ObjectParameter<D> : unknown);
 };
-type Program<F extends Fields> = (inputs: Inputs<F>) => readonly ActionLogicStep[];
+type Program<F extends Fields> = (inputs: Inputs<F>) => readonly ObjectEdit[];
 /** The callback builds portable steps once. No user callback is sent to the replica. */
-export function actionType<const F extends Entries, const O extends ActionOptions>({
+export function actionType<
+    const F extends Entries,
+    const O extends Omit<ActionOptions, "program" | "prediction">,
+>({
     parameters,
     program,
+    prediction,
     ...options
-}: O & { parameters: F & Checked<NoInfer<F>, true>; program?: Program<Normalized<NoInfer<F>>> }) {
-    if (program && options.logic) throw new TypeError("Choose either program or raw logic");
-    const logic = program?.(inputReferences(Object.keys(parameters)) as Inputs<Normalized<F>>);
-    return { fields: normalize<F>(parameters), options: { ...options, ...(logic && { logic: [...logic] }) } };
+}: O & {
+    parameters: F & Checked<NoInfer<F>, true>;
+    program?: Program<Normalized<NoInfer<F>>>;
+    prediction?: Program<Normalized<NoInfer<F>>>;
+}) {
+    const compile = (build: Program<Normalized<NoInfer<F>>>) =>
+        atomicProgram(build(inputReferences(Object.keys(parameters)) as Inputs<Normalized<F>>));
+    return {
+        fields: normalize<F>(parameters),
+        options: {
+            ...options,
+            ...(program && { program: compile(program) }),
+            ...(prediction && { prediction: compile(prediction) }),
+        },
+    };
 }
 export function functionSignature<const F extends Entries, const O extends FunctionOptions>({
     parameters,
@@ -509,7 +524,6 @@ export function ontology<
             return {
                 name,
                 displayName: name,
-                logic: [],
                 ...options,
                 parameters: record(action.fields, true),
                 ...(returnType && { returnType: returnType.ir }),

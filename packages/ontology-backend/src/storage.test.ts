@@ -47,7 +47,6 @@ const ir: OntologyIR = {
                     defaultValue: context("tenant"),
                 },
             ],
-            logic: [],
         },
     ],
 };

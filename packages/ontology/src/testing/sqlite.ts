@@ -2,7 +2,7 @@ import {
     createOntologyReplica,
     Type,
     Expression,
-    ActionLogicStep,
+    ObjectEdit,
     type OntologyIR,
     type OntologyMutatorRegistry,
     type OntologyFunctionRegistry,
@@ -74,31 +74,34 @@ const conformanceIR: OntologyIR = {
                     defaultValue: Expression.user(),
                 },
             ],
-            logic: [
-                ActionLogicStep.createObject({
-                    objectType: "Note",
-                    values: [
-                        {
-                            property: ["id"],
-                            value: Expression.inputReference({
-                                name: "id",
-                            }),
-                        },
-                        {
-                            property: ["title"],
-                            value: Expression.inputReference({
-                                name: "title",
-                            }),
-                        },
-                        {
-                            property: ["owner"],
-                            value: Expression.inputReference({
-                                name: "owner",
-                            }),
-                        },
-                    ],
-                }),
-            ],
+            program: {
+                kind: "atomic",
+                edits: [
+                    ObjectEdit.createObject({
+                        objectType: "Note",
+                        values: [
+                            {
+                                property: ["id"],
+                                value: Expression.inputReference({
+                                    name: "id",
+                                }),
+                            },
+                            {
+                                property: ["title"],
+                                value: Expression.inputReference({
+                                    name: "title",
+                                }),
+                            },
+                            {
+                                property: ["owner"],
+                                value: Expression.inputReference({
+                                    name: "owner",
+                                }),
+                            },
+                        ],
+                    }),
+                ],
+            },
         },
         {
             name: "renameNote",
@@ -115,7 +118,6 @@ const conformanceIR: OntologyIR = {
                     type: Type.string({}),
                 },
             ],
-            logic: [],
         },
         {
             name: "createAsset",
@@ -128,25 +130,28 @@ const conformanceIR: OntologyIR = {
                     type: Type.attachment({}),
                 },
             ],
-            logic: [
-                ActionLogicStep.createObject({
-                    objectType: "Asset",
-                    values: [
-                        {
-                            property: ["id"],
-                            value: Expression.inputReference({
-                                name: "id",
-                            }),
-                        },
-                        {
-                            property: ["attachment"],
-                            value: Expression.inputReference({
-                                name: "attachment",
-                            }),
-                        },
-                    ],
-                }),
-            ],
+            program: {
+                kind: "atomic",
+                edits: [
+                    ObjectEdit.createObject({
+                        objectType: "Asset",
+                        values: [
+                            {
+                                property: ["id"],
+                                value: Expression.inputReference({
+                                    name: "id",
+                                }),
+                            },
+                            {
+                                property: ["attachment"],
+                                value: Expression.inputReference({
+                                    name: "attachment",
+                                }),
+                            },
+                        ],
+                    }),
+                ],
+            },
         },
     ],
     functions: [

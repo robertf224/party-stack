@@ -38,7 +38,6 @@ const ir = {
         {
             name: "increment",
             displayName: "Increment",
-            logic: [],
             parameters: [{ name: "id", displayName: "ID", type: Type.string({}) }],
         },
     ],

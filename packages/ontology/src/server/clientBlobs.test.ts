@@ -38,7 +38,7 @@ const ir: OntologyIR = {
         {
             name: "save",
             displayName: "Save",
-            logic: [],
+
             parameters: [
                 { name: "id", displayName: "ID", type: Type.string({}) },
                 { name: "file", displayName: "File", type: Type.attachment({}) },

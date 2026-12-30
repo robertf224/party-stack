@@ -32,7 +32,6 @@ const ir: OntologyIR = {
             name: "remove",
             displayName: "Remove",
             parameters: [{ name: "id", displayName: "Id", type: Type.string({}) }],
-            logic: [],
         },
     ],
 };

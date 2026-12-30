@@ -3,7 +3,7 @@ import {
     TypeDef as IRType,
     AttachmentContentConstraint,
     Expression as IRExpression,
-    ActionLogicStep,
+    ObjectEdit,
 } from "./generated/builders.js";
 import { omitInvalid } from "./omitInvalid.js";
 import { validate, ValidationResult } from "./validate.js";
@@ -621,31 +621,34 @@ describe("Ontology Validation", () => {
                                 defaultValue: IRExpression.now({}),
                             },
                         ],
-                        logic: [
-                            ActionLogicStep.createObject({
-                                objectType: "Task",
-                                values: [
-                                    {
-                                        property: ["taskId"],
-                                        value: IRExpression.inputReference({
-                                            name: "__taskId",
-                                        }),
-                                    },
-                                    {
-                                        property: ["title"],
-                                        value: IRExpression.inputReference({
-                                            name: "title",
-                                        }),
-                                    },
-                                    {
-                                        property: ["updatedAt"],
-                                        value: IRExpression.inputReference({
-                                            name: "__now",
-                                        }),
-                                    },
-                                ],
-                            }),
-                        ],
+                        program: {
+                            kind: "atomic",
+                            edits: [
+                                ObjectEdit.createObject({
+                                    objectType: "Task",
+                                    values: [
+                                        {
+                                            property: ["taskId"],
+                                            value: IRExpression.inputReference({
+                                                name: "__taskId",
+                                            }),
+                                        },
+                                        {
+                                            property: ["title"],
+                                            value: IRExpression.inputReference({
+                                                name: "title",
+                                            }),
+                                        },
+                                        {
+                                            property: ["updatedAt"],
+                                            value: IRExpression.inputReference({
+                                                name: "__now",
+                                            }),
+                                        },
+                                    ],
+                                }),
+                            ],
+                        },
                     },
                 ],
             };
@@ -681,7 +684,6 @@ describe("Ontology Validation", () => {
                                 }),
                             },
                         ],
-                        logic: [],
                     },
                 ],
             };
@@ -717,7 +719,6 @@ describe("Ontology Validation", () => {
                                 }),
                             },
                         ],
-                        logic: [],
                     },
                 ],
             };
@@ -753,7 +754,6 @@ describe("Ontology Validation", () => {
                                 }),
                             },
                         ],
-                        logic: [],
                     },
                 ],
             };
@@ -811,12 +811,17 @@ describe("Ontology Validation", () => {
                 },
                 { name: "value", displayName: "Value", type: parameter },
             ],
-            logic: [
-                ActionLogicStep.updateObject({
-                    object: { name: "facility" },
-                    values: [{ property: [property], value: IRExpression.inputReference({ name: "value" }) }],
-                }),
-            ],
+            program: {
+                kind: "atomic",
+                edits: [
+                    ObjectEdit.updateObject({
+                        object: { name: "facility" },
+                        values: [
+                            { property: [property], value: IRExpression.inputReference({ name: "value" }) },
+                        ],
+                    }),
+                ],
+            },
         });
 
         it("should reject action logic that writes a value of the wrong type", () => {
@@ -831,7 +836,7 @@ describe("Ontology Validation", () => {
                     message:
                         'Value written to "Facility.coordinates" is a string, but the property is a geopoint.',
                     code: "IncompatibleAssignment",
-                    path: ["actionTypes", 0, "logic", 0, "value", "values", 0, "value"],
+                    path: ["actionTypes", 0, "program", "edits", 0, "value", "values", 0, "value"],
                 }),
             ]);
         });
@@ -906,7 +911,10 @@ describe("Ontology Validation", () => {
                                 type: IRType.objectReference({ objectType: "Broken" }),
                             },
                         ],
-                        logic: [ActionLogicStep.deleteObject({ object: { name: "broken" } })],
+                        program: {
+                            kind: "atomic",
+                            edits: [ObjectEdit.deleteObject({ object: { name: "broken" } })],
+                        },
                     },
                 ],
             };
@@ -940,7 +948,10 @@ describe("Ontology Validation", () => {
                                 }),
                             },
                         ],
-                        logic: [ActionLogicStep.deleteObject({ object: { name: "employees" } })],
+                        program: {
+                            kind: "atomic",
+                            edits: [ObjectEdit.deleteObject({ object: { name: "employees" } })],
+                        },
                     },
                 ],
             };
@@ -963,7 +974,10 @@ describe("Ontology Validation", () => {
                                 type: IRType.list({ elementType: IRType.string({}) }),
                             },
                         ],
-                        logic: [ActionLogicStep.deleteObject({ object: { name: "ids" } })],
+                        program: {
+                            kind: "atomic",
+                            edits: [ObjectEdit.deleteObject({ object: { name: "ids" } })],
+                        },
                     },
                 ],
             };
@@ -988,14 +1002,17 @@ describe("Ontology Validation", () => {
                                 type: IRType.objectReference({ objectType: "Employee" }),
                             },
                         ],
-                        logic: [
-                            ActionLogicStep.updateObject({
-                                object: {
-                                    name: "missing",
-                                },
-                                values: [],
-                            }),
-                        ],
+                        program: {
+                            kind: "atomic",
+                            edits: [
+                                ObjectEdit.updateObject({
+                                    object: {
+                                        name: "missing",
+                                    },
+                                    values: [],
+                                }),
+                            ],
+                        },
                     },
                 ],
             };
@@ -1060,35 +1077,38 @@ describe("Ontology Validation", () => {
                                 }),
                             },
                         ],
-                        logic: [
-                            ActionLogicStep.createObject({
-                                objectType: "Record",
-                                values: [
-                                    {
-                                        property: ["entries"],
-                                        value: IRExpression.map({
-                                            source: IRExpression.inputReference({
-                                                name: "entries",
-                                            }),
-                                            binding: "entry",
-                                            body: IRExpression.struct({
-                                                fields: [
-                                                    {
-                                                        name: "renamedCode",
-                                                        value: IRExpression.getAt({
-                                                            source: IRExpression.localReference({
-                                                                name: "entry",
+                        program: {
+                            kind: "atomic",
+                            edits: [
+                                ObjectEdit.createObject({
+                                    objectType: "Record",
+                                    values: [
+                                        {
+                                            property: ["entries"],
+                                            value: IRExpression.map({
+                                                source: IRExpression.inputReference({
+                                                    name: "entries",
+                                                }),
+                                                binding: "entry",
+                                                body: IRExpression.struct({
+                                                    fields: [
+                                                        {
+                                                            name: "renamedCode",
+                                                            value: IRExpression.getAt({
+                                                                source: IRExpression.localReference({
+                                                                    name: "entry",
+                                                                }),
+                                                                path: ["code"],
                                                             }),
-                                                            path: ["code"],
-                                                        }),
-                                                    },
-                                                ],
+                                                        },
+                                                    ],
+                                                }),
                                             }),
-                                        }),
-                                    },
-                                ],
-                            }),
-                        ],
+                                        },
+                                    ],
+                                }),
+                            ],
+                        },
                     },
                 ],
             };
@@ -1125,25 +1145,28 @@ describe("Ontology Validation", () => {
                                 type: IRType.string({}),
                             },
                         ],
-                        logic: [
-                            ActionLogicStep.createObject({
-                                objectType: "Record",
-                                values: [
-                                    {
-                                        property: ["id"],
-                                        value: IRExpression.map({
-                                            source: IRExpression.inputReference({
-                                                name: "title",
+                        program: {
+                            kind: "atomic",
+                            edits: [
+                                ObjectEdit.createObject({
+                                    objectType: "Record",
+                                    values: [
+                                        {
+                                            property: ["id"],
+                                            value: IRExpression.map({
+                                                source: IRExpression.inputReference({
+                                                    name: "title",
+                                                }),
+                                                binding: "entry",
+                                                body: IRExpression.localReference({
+                                                    name: "missing",
+                                                }),
                                             }),
-                                            binding: "entry",
-                                            body: IRExpression.localReference({
-                                                name: "missing",
-                                            }),
-                                        }),
-                                    },
-                                ],
-                            }),
-                        ],
+                                        },
+                                    ],
+                                }),
+                            ],
+                        },
                     },
                 ],
             };
@@ -1188,21 +1211,24 @@ describe("Ontology Validation", () => {
                                 defaultValue: IRExpression.literal({ value: "open" }),
                             },
                         ],
-                        logic: [
-                            ActionLogicStep.createObject({
-                                objectType: "Task",
-                                values: [
-                                    {
-                                        property: ["taskId"],
-                                        value: IRExpression.inputReference({ name: "taskId" }),
-                                    },
-                                    {
-                                        property: ["status"],
-                                        value: IRExpression.inputReference({ name: "status" }),
-                                    },
-                                ],
-                            }),
-                        ],
+                        program: {
+                            kind: "atomic",
+                            edits: [
+                                ObjectEdit.createObject({
+                                    objectType: "Task",
+                                    values: [
+                                        {
+                                            property: ["taskId"],
+                                            value: IRExpression.inputReference({ name: "taskId" }),
+                                        },
+                                        {
+                                            property: ["status"],
+                                            value: IRExpression.inputReference({ name: "status" }),
+                                        },
+                                    ],
+                                }),
+                            ],
+                        },
                     },
                 ],
             };
@@ -1236,21 +1262,24 @@ describe("Ontology Validation", () => {
                                 type: IRType.string({}),
                             },
                         ],
-                        logic: [
-                            ActionLogicStep.createObject({
-                                objectType: "Task",
-                                values: [
-                                    {
-                                        property: ["taskId"],
-                                        value: IRExpression.inputReference({ name: "taskId" }),
-                                    },
-                                    {
-                                        property: ["status"],
-                                        value: IRExpression.literal({ value: "open" }),
-                                    },
-                                ],
-                            }),
-                        ],
+                        program: {
+                            kind: "atomic",
+                            edits: [
+                                ObjectEdit.createObject({
+                                    objectType: "Task",
+                                    values: [
+                                        {
+                                            property: ["taskId"],
+                                            value: IRExpression.inputReference({ name: "taskId" }),
+                                        },
+                                        {
+                                            property: ["status"],
+                                            value: IRExpression.literal({ value: "open" }),
+                                        },
+                                    ],
+                                }),
+                            ],
+                        },
                     },
                 ],
             };
@@ -1294,23 +1323,26 @@ describe("Ontology Validation", () => {
                         name: "createTask",
                         displayName: "Create task",
                         parameters: [],
-                        logic: [
-                            ActionLogicStep.createObject({
-                                objectType: "Task",
-                                values: [
-                                    {
-                                        property: ["id"],
-                                        value: IRExpression.literal({
-                                            value: "task-1",
-                                        }),
-                                    },
-                                    {
-                                        property: ["createdBy"],
-                                        value: IRExpression.user(),
-                                    },
-                                ],
-                            }),
-                        ],
+                        program: {
+                            kind: "atomic",
+                            edits: [
+                                ObjectEdit.createObject({
+                                    objectType: "Task",
+                                    values: [
+                                        {
+                                            property: ["id"],
+                                            value: IRExpression.literal({
+                                                value: "task-1",
+                                            }),
+                                        },
+                                        {
+                                            property: ["createdBy"],
+                                            value: IRExpression.user(),
+                                        },
+                                    ],
+                                }),
+                            ],
+                        },
                     },
                 ],
             };
@@ -1403,7 +1435,7 @@ it("accepts primary-key defaults for object references without coercing keys or 
             {
                 name: "edit",
                 displayName: "Edit",
-                logic: [],
+
                 parameters: [
                     { name: "stored", displayName: "Stored key", type: source },
                     {

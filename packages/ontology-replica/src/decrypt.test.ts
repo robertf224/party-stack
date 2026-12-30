@@ -20,7 +20,6 @@ const ir: OntologyIR = {
                 },
                 { name: "title", displayName: "Title", type: Type.string({}) },
             ],
-            logic: [],
         },
     ],
     functions: [],

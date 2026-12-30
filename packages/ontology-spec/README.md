@@ -81,10 +81,12 @@ The action callback infers its type from the object declaration. Elsewhere, spec
 `s.objectReference("Task", "integer")` for a numeric key or `s.objectReference("User", reference("UserId"))`
 for a branded key. Schema assembly checks it.
 
-Programs compile once into portable action logic. The callback supplies `createObject`
+Programs compile to an atomic block of object edits. The callback supplies `createObject`
 and `objectReference`. Import `updateObject` and `deleteObject` from the program entry.
-The owned backend can execute this logic directly. A replica can use the same steps
-for prediction. Use raw `logic` for low-level IR tools.
+An owned backend executes `program`. A replica uses `prediction` when present and
+otherwise uses `program`. Supply a separate prediction for an externally implemented
+action or when the server does more than the client can predict. Policy projection publishes only visible
+edits as a prediction. Low-level tools use `{ kind: "atomic", edits: [...] }` for both.
 
 Generated union constructors are named after their union. Use `Type.list(Type.string())`,
 `Type.reference("Status")`, `Type.objectReference("Task")` or `Expression.now()` from

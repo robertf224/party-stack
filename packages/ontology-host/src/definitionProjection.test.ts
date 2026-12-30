@@ -1,4 +1,4 @@
-import { Expression, Type, ActionLogicStep, type OntologyIR } from "@party-stack/ontology-spec";
+import { Expression, Type, ObjectEdit, type OntologyIR } from "@party-stack/ontology-spec";
 import { describe, expect, it } from "vite-plus/test";
 import { projectOntologyDefinition } from "./definitionProjection.js";
 
@@ -38,37 +38,40 @@ const ir: OntologyIR = {
                 { name: "ownerEmail", displayName: "Owner", type: Type.string({}) },
                 { name: "updatedAt", displayName: "Updated at", type: Type.string({}) },
             ],
-            logic: [
-                ActionLogicStep.createObject({
-                    objectType: "Note",
-                    values: [
-                        {
-                            property: ["id"],
-                            value: Expression.inputReference({ name: "id" }),
-                        },
-                        {
-                            property: ["title"],
-                            value: Expression.inputReference({ name: "title" }),
-                        },
-                        {
-                            property: ["ownerEmail"],
-                            value: Expression.inputReference({ name: "ownerEmail" }),
-                        },
-                        {
-                            property: ["updatedAt"],
-                            value: Expression.inputReference({ name: "updatedAt" }),
-                        },
-                        {
-                            property: ["directContext"],
-                            value: contextEmail(),
-                        },
-                        {
-                            property: ["secret"],
-                            value: Expression.inputReference({ name: "title" }),
-                        },
-                    ],
-                }),
-            ],
+            program: {
+                kind: "atomic",
+                edits: [
+                    ObjectEdit.createObject({
+                        objectType: "Note",
+                        values: [
+                            {
+                                property: ["id"],
+                                value: Expression.inputReference({ name: "id" }),
+                            },
+                            {
+                                property: ["title"],
+                                value: Expression.inputReference({ name: "title" }),
+                            },
+                            {
+                                property: ["ownerEmail"],
+                                value: Expression.inputReference({ name: "ownerEmail" }),
+                            },
+                            {
+                                property: ["updatedAt"],
+                                value: Expression.inputReference({ name: "updatedAt" }),
+                            },
+                            {
+                                property: ["directContext"],
+                                value: contextEmail(),
+                            },
+                            {
+                                property: ["secret"],
+                                value: Expression.inputReference({ name: "title" }),
+                            },
+                        ],
+                    }),
+                ],
+            },
         },
     ],
     functions: [
@@ -112,7 +115,7 @@ describe("secured ontology projection", () => {
                 {
                     name: "create",
                     displayName: "Create",
-                    logic: [],
+
                     parameters: [
                         {
                             name: "title",
@@ -163,7 +166,7 @@ describe("secured ontology projection", () => {
                 {
                     name: "inspect",
                     displayName: "Inspect",
-                    logic: [],
+
                     parameters: ["title", "secret"].map((name) => ({
                         name,
                         displayName: name,
@@ -201,7 +204,7 @@ describe("secured ontology projection", () => {
                 {
                     name: "inspect",
                     displayName: "Inspect",
-                    logic: [],
+
                     parameters: [
                         {
                             name: "notes",
@@ -243,7 +246,7 @@ describe("secured ontology projection", () => {
         const action = projected.actionTypes[0]!;
         expect(action.parameters.map((parameter) => parameter.name)).toEqual(["id", "title"]);
         expect(projected.objectTypes).toHaveLength(1);
-        const step = action.logic[0]!;
+        const step = action.prediction!.edits[0]!;
         expect(step.kind).toBe("createObject");
         if (step.kind !== "createObject") return;
 
@@ -284,7 +287,7 @@ describe("secured ontology projection", () => {
             }),
         });
         const action = ir.actionTypes[0]!;
-        const step = action.logic[0]!;
+        const step = action.program!.edits[0]!;
         if (step.kind !== "createObject") {
             throw new Error("Expected create-object logic.");
         }
@@ -317,21 +320,24 @@ describe("secured ontology projection", () => {
                                 }),
                             },
                         ],
-                        logic: [
-                            {
-                                ...step,
-                                value: {
-                                    ...step.value,
-                                    values: [
-                                        ...step.value.values,
-                                        {
-                                            property: ["entries"],
-                                            value: mapping,
-                                        },
-                                    ],
+                        program: {
+                            kind: "atomic",
+                            edits: [
+                                {
+                                    ...step,
+                                    value: {
+                                        ...step.value,
+                                        values: [
+                                            ...step.value.values,
+                                            {
+                                                property: ["entries"],
+                                                value: mapping,
+                                            },
+                                        ],
+                                    },
                                 },
-                            },
-                        ],
+                            ],
+                        },
                     },
                 ],
             },
@@ -340,7 +346,7 @@ describe("secured ontology projection", () => {
                 Note: ["id", "title", "ownerEmail", "updatedAt", "directContext", "entries"],
             },
         });
-        const projectedStep = projected.actionTypes[0]!.logic[0]!;
+        const projectedStep = projected.actionTypes[0]!.prediction!.edits[0]!;
         expect(projectedStep.kind).toBe("createObject");
         if (projectedStep.kind !== "createObject") {
             return;
@@ -401,7 +407,6 @@ describe("secured ontology projection", () => {
                                 }),
                             },
                         ],
-                        logic: [],
                     },
                 ],
             },
@@ -503,7 +508,7 @@ describe("secured ontology projection", () => {
 
         expect(projected.objectTypes).toEqual([]);
         expect(projected.actionTypes.map((action) => action.name)).toEqual(["createNote"]);
-        expect(projected.actionTypes[0]?.logic).toEqual([]);
+        expect(projected.actionTypes[0]?.prediction).toBeUndefined();
     });
 
     it("preserves context references exposed in client context", () => {
@@ -524,7 +529,7 @@ describe("secured ontology projection", () => {
 
         const action = projected.actionTypes[0]!;
         expect(action.parameters.map((parameter) => parameter.name)).toEqual(["id", "title", "updatedAt"]);
-        const step = action.logic[0]!;
+        const step = action.prediction!.edits[0]!;
         expect(step.kind).toBe("createObject");
         if (step.kind !== "createObject") return;
 
@@ -537,4 +542,32 @@ describe("secured ontology projection", () => {
             value: contextEmail(),
         });
     });
+});
+
+it("projects only the explicit prediction and never falls back to the private implementation", () => {
+    const action = ir.actionTypes[0]!;
+    const committed = ObjectEdit.createObject({
+        objectType: "Note",
+        values: [{ property: ["title"], value: Expression.literal({ value: "confirmed" }) }],
+    });
+    const visible = ObjectEdit.createObject({
+        objectType: "Note",
+        values: [{ property: ["title"], value: Expression.literal({ value: "pending" }) }],
+    });
+    const view = projectOntologyDefinition({
+        ir: {
+            ...ir,
+            actionTypes: [
+                {
+                    ...action,
+                    program: { kind: "atomic", edits: [committed] },
+                    prediction: { kind: "atomic", edits: [visible] },
+                },
+            ],
+        },
+        allowedObjectTypeProperties: { Note: ["id", "title"] },
+    });
+    expect(view.actionTypes[0]!.prediction).toEqual({ kind: "atomic", edits: [visible] });
+    expect(view.actionTypes[0]).not.toHaveProperty("program");
+    expect(JSON.stringify(view)).not.toContain("confirmed");
 });

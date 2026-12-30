@@ -5,7 +5,7 @@ import { StrictMode, Suspense, useEffect, useLayoutEffect, useRef, useState } fr
 import { createRoot } from "react-dom/client";
 import { executeAction } from "../../ontology-backend/lib/actions.js";
 import { ownedFixture } from "../../ontology-backend/lib/testing.js";
-import { Type, ActionLogicStep, Expression, type OntologyIR } from "../../ontology-spec/lib/index.js";
+import { Type, ObjectEdit, Expression, type OntologyIR } from "../../ontology-spec/lib/index.js";
 import * as Memory from "../../ontology-storage/lib/memory/tables.js";
 import { OntologyProvider, useLiveSuspenseQuery } from "../src/index.js";
 
@@ -35,15 +35,18 @@ const ir: OntologyIR = {
             name: "put",
             displayName: "Put",
             parameters: [property("id"), property("title"), property("group")],
-            logic: [
-                ActionLogicStep.createObject({
-                    objectType: "Item",
-                    values: ["id", "title", "group"].map((name) => ({
-                        property: [name],
-                        value: Expression.inputReference({ name }),
-                    })),
-                }),
-            ],
+            program: {
+                kind: "atomic",
+                edits: [
+                    ObjectEdit.createObject({
+                        objectType: "Item",
+                        values: ["id", "title", "group"].map((name) => ({
+                            property: [name],
+                            value: Expression.inputReference({ name }),
+                        })),
+                    }),
+                ],
+            },
         },
     ],
 };

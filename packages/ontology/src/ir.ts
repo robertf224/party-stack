@@ -1,7 +1,7 @@
 export {
     Type,
     Expression,
-    ActionLogicStep,
+    ObjectEdit,
     QuerySelection,
     StringConstraint,
     AttachmentContentConstraint,

@@ -107,7 +107,6 @@ const ir: OntologyIR = {
                     }),
                 },
             ],
-            logic: [],
         },
     ],
 };
@@ -374,7 +373,7 @@ it("replay fixes nested body UUIDs and time while keeping map items and expressi
         tx: fixture({}),
         resolveParameter: async () => undefined,
         replay: { now: "2026-10-21T00:00:00Z", seed: "action-one" },
-        location: ["logic", 0],
+        location: ["program", "edits", 0],
     };
     const first = (await evaluateExpression(options)) as {
         id: string;

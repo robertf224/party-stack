@@ -233,7 +233,7 @@ describe("portable Query IR grammar", () => {
                 {
                     name: "create",
                     displayName: "Create",
-                    logic: [],
+
                     parameters: [
                         {
                             name: "test",

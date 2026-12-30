@@ -11,7 +11,7 @@ const ir: OntologyIR = {
         {
             name: "create",
             displayName: "Create",
-            logic: [],
+
             parameters: [
                 {
                     name: "project",

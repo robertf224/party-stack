@@ -1,5 +1,5 @@
 import { it } from "@effect/vitest";
-import { Type, Expression as IRExpression, ActionLogicStep, validate } from "@party-stack/ontology-spec";
+import { Type, Expression as IRExpression, ObjectEdit, validate } from "@party-stack/ontology-spec";
 import * as q from "@party-stack/ontology-spec/query/ir";
 import { evaluateQuery } from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
@@ -20,7 +20,7 @@ const definition = (): OntologyIR => ({
     objectTypes: [],
     linkTypes: [],
     functions: [],
-    actionTypes: [{ name: "test", displayName: "Test", logic: [], parameters: [...inputs] }],
+    actionTypes: [{ name: "test", displayName: "Test", parameters: [...inputs] }],
 });
 const noIO: OwnedTransaction = {
     get: () => Effect.die("Unexpected lookup"),
@@ -229,24 +229,27 @@ test("computed defaults, map bindings and replay UUIDs compose in portable actio
         { ...p("id", Type.string({})), defaultValue: id },
         { ...p("title", Type.string({})), defaultValue: q.concat(q.input("text"), q.literal("!")) }
     );
-    ir.actionTypes[0]!.logic = [
-        ActionLogicStep.createObject({
-            objectType: "Result",
-            values: [
-                { property: ["id"], value: q.input("id") },
-                { property: ["title"], value: q.input("title") },
-                { property: ["otherId"], value: uuid },
-                {
-                    property: ["values"],
-                    value: IRExpression.map({
-                        source: q.literal([1, 2, 3]),
-                        binding: "item",
-                        body: q.add(q.local("item"), q.input("n")),
-                    }),
-                },
-            ],
-        }),
-    ];
+    ir.actionTypes[0]!.program = {
+        kind: "atomic",
+        edits: [
+            ObjectEdit.createObject({
+                objectType: "Result",
+                values: [
+                    { property: ["id"], value: q.input("id") },
+                    { property: ["title"], value: q.input("title") },
+                    { property: ["otherId"], value: uuid },
+                    {
+                        property: ["values"],
+                        value: IRExpression.map({
+                            source: q.literal([1, 2, 3]),
+                            binding: "item",
+                            body: q.add(q.local("item"), q.input("n")),
+                        }),
+                    },
+                ],
+            }),
+        ],
+    };
     expect(validate(ir).kind).toBe("ok");
     const writes: Record<string, unknown>[] = [];
     const request = {
@@ -571,29 +574,32 @@ test("scalar failures roll back earlier action writes; a valid branch commits no
             properties: [p("id", Type.string({})), p("value", Type.double({}))],
         },
     ];
-    ir.actionTypes[0]!.logic = ["first", "second"].map((id) =>
-        ActionLogicStep.createObject({
-            objectType: "Result",
-            values: [
-                { property: ["id"], value: q.literal(id) },
-                {
-                    property: ["value"],
-                    value:
-                        id === "first"
-                            ? q.input("n")
-                            : q.caseExpression({
-                                  branches: [
-                                      {
-                                          condition: q.input("flag"),
-                                          result: q.divide(q.literal(1), q.literal(0)),
-                                      },
-                                  ],
-                                  else: q.add(q.input("n"), q.literal(1)),
-                              }),
-                },
-            ],
-        })
-    );
+    ir.actionTypes[0]!.program = {
+        kind: "atomic",
+        edits: ["first", "second"].map((id) =>
+            ObjectEdit.createObject({
+                objectType: "Result",
+                values: [
+                    { property: ["id"], value: q.literal(id) },
+                    {
+                        property: ["value"],
+                        value:
+                            id === "first"
+                                ? q.input("n")
+                                : q.caseExpression({
+                                      branches: [
+                                          {
+                                              condition: q.input("flag"),
+                                              result: q.divide(q.literal(1), q.literal(0)),
+                                          },
+                                      ],
+                                      else: q.add(q.input("n"), q.literal(1)),
+                                  }),
+                    },
+                ],
+            })
+        ),
+    };
     expect(validate(ir).kind).toBe("ok");
     await Effect.runPromise(
         Effect.scoped(
@@ -758,22 +764,25 @@ test("an executing action reads its own earlier writes through the transaction",
             defaultValue: IRExpression.getAt({ source: q.lookup(q.input("project")), path: ["title"] }),
         },
     ];
-    ir.actionTypes[0]!.logic = [
-        ActionLogicStep.updateObject({
-            object: { name: "project" },
-            values: [{ property: ["title"], value: q.literal("Renamed") }],
-        }),
-        ActionLogicStep.updateObject({
-            object: { name: "other" },
-            values: [
-                {
-                    property: ["title"],
-                    value: IRExpression.getAt({ source: q.lookup(q.input("project")), path: ["title"] }),
-                },
-                { property: ["status"], value: q.input("before") },
-            ],
-        }),
-    ];
+    ir.actionTypes[0]!.program = {
+        kind: "atomic",
+        edits: [
+            ObjectEdit.updateObject({
+                object: { name: "project" },
+                values: [{ property: ["title"], value: q.literal("Renamed") }],
+            }),
+            ObjectEdit.updateObject({
+                object: { name: "other" },
+                values: [
+                    {
+                        property: ["title"],
+                        value: IRExpression.getAt({ source: q.lookup(q.input("project")), path: ["title"] }),
+                    },
+                    { property: ["status"], value: q.input("before") },
+                ],
+            }),
+        ],
+    };
     expect(validate(ir).kind).toBe("ok");
     await Effect.runPromise(
         Effect.scoped(

@@ -20,7 +20,7 @@ const ir: OntologyIR = {
     types: [],
     objectTypes: [],
     linkTypes: [],
-    actionTypes: [{ name: "save", displayName: "Save", parameters: [], logic: [] }],
+    actionTypes: [{ name: "save", displayName: "Save", parameters: [] }],
     functions: [
         { name: "currentUser", displayName: "Current user", parameters: [], returnType: Type.string({}) },
     ],
@@ -70,7 +70,7 @@ describe("native OntologyReplica construction", () => {
                 {
                     name: "upload",
                     displayName: "Upload",
-                    logic: [],
+
                     parameters: [{ name: "file", displayName: "File", type: Type.attachment({}) }],
                 },
             ],

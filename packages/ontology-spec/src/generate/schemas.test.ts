@@ -168,7 +168,7 @@ describe("Effect schema generation", () => {
                 {
                     name: "updateEntry",
                     displayName: "Update Entry",
-                    logic: [],
+
                     returnType: Type.timestamp({}),
                     parameters: [
                         field("at", Type.optional({ type: Type.timestamp({}) })),
@@ -317,7 +317,7 @@ describe("Effect schema generation", () => {
                         name: "scan",
                         displayName: "Scan",
                         parameters: [field("id", Type.string())],
-                        logic: [],
+
                         returnType: Type.integer(),
                     },
                 ],

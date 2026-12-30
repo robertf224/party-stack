@@ -42,7 +42,6 @@ const ir: OntologyIR = {
         name,
         displayName: name,
         parameters: [],
-        logic: [],
     })),
 };
 const execute = Effect.fnUntraced(function* (tx: OwnedTransaction, action: { name: string }) {

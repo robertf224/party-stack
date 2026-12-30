@@ -45,7 +45,9 @@ test(
                 "newIssue",
                 "setDone",
             ]);
-            expect(team.view.ir.actionTypes.find((a) => a.name === "edit")?.logic).toHaveLength(1);
+            expect(team.view.ir.actionTypes.find((a) => a.name === "edit")?.prediction?.edits).toHaveLength(
+                1
+            );
             const [first, second] = yield* team.query(documents, { readFrom: "replica" });
             const a = yield* team.open(first!.discussion);
             const b = yield* team.open(second!.discussion);

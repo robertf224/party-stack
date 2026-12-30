@@ -45,7 +45,7 @@ function model(defaultValue: Expression, type: TypeDef): OntologyIR {
             {
                 name: "inspect",
                 displayName: "Inspect",
-                logic: [],
+
                 parameters: [
                     {
                         name: "person",

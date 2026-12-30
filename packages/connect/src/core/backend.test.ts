@@ -189,12 +189,11 @@ test("application workflows require declared actions and validate parameters and
                         ...connectOntology,
                         actionTypes: [
                             ...connectOntology.actionTypes,
-                            { name: "toString", displayName: "Unimplemented", parameters: [], logic: [] },
+                            { name: "toString", displayName: "Unimplemented", parameters: [] },
                             {
                                 name: "workflow",
                                 displayName: "Workflow",
                                 parameters: [{ name: "name", displayName: "Name", type: Type.string({}) }],
-                                logic: [],
                                 returnType: Type.string({}),
                             },
                         ],

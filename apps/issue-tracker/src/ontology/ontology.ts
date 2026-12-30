@@ -599,133 +599,136 @@ const ontology: OntologyIR = {
                     },
                 },
             ],
-            logic: [
-                {
-                    kind: "createObject",
-                    value: {
-                        objectType: "Issue",
-                        values: [
-                            {
-                                property: ["issueCompletedAt"],
-                                value: {
-                                    kind: "inputReference",
+            program: {
+                kind: "atomic",
+                edits: [
+                    {
+                        kind: "createObject",
+                        value: {
+                            objectType: "Issue",
+                            values: [
+                                {
+                                    property: ["issueCompletedAt"],
                                     value: {
-                                        name: "completedAt",
+                                        kind: "inputReference",
+                                        value: {
+                                            name: "completedAt",
+                                        },
                                     },
                                 },
-                            },
-                            {
-                                property: ["issueStatus"],
-                                value: {
-                                    kind: "inputReference",
+                                {
+                                    property: ["issueStatus"],
                                     value: {
-                                        name: "status",
+                                        kind: "inputReference",
+                                        value: {
+                                            name: "status",
+                                        },
                                     },
                                 },
-                            },
-                            {
-                                property: ["issueUpdatedAt"],
-                                value: {
-                                    kind: "inputReference",
+                                {
+                                    property: ["issueUpdatedAt"],
                                     value: {
-                                        name: "__now",
+                                        kind: "inputReference",
+                                        value: {
+                                            name: "__now",
+                                        },
                                     },
                                 },
-                            },
-                            {
-                                property: ["issueId"],
-                                value: {
-                                    kind: "inputReference",
+                                {
+                                    property: ["issueId"],
                                     value: {
-                                        name: "__uuid_0df17cad-fc40-4f4b-b755-dfccb968d615",
+                                        kind: "inputReference",
+                                        value: {
+                                            name: "__uuid_0df17cad-fc40-4f4b-b755-dfccb968d615",
+                                        },
                                     },
                                 },
-                            },
-                            {
-                                property: ["createdBy"],
-                                value: {
-                                    kind: "user",
-                                    value: {},
-                                },
-                            },
-                            {
-                                property: ["issueLabels"],
-                                value: {
-                                    kind: "inputReference",
+                                {
+                                    property: ["createdBy"],
                                     value: {
-                                        name: "issueLabels",
+                                        kind: "user",
+                                        value: {},
                                     },
                                 },
-                            },
-                            {
-                                property: ["issueTitle"],
-                                value: {
-                                    kind: "inputReference",
+                                {
+                                    property: ["issueLabels"],
                                     value: {
-                                        name: "title",
+                                        kind: "inputReference",
+                                        value: {
+                                            name: "issueLabels",
+                                        },
                                     },
                                 },
-                            },
-                            {
-                                property: ["assignee"],
-                                value: {
-                                    kind: "inputReference",
+                                {
+                                    property: ["issueTitle"],
                                     value: {
-                                        name: "assignee",
+                                        kind: "inputReference",
+                                        value: {
+                                            name: "title",
+                                        },
                                     },
                                 },
-                            },
-                            {
-                                property: ["issueAttachments"],
-                                value: {
-                                    kind: "inputReference",
+                                {
+                                    property: ["assignee"],
                                     value: {
-                                        name: "attachments",
+                                        kind: "inputReference",
+                                        value: {
+                                            name: "assignee",
+                                        },
                                     },
                                 },
-                            },
-                            {
-                                property: ["projectId"],
-                                value: {
-                                    kind: "getAt",
+                                {
+                                    property: ["issueAttachments"],
                                     value: {
-                                        source: {
-                                            kind: "lookup",
-                                            value: {
-                                                reference: {
-                                                    kind: "inputReference",
-                                                    value: {
-                                                        name: "project",
+                                        kind: "inputReference",
+                                        value: {
+                                            name: "attachments",
+                                        },
+                                    },
+                                },
+                                {
+                                    property: ["projectId"],
+                                    value: {
+                                        kind: "getAt",
+                                        value: {
+                                            source: {
+                                                kind: "lookup",
+                                                value: {
+                                                    reference: {
+                                                        kind: "inputReference",
+                                                        value: {
+                                                            name: "project",
+                                                        },
                                                     },
                                                 },
                                             },
+                                            path: ["projectId"],
                                         },
-                                        path: ["projectId"],
                                     },
                                 },
-                            },
-                            {
-                                property: ["issueCreatedAt"],
-                                value: {
-                                    kind: "inputReference",
+                                {
+                                    property: ["issueCreatedAt"],
                                     value: {
-                                        name: "__now",
+                                        kind: "inputReference",
+                                        value: {
+                                            name: "__now",
+                                        },
                                     },
                                 },
-                            },
-                            {
-                                property: ["issueDescription"],
-                                value: {
-                                    kind: "inputReference",
+                                {
+                                    property: ["issueDescription"],
                                     value: {
-                                        name: "description",
+                                        kind: "inputReference",
+                                        value: {
+                                            name: "description",
+                                        },
                                     },
                                 },
-                            },
-                        ],
+                            ],
+                        },
                     },
-                },
-            ],
+                ],
+            },
             description:
                 "Creates an issue with a generated identifier and system-managed creation and update timestamps.",
         },
@@ -802,70 +805,73 @@ const ontology: OntologyIR = {
                     },
                 },
             ],
-            logic: [
-                {
-                    kind: "createObject",
-                    value: {
-                        objectType: "Project",
-                        values: [
-                            {
-                                property: ["projectUpdatedAt"],
-                                value: {
-                                    kind: "inputReference",
+            program: {
+                kind: "atomic",
+                edits: [
+                    {
+                        kind: "createObject",
+                        value: {
+                            objectType: "Project",
+                            values: [
+                                {
+                                    property: ["projectUpdatedAt"],
                                     value: {
-                                        name: "__now",
+                                        kind: "inputReference",
+                                        value: {
+                                            name: "__now",
+                                        },
                                     },
                                 },
-                            },
-                            {
-                                property: ["projectDescription"],
-                                value: {
-                                    kind: "inputReference",
+                                {
+                                    property: ["projectDescription"],
                                     value: {
-                                        name: "description",
+                                        kind: "inputReference",
+                                        value: {
+                                            name: "description",
+                                        },
                                     },
                                 },
-                            },
-                            {
-                                property: ["projectColor"],
-                                value: {
-                                    kind: "inputReference",
+                                {
+                                    property: ["projectColor"],
                                     value: {
-                                        name: "color",
+                                        kind: "inputReference",
+                                        value: {
+                                            name: "color",
+                                        },
                                     },
                                 },
-                            },
-                            {
-                                property: ["projectId"],
-                                value: {
-                                    kind: "inputReference",
+                                {
+                                    property: ["projectId"],
                                     value: {
-                                        name: "__uuid_7af1b7e1-9b8f-470d-bcf1-e02376d353c1",
+                                        kind: "inputReference",
+                                        value: {
+                                            name: "__uuid_7af1b7e1-9b8f-470d-bcf1-e02376d353c1",
+                                        },
                                     },
                                 },
-                            },
-                            {
-                                property: ["projectCreatedAt"],
-                                value: {
-                                    kind: "inputReference",
+                                {
+                                    property: ["projectCreatedAt"],
                                     value: {
-                                        name: "__now",
+                                        kind: "inputReference",
+                                        value: {
+                                            name: "__now",
+                                        },
                                     },
                                 },
-                            },
-                            {
-                                property: ["projectTitle"],
-                                value: {
-                                    kind: "inputReference",
+                                {
+                                    property: ["projectTitle"],
                                     value: {
-                                        name: "title",
+                                        kind: "inputReference",
+                                        value: {
+                                            name: "title",
+                                        },
                                     },
                                 },
-                            },
-                        ],
+                            ],
+                        },
                     },
-                },
-            ],
+                ],
+            },
             description:
                 "Creates a project with a generated identifier and system-managed creation and update timestamps.",
         },
@@ -885,16 +891,19 @@ const ontology: OntologyIR = {
                     description: "Issue to permanently delete.",
                 },
             ],
-            logic: [
-                {
-                    kind: "deleteObject",
-                    value: {
-                        object: {
-                            name: "issue",
+            program: {
+                kind: "atomic",
+                edits: [
+                    {
+                        kind: "deleteObject",
+                        value: {
+                            object: {
+                                name: "issue",
+                            },
                         },
                     },
-                },
-            ],
+                ],
+            },
             description: "Permanently deletes a selected issue.",
         },
         {
@@ -913,16 +922,19 @@ const ontology: OntologyIR = {
                     description: "Project to permanently delete.",
                 },
             ],
-            logic: [
-                {
-                    kind: "deleteObject",
-                    value: {
-                        object: {
-                            name: "project",
+            program: {
+                kind: "atomic",
+                edits: [
+                    {
+                        kind: "deleteObject",
+                        value: {
+                            object: {
+                                name: "project",
+                            },
                         },
                     },
-                },
-            ],
+                ],
+            },
             description: "Permanently deletes a selected project. Existing issues are not deleted.",
         },
         {
@@ -1239,110 +1251,113 @@ const ontology: OntologyIR = {
                     },
                 },
             ],
-            logic: [
-                {
-                    kind: "updateObject",
-                    value: {
-                        object: {
-                            name: "issue",
-                        },
-                        values: [
-                            {
-                                property: ["issueCompletedAt"],
-                                value: {
-                                    kind: "inputReference",
+            program: {
+                kind: "atomic",
+                edits: [
+                    {
+                        kind: "updateObject",
+                        value: {
+                            object: {
+                                name: "issue",
+                            },
+                            values: [
+                                {
+                                    property: ["issueCompletedAt"],
                                     value: {
-                                        name: "completedAt",
+                                        kind: "inputReference",
+                                        value: {
+                                            name: "completedAt",
+                                        },
                                     },
                                 },
-                            },
-                            {
-                                property: ["issueStatus"],
-                                value: {
-                                    kind: "inputReference",
+                                {
+                                    property: ["issueStatus"],
                                     value: {
-                                        name: "status",
+                                        kind: "inputReference",
+                                        value: {
+                                            name: "status",
+                                        },
                                     },
                                 },
-                            },
-                            {
-                                property: ["issueUpdatedAt"],
-                                value: {
-                                    kind: "inputReference",
+                                {
+                                    property: ["issueUpdatedAt"],
                                     value: {
-                                        name: "__now",
+                                        kind: "inputReference",
+                                        value: {
+                                            name: "__now",
+                                        },
                                     },
                                 },
-                            },
-                            {
-                                property: ["issueLabels"],
-                                value: {
-                                    kind: "inputReference",
+                                {
+                                    property: ["issueLabels"],
                                     value: {
-                                        name: "issueLabels",
+                                        kind: "inputReference",
+                                        value: {
+                                            name: "issueLabels",
+                                        },
                                     },
                                 },
-                            },
-                            {
-                                property: ["issueTitle"],
-                                value: {
-                                    kind: "inputReference",
+                                {
+                                    property: ["issueTitle"],
                                     value: {
-                                        name: "title",
+                                        kind: "inputReference",
+                                        value: {
+                                            name: "title",
+                                        },
                                     },
                                 },
-                            },
-                            {
-                                property: ["assignee"],
-                                value: {
-                                    kind: "inputReference",
+                                {
+                                    property: ["assignee"],
                                     value: {
-                                        name: "assignee",
+                                        kind: "inputReference",
+                                        value: {
+                                            name: "assignee",
+                                        },
                                     },
                                 },
-                            },
-                            {
-                                property: ["issueAttachments"],
-                                value: {
-                                    kind: "inputReference",
+                                {
+                                    property: ["issueAttachments"],
                                     value: {
-                                        name: "attachments",
+                                        kind: "inputReference",
+                                        value: {
+                                            name: "attachments",
+                                        },
                                     },
                                 },
-                            },
-                            {
-                                property: ["projectId"],
-                                value: {
-                                    kind: "getAt",
+                                {
+                                    property: ["projectId"],
                                     value: {
-                                        source: {
-                                            kind: "lookup",
-                                            value: {
-                                                reference: {
-                                                    kind: "inputReference",
-                                                    value: {
-                                                        name: "project",
+                                        kind: "getAt",
+                                        value: {
+                                            source: {
+                                                kind: "lookup",
+                                                value: {
+                                                    reference: {
+                                                        kind: "inputReference",
+                                                        value: {
+                                                            name: "project",
+                                                        },
                                                     },
                                                 },
                                             },
+                                            path: ["projectId"],
                                         },
-                                        path: ["projectId"],
                                     },
                                 },
-                            },
-                            {
-                                property: ["issueDescription"],
-                                value: {
-                                    kind: "inputReference",
+                                {
+                                    property: ["issueDescription"],
                                     value: {
-                                        name: "description",
+                                        kind: "inputReference",
+                                        value: {
+                                            name: "description",
+                                        },
                                     },
                                 },
-                            },
-                        ],
+                            ],
+                        },
                     },
-                },
-            ],
+                ],
+            },
             description:
                 "Updates an issue's details, workflow state, optional project, attachments, and completion timestamp while refreshing its update timestamp.",
         },
@@ -1469,54 +1484,57 @@ const ontology: OntologyIR = {
                     },
                 },
             ],
-            logic: [
-                {
-                    kind: "updateObject",
-                    value: {
-                        object: {
-                            name: "project",
+            program: {
+                kind: "atomic",
+                edits: [
+                    {
+                        kind: "updateObject",
+                        value: {
+                            object: {
+                                name: "project",
+                            },
+                            values: [
+                                {
+                                    property: ["projectUpdatedAt"],
+                                    value: {
+                                        kind: "inputReference",
+                                        value: {
+                                            name: "__now",
+                                        },
+                                    },
+                                },
+                                {
+                                    property: ["projectDescription"],
+                                    value: {
+                                        kind: "inputReference",
+                                        value: {
+                                            name: "description",
+                                        },
+                                    },
+                                },
+                                {
+                                    property: ["projectColor"],
+                                    value: {
+                                        kind: "inputReference",
+                                        value: {
+                                            name: "color",
+                                        },
+                                    },
+                                },
+                                {
+                                    property: ["projectTitle"],
+                                    value: {
+                                        kind: "inputReference",
+                                        value: {
+                                            name: "title",
+                                        },
+                                    },
+                                },
+                            ],
                         },
-                        values: [
-                            {
-                                property: ["projectUpdatedAt"],
-                                value: {
-                                    kind: "inputReference",
-                                    value: {
-                                        name: "__now",
-                                    },
-                                },
-                            },
-                            {
-                                property: ["projectDescription"],
-                                value: {
-                                    kind: "inputReference",
-                                    value: {
-                                        name: "description",
-                                    },
-                                },
-                            },
-                            {
-                                property: ["projectColor"],
-                                value: {
-                                    kind: "inputReference",
-                                    value: {
-                                        name: "color",
-                                    },
-                                },
-                            },
-                            {
-                                property: ["projectTitle"],
-                                value: {
-                                    kind: "inputReference",
-                                    value: {
-                                        name: "title",
-                                    },
-                                },
-                            },
-                        ],
                     },
-                },
-            ],
+                ],
+            },
             description:
                 "Updates a project's title, description, and display color while refreshing its update timestamp.",
         },

@@ -10,7 +10,7 @@
  * - Optional properties and timestamps
  */
 
-import { Type, StringConstraint, Expression, ActionLogicStep } from "../ir/index.js";
+import { Type, StringConstraint, Expression, ObjectEdit } from "../ir/index.js";
 import type { OntologyIR } from "../ir/index.js";
 
 export default {
@@ -277,48 +277,51 @@ export default {
                     defaultValue: Expression.now({}),
                 },
             ],
-            logic: [
-                ActionLogicStep.createObject({
-                    objectType: "Post",
-                    values: [
-                        {
-                            property: ["postId"],
-                            value: Expression.inputReference({ name: "postId" }),
-                        },
-                        {
-                            property: ["title"],
-                            value: Expression.inputReference({ name: "title" }),
-                        },
-                        {
-                            property: ["body"],
-                            value: Expression.inputReference({ name: "body" }),
-                        },
-                        {
-                            property: ["authorId"],
-                            value: Expression.getAt({
-                                source: Expression.lookup({
-                                    reference: Expression.inputReference({
-                                        name: "author",
+            program: {
+                kind: "atomic",
+                edits: [
+                    ObjectEdit.createObject({
+                        objectType: "Post",
+                        values: [
+                            {
+                                property: ["postId"],
+                                value: Expression.inputReference({ name: "postId" }),
+                            },
+                            {
+                                property: ["title"],
+                                value: Expression.inputReference({ name: "title" }),
+                            },
+                            {
+                                property: ["body"],
+                                value: Expression.inputReference({ name: "body" }),
+                            },
+                            {
+                                property: ["authorId"],
+                                value: Expression.getAt({
+                                    source: Expression.lookup({
+                                        reference: Expression.inputReference({
+                                            name: "author",
+                                        }),
                                     }),
+                                    path: ["authorId"],
                                 }),
-                                path: ["authorId"],
-                            }),
-                        },
-                        {
-                            property: ["status"],
-                            value: Expression.inputReference({ name: "status" }),
-                        },
-                        {
-                            property: ["tags"],
-                            value: Expression.inputReference({ name: "tags" }),
-                        },
-                        {
-                            property: ["createdAt"],
-                            value: Expression.inputReference({ name: "createdAt" }),
-                        },
-                    ],
-                }),
-            ],
+                            },
+                            {
+                                property: ["status"],
+                                value: Expression.inputReference({ name: "status" }),
+                            },
+                            {
+                                property: ["tags"],
+                                value: Expression.inputReference({ name: "tags" }),
+                            },
+                            {
+                                property: ["createdAt"],
+                                value: Expression.inputReference({ name: "createdAt" }),
+                            },
+                        ],
+                    }),
+                ],
+            },
         },
     ],
     functions: [

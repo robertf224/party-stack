@@ -431,7 +431,7 @@ describe("convertFoundryMetaActionType parameter validation", () => {
             } as never,
         ];
 
-        expect(convertFoundryMetaActionType(metadata).logic).toEqual([
+        expect(convertFoundryMetaActionType(metadata).prediction?.edits).toEqual([
             {
                 kind: "createObject",
                 value: {
@@ -471,7 +471,7 @@ describe("convertFoundryMetaActionType mutation targets", () => {
             kind: "objectReference",
             value: { objectType: "HospitalSurveyDev" },
         });
-        expect(result.logic[0]).toMatchObject({
+        expect(result.prediction!.edits[0]).toMatchObject({
             kind: "updateObject",
             value: { object: { name: "survey" } },
         });
@@ -518,7 +518,10 @@ describe("convertFoundryMetaActionType mutation targets", () => {
             kind: "list",
             value: { elementType: { kind: "objectReference", value: { objectType: "HospitalSurveyDev" } } },
         });
-        expect(result.logic[0]).toEqual({ kind: "deleteObject", value: { object: { name: "surveys" } } });
+        expect(result.prediction!.edits[0]).toEqual({
+            kind: "deleteObject",
+            value: { object: { name: "surveys" } },
+        });
     });
 
     it("leaves an already-required mutation target unchanged", () => {
@@ -688,7 +691,7 @@ describe("convertFoundryMetaActionType struct assignments", () => {
         });
         metadata.fullLogicRules = [rule as never];
 
-        expect(convertFoundryMetaActionType(metadata).logic).toMatchObject([
+        expect(convertFoundryMetaActionType(metadata).prediction?.edits).toMatchObject([
             {
                 kind: expectedKind,
                 value: {
@@ -782,7 +785,7 @@ describe("convertFoundryMetaActionType struct assignments", () => {
             } as never,
         ];
 
-        expect(convertFoundryMetaActionType(metadata).logic).toMatchObject([
+        expect(convertFoundryMetaActionType(metadata).prediction?.edits).toMatchObject([
             {
                 value: {
                     values: [
@@ -875,7 +878,7 @@ describe("convertFoundryMetaActionType struct assignments", () => {
             } as never,
         ];
 
-        expect(convertFoundryMetaActionType(metadata).logic).toMatchObject([
+        expect(convertFoundryMetaActionType(metadata).prediction?.edits).toMatchObject([
             {
                 value: {
                     values: [
@@ -1106,7 +1109,7 @@ describe("convertFoundryMetaActionType list-of-object property arguments", () =>
                 })
             )
         );
-        const step = converted.logic[0]!;
+        const step = converted.prediction!.edits[0]!;
         expect(step.kind === "updateObject" && step.value.values).toEqual([
             {
                 property: ["facilityCodes"],

@@ -27,7 +27,7 @@ const ir: OntologyIR = {
     linkTypes: [],
     functions: [],
     objectTypes: [objectType("Item"), objectType("Tag")],
-    actionTypes: [{ name: "write", displayName: "Write", parameters: [], logic: [] }],
+    actionTypes: [{ name: "write", displayName: "Write", parameters: [] }],
 };
 const whole = { objectType: "Item" };
 const point = { objectType: "Item", query: { where: eq(field("id"), "one") } };

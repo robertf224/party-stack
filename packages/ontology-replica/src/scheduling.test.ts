@@ -27,7 +27,7 @@ const ir: OntologyIR = {
             ],
         },
     ],
-    actionTypes: [{ name: "write", displayName: "Write", parameters: [], logic: [] }],
+    actionTypes: [{ name: "write", displayName: "Write", parameters: [] }],
 };
 const connectivity = { online: Effect.succeed(true), changes: Stream.never };
 const quiet: OntologyBackendService = makeOntologyBackend({

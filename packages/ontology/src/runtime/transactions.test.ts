@@ -2,7 +2,7 @@ import { CurrentExecutionContext } from "@party-stack/ontology-backend/policy";
 import { objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
-import { Type, Expression, ActionLogicStep, type OntologyIR } from "@party-stack/ontology-spec";
+import { Type, Expression, ObjectEdit, type OntologyIR } from "@party-stack/ontology-spec";
 import { eq, queryBuilder } from "@party-stack/ontology-spec/query";
 import { eq as storageEq, evaluateQuery, field } from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
@@ -43,7 +43,7 @@ const ir: OntologyIR = {
     actionTypes: ["increment", "reject"].map((name) => ({
         name,
         displayName: name,
-        logic: [],
+
         parameters: [],
     })),
 };
@@ -144,16 +144,19 @@ test("action null clears optional properties while omitted inputs preserve exist
                     { name: "id", displayName: "Id", type: Type.string({}) },
                     { name: "label", displayName: "Label", type: optional },
                 ],
-                logic: [
-                    ActionLogicStep.createObject({
-                        objectType: "Note",
-                        values: [
-                            { property: ["id"], value: Expression.inputReference({ name: "id" }) },
-                            ...assignments,
-                            { property: ["payload"], value: Expression.literal({ value: null }) },
-                        ],
-                    }),
-                ],
+                program: {
+                    kind: "atomic",
+                    edits: [
+                        ObjectEdit.createObject({
+                            objectType: "Note",
+                            values: [
+                                { property: ["id"], value: Expression.inputReference({ name: "id" }) },
+                                ...assignments,
+                                { property: ["payload"], value: Expression.literal({ value: null }) },
+                            ],
+                        }),
+                    ],
+                },
             },
             {
                 name: "update",
@@ -162,7 +165,10 @@ test("action null clears optional properties while omitted inputs preserve exist
                     { name: "note", displayName: "Note", type: Type.objectReference({ objectType: "Note" }) },
                     { name: "label", displayName: "Label", type: optional },
                 ],
-                logic: [ActionLogicStep.updateObject({ object: { name: "note" }, values: assignments })],
+                program: {
+                    kind: "atomic",
+                    edits: [ObjectEdit.updateObject({ object: { name: "note" }, values: assignments })],
+                },
             },
         ],
     };
@@ -381,15 +387,18 @@ test("SDK handlers share declarative writes and use the request context before t
             name,
             displayName: name,
             parameters: [{ name: "id", displayName: "ID", type: Type.string({}) }],
-            logic: [
-                ActionLogicStep.createObject({
-                    objectType: "Counter",
-                    values: [
-                        { property: ["id"], value: Expression.inputReference({ name: "id" }) },
-                        { property: ["count"], value: Expression.literal({ value: 1 }) },
-                    ],
-                }),
-            ],
+            program: {
+                kind: "atomic",
+                edits: [
+                    ObjectEdit.createObject({
+                        objectType: "Counter",
+                        values: [
+                            { property: ["id"], value: Expression.inputReference({ name: "id" }) },
+                            { property: ["count"], value: Expression.literal({ value: 1 }) },
+                        ],
+                    }),
+                ],
+            },
         })),
     };
     const actors: unknown[] = [];

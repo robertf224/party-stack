@@ -14,7 +14,7 @@ import {
 import {
     OntologyIRSchema,
     TypeDefSchema,
-    ActionLogicStepSchema,
+    AtomicProgramSchema,
     ExpressionSchema,
     QueryDocumentSchema,
 } from "@party-stack/ontology-spec/effect";
@@ -148,7 +148,7 @@ export function contractId(contract: ModuleContract) {
 }
 const request = Schema.Union([
     Schema.Struct({ kind: Schema.Literal("if"), condition: ExpressionSchema }),
-    Schema.Struct({ kind: Schema.Literal("atomic"), logic: Schema.NonEmptyArray(ActionLogicStepSchema) }),
+    AtomicProgramSchema,
     Schema.Struct({
         kind: Schema.Literal("stream"),
         function: text,

@@ -34,23 +34,29 @@ export function notes(revision: string, body: string, type: TypeDef = string): O
                 name: "create",
                 displayName: "Create",
                 parameters: [id, input],
-                logic: [
-                    {
-                        kind: "createObject",
-                        value: {
-                            objectType: "Note",
-                            values: [assign("id"), assign(body), ...(pinned ? [pin] : [])],
+                program: {
+                    kind: "atomic" as const,
+                    edits: [
+                        {
+                            kind: "createObject",
+                            value: {
+                                objectType: "Note",
+                                values: [assign("id"), assign(body), ...(pinned ? [pin] : [])],
+                            },
                         },
-                    },
-                ],
+                    ],
+                },
             },
             {
                 name: "edit",
                 displayName: "Edit",
                 parameters: [ref, input],
-                logic: [
-                    { kind: "updateObject", value: { object: { name: "note" }, values: [assign(body)] } },
-                ],
+                program: {
+                    kind: "atomic" as const,
+                    edits: [
+                        { kind: "updateObject", value: { object: { name: "note" }, values: [assign(body)] } },
+                    ],
+                },
             },
             ...(pinned
                 ? [
@@ -58,20 +64,23 @@ export function notes(revision: string, body: string, type: TypeDef = string): O
                           name: "pin",
                           displayName: "Pin",
                           parameters: [ref],
-                          logic: [
-                              {
-                                  kind: "updateObject" as const,
-                                  value: {
-                                      object: { name: "note" },
-                                      values: [
-                                          {
-                                              property: ["pinned"],
-                                              value: Expression.literal({ value: true }),
-                                          },
-                                      ],
+                          program: {
+                              kind: "atomic" as const,
+                              edits: [
+                                  {
+                                      kind: "updateObject" as const,
+                                      value: {
+                                          object: { name: "note" },
+                                          values: [
+                                              {
+                                                  property: ["pinned"],
+                                                  value: Expression.literal({ value: true }),
+                                              },
+                                          ],
+                                      },
                                   },
-                              },
-                          ],
+                              ],
+                          },
                       },
                   ]
                 : []),

@@ -26,7 +26,6 @@ const ir = {
         {
             name: "put",
             displayName: "Put",
-            logic: [],
             parameters: [
                 { name: "id", displayName: "ID", type: Type.string({}) },
                 { name: "text", displayName: "Text", type: Type.string({}) },

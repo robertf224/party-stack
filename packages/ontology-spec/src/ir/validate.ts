@@ -623,72 +623,80 @@ function validateAction(
         }
     }
 
-    for (let index = 0; index < action.logic.length; index++) {
-        const step = action.logic[index]!;
-        const stepPath = [...path, "logic", index];
+    if (Object.hasOwn(action, "logic"))
+        errors.push({ message: "Use program or prediction for action edits.", path: [...path, "logic"] });
+    for (const role of ["program", "prediction"] as const) {
+        const body = action[role];
+        if (body === undefined) continue;
+        if (body?.kind !== "atomic" || !Array.isArray(body.edits) || !body.edits.length) {
+            errors.push({ message: "Expected a nonempty atomic program.", path: [...path, role] });
+            continue;
+        }
+        for (const [index, step] of body.edits.entries()) {
+            const stepPath = [...path, role, "edits", index];
 
-        switch (step.kind) {
-            case "createObject": {
-                const objectType = objectTypes.get(step.value.objectType);
-                if (!objectType) {
-                    errors.push({
-                        message: `Unknown object type "${step.value.objectType}" in action "${action.name}".`,
-                        path: [...stepPath, "value", "objectType"],
-                    });
-                    continue;
+            switch (step.kind) {
+                case "createObject": {
+                    const objectType = objectTypes.get(step.value.objectType);
+                    if (!objectType) {
+                        errors.push({
+                            message: `Unknown object type "${step.value.objectType}" in action "${action.name}".`,
+                            path: [...stepPath, "value", "objectType"],
+                        });
+                        continue;
+                    }
+                    for (let valueIndex = 0; valueIndex < step.value.values.length; valueIndex++) {
+                        errors.push(
+                            ...validateActionPropertyAssignment(
+                                step.value.values[valueIndex]!,
+                                objectType,
+                                inputs,
+                                [...stepPath, "value", "values", valueIndex],
+                                scope
+                            )
+                        );
+                    }
+                    break;
                 }
-                for (let valueIndex = 0; valueIndex < step.value.values.length; valueIndex++) {
-                    errors.push(
-                        ...validateActionPropertyAssignment(
-                            step.value.values[valueIndex]!,
-                            objectType,
-                            inputs,
-                            [...stepPath, "value", "values", valueIndex],
-                            scope
-                        )
-                    );
-                }
-                break;
-            }
-            case "updateObject": {
-                const target = validateActionObjectReference(
-                    step.value.object,
-                    parameters,
-                    [...stepPath, "value", "object"],
-                    valueTypes,
-                    objectTypes
-                );
-                errors.push(...target.errors);
-                if (!target.objectType) {
-                    continue;
-                }
-                for (let valueIndex = 0; valueIndex < step.value.values.length; valueIndex++) {
-                    errors.push(
-                        ...validateActionPropertyAssignment(
-                            step.value.values[valueIndex]!,
-                            target.objectType,
-                            inputs,
-                            [...stepPath, "value", "values", valueIndex],
-                            scope
-                        )
-                    );
-                }
-                break;
-            }
-            case "deleteObject":
-                errors.push(
-                    ...validateActionObjectReference(
+                case "updateObject": {
+                    const target = validateActionObjectReference(
                         step.value.object,
                         parameters,
                         [...stepPath, "value", "object"],
                         valueTypes,
                         objectTypes
-                    ).errors
-                );
-                break;
+                    );
+                    errors.push(...target.errors);
+                    if (!target.objectType) {
+                        continue;
+                    }
+                    for (let valueIndex = 0; valueIndex < step.value.values.length; valueIndex++) {
+                        errors.push(
+                            ...validateActionPropertyAssignment(
+                                step.value.values[valueIndex]!,
+                                target.objectType,
+                                inputs,
+                                [...stepPath, "value", "values", valueIndex],
+                                scope
+                            )
+                        );
+                    }
+                    break;
+                }
+                case "deleteObject":
+                    errors.push(
+                        ...validateActionObjectReference(
+                            step.value.object,
+                            parameters,
+                            [...stepPath, "value", "object"],
+                            valueTypes,
+                            objectTypes
+                        ).errors
+                    );
+                    break;
+            }
         }
     }
-
     return errors;
 }
 

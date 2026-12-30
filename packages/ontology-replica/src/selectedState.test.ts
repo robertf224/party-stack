@@ -34,7 +34,7 @@ const ir: OntologyIR = {
         {
             name: "put",
             displayName: "Put",
-            logic: [],
+
             parameters: [
                 { name: "id", displayName: "ID", type: Type.string({}) },
                 { name: "group", displayName: "Group", type: Type.string({}) },
@@ -44,7 +44,7 @@ const ir: OntologyIR = {
         {
             name: "delete",
             displayName: "Delete",
-            logic: [],
+
             parameters: [{ name: "id", displayName: "ID", type: Type.string({}) }],
         },
     ],

@@ -3,7 +3,7 @@ import { executeAction } from "@party-stack/ontology-backend/actions";
 import { CurrentExecutionContext } from "@party-stack/ontology-backend/policy";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
-import { Type, ActionLogicStep, Expression } from "@party-stack/ontology-spec";
+import { Type, ObjectEdit, Expression } from "@party-stack/ontology-spec";
 import {
     and,
     user as currentUser,
@@ -76,7 +76,6 @@ function definition(): OntologyIR {
                     property("title"),
                     property("owner"),
                 ],
-                logic: [],
             },
         ],
         functions: ["peek", "privileged"].map((name) => ({
@@ -550,18 +549,21 @@ test("generated action updates preserve unread properties and untouched nested f
                 root.value.query.select = root.value.query.select.filter(
                     (s) => s.kind !== "field" || s.value.name !== "owner"
                 );
-            ir.actionTypes[0]!.logic = [
-                ActionLogicStep.updateObject({
-                    object: { name: "item" },
-                    values: [
-                        { property: ["title"], value: Expression.inputReference({ name: "title" }) },
-                        {
-                            property: ["profile", "visible"],
-                            value: Expression.inputReference({ name: "title" }),
-                        },
-                    ],
-                }),
-            ];
+            ir.actionTypes[0]!.program = {
+                kind: "atomic",
+                edits: [
+                    ObjectEdit.updateObject({
+                        object: { name: "item" },
+                        values: [
+                            { property: ["title"], value: Expression.inputReference({ name: "title" }) },
+                            {
+                                property: ["profile", "visible"],
+                                value: Expression.inputReference({ name: "title" }),
+                            },
+                        ],
+                    }),
+                ],
+            };
             const owned = yield* ownedFixture({
                 ir,
                 namespace: "private-field-updates",
@@ -610,15 +612,18 @@ test("a shared native backend uses each invocation's trusted context without ret
     await Effect.runPromise(
         Effect.gen(function* () {
             const ir = definition();
-            ir.actionTypes[0]!.logic = [
-                ActionLogicStep.updateObject({
-                    object: { name: "item" },
-                    values: [
-                        { property: ["title"], value: Expression.inputReference({ name: "title" }) },
-                        { property: ["owner"], value: Expression.user() },
-                    ],
-                }),
-            ];
+            ir.actionTypes[0]!.program = {
+                kind: "atomic",
+                edits: [
+                    ObjectEdit.updateObject({
+                        object: { name: "item" },
+                        values: [
+                            { property: ["title"], value: Expression.inputReference({ name: "title" }) },
+                            { property: ["owner"], value: Expression.user() },
+                        ],
+                    }),
+                ],
+            };
             ir.functions.push({
                 name: "actor",
                 displayName: "Actor",
@@ -924,17 +929,20 @@ test("a token gateway replaces upstream context and policy, strips bindings and 
                                     defaultValue: currentUser(),
                                 },
                             ],
-                            logic: [
-                                ActionLogicStep.createObject({
-                                    objectType: "Bid",
-                                    values: [
-                                        { property: ["id"], value: literal("new-bid") },
-                                        { property: ["approval"], value: input("approval") },
-                                        { property: ["title"], value: input("title") },
-                                        { property: ["createdBy"], value: currentUser() },
-                                    ],
-                                }),
-                            ],
+                            program: {
+                                kind: "atomic",
+                                edits: [
+                                    ObjectEdit.createObject({
+                                        objectType: "Bid",
+                                        values: [
+                                            { property: ["id"], value: literal("new-bid") },
+                                            { property: ["approval"], value: input("approval") },
+                                            { property: ["title"], value: input("title") },
+                                            { property: ["createdBy"], value: currentUser() },
+                                        ],
+                                    }),
+                                ],
+                            },
                         },
                     ],
                 };
@@ -1079,7 +1087,7 @@ test("a token gateway replaces upstream context and policy, strips bindings and 
                         const action = client.ir!.actionTypes[0]!;
                         expect(action.parameters.map((p) => p.name)).toEqual(["title", "note"]);
                         expect(action.parameters[1]!.defaultValue).toBeUndefined();
-                        expect(action.logic).toEqual([]);
+                        expect(action.prediction).toBeUndefined();
                         expect(
                             (yield* client.backend.query(objectSubset("PostApproval"))).rows.map(
                                 (row) => row.key

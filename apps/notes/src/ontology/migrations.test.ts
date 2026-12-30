@@ -15,28 +15,31 @@ const beforeTrashUnpins: OntologyIR = {
         action.name === "updateNote"
             ? {
                   ...action,
-                  logic: [
-                      {
-                          kind: "updateObject",
-                          value: {
-                              object: { name: "note" },
-                              values: [
-                                  ...[
-                                      "title",
-                                      "bodyMarkdown",
-                                      "notebookId",
-                                      "favorite",
-                                      "trashed",
-                                      "secret",
-                                  ].map((name) => ({
-                                      property: [name],
-                                      value: { kind: "inputReference" as const, value: { name } },
-                                  })),
-                                  { property: ["updatedAt"], value: { kind: "now", value: {} } },
-                              ],
+                  program: {
+                      kind: "atomic",
+                      edits: [
+                          {
+                              kind: "updateObject",
+                              value: {
+                                  object: { name: "note" },
+                                  values: [
+                                      ...[
+                                          "title",
+                                          "bodyMarkdown",
+                                          "notebookId",
+                                          "favorite",
+                                          "trashed",
+                                          "secret",
+                                      ].map((name) => ({
+                                          property: [name],
+                                          value: { kind: "inputReference" as const, value: { name } },
+                                      })),
+                                      { property: ["updatedAt"], value: { kind: "now", value: {} } },
+                                  ],
+                              },
                           },
-                      },
-                  ],
+                      ],
+                  },
               }
             : action
     ),

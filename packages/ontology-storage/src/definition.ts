@@ -226,7 +226,7 @@ const contractQuery = (query: QueryDocument) => ({
 });
 
 /** Execution/wire identity, excluding presentation and provider ids on explicit definition nodes.
- * Retains action logic/defaults, policy expressions, literal values, provider
+ * Retains replica predictions, defaults, policy expressions, literal values, provider
  * metadata and all type constraints. This is not a schema migration policy.
  */
 export function ontologyDefinitionContractSignature(ir: OntologyIR): string {
@@ -258,11 +258,18 @@ function contractSignature(definition: OntologyIR): string {
             source: contractNode(link.source),
             target: contractNode(link.target),
         })),
-        actionTypes: definition.actionTypes.map((action) => ({
-            ...contractNode(action),
-            parameters: action.parameters.map(contractField),
-            returnType: action.returnType && contractType(action.returnType),
-        })),
+        // A local definition can share the server's program. Its projected
+        // counterpart only has the client edits. They must agree on the
+        // prediction, even if the server uses a different implementation.
+        actionTypes: definition.actionTypes.map(({ program, prediction, ...action }) => {
+            const local = prediction ?? program;
+            return {
+                ...contractNode(action),
+                ...(local?.edits.length && { prediction: local }),
+                parameters: action.parameters.map(contractField),
+                returnType: action.returnType && contractType(action.returnType),
+            };
+        }),
         functions: definition.functions.map((query) => ({
             ...contractNode(query),
             parameters: query.parameters.map(contractField),

@@ -76,7 +76,7 @@ describe("generateTypes", () => {
                 {
                     name: "upload",
                     displayName: "Upload",
-                    logic: [],
+
                     parameters: [
                         { name: "bundle", displayName: "Bundle", type: Type.reference({ name: "Bundle" }) },
                         {
@@ -379,7 +379,6 @@ describe("generateTypes", () => {
                             defaultValue: Expression.uuid({}),
                         },
                     ],
-                    logic: [],
                 },
             ],
             functions: [],
@@ -419,7 +418,6 @@ describe("generateTypes", () => {
                             defaultValue: Expression.uuid({}),
                         },
                     ],
-                    logic: [],
                 },
             ],
             functions: [],
@@ -449,7 +447,6 @@ describe("generateTypes", () => {
                             defaultValue: Expression.uuid({}),
                         },
                     ],
-                    logic: [],
                 },
             ],
             functions: [],

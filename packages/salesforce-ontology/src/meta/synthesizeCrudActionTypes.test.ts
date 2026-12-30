@@ -67,34 +67,37 @@ describe("synthesizeSalesforceCrudActionTypes", () => {
                     type: { kind: "optional" },
                 },
             ],
-            logic: [
-                {
-                    kind: "createObject",
-                    value: {
-                        objectType: "Task",
-                        values: [
-                            {
-                                property: ["Subject"],
-                                value: {
-                                    kind: "inputReference",
+            prediction: {
+                kind: "atomic",
+                edits: [
+                    {
+                        kind: "createObject",
+                        value: {
+                            objectType: "Task",
+                            values: [
+                                {
+                                    property: ["Subject"],
                                     value: {
-                                        name: "Subject",
+                                        kind: "inputReference",
+                                        value: {
+                                            name: "Subject",
+                                        },
                                     },
                                 },
-                            },
-                            {
-                                property: ["Status"],
-                                value: {
-                                    kind: "inputReference",
+                                {
+                                    property: ["Status"],
                                     value: {
-                                        name: "Status",
+                                        kind: "inputReference",
+                                        value: {
+                                            name: "Status",
+                                        },
                                     },
                                 },
-                            },
-                        ],
+                            ],
+                        },
                     },
-                },
-            ],
+                ],
+            },
         });
         expect(actions[1]).toMatchObject({
             id: "salesforce:crud:update:Task",
@@ -116,16 +119,19 @@ describe("synthesizeSalesforceCrudActionTypes", () => {
                     type: { kind: "optional" },
                 },
             ],
-            logic: [
-                {
-                    kind: "updateObject",
-                    value: {
-                        object: {
-                            name: "recordId",
+            prediction: {
+                kind: "atomic",
+                edits: [
+                    {
+                        kind: "updateObject",
+                        value: {
+                            object: {
+                                name: "recordId",
+                            },
                         },
                     },
-                },
-            ],
+                ],
+            },
         });
         expect(actions[2]).toMatchObject({
             id: "salesforce:crud:delete:Task",
@@ -137,16 +143,19 @@ describe("synthesizeSalesforceCrudActionTypes", () => {
                 },
             },
             parameters: [{ name: "recordId" }],
-            logic: [
-                {
-                    kind: "deleteObject",
-                    value: {
-                        object: {
-                            name: "recordId",
+            prediction: {
+                kind: "atomic",
+                edits: [
+                    {
+                        kind: "deleteObject",
+                        value: {
+                            object: {
+                                name: "recordId",
+                            },
                         },
                     },
-                },
-            ],
+                ],
+            },
         });
     });
 });

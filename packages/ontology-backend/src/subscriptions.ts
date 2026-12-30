@@ -124,7 +124,7 @@ export function subscriptionOwner(ir: OntologyIR, tables: TablesService) {
     if (!fields.size) return;
     const actions = new Set(
         ir.actionTypes
-            .filter((a) => subscribes(a.logic) || a.parameters.some((p) => subscribes(p.defaultValue)))
+            .filter((a) => subscribes(a.program) || a.parameters.some((p) => subscribes(p.defaultValue)))
             .map((a) => a.name)
     );
     let write: SubscriptionWriter | undefined;

@@ -33,7 +33,7 @@ const Selection = Schema.Struct({
 const forget = {
     name: "forgetAccount",
     displayName: "Forget local account",
-    logic: [],
+
     parameters: [
         {
             name: "connectionId",

@@ -274,7 +274,6 @@ const ir: OntologyIR = {
             name: "put",
             displayName: "Put",
             parameters: [{ name: "value", displayName: "Value", type: Type.integer({}) }],
-            logic: [],
         },
     ],
 };

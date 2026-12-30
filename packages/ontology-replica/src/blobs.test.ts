@@ -18,7 +18,7 @@ const ir: OntologyIR = {
         {
             name: "upload",
             displayName: "Upload",
-            logic: [],
+
             parameters: [{ name: "file", displayName: "File", type: Type.attachment({}) }],
         },
     ],

@@ -27,7 +27,7 @@ const definition = (label: string, countType = Type.integer({})): OntologyIR => 
             ],
         },
     ],
-    actionTypes: [{ name: "write", displayName: label, parameters: [], logic: [] }],
+    actionTypes: [{ name: "write", displayName: label, parameters: [] }],
 });
 
 it.effect(

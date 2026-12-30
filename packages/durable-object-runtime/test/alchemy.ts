@@ -226,7 +226,6 @@ export class AlchemyOntologyTest extends DurableObject<Environment> {
                     name: "removeAsset",
                     displayName: "Remove asset",
                     parameters: [{ name: "id", displayName: "ID", type: Type.string({}) }],
-                    logic: [],
                 },
                 {
                     name: "rejectAsset",
@@ -234,7 +233,6 @@ export class AlchemyOntologyTest extends DurableObject<Environment> {
                     parameters: [
                         { name: "attachment", displayName: "Attachment", type: Type.attachment({}) },
                     ],
-                    logic: [],
                 },
             ],
         };

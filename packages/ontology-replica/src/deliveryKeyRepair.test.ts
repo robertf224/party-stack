@@ -38,12 +38,11 @@ const ir: OntologyIR = {
         },
     ],
     actionTypes: [
-        { name: "seed", displayName: "Seed", parameters: [], logic: [] },
+        { name: "seed", displayName: "Seed", parameters: [] },
         {
             name: "remove",
             displayName: "Remove",
             parameters: [{ name: "id", displayName: "ID", type: Type.string({}) }],
-            logic: [],
         },
         {
             name: "write",
@@ -53,7 +52,6 @@ const ir: OntologyIR = {
                 { name: "scope", displayName: "Scope", type: Type.string({}) },
                 { name: "rank", displayName: "Rank", type: Type.integer({}) },
             ],
-            logic: [],
         },
     ],
 };

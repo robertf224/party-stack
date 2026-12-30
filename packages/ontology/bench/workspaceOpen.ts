@@ -29,7 +29,7 @@ import { compileObjectSubset, objectSubset } from "@party-stack/ontology-backend
  */
 import { makeReplicaHost } from "@party-stack/ontology-host";
 import { replicaResolver, makeOntologyServer } from "@party-stack/ontology-server";
-import { Type, Expression, ActionLogicStep } from "@party-stack/ontology-spec";
+import { Type, Expression, ObjectEdit } from "@party-stack/ontology-spec";
 import { count, like, or, queryBuilder } from "@party-stack/ontology-spec/query";
 import { evaluateQuery } from "@party-stack/ontology-storage";
 import { MemoryRuntime, Platform } from "@party-stack/runtime";
@@ -144,15 +144,18 @@ const ir: OntologyIR = {
             name: "editTask",
             displayName: "Edit task",
             parameters,
-            logic: [
-                ActionLogicStep.updateObject({
-                    object: { name: "task" },
-                    values: properties.slice(1).map((property) => ({
-                        property: [property.name],
-                        value: Expression.inputReference({ name: property.name }),
-                    })),
-                }),
-            ],
+            program: {
+                kind: "atomic",
+                edits: [
+                    ObjectEdit.updateObject({
+                        object: { name: "task" },
+                        values: properties.slice(1).map((property) => ({
+                            property: [property.name],
+                            value: Expression.inputReference({ name: property.name }),
+                        })),
+                    }),
+                ],
+            },
         },
     ],
 };

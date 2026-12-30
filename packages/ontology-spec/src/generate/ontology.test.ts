@@ -37,7 +37,6 @@ describe("generateOntology", () => {
                     parameters: [
                         { name: "id", id: "provider-parameter", displayName: "ID", type: Type.string() },
                     ],
-                    logic: [],
                 },
             ],
         });
@@ -89,7 +88,6 @@ describe("generateOntology", () => {
                     icon: { name: "plus-circle" },
                     color: "#15b371",
                     parameters: [],
-                    logic: [],
                 },
             ],
             functions: [],
@@ -188,7 +186,6 @@ describe("generateOntology", () => {
                             }),
                         },
                     ],
-                    logic: [],
                 },
             ],
             functions: [],
@@ -210,7 +207,7 @@ it("does not silently emit empty objects for rich values in metadata", () => {
         linkTypes: [],
         types: [],
         functions: [],
-        actionTypes: [{ name: "add", displayName: "Add", parameters: [], logic: [], meta }],
+        actionTypes: [{ name: "add", displayName: "Add", parameters: [], meta }],
     });
     const result = generateOntology(
         ir({

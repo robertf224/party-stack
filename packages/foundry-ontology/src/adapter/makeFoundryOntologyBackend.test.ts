@@ -108,7 +108,7 @@ it("delivers action 404 reference details through native apply and validation", 
                 {
                     name: "create",
                     displayName: "Create",
-                    logic: [],
+
                     parameters: [
                         {
                             name: "project",
@@ -162,7 +162,6 @@ describe("Foundry action execution time overrides", () => {
                             defaultValue: Expression.now({}),
                         },
                     ],
-                    logic: [],
                 },
             ],
             functions: [],
@@ -234,7 +233,6 @@ describe("Foundry action API names", () => {
                         name,
                         displayName: "Action",
                         parameters: [],
-                        logic: [],
                     },
                 ],
                 functions: [],
@@ -255,7 +253,7 @@ describe("Foundry action idempotency", () => {
             types: [],
             objectTypes: [],
             linkTypes: [],
-            actionTypes: [{ name: "completeTask", displayName: "Complete task", parameters: [], logic: [] }],
+            actionTypes: [{ name: "completeTask", displayName: "Complete task", parameters: [] }],
             functions: [],
         },
         watch: false,
@@ -332,7 +330,6 @@ describe("Foundry live behavior", () => {
                 name: "updateTask",
                 displayName: "Update task",
                 parameters: [],
-                logic: [],
             },
         ],
         functions: [],
@@ -519,7 +516,7 @@ describe("Foundry attachments", () => {
                 {
                     name: "save",
                     displayName: "Save",
-                    logic: [],
+
                     parameters: [
                         {
                             name: "files",
@@ -822,7 +819,6 @@ describe("Foundry media attachments", () => {
                             type: Type.optional({ type: Type.string({}) }),
                         },
                     ],
-                    logic: [],
                 },
             ],
             functions: [],
@@ -1346,7 +1342,7 @@ describe("native Foundry failure boundaries", () => {
         objectTypes: [],
         linkTypes: [],
         functions: [],
-        actionTypes: [{ name: "edit", displayName: "Edit", parameters: [], logic: [] }],
+        actionTypes: [{ name: "edit", displayName: "Edit", parameters: [] }],
     };
 
     it("rejects unknown actions before consuming or uploading attachments", async () => {

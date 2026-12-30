@@ -622,7 +622,7 @@ it("binds action operations and retry guarantees once per declared action", asyn
             actionTypes: ["safe", "other"].map((name) => ({
                 name,
                 displayName: name,
-                logic: [],
+
                 parameters: [],
             })),
         },
@@ -1184,9 +1184,7 @@ describe("finite hierarchical queries", () => {
     );
     it("keeps an existential action check uncertain until its draft parameter is known", async () => {
         const definition = structuredClone(ir);
-        definition.actionTypes = [
-            { name: "edit", displayName: "Edit", parameters: [p("project")], logic: [] },
-        ];
+        definition.actionTypes = [{ name: "edit", displayName: "Edit", parameters: [p("project")] }];
         definition.policy = {
             objects: { select: [] },
             actions: [
@@ -2474,7 +2472,6 @@ it("point queries with and without inputs do not recompile unrelated types", asy
                     return "Unrelated";
                 },
                 parameters: [],
-                logic: [],
             },
         ],
         objectTypes: [

@@ -16,7 +16,7 @@ import { createRoot } from "react-dom/client";
 
 const ir: OntologyIR = {
     types: [],
-    actionTypes: [{ name: "seed", displayName: "Seed", parameters: [], logic: [] }],
+    actionTypes: [{ name: "seed", displayName: "Seed", parameters: [] }],
     linkTypes: [],
     functions: [],
     objectTypes: [

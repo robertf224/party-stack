@@ -27,7 +27,7 @@ const ir: OntologyIR = {
             ],
         },
     ],
-    actionTypes: [{ name: "write", displayName: "Write", parameters: [], logic: [] }],
+    actionTypes: [{ name: "write", displayName: "Write", parameters: [] }],
 };
 const execute = (tx: OwnedTransaction) => tx.put("Item", { id: "one", count: 2 });
 const subset = { objectType: "Item" };

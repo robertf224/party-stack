@@ -1,7 +1,7 @@
 import { analyzeDelivery, type DeliveryPlan, type DeliveryRequest, type Receiver } from "./delivery.js";
 import { actionParameters, inferredKey } from "./invocations.js";
 import { cloneDefinition } from "./ir/clone.js";
-import { createFor, updateObject, deleteObject, type ObjectParameter } from "./program.js";
+import { atomicProgram, createFor, updateObject, deleteObject, type ObjectParameter } from "./program.js";
 import {
     compileQuery,
     inputReferences,
@@ -14,7 +14,7 @@ import {
     type Ref,
 } from "./query/typed.js";
 import type { TypedOntology, Value } from "./author.js";
-import type { ActionLogicStep, FieldDef, OntologyIR } from "./ir/index.js";
+import type { ObjectEdit, FieldDef, OntologyIR } from "./ir/index.js";
 import type { OntologyDefinition } from "./model.js";
 import type { timestamp } from "./utils/values.js";
 
@@ -60,7 +60,7 @@ export interface ProgramScope<O extends OntologyDefinition, P, Targets = {}> {
     when(this: void, condition: Operand<boolean, "row">, yes: () => void, no?: () => void): void;
     /** Commit these ordinary action edits and the continuation in one
      * transaction. Only the authoring callback runs outside that transaction. */
-    atomic(this: void, edits: (tx: Edits<O>) => readonly ActionLogicStep[]): void;
+    atomic(this: void, edits: (tx: Edits<O>) => readonly ObjectEdit[]): void;
     /** Submit an ordinary action. The binding is its committed receipt result.
      * Invoking another program returns its run id as soon as it is accepted. */
     applyAction<A extends keyof Actions<O> & string>(
@@ -161,9 +161,9 @@ export function buildProgram<O extends OntologyDefinition, P>(
         atomic(edits) {
             if (editing) throw new TypeError("Nested atomic blocks are not supported.");
             editing = true;
-            const logic = edits({ createObject: createFor<Schemas<O>>(), updateObject, deleteObject });
+            const changes = edits({ createObject: createFor<Schemas<O>>(), updateObject, deleteObject });
             editing = false;
-            emit({ kind: "atomic", logic });
+            emit(atomicProgram(changes));
         },
         applyAction(action, args) {
             const name = binding(count);

@@ -44,7 +44,7 @@ function action(
                 value: { name: parameter.name },
             },
         }));
-    const logic: MetaActionType["logic"] =
+    const edits: NonNullable<MetaActionType["prediction"]>["edits"] =
         operation === "create"
             ? [
                   {
@@ -87,7 +87,7 @@ function action(
         name: salesforceCrudActionTypeName(operation, describe.name),
         displayName: `${verb} ${describe.label}`,
         parameters,
-        logic,
+        prediction: { kind: "atomic", edits },
     };
 }
 

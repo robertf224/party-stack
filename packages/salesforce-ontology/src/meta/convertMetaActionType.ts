@@ -17,7 +17,7 @@ import type {
 
 /**
  * Convert an autolaunched Flow describe into a Party Stack action type.
- * Local `logic` stays empty because execution remains native to Salesforce.
+ * Opaque Salesforce actions have no local program or prediction.
  */
 function convertSalesforceInvocableMetaActionType(
     describe: SalesforceInvocableActionDescribe,
@@ -47,7 +47,6 @@ function convertSalesforceInvocableMetaActionType(
                     : undefined
             ),
         })),
-        logic: [],
     };
 }
 

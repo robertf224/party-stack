@@ -63,7 +63,6 @@ describe("convertSalesforceMetaActionType", () => {
                     },
                 },
             ],
-            logic: [],
         });
     });
 
@@ -105,7 +104,6 @@ describe("convertSalesforceMetaActionType", () => {
                 },
             },
             name: "confirmSalesMeeting",
-            logic: [],
         });
     });
 

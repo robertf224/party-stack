@@ -15,7 +15,7 @@ const definition = (expression: Expression, type: TypeDef = Type.unknown({})): O
         {
             name: "save",
             displayName: "Save",
-            logic: [],
+
             parameters: [...inputs, { ...parameter("result", type), defaultValue: expression }],
         },
     ],
@@ -118,7 +118,7 @@ test.each([
                 {
                     name: "save",
                     displayName: "Save",
-                    logic: [],
+
                     parameters: [ref, { ...parameter("result", Type.unknown()), defaultValue: expression }],
                 },
             ],

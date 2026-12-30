@@ -1,4 +1,4 @@
-import { Type, Expression, ActionLogicStep, type OntologyIR } from "@party-stack/ontology-spec";
+import { Type, Expression, ObjectEdit, type OntologyIR } from "@party-stack/ontology-spec";
 import blog from "@party-stack/ontology-spec/examples/blog";
 import metaOntology from "@party-stack/ontology-spec/meta";
 import { ontologyDefinitionHash } from "@party-stack/ontology-storage";
@@ -29,7 +29,7 @@ const ir: OntologyIR = {
             name: "begin",
             displayName: "Begin",
             parameters: [],
-            logic: [],
+
             returnType: Type.reference({ name: "Return" }),
         },
     ],
@@ -268,7 +268,6 @@ test("pull omits definitions the IR cannot represent and reports them, instead o
                         }),
                     },
                 ],
-                logic: [],
             },
         ],
     };
@@ -289,17 +288,20 @@ test("pull omits definitions the IR cannot represent and reports them, instead o
         ...withPrefill,
         actionTypes: withPrefill.actionTypes.map((action) => ({
             ...action,
-            logic: [
-                ActionLogicStep.updateObject({
-                    object: { name: "facility" },
-                    values: [
-                        {
-                            property: ["coordinates"],
-                            value: Expression.inputReference({ name: "coordinates" }),
-                        },
-                    ],
-                }),
-            ],
+            program: {
+                kind: "atomic",
+                edits: [
+                    ObjectEdit.updateObject({
+                        object: { name: "facility" },
+                        values: [
+                            {
+                                property: ["coordinates"],
+                                value: Expression.inputReference({ name: "coordinates" }),
+                            },
+                        ],
+                    }),
+                ],
+            },
         })),
     };
     const dropped = await Effect.runPromise(pull(makeMetadataBackend(withWrite), { includeOmitted: true }));
@@ -359,7 +361,6 @@ test("a definition read back from its metadata has the same hash", async () => {
                             },
                         },
                     ],
-                    logic: [],
                 },
             ],
         } satisfies OntologyIR,

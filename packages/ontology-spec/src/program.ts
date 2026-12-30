@@ -1,9 +1,16 @@
-import { ActionLogicStep } from "./ir/generated/builders.js";
+import { ObjectEdit } from "./ir/generated/builders.js";
 import { lookup as readReference } from "./query/ir.js";
 import { refOf, exprIr, projectRecord, type Operand, type Ref } from "./query/typed.js";
 import type { ObjectSchema, Shape } from "./author.js";
+import type { AtomicProgram } from "./ir/generated/types.js";
 
 export { createOntology, instantiate, subscribe, user } from "./query/typed.js";
+
+/** Compile one shared instruction. Atomic edits never initiate external I/O. */
+export function atomicProgram(edits: readonly ObjectEdit[]): AtomicProgram {
+    if (!edits.length) throw new TypeError("An atomic block needs at least one edit.");
+    return { kind: "atomic", edits: [...edits] };
+}
 
 declare const target: unique symbol;
 /** A parameter identifying an object. Its primary key is the only serialized value. */
@@ -46,11 +53,11 @@ function assignments(fields: Record<string, unknown>) {
 
 export function createFor<B extends Record<string, ObjectSchema>>() {
     return <N extends keyof B & string>(objectType: N, values: Create<B[NoInfer<N>]>) =>
-        ActionLogicStep.createObject({ objectType, values: assignments(values) });
+        ObjectEdit.createObject({ objectType, values: assignments(values) });
 }
 export function updateObject<D extends ObjectSchema>(input: Input<D>, changes: Update<NoInfer<D>>) {
-    return ActionLogicStep.updateObject({ object: reference(input), values: assignments(changes) });
+    return ObjectEdit.updateObject({ object: reference(input), values: assignments(changes) });
 }
 export function deleteObject<D extends ObjectSchema>(input: Input<D>) {
-    return ActionLogicStep.deleteObject({ object: reference(input) });
+    return ObjectEdit.deleteObject({ object: reference(input) });
 }

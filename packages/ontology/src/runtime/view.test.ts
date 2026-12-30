@@ -41,7 +41,7 @@ const ir: OntologyIR = {
             ],
         },
     ],
-    actionTypes: [{ name: "rename", displayName: "Rename", parameters: [], logic: [] }],
+    actionTypes: [{ name: "rename", displayName: "Rename", parameters: [] }],
 };
 const rename = (tx: OwnedTransaction, invocation: ActionRequest) =>
     tx.put("Note", { id: "one", title: invocation.parameters.title });

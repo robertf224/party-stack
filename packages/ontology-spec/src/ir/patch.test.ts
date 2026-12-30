@@ -26,7 +26,7 @@ const base: OntologyIR = {
     types: [{ name: "Status", type: Type.string({}) }],
     objectTypes: [task, note],
     linkTypes: [link("Task")],
-    actionTypes: [{ name: "edit", displayName: "Edit", parameters: [id], logic: [] }],
+    actionTypes: [{ name: "edit", displayName: "Edit", parameters: [id] }],
     functions: [],
 };
 

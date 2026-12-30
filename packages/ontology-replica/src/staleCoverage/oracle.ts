@@ -43,7 +43,6 @@ export const ir: OntologyIR = {
             name: "increment",
             displayName: "Increment",
             parameters: [{ name: "id", displayName: "ID", type: Type.string({}) }],
-            logic: [],
         },
     ],
 };

@@ -10,7 +10,7 @@ const ir: OntologyIR = {
     types: [],
     linkTypes: [],
     functions: [],
-    actionTypes: [{ name: "edit", displayName: "Edit", parameters: [], logic: [] }],
+    actionTypes: [{ name: "edit", displayName: "Edit", parameters: [] }],
     objectTypes: [
         {
             name: "Task",

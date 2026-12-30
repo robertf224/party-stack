@@ -2,7 +2,7 @@ import { createRequire } from "node:module";
 import {
     createOntologyReplica,
     Type,
-    ActionLogicStep,
+    ObjectEdit,
     Expression,
     type OntologyIR,
     type OntologyMutatorRegistry,
@@ -106,21 +106,24 @@ const ir: OntologyIR = {
                 { name: "id", displayName: "ID", type: Type.string({}) },
                 { name: "email", displayName: "Email", type: Type.string({}) },
             ],
-            logic: [
-                ActionLogicStep.createObject({
-                    objectType: "Author",
-                    values: [
-                        {
-                            property: ["id"],
-                            value: Expression.inputReference({ name: "id" }),
-                        },
-                        {
-                            property: ["email"],
-                            value: Expression.inputReference({ name: "email" }),
-                        },
-                    ],
-                }),
-            ],
+            program: {
+                kind: "atomic",
+                edits: [
+                    ObjectEdit.createObject({
+                        objectType: "Author",
+                        values: [
+                            {
+                                property: ["id"],
+                                value: Expression.inputReference({ name: "id" }),
+                            },
+                            {
+                                property: ["email"],
+                                value: Expression.inputReference({ name: "email" }),
+                            },
+                        ],
+                    }),
+                ],
+            },
         },
         {
             name: "createNote",
@@ -153,41 +156,44 @@ const ir: OntologyIR = {
                     type: Type.reference({ name: "NoteMeta" }),
                 },
             ],
-            logic: [
-                ActionLogicStep.createObject({
-                    objectType: "Note",
-                    values: [
-                        {
-                            property: ["id"],
-                            value: Expression.inputReference({ name: "id" }),
-                        },
-                        {
-                            property: ["title"],
-                            value: Expression.inputReference({ name: "title" }),
-                        },
-                        {
-                            property: ["ownerEmail"],
-                            value: Expression.inputReference({ name: "ownerEmail" }),
-                        },
-                        {
-                            property: ["authorId"],
-                            value: Expression.inputReference({ name: "author" }),
-                        },
-                        {
-                            property: ["tags"],
-                            value: Expression.inputReference({ name: "tags" }),
-                        },
-                        {
-                            property: ["meta"],
-                            value: Expression.inputReference({ name: "meta" }),
-                        },
-                        {
-                            property: ["updatedAt"],
-                            value: Expression.now({}),
-                        },
-                    ],
-                }),
-            ],
+            program: {
+                kind: "atomic",
+                edits: [
+                    ObjectEdit.createObject({
+                        objectType: "Note",
+                        values: [
+                            {
+                                property: ["id"],
+                                value: Expression.inputReference({ name: "id" }),
+                            },
+                            {
+                                property: ["title"],
+                                value: Expression.inputReference({ name: "title" }),
+                            },
+                            {
+                                property: ["ownerEmail"],
+                                value: Expression.inputReference({ name: "ownerEmail" }),
+                            },
+                            {
+                                property: ["authorId"],
+                                value: Expression.inputReference({ name: "author" }),
+                            },
+                            {
+                                property: ["tags"],
+                                value: Expression.inputReference({ name: "tags" }),
+                            },
+                            {
+                                property: ["meta"],
+                                value: Expression.inputReference({ name: "meta" }),
+                            },
+                            {
+                                property: ["updatedAt"],
+                                value: Expression.now({}),
+                            },
+                        ],
+                    }),
+                ],
+            },
         },
         {
             name: "createNoteAttachment",
@@ -205,34 +211,37 @@ const ir: OntologyIR = {
                     type: Type.attachment({}),
                 },
             ],
-            logic: [
-                ActionLogicStep.createObject({
-                    objectType: "NoteAttachment",
-                    values: [
-                        {
-                            property: ["id"],
-                            value: Expression.inputReference({ name: "id" }),
-                        },
-                        {
-                            property: ["noteId"],
-                            value: Expression.inputReference({ name: "note" }),
-                        },
-                        {
-                            property: ["attachment"],
-                            value: Expression.inputReference({ name: "attachment" }),
-                        },
-                    ],
-                }),
-                ActionLogicStep.updateObject({
-                    object: { name: "note" },
-                    values: [
-                        {
-                            property: ["updatedAt"],
-                            value: Expression.now({}),
-                        },
-                    ],
-                }),
-            ],
+            program: {
+                kind: "atomic",
+                edits: [
+                    ObjectEdit.createObject({
+                        objectType: "NoteAttachment",
+                        values: [
+                            {
+                                property: ["id"],
+                                value: Expression.inputReference({ name: "id" }),
+                            },
+                            {
+                                property: ["noteId"],
+                                value: Expression.inputReference({ name: "note" }),
+                            },
+                            {
+                                property: ["attachment"],
+                                value: Expression.inputReference({ name: "attachment" }),
+                            },
+                        ],
+                    }),
+                    ObjectEdit.updateObject({
+                        object: { name: "note" },
+                        values: [
+                            {
+                                property: ["updatedAt"],
+                                value: Expression.now({}),
+                            },
+                        ],
+                    }),
+                ],
+            },
         },
         {
             name: "renameNote",
@@ -251,7 +260,6 @@ const ir: OntologyIR = {
                     type: Type.string({}),
                 },
             ],
-            logic: [],
         },
     ],
     functions: [

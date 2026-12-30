@@ -35,7 +35,7 @@ const ir: OntologyIR = {
         {
             name: "editTask",
             displayName: "Edit task",
-            logic: [],
+
             parameters: [
                 { name: "task", displayName: "Task", type: Type.objectReference({ objectType: "Task" }) },
                 ...fields.map((name) => ({

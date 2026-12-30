@@ -1,6 +1,6 @@
 import { makeOntologyBackend } from "@party-stack/ontology-backend";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
-import { Type, Expression, ActionLogicStep, type OntologyIR } from "@party-stack/ontology-spec";
+import { Type, Expression, ObjectEdit, type OntologyIR } from "@party-stack/ontology-spec";
 import * as q from "@party-stack/ontology-spec/query/ir";
 import { evaluateQuery } from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
@@ -40,15 +40,18 @@ const ir: OntologyIR = {
                 },
                 { name: "count", displayName: "Count", type: Type.integer({}) },
             ],
-            logic: [
-                ActionLogicStep.createObject({
-                    objectType: "Item",
-                    values: [
-                        { property: ["id"], value: q.input("id") },
-                        { property: ["count"], value: q.input("count") },
-                    ],
-                }),
-            ],
+            program: {
+                kind: "atomic",
+                edits: [
+                    ObjectEdit.createObject({
+                        objectType: "Item",
+                        values: [
+                            { property: ["id"], value: q.input("id") },
+                            { property: ["count"], value: q.input("count") },
+                        ],
+                    }),
+                ],
+            },
         },
     ],
 };
@@ -250,7 +253,7 @@ test("native parameter resolution acquires narrow demand for a cold object looku
                         {
                             name: "resolve",
                             displayName: "Resolve",
-                            logic: [],
+
                             parameters: [
                                 {
                                     name: "item",

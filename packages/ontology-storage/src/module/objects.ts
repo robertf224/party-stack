@@ -164,7 +164,7 @@ export function planObjectAction(
         const handlers = manifest.implementation?.actionTypes;
         const implementation =
             handlers && Object.hasOwn(handlers, action.name) ? handlers[action.name] : undefined;
-        if (implementation || action.logic.length !== 1) {
+        if (implementation || action.program?.edits.length !== 1) {
             if (
                 !declared ||
                 implementation?.kind === "program" ||
@@ -195,7 +195,7 @@ export function planObjectAction(
                 matches.push({ name: action.name, parameters });
             continue;
         }
-        const step = action.logic[0]!;
+        const step = action.program.edits[0]!;
         if (step.kind !== operation || objectFor(action, step) !== objectType) continue;
         const parameters: Record<string, unknown> = Object.create(null);
         if (step.kind !== "createObject") parameters[step.value.object.name] = key;

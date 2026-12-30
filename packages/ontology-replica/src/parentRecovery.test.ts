@@ -36,7 +36,7 @@ const ir: OntologyIR = {
             ],
         },
     ],
-    actionTypes: [{ name: "seed", displayName: "Seed", parameters: [], logic: [] }],
+    actionTypes: [{ name: "seed", displayName: "Seed", parameters: [] }],
 };
 const expired = () =>
     new BackendError({

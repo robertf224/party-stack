@@ -2,7 +2,7 @@ import {
     Type,
     Expression,
     StringConstraint,
-    ActionLogicStep,
+    ObjectEdit,
     type OntologyIR,
     type TypeDef,
 } from "@party-stack/ontology";
@@ -121,26 +121,32 @@ const definition = {
                 property("foldersWidth", Type.integer({})),
                 property("notesWidth", Type.integer({})),
             ],
-            logic: [
-                ActionLogicStep.updateObject({
-                    object: { name: "preferences" },
-                    values: ["foldersWidth", "notesWidth"].map(assignment),
-                }),
-            ],
+            program: {
+                kind: "atomic",
+                edits: [
+                    ObjectEdit.updateObject({
+                        object: { name: "preferences" },
+                        values: ["foldersWidth", "notesWidth"].map(assignment),
+                    }),
+                ],
+            },
         },
         {
             name: "createNotebook",
             displayName: "New folder",
             parameters: [property("id", text()), property("name", text()), property("color", text())],
-            logic: [
-                ActionLogicStep.createObject({
-                    objectType: "Notebook",
-                    values: [
-                        ...["id", "name", "color"].map(assignment),
-                        { property: ["ownerId"], value: user() },
-                    ],
-                }),
-            ],
+            program: {
+                kind: "atomic",
+                edits: [
+                    ObjectEdit.createObject({
+                        objectType: "Notebook",
+                        values: [
+                            ...["id", "name", "color"].map(assignment),
+                            { property: ["ownerId"], value: user() },
+                        ],
+                    }),
+                ],
+            },
         },
         {
             name: "updateNotebook",
@@ -150,18 +156,20 @@ const definition = {
                 property("name", text()),
                 property("color", text()),
             ],
-            logic: [
-                ActionLogicStep.updateObject({
-                    object: { name: "notebook" },
-                    values: ["name", "color"].map(assignment),
-                }),
-            ],
+            program: {
+                kind: "atomic",
+                edits: [
+                    ObjectEdit.updateObject({
+                        object: { name: "notebook" },
+                        values: ["name", "color"].map(assignment),
+                    }),
+                ],
+            },
         },
         {
             name: "deleteNotebook",
             displayName: "Delete folder",
             parameters: [property("notebook", ref("Notebook"))],
-            logic: [],
         },
         {
             name: "createNote",
@@ -173,22 +181,25 @@ const definition = {
                 property("kind", text()),
                 property("secret", optional(Type.encrypted({ type: text() }))),
             ],
-            logic: [
-                ActionLogicStep.createObject({
-                    objectType: "Note",
-                    values: [
-                        ...["id", "notebookId", "title", "kind", "secret"].map(assignment),
-                        { property: ["ownerId"], value: user() },
-                        { property: ["bodyMarkdown"], value: Expression.literal({ value: "" }) },
-                        { property: ["favorite"], value: Expression.literal({ value: false }) },
-                        { property: ["trashed"], value: Expression.literal({ value: false }) },
-                        ...["createdAt", "updatedAt"].map((name) => ({
-                            property: [name],
-                            value: Expression.now({}),
-                        })),
-                    ],
-                }),
-            ],
+            program: {
+                kind: "atomic",
+                edits: [
+                    ObjectEdit.createObject({
+                        objectType: "Note",
+                        values: [
+                            ...["id", "notebookId", "title", "kind", "secret"].map(assignment),
+                            { property: ["ownerId"], value: user() },
+                            { property: ["bodyMarkdown"], value: Expression.literal({ value: "" }) },
+                            { property: ["favorite"], value: Expression.literal({ value: false }) },
+                            { property: ["trashed"], value: Expression.literal({ value: false }) },
+                            ...["createdAt", "updatedAt"].map((name) => ({
+                                property: [name],
+                                value: Expression.now({}),
+                            })),
+                        ],
+                    }),
+                ],
+            },
         },
         {
             name: "updateNote",
@@ -201,28 +212,31 @@ const definition = {
                 property("trashed", optional(Type.boolean({}))),
                 property("secret", optional(Type.encrypted({ type: text() }))),
             ],
-            logic: [
-                ActionLogicStep.updateObject({
-                    object: { name: "note" },
-                    values: [
-                        ...["title", "bodyMarkdown", "notebookId"].map(assignment),
-                        {
-                            property: ["favorite"],
-                            value: Expression.case({
-                                branches: [
-                                    {
-                                        condition: eq(input("trashed"), literal(true)),
-                                        result: literal(false),
-                                    },
-                                ],
-                                else: value("favorite"),
-                            }),
-                        },
-                        ...["trashed", "secret"].map(assignment),
-                        { property: ["updatedAt"], value: Expression.now({}) },
-                    ],
-                }),
-            ],
+            program: {
+                kind: "atomic",
+                edits: [
+                    ObjectEdit.updateObject({
+                        object: { name: "note" },
+                        values: [
+                            ...["title", "bodyMarkdown", "notebookId"].map(assignment),
+                            {
+                                property: ["favorite"],
+                                value: Expression.case({
+                                    branches: [
+                                        {
+                                            condition: eq(input("trashed"), literal(true)),
+                                            result: literal(false),
+                                        },
+                                    ],
+                                    else: value("favorite"),
+                                }),
+                            },
+                            ...["trashed", "secret"].map(assignment),
+                            { property: ["updatedAt"], value: Expression.now({}) },
+                        ],
+                    }),
+                ],
+            },
         },
         {
             name: "addAttachment",
@@ -232,22 +246,25 @@ const definition = {
                 property("noteId", ref("Note")),
                 property("file", Type.attachment({})),
             ],
-            logic: [
-                ActionLogicStep.createObject({
-                    objectType: "NoteAttachment",
-                    values: [
-                        ...["id", "noteId", "file"].map(assignment),
-                        { property: ["ownerId"], value: user() },
-                        { property: ["createdAt"], value: Expression.now({}) },
-                    ],
-                }),
-            ],
+            program: {
+                kind: "atomic",
+                edits: [
+                    ObjectEdit.createObject({
+                        objectType: "NoteAttachment",
+                        values: [
+                            ...["id", "noteId", "file"].map(assignment),
+                            { property: ["ownerId"], value: user() },
+                            { property: ["createdAt"], value: Expression.now({}) },
+                        ],
+                    }),
+                ],
+            },
         },
         {
             name: "removeAttachment",
             displayName: "Remove attachment",
             parameters: [property("attachment", ref("NoteAttachment"))],
-            logic: [ActionLogicStep.deleteObject({ object: { name: "attachment" } })],
+            program: { kind: "atomic", edits: [ObjectEdit.deleteObject({ object: { name: "attachment" } })] },
         },
     ],
     // App-only experiment: encrypt before enqueueing a write. Compare with

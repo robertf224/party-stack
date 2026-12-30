@@ -17,15 +17,18 @@ function action(name: string, ...expressions: Expression[]): ActionTypeDef {
             { name: "item", displayName: "Item", type: Type.objectReference({ objectType: "Item" }) },
             { ...text, defaultValue: field },
         ],
-        logic: [
-            {
-                kind: "updateObject",
-                value: {
-                    object: { name: "item" },
-                    values: expressions.map((value) => ({ property: [text.name], value })),
+        program: {
+            kind: "atomic",
+            edits: [
+                {
+                    kind: "updateObject",
+                    value: {
+                        object: { name: "item" },
+                        values: expressions.map((value) => ({ property: [text.name], value })),
+                    },
                 },
-            },
-        ],
+            ],
+        },
     };
 }
 
@@ -62,7 +65,7 @@ test("keeps input types local to each action and lookup types local to each vali
             {
                 code: "IncompatibleAssignment",
                 message: 'Value written to "Item.text" is a boolean, but the property is a string.',
-                path: ["actionTypes", 1, "logic", 0, "value", "values", 0, "value"],
+                path: ["actionTypes", 1, "program", "edits", 0, "value", "values", 0, "value"],
             },
         ],
     });
@@ -88,7 +91,7 @@ test("retains duplicate and unknown input diagnostics for actions and queries", 
             },
             {
                 message: 'Unknown query input "missing".',
-                path: ["actionTypes", 0, "logic", 0, "value", "values", 0, "value"],
+                path: ["actionTypes", 0, "program", "edits", 0, "value", "values", 0, "value"],
             },
         ],
     });

@@ -2207,7 +2207,7 @@ export const makeOwnedBackend = Effect.fn("OwnedBackend.make")(function* (
         mutators: {
             ...Object.fromEntries(
                 options.ir.actionTypes
-                    .filter((action) => action.logic.length)
+                    .filter((action) => action.program?.edits.length)
                     .map((action) => [
                         action.name,
                         (tx: OwnedTransaction, invocation: ActionRequest) =>

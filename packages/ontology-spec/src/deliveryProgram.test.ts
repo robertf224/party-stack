@@ -322,3 +322,28 @@ test("nested branches share their successor even when one arm emits no operation
         })
     ).toThrow(/otherwise/);
 });
+
+test("immediate, predictive and durable transactions serialize the same instruction", () => {
+    const fields = { id: s.string(), label: s.string() };
+    const board = s.ontology({
+        objectTypes: { Card: s.objectType({ primaryKey: "id", properties: fields }) },
+        actionTypes: ({ createObject }) => ({
+            publish: s.actionType({
+                parameters: fields,
+                program: (p) => [createObject("Card", p)],
+                prediction: (p) => [createObject("Card", p)],
+            }),
+        }),
+    });
+    const plan = build({
+        ontology: board,
+        parameters: fields,
+        steps: ({ parameters, atomic }) => atomic(({ createObject }) => [createObject("Card", parameters)]),
+    });
+    const instruction = plan.receivers[plan.entry]!.request;
+    expect(instruction).toMatchObject({ kind: "atomic", edits: [{ kind: "createObject" }] });
+    const action = board.actionTypes[0]!;
+    expect(action.program).toEqual(instruction);
+    expect(action.prediction).toEqual(instruction);
+    expect(action).not.toHaveProperty("logic");
+});

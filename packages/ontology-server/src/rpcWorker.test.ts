@@ -47,7 +47,7 @@ const ir: OntologyIR = {
             ],
         },
     ],
-    actionTypes: [{ name: "increment", displayName: "Increment", parameters: [], logic: [] }],
+    actionTypes: [{ name: "increment", displayName: "Increment", parameters: [] }],
 };
 const increment = (tx: OwnedTransaction) =>
     Effect.gen(function* () {

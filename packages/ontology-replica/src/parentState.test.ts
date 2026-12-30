@@ -37,7 +37,6 @@ const ir: OntologyIR = {
             name: "increment",
             displayName: "Increment",
             parameters: [{ name: "delta", displayName: "Delta", type: Type.integer({}) }],
-            logic: [],
         },
     ],
 };

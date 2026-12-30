@@ -410,7 +410,10 @@ export const executeAction = Effect.fn("Action.execute")(function* (options: Act
     const parameters = yield* expressions.resolve;
     if (options.resolveOnly) return { parameters, result: undefined };
     expressions.grants?.read(action.parameters, parameters);
-    for (const [index, step] of action.logic.entries()) {
+    // A prediction can describe a remote or opaque action. Never use one
+    // to modify the authority, including during an atomic continuation.
+    const program = options.prediction ? (action.prediction ?? action.program) : action.program;
+    for (const [index, step] of (program?.edits ?? []).entries()) {
         let type: ObjectTypeDef | undefined;
         let keys: Key[] = [];
         if (step.kind === "createObject") type = ir.objectTypes.find((t) => t.name === step.value.objectType);
@@ -425,7 +428,10 @@ export const executeAction = Effect.fn("Action.execute")(function* (options: Act
                 : [yield* keyOf(value)];
         }
         if (!type)
-            return yield* failure("Action logic references an unknown object type.", "InvalidConfiguration");
+            return yield* failure(
+                "Action program references an unknown object type.",
+                "InvalidConfiguration"
+            );
         if (step.kind === "deleteObject") {
             for (const key of keys) yield* tx.delete(type.name, key);
             continue;
@@ -433,7 +439,8 @@ export const executeAction = Effect.fn("Action.execute")(function* (options: Act
         const changes = [];
         for (const assignment of step.value.values) {
             const value = yield* expressions.evaluate(assignment.value, [
-                "logic",
+                "program",
+                "edits",
                 index,
                 ...assignment.property,
             ]);

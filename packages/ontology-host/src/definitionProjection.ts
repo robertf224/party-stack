@@ -8,7 +8,7 @@ import {
     type LookupScope,
 } from "@party-stack/ontology-spec/utils";
 import type {
-    ActionLogicStep,
+    ObjectEdit,
     ActionTypeDef,
     Expression,
     OntologyDefinition,
@@ -402,8 +402,8 @@ function projectAssignments(opts: {
     });
 }
 
-function projectLogicStep(opts: {
-    step: ActionLogicStep;
+function projectEdit(opts: {
+    step: ObjectEdit;
 
     context: Record<string, unknown> | undefined;
 
@@ -412,7 +412,7 @@ function projectLogicStep(opts: {
     visibleParameters: Set<string>;
     fixedActionParameterValues: FixedActionParameterValues | undefined;
     allowedObjectTypeProperties: Record<string, readonly string[]>;
-}): ActionLogicStep | undefined {
+}): ObjectEdit | undefined {
     switch (opts.step.kind) {
         case "createObject": {
             const values = projectAssignments({
@@ -581,7 +581,7 @@ export function projectOntologyDefinition<Ontology extends OntologyDefinition = 
     /**
      * Projects object/property/link/action/query visibility from the resolved
      * authorization policy. Otherwise the full schema is retained while action
-     * parameters and logic are still projected.
+     * parameters and predictions are still projected.
      */
     filterSchemaByAuthorization?: boolean;
     visibleActionTypes?: readonly string[] | "all";
@@ -652,8 +652,33 @@ export function projectOntologyDefinition<Ontology extends OntologyDefinition = 
                 actionType.parameters,
                 opts.fixedActionParameterValues
             );
+            // Only a replica prediction belongs to this view. Never fall
+            // back to a private body after filtering an explicit prediction.
+            const { program, prediction, ...contract } = actionType;
+            const edits =
+                (prediction ?? program)?.edits.flatMap((step) => {
+                    if (
+                        filterSchemaByAuthorization &&
+                        step.kind === "createObject" &&
+                        !visibleObjectTypes.has(step.value.objectType)
+                    ) {
+                        return [];
+                    }
+                    const projectedStep = projectEdit({
+                        step,
+
+                        context: opts.context,
+
+                        ir: opts.ir,
+                        actionType,
+                        visibleParameters,
+                        fixedActionParameterValues: opts.fixedActionParameterValues,
+                        allowedObjectTypeProperties: opts.allowedObjectTypeProperties,
+                    });
+                    return projectedStep ? [projectedStep] : [];
+                }) ?? [];
             return {
-                ...actionType,
+                ...contract,
                 parameters: actionType.parameters
                     .filter((parameter) => visibleParameters.has(parameter.name))
                     .map((parameter) => ({
@@ -674,27 +699,7 @@ export function projectOntologyDefinition<Ontology extends OntologyDefinition = 
                               })
                             : undefined,
                     })),
-                logic: actionType.logic.flatMap((step) => {
-                    if (
-                        filterSchemaByAuthorization &&
-                        step.kind === "createObject" &&
-                        !visibleObjectTypes.has(step.value.objectType)
-                    ) {
-                        return [];
-                    }
-                    const projectedStep = projectLogicStep({
-                        step,
-
-                        context: opts.context,
-
-                        ir: opts.ir,
-                        actionType,
-                        visibleParameters,
-                        fixedActionParameterValues: opts.fixedActionParameterValues,
-                        allowedObjectTypeProperties: opts.allowedObjectTypeProperties,
-                    });
-                    return projectedStep ? [projectedStep] : [];
-                }),
+                ...(edits.length && { prediction: { kind: "atomic" as const, edits } }),
             };
         });
 

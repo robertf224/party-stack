@@ -1,6 +1,7 @@
 import { it } from "@effect/vitest";
 import { loadDefinition, makeMetadataBackend } from "@party-stack/ontology-backend/meta";
 import { schema as s } from "@party-stack/ontology-spec";
+import { updateObject } from "@party-stack/ontology-spec/program";
 import { queryBuilder } from "@party-stack/ontology-spec/query";
 import { makeNetworkConnectivity, Platform, Runtime } from "@party-stack/runtime";
 import { makeTestRuntime, memoryRuntimeFixture } from "@party-stack/runtime/testing";
@@ -22,11 +23,26 @@ const editHandler = {
     javascript:
         'export function edit({task,priority}){return {edits:[{kind:"update",objectType:"Task", key:task,changes:{priority:"verified:"+priority}}]}}',
 };
-const release = buildModule(implementation(original, { actionTypes: { edit: editHandler } }));
+const tasks = s.ontology({
+    objectTypes: {
+        Task: s.objectType({ primaryKey: "id", properties: { id: s.string(), priority: s.string() } }),
+    },
+    actionTypes: ({ createObject, objectReference }) => ({
+        create: s.actionType({
+            parameters: { id: s.string(), priority: s.string() },
+            program: (args) => [createObject("Task", args)],
+        }),
+        edit: s.actionType({
+            parameters: { task: objectReference("Task"), priority: s.string() },
+            prediction: ({ task, priority }) => [updateObject(task, { priority })],
+        }),
+    }),
+});
+const release = buildModule(implementation(tasks, { actionTypes: { edit: editHandler } }));
 const server = () => makeTestRuntime(memoryRuntimeFixture("host", "module-actions"));
 
 it.live(
-    "a replica predicts offline with the public program and reconciles the owner's private edit",
+    "a replica predicts offline with a prediction from Meta and reconciles the owner's private edit",
     () =>
         Effect.gen(function* () {
             const runtime = yield* server();
@@ -35,8 +51,10 @@ it.live(
             }).pipe(Effect.provideService(Runtime, runtime));
             const backend = yield* installed.open;
             const metadata = yield* loadDefinition(makeMetadataBackend(backend.storage.ir));
-            expect(metadata.actionTypes.find((a) => a.name === "edit")?.logic).toEqual(
-                original.actionTypes.find((a) => a.name === "edit")?.logic
+            const edit = metadata.actionTypes.find((a) => a.name === "edit")!;
+            expect(edit.program).toBeUndefined();
+            expect(edit.prediction?.edits).toEqual(
+                original.actionTypes.find((a) => a.name === "edit")?.program?.edits
             );
             expect(JSON.stringify(metadata)).not.toContain("verified:");
             yield* backend.applyAction({
@@ -53,7 +71,7 @@ it.live(
             );
             yield* Effect.gen(function* () {
                 const replica = yield* makeOntologyReplica({
-                    ir: metadata as typeof original,
+                    ir: metadata as typeof tasks,
                     backend: { ...backend, networks: ["internet"] },
                 });
                 expect(yield* replica.query(oldTasks, { readFrom: "replica" })).toEqual([
@@ -224,3 +242,24 @@ test("a typed module rejects misspelled action names even alongside a valid acti
     // @ts-expect-error edits must implement a declared action
     implementation(ir, { actionTypes: { create, creat: create } });
 });
+
+it.effect("a prediction alone cannot implement a write at the authority", () =>
+    Effect.gen(function* () {
+        const runtime = yield* server();
+        const installed = yield* deploy(buildModule(implementation(tasks))).pipe(
+            Effect.provideService(Runtime, runtime)
+        );
+        const backend = yield* installed.open;
+        yield* backend.applyAction({
+            name: "create",
+            id: "new",
+            parameters: { id: "A", priority: "before" },
+        });
+        const failure = yield* Effect.flip(
+            backend.applyAction({ name: "edit", id: "try", parameters: { task: "A", priority: "after" } })
+        );
+        expect(failure.kind).toBe("NotImplemented");
+        const row = yield* backend.storage.read((tx) => tx.get("Task", "A"));
+        expect(row).toMatchObject({ priority: "before" });
+    })
+);

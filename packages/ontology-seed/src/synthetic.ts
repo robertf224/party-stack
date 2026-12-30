@@ -8,7 +8,7 @@
  * 1,900 action types whose parameter counts have a long tail (a few typically, the largest a few
  * hundred), a few hundred functions and a few value types.
  */
-import { Type as IRType, StringConstraint, Expression, ActionLogicStep } from "@party-stack/ontology-spec";
+import { Type as IRType, StringConstraint, Expression, ObjectEdit } from "@party-stack/ontology-spec";
 import type { OntologyIR } from "@party-stack/ontology-spec";
 
 type ObjectTypeDef = OntologyIR["objectTypes"][number];
@@ -219,10 +219,10 @@ export function syntheticOntology(options: SyntheticOntologyOptions = {}): Ontol
                 property: [writable.find((property) => property.type === parameter.type)!.name],
                 value: Expression.inputReference({ name: parameter.name }),
             }));
-        const logic: ActionTypeDef["logic"] =
+        const edits: ObjectEdit[] =
             kind < 0.5
                 ? [
-                      ActionLogicStep.createObject({
+                      ObjectEdit.createObject({
                           objectType: objectType.name,
                           values: [
                               { property: ["id"], value: Expression.uuid({}) },
@@ -232,16 +232,16 @@ export function syntheticOntology(options: SyntheticOntologyOptions = {}): Ontol
                   ]
                 : kind < 0.9
                   ? [
-                        ActionLogicStep.updateObject({
+                        ObjectEdit.updateObject({
                             object: { name: "target" },
                             values: assignments,
                         }),
                     ]
-                  : [ActionLogicStep.deleteObject({ object: { name: "target" } })];
+                  : [ObjectEdit.deleteObject({ object: { name: "target" } })];
         // Some updates include a second operation on the same target.
         if (next() < 0.5 && kind >= 0.5 && kind < 0.9)
-            logic.push(
-                ActionLogicStep.updateObject({
+            edits.push(
+                ObjectEdit.updateObject({
                     object: { name: "target" },
                     values: assignments.slice(0, 2),
                 })
@@ -251,7 +251,7 @@ export function syntheticOntology(options: SyntheticOntologyOptions = {}): Ontol
             displayName: `Action ${index}`,
             description: `Changes ${sentence(next, 5)}.`,
             parameters,
-            logic,
+            program: { kind: "atomic", edits },
         };
     });
 
@@ -302,7 +302,7 @@ export function describeOntology(ir: OntologyIR) {
         linkSidesPerType: stats([...sides.values()]),
         actionTypes: stats(ir.actionTypes.map((action) => action.parameters.length)),
         logicSteps: +(
-            ir.actionTypes.reduce((sum, action) => sum + (action.logic?.length ?? 0), 0) /
+            ir.actionTypes.reduce((sum, action) => sum + (action.program?.edits.length ?? 0), 0) /
             Math.max(ir.actionTypes.length, 1)
         ).toFixed(2),
         functions: stats(ir.functions.map((query) => query.parameters.length)),

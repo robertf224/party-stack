@@ -4,12 +4,7 @@ import { Schema } from "effect";
 import { compileFields, named, requireKeys, same, sameType } from "./fields.js";
 import type { FieldPlan, Values } from "./fields.js";
 import type { ObjectUpgrade } from "./plan.js";
-import type {
-    ActionLogicStep,
-    ActionTypeDef,
-    OntologyIR,
-    OntologyMigration,
-} from "@party-stack/ontology-spec";
+import type { ObjectEdit, ActionTypeDef, OntologyIR, OntologyMigration } from "@party-stack/ontology-spec";
 
 export type ActionUpgrade =
     | { readonly kind: "blocked"; readonly reason: string }
@@ -20,7 +15,7 @@ export type ActionUpgrade =
           readonly translate: (input: Values) => Values;
       };
 
-export function objectFor(action: ActionTypeDef, step: ActionLogicStep) {
+export function objectFor(action: ActionTypeDef, step: ObjectEdit) {
     if (step.kind === "createObject") return step.value.objectType;
     const ref = action.parameters.find((p) => p.name === step.value.object.name)?.type;
     return ref?.kind === "objectReference" ? ref.value.objectType : undefined;
@@ -36,13 +31,14 @@ function checkWrites(
     rows: ReadonlyMap<string, ObjectUpgrade>
 ) {
     if (
-        !previous.logic.length ||
+        !previous.program?.edits.length ||
+        !next.program ||
         !same(previous.meta, next.meta) ||
-        previous.logic.length !== next.logic.length
+        previous.program.edits.length !== next.program.edits.length
     )
         return false;
-    for (const [index, old] of previous.logic.entries()) {
-        const current = next.logic[index]!;
+    for (const [index, old] of previous.program.edits.entries()) {
+        const current = next.program.edits[index]!;
         const object = objectFor(previous, old);
         const row = object && rows.get(object);
         if (!row || current.kind !== old.kind || objectFor(next, current) !== row.target.name) return false;

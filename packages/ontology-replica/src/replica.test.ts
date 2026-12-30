@@ -35,7 +35,6 @@ const ir: OntologyIR = {
         name,
         displayName: name,
         parameters: [],
-        logic: [],
     })),
 };
 const execute = (tx: OwnedTransaction, action: ActionRequest) =>

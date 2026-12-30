@@ -28,7 +28,7 @@ export const ir: OntologyIR = {
         },
     ],
     actionTypes: [
-        { name: "seed", displayName: "Seed", parameters: [], logic: [] },
+        { name: "seed", displayName: "Seed", parameters: [] },
         {
             name: "edit",
             displayName: "Edit",
@@ -37,7 +37,6 @@ export const ir: OntologyIR = {
                 displayName: name,
                 type: Type.string({}),
             })),
-            logic: [],
         },
     ],
 };

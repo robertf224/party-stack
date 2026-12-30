@@ -15,7 +15,7 @@ pnpm add @party-stack/ontology-spec @party-stack/ontology-backend @party-stack/o
 ## Define objects and an action
 
 ```ts title="src/server/ontology.ts"
-import { defineOntology, Type, ActionLogicStep, Expression } from "@party-stack/ontology-spec";
+import { defineOntology, Type, ObjectEdit, Expression } from "@party-stack/ontology-spec";
 
 export const ir = defineOntology({
     types: [],
@@ -42,15 +42,18 @@ export const ir = defineOntology({
                 { name: "id", displayName: "ID", type: Type.string({}), defaultValue: Expression.uuid({}) },
                 { name: "title", displayName: "Title", type: Type.string({}) },
             ],
-            logic: [
-                ActionLogicStep.createObject({
-                    objectType: "Issue",
-                    values: [
-                        { property: ["id"], value: Expression.inputReference({ name: "id" }) },
-                        { property: ["title"], value: Expression.inputReference({ name: "title" }) },
-                    ],
-                }),
-            ],
+            program: {
+                kind: "atomic",
+                edits: [
+                    ObjectEdit.createObject({
+                        objectType: "Issue",
+                        values: [
+                            { property: ["id"], value: Expression.inputReference({ name: "id" }) },
+                            { property: ["title"], value: Expression.inputReference({ name: "title" }) },
+                        ],
+                    }),
+                ],
+            },
         },
     ],
     functions: [],

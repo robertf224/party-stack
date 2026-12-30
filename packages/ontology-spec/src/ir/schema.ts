@@ -1198,7 +1198,7 @@ export default {
             }),
         },
         {
-            name: "CreateObjectActionLogicStep",
+            name: "CreateObjectEdit",
             description: "Creates an object and assigns property values.",
             type: IRType.struct({
                 fields: [
@@ -1216,7 +1216,7 @@ export default {
             }),
         },
         {
-            name: "UpdateObjectActionLogicStep",
+            name: "UpdateObjectEdit",
             description: "Updates a referenced object and assigns property values.",
             type: IRType.struct({
                 fields: [
@@ -1234,7 +1234,7 @@ export default {
             }),
         },
         {
-            name: "DeleteObjectActionLogicStep",
+            name: "DeleteObjectEdit",
             description: "Deletes a referenced object.",
             type: IRType.struct({
                 fields: [
@@ -1247,21 +1247,42 @@ export default {
             }),
         },
         {
-            name: "ActionLogicStep",
-            description: "A logic step performed by an action.",
+            name: "ObjectEdit",
+            description: "One object edit in an atomic program.",
             type: IRType.union({
                 variants: [
                     {
                         name: "createObject",
-                        type: IRType.reference({ name: "CreateObjectActionLogicStep" }),
+                        type: IRType.reference({ name: "CreateObjectEdit" }),
                     },
                     {
                         name: "updateObject",
-                        type: IRType.reference({ name: "UpdateObjectActionLogicStep" }),
+                        type: IRType.reference({ name: "UpdateObjectEdit" }),
                     },
                     {
                         name: "deleteObject",
-                        type: IRType.reference({ name: "DeleteObjectActionLogicStep" }),
+                        type: IRType.reference({ name: "DeleteObjectEdit" }),
+                    },
+                ],
+            }),
+        },
+        {
+            name: "AtomicProgram",
+            description:
+                "A single transaction, also usable as a durable program instruction or a replica prediction.",
+            type: IRType.struct({
+                fields: [
+                    {
+                        name: "kind",
+                        displayName: "Kind",
+                        type: IRType.string({
+                            constraint: IRStringConstraint.enum({ options: [{ value: "atomic" }] }),
+                        }),
+                    },
+                    {
+                        name: "edits",
+                        displayName: "Edits",
+                        type: IRType.list({ elementType: IRType.reference({ name: "ObjectEdit" }) }),
                     },
                 ],
             }),
@@ -1317,7 +1338,7 @@ export default {
                         name: "parameters",
                         displayName: "Parameters",
                         type: IRType.list({ elementType: IRType.reference({ name: "ActionParameterDef" }) }),
-                        description: "The action type's parametero.",
+                        description: "Parameters accepted by the action.",
                     },
                     {
                         name: "returnType",
@@ -1327,10 +1348,18 @@ export default {
                             "Authoritative action result. Omission means void; optimistic execution has no result.",
                     },
                     {
-                        name: "logic",
-                        displayName: "Logic",
-                        type: IRType.list({ elementType: IRType.reference({ name: "ActionLogicStep" }) }),
-                        description: "The action type's local logic stepo.",
+                        name: "program",
+                        displayName: "Program",
+                        type: IRType.optional({ type: IRType.reference({ name: "AtomicProgram" }) }),
+                        description:
+                            "Local transaction. Replicas can replay it unless an explicit prediction is supplied.",
+                    },
+                    {
+                        name: "prediction",
+                        displayName: "Prediction",
+                        type: IRType.optional({ type: IRType.reference({ name: "AtomicProgram" }) }),
+                        description:
+                            "A replica-only program. An authority never runs this program to commit a request.",
                     },
                     {
                         name: "description",

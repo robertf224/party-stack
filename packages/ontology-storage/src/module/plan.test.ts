@@ -94,7 +94,7 @@ test("a changed action never blocks a compatible physical migration or silently 
             }
         )
     ).toThrow("different identity");
-    target.ontology.actionTypes[1]!.logic = [];
+    delete target.ontology.actionTypes[1]!.program;
     target.ontology.actionTypes[1]!.parameters.pop();
     expect(() =>
         compileUpgradePlan(
@@ -168,14 +168,14 @@ test("a conversion must be checked and cannot be used to prove order or inferred
 
 test("additional writes, opaque implementations, drops and wrong object identities are never inferred", () => {
     const after = notes("2", "content");
-    after.ontology.actionTypes[1]!.logic.push(...after.ontology.actionTypes[2]!.logic);
+    after.ontology.actionTypes[1]!.program!.edits.push(...after.ontology.actionTypes[2]!.program!.edits);
     const edit = () =>
         compileUpgradePlan({ ...after, migrations: [edge] }, v1).migrateAction("edit", {
             note: "n",
             body: "x",
         });
     expect(edit).toThrow("explicit compatibility");
-    after.ontology.actionTypes[1]!.logic = [];
+    delete after.ontology.actionTypes[1]!.program;
     expect(edit).toThrow("explicit compatibility");
     after.ontology.objectTypes[0]!.id = "replacement";
     expect(edit).toThrow("discarded");

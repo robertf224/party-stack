@@ -16,7 +16,7 @@ const ir: OntologyIR = {
     types: [],
     linkTypes: [],
     functions: [],
-    actionTypes: ["write", "queued"].map((name) => ({ name, displayName: name, parameters: [], logic: [] })),
+    actionTypes: ["write", "queued"].map((name) => ({ name, displayName: name, parameters: [] })),
     objectTypes: [
         {
             name: "Row",

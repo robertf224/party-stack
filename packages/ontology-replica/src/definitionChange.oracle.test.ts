@@ -87,7 +87,6 @@ const definition = (shape: Shape): OntologyIR => ({
             name: "increment",
             displayName: "Increment",
             parameters: [{ name: "id", displayName: "ID", type: IRType.string({}) }],
-            logic: [],
         },
     ],
 });

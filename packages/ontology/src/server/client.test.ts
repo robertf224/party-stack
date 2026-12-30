@@ -33,7 +33,7 @@ const ir: OntologyIR = {
             ],
         },
     ],
-    actionTypes: [{ name: "increment", displayName: "Increment", parameters: [], logic: [] }],
+    actionTypes: [{ name: "increment", displayName: "Increment", parameters: [] }],
 };
 
 test("framework composition retains platform/transport after acquisition, confirms actions, and closes both", async () => {

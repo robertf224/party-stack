@@ -181,7 +181,8 @@ const compileView = Effect.fnUntraced(function* (input: Pick<OntologyProjectionO
     const constant =
         !input.ir.policy &&
         api.actionTypes.every(
-            (action) => !action.logic.length && !action.parameters.some((p) => p.defaultValue)
+            (action) =>
+                !action.program && !action.prediction && !action.parameters.some((p) => p.defaultValue)
         );
     return { ir: sourceIr, constant } as CompiledView;
 });

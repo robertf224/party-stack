@@ -28,7 +28,7 @@ const ir: OntologyIR = {
             ],
         },
     ],
-    actionTypes: [{ name: "increment", displayName: "Increment", parameters: [], logic: [] }],
+    actionTypes: [{ name: "increment", displayName: "Increment", parameters: [] }],
 };
 
 /** Actual DO SQL and the normal HTTP protocol; no speculative server or accepted-write outbox. */

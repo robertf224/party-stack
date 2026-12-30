@@ -60,3 +60,5 @@ Use `instantiate(adapter, inputs)` in an action to issue an ontology reference w
 Use `once` for a single scheduled or query-triggered delivery. Durable action programs can branch with `when` and commit local edits and a continuation together with `atomic`. Programs and single deliveries use the same durable execution graph.
 
 Use `makeSalesforceAdapter` from `@party-stack/salesforce-ontology/connect` to share one connection across metadata discovery and data access. Discovery reuses each sObject describe within a read. The Salesforce client reports failed or incomplete Composite batches. Missing or hidden actions can still be absent.
+
+Regenerate definitions and client code for the updated action IR. Replace `logic` with `program: { kind: "atomic", edits }`. Ordinary actions and durable programs now share the same atomic block. Use `prediction` for distinct client edits, including actions implemented by an adapter. Owned backends never execute a prediction as the authoritative program.

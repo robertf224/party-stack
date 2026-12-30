@@ -1,4 +1,4 @@
-import { defineOntology, Expression, Type, ActionLogicStep } from "@party-stack/ontology-spec";
+import { defineOntology, Expression, Type, ObjectEdit } from "@party-stack/ontology-spec";
 
 const input = (name: string) => Expression.inputReference({ name });
 
@@ -30,16 +30,19 @@ export const ir = defineOntology({
                 { name: "id", displayName: "ID", type: Type.string({}), defaultValue: Expression.uuid({}) },
                 { name: "title", displayName: "Title", type: Type.string({}) },
             ],
-            logic: [
-                ActionLogicStep.createObject({
-                    objectType: "Todo",
-                    values: [
-                        { property: ["id"], value: input("id") },
-                        { property: ["title"], value: input("title") },
-                        { property: ["done"], value: Expression.literal({ value: false }) },
-                    ],
-                }),
-            ],
+            program: {
+                kind: "atomic",
+                edits: [
+                    ObjectEdit.createObject({
+                        objectType: "Todo",
+                        values: [
+                            { property: ["id"], value: input("id") },
+                            { property: ["title"], value: input("title") },
+                            { property: ["done"], value: Expression.literal({ value: false }) },
+                        ],
+                    }),
+                ],
+            },
         },
         {
             name: "setDone",
@@ -48,12 +51,15 @@ export const ir = defineOntology({
                 { name: "todo", displayName: "Todo", type: Type.objectReference({ objectType: "Todo" }) },
                 { name: "done", displayName: "Done", type: Type.boolean({}) },
             ],
-            logic: [
-                ActionLogicStep.updateObject({
-                    object: { name: "todo" },
-                    values: [{ property: ["done"], value: input("done") }],
-                }),
-            ],
+            program: {
+                kind: "atomic",
+                edits: [
+                    ObjectEdit.updateObject({
+                        object: { name: "todo" },
+                        values: [{ property: ["done"], value: input("done") }],
+                    }),
+                ],
+            },
         },
         {
             name: "deleteTodo",
@@ -61,7 +67,7 @@ export const ir = defineOntology({
             parameters: [
                 { name: "todo", displayName: "Todo", type: Type.objectReference({ objectType: "Todo" }) },
             ],
-            logic: [ActionLogicStep.deleteObject({ object: { name: "todo" } })],
+            program: { kind: "atomic", edits: [ObjectEdit.deleteObject({ object: { name: "todo" } })] },
         },
     ],
 });

@@ -40,7 +40,6 @@ const ir: OntologyIR = {
             name: "save",
             displayName: "Save",
             parameters: [property("edits", Type.unknown({}))],
-            logic: [],
         },
     ],
     objectTypes: [

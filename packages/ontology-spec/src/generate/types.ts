@@ -444,9 +444,9 @@ function addOntologyContextType(
 function addParameterTypes(
     aliases: Alias[],
     call: ActionTypeDef | FunctionDef,
+    action: boolean,
     context: Required<Pick<GenerateTypeContext, "objectTypes" | "inputAliases" | "names">>
 ): void {
-    const action = "logic" in call;
     const parameterType = (attachmentInputs: boolean) =>
         withWriter(
             Writers.objectType({
@@ -519,10 +519,10 @@ export function generateTypes(ir: OntologyIR, opts: GenerateTypesOpts = {}): str
                 isExported: true,
                 type: generateForTypeDef(action.returnType, { objectTypes, names }),
             });
-        addParameterTypes(aliases, action, { objectTypes, names, inputAliases });
+        addParameterTypes(aliases, action, true, { objectTypes, names, inputAliases });
     }
     for (const fn of ir.functions) {
-        addParameterTypes(aliases, fn, { objectTypes, names, inputAliases });
+        addParameterTypes(aliases, fn, false, { objectTypes, names, inputAliases });
         aliases.push({
             name: names.calls.get(fn)!.result,
             isExported: true,
