@@ -1,7 +1,20 @@
-import { analyzeDelivery, type DeliveryPlan, type DeliveryRequest, type Receiver } from "./delivery.js";
-import { actionParameters, inferredKey } from "./invocations.js";
-import { cloneDefinition } from "./ir/clone.js";
-import { atomicProgram, createFor, updateObject, deleteObject, type ObjectParameter } from "./program.js";
+import {
+    actionParameters,
+    inferredKey,
+    cloneDefinition,
+    type ObjectEdit,
+    type FieldDef,
+    type OntologyIR,
+    type OntologyDefinition,
+} from "@party-stack/ontology-spec";
+import {
+    atomicProgram,
+    caseArgs,
+    createFor,
+    updateObject,
+    deleteObject,
+    type ObjectParameter,
+} from "@party-stack/ontology-spec/program";
 import {
     compileQuery,
     inputReferences,
@@ -12,12 +25,11 @@ import {
     type TypedQuery,
     type Operand,
     type Ref,
-} from "./query/typed.js";
-import { resolveType } from "./utils/types.js";
-import type { TypedOntology, Value } from "./author.js";
-import type { ObjectEdit, FieldDef, OntologyIR } from "./ir/index.js";
-import type { OntologyDefinition } from "./model.js";
-import type { timestamp } from "./utils/values.js";
+} from "@party-stack/ontology-spec/query";
+import { resolveType } from "@party-stack/ontology-spec/utils";
+import { analyzeDelivery, type DeliveryPlan, type DeliveryRequest, type Receiver } from "./compiler.js";
+import type { TypedOntology, Value } from "@party-stack/ontology-spec/author";
+import type { timestamp } from "@party-stack/ontology-spec/values";
 
 type Actions<O extends OntologyDefinition> = O["actionTypes"];
 type Functions<O extends OntologyDefinition> = O["functions"];
@@ -45,12 +57,17 @@ type ParametersRef<O extends OntologyDefinition, P, Targets> = Ref<P> & {
         ? ObjectParameter<Schemas<O>[Targets[K]]>
         : unknown;
 };
+type CaseBranch = { readonly when: Operand<boolean, "row">; readonly then: () => void };
+type CaseElse = { readonly else: () => void };
 export interface ProgramScope<O extends OntologyDefinition, P, Targets = {}> {
     readonly query: QueryBuilder<O>;
     readonly parameters: ParametersRef<O, P, Targets>;
-    /** Branch on a typed expression. Both callbacks describe the graph at
-     * build time. Only the chosen path runs, and both paths rejoin here. */
-    when(this: void, condition: Operand<boolean, "row">, yes: () => void, no?: () => void): void;
+    /** Execute the first matching branch, like the query expression.
+     * Every callback describes instructions at build time. */
+    caseWhen(
+        this: void,
+        ...branches: [CaseBranch, ...CaseBranch[]] | [CaseBranch, ...CaseBranch[], CaseElse]
+    ): void;
     /** Commit these ordinary action edits and the continuation in one
      * transaction. Only the authoring callback runs outside that transaction. */
     atomic(this: void, edits: (tx: Edits<O>) => readonly ObjectEdit[]): void;
@@ -119,7 +136,7 @@ export function buildProgram<O extends OntologyDefinition, P, Targets = {}>(
     // even for many successive conditionals.
     const receivers: Record<string, Receiver> = {};
     type Node = { -readonly [K in keyof Receiver]: Receiver[K] };
-    type Edge = { node: Node; key: "then" | "otherwise" | "each" };
+    type Edge = { node: Node; key: "after" | "otherwise" | "each" };
     let tails: Edge[] = [];
     let count = 0;
     function streaming(name: string) {
@@ -135,20 +152,24 @@ export function buildProgram<O extends OntologyDefinition, P, Targets = {}>(
         const node: Node = { request, ...(save && { save: name }) };
         receivers[name] = node;
         for (const { node, key } of tails) node[key] = name;
-        tails = [{ node, key: "then" }];
+        tails = [{ node, key: "after" }];
         return node;
     }
     let editing = false;
     const result = body({
         parameters: inputReferences<P>(parameters.map((p) => p.name)) as ParametersRef<O, P, Targets>,
         query: queryBuilder<O>(),
-        when(condition, yes, no) {
-            const node = emit({ kind: "if", condition: lower(condition) });
-            yes();
-            const positive = tails;
-            tails = [{ node, key: "otherwise" }];
-            no?.();
-            tails.push(...positive);
+        caseWhen(...args) {
+            const { branches, otherwise } = caseArgs<CaseBranch, CaseElse>(args, "caseWhen");
+            const joined: Edge[] = [];
+            for (const branch of branches) {
+                const node = emit({ kind: "if", condition: lower(branch.when) });
+                branch.then();
+                joined.push(...tails);
+                tails = [{ node, key: "otherwise" }];
+            }
+            otherwise?.else();
+            tails.push(...joined);
         },
         atomic(edits) {
             if (editing) throw new TypeError("Nested atomic blocks are not supported.");

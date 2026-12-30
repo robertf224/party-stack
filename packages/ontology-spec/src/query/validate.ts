@@ -140,6 +140,13 @@ export function analyzeQueryDocument(
         const key = object?.properties.find((p) => p.name === object.primaryKey)?.type;
         return key ? identity(key, new Set([...seen, resolved.value.objectType])) : unknown;
     };
+    // Numeric literals and arithmetic have type double. Remember expressions
+    // known to be integral so that a list index can use e.g. offset + 1.
+    const integral = new WeakSet<Expression>();
+    const isIndex = (e: Expression, type: TypeDef) =>
+        e.kind === "literal"
+            ? Number.isSafeInteger(e.value.value)
+            : integral.has(e) || ["integer", "unknown"].includes(identity(type).kind);
     const isNumeric = (type: TypeDef) =>
         ["integer", "float", "double", "unknown"].includes(identity(type).kind);
     const same = (a: TypeDef, b: TypeDef): boolean => {
@@ -423,6 +430,15 @@ export function analyzeQueryDocument(
             default: {
                 const left = resolve(child(e.value.left, "left"));
                 const right = resolve(child(e.value.right, "right"));
+                if (e.kind === "elementAt") {
+                    if (!isIndex(e.value.right, right)) issue("elementAt requires an integer index.", path);
+                    if (left.kind !== "list") {
+                        if (left.kind !== "unknown") issue("elementAt requires a list.", path);
+                        return unknown;
+                    }
+                    const item = left.value.elementType;
+                    return item.kind === "optional" ? item : Type.optional(item);
+                }
                 if (e.kind === "in" || e.kind === "contains") {
                     const list = e.kind === "in" ? right : left;
                     const item = e.kind === "in" ? left : right;
@@ -436,6 +452,12 @@ export function analyzeQueryDocument(
                 } else if (["add", "subtract", "multiply", "divide"].includes(e.kind)) {
                     if (!isNumeric(left) || !isNumeric(right))
                         issue("Arithmetic requires numeric operands.", path);
+                    else if (
+                        e.kind !== "divide" &&
+                        isIndex(e.value.left, left) &&
+                        isIndex(e.value.right, right)
+                    )
+                        integral.add(e);
                     return Type.double({});
                 } else {
                     if (

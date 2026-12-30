@@ -82,11 +82,22 @@ The action callback infers its type from the object declaration. Elsewhere, spec
 for a branded key. Schema assembly checks it.
 
 Programs compile to an atomic block of object edits. The callback supplies `createObject`
-and `objectReference`. Import `updateObject`, `deleteObject` and `when` from the program entry.
-Use `caseWhen` to choose a value and `when` to choose a group of edits. For example,
-`when(remove, () => [deleteObject(task)], () => [updateObject(task, { done: true })])`
-evaluates `remove` once. Only the selected branch runs, in the same transaction as
-the surrounding edits. Omit the third argument to make the false branch a no-op.
+and `objectReference`. Import `updateObject`, `deleteObject` and `caseWhen` from
+`@party-stack/ontology-spec/program` to choose a group of edits.
+
+```ts
+caseWhen(
+    { when: remove, then: () => [deleteObject(task)] },
+    { else: () => [updateObject(task, { done: true })] }
+);
+```
+
+The first matching branch runs in the same transaction as the surrounding
+edits. Omit `{ else }` to perform no edits when no condition matches.
+The query entry point exports a separate `caseWhen` for choosing a value.
+The [workflows library](../workflows/README.md) uses the same branch syntax
+for sequences of operations across transactions.
+
 An owned backend executes `program`. A replica uses `prediction` when present and
 otherwise uses `program`. Supply a separate prediction for an externally implemented
 action or when the server does more than the client can predict. To disable speculative edits for one action, return `[]` from its `prediction`. Policy projection publishes only visible

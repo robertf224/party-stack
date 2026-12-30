@@ -31,7 +31,7 @@ export const deadlineQueue = Effect.fnUntraced(function* <S extends { managedAt?
         scheduler.register(name, {
             next,
             runDue: Effect.gen(function* () {
-                // Even a continuation immediately ready at the next step gets
+                // Even a receiver that immediately schedules another delivery gets
                 // a finite budget. A separate ready owner gets its turn first.
                 let budget = 32;
                 do {

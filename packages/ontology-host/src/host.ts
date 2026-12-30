@@ -47,9 +47,9 @@ import {
     type DispatchHttp,
     type EgressCheck,
 } from "./egress.js";
-import { installedOntologies } from "./installedOntologies.js";
 import { makeInstances } from "./instances.js";
 import { isolatedJavaScript } from "./isolated.js";
+import { moduleBindings } from "./moduleBindings.js";
 import { bindParameters, type ReadInputs, type Arguments } from "./parameters.js";
 import { makeParentObject, type ReferenceGrant } from "./parentObject.js";
 import { describePlan, type DeploymentPlan } from "./plan.js";
@@ -293,7 +293,7 @@ export const makeHost = Effect.fn("Host.make")(function* <C = never>(
         externalFunctions,
         externalActions,
     };
-    const extensions = installedOntologies(catalog, !!platform.executor);
+    const modules = moduleBindings(catalog, !!platform.executor);
     const loadAdapter = makeAdapterLoader(execution.loadJavaScript);
     const planned = new WeakMap<DeploymentPlan, ReleaseGraph>();
     const prepare = Effect.fnUntraced(function* (
@@ -326,14 +326,14 @@ export const makeHost = Effect.fn("Host.make")(function* <C = never>(
                     );
                 yield* checkInstallation(manifest, installedBy);
             }
-            if (node.implementation.kind === "installed") {
-                if (!platform.executor || installedBy === undefined)
-                    return yield* failure(
-                        "InvalidConfiguration",
-                        "An installed ontology needs an authenticated installer and isolated executor."
-                    );
-                continue;
-            }
+            if (
+                (!platform.executor || installedBy === undefined) &&
+                Object.values(node.imports).some((edge) => edge.module)
+            )
+                return yield* failure(
+                    "InvalidConfiguration",
+                    "Module references require an authenticated installer and isolated executor."
+                );
             if (node.implementation.kind !== "adapter") continue;
             if ("artifact" in node.implementation) {
                 if (!execution.loadJavaScript)
@@ -388,7 +388,7 @@ export const makeHost = Effect.fn("Host.make")(function* <C = never>(
         target?: InstallationTarget
     ) {
         const { graph, pins, egress } = yield* prepare(input, installedBy);
-        const approval = yield* extensions.approve(graph, target, installedBy);
+        const approval = yield* modules.approve(graph, target, installedBy);
         for (const release of Object.values(graph.releases)) yield* preflightRelease(release, execution);
         const { previous, result } = yield* catalog.preview(name, graph, pins, egress, installedBy, approval);
         const old = previous ? yield* catalog.resolve(previous.release) : undefined;
@@ -437,7 +437,7 @@ export const makeHost = Effect.fn("Host.make")(function* <C = never>(
             return yield* failure("ViewReplaced", "The target changed.");
         if (candidate) yield* authorize(candidate, "deploy");
         const { graph, pins, egress } = yield* prepare(direct?.graph ?? input, installedBy);
-        if (!candidate) yield* extensions.approve(graph);
+        if (!candidate) yield* modules.approve(graph);
         for (const bundle of Object.values(graph.releases)) yield* resolveRelease(bundle, execution);
         for (const { implementation } of Object.values(graph.nodes))
             if (implementation.kind === "adapter" && "artifact" in implementation)
@@ -474,6 +474,26 @@ export const makeHost = Effect.fn("Host.make")(function* <C = never>(
         BackendError,
         Scope.Scope
     > {
+        // Link an unresolved import before opening the provider. All backends
+        // use the regular opener. The caller's admission and the provider's
+        // generation must both remain valid for every operation.
+        const origin = path;
+        const imported = !Object.hasOwn(path.graph.nodes, path.node);
+        if (imported) {
+            const access = catalog
+                .check(path.deployment)
+                .pipe(Effect.andThen(path.parentAccess ?? Effect.void));
+            yield* access;
+            const linked = yield* modules.load(path.deployment, path.graph, path.node, path.args?.values);
+            path = {
+                ...path,
+                ...linked,
+                node: linked.graph.root,
+                enclosing: undefined,
+                lock: yield* RcMap.get(locks, linked.deployment.name),
+                parentAccess: access,
+            };
+        }
         const { graph, deployment, principal, lock } = path;
         const node = graph.nodes[path.node]!;
         const ir = nodeOntology(graph, node);
@@ -515,7 +535,11 @@ export const makeHost = Effect.fn("Host.make")(function* <C = never>(
         });
         // Each path belongs to one generation. Fence it once per operation,
         // then verify the whole chain of grants in the same admission.
-        const check = catalog.check(deployment).pipe(Effect.andThen(access));
+        // A revoked module pin is indistinguishable from an absent resource.
+        // Check its issuing grant before disclosing the provider generation.
+        const check = imported
+            ? access.pipe(Effect.andThen(catalog.check(deployment)))
+            : catalog.check(deployment).pipe(Effect.andThen(access));
         yield* check;
         const childPath = (target: string): Path => ({
             graph,
@@ -556,7 +580,7 @@ export const makeHost = Effect.fn("Host.make")(function* <C = never>(
         for (const [slot, edge] of Object.entries(node.imports)) {
             if (impl.kind === "composed" || impl.kind === "upstream") continue;
             const dependency = graph.nodes[edge.target]!;
-            const contract = { contractId: edge.contract, version: dependency.version };
+            const contract = { contractId: edge.contract, version: dependency?.version };
             if (edge.reference) {
                 // The worker still needs to check its version and schema. Only a
                 // readable row can identify the instance and grant access.
@@ -647,16 +671,17 @@ export const makeHost = Effect.fn("Host.make")(function* <C = never>(
             upstreamFollow = composed.follow;
             upstreamEgress = composed.egress;
         } else if (
-            (impl.kind === "installed" || (impl.kind === "adapter" && (impl.dynamic || params))) &&
+            impl.kind === "adapter" &&
+            (impl.dynamic || params || imported) &&
             path.issuers &&
             !path.detached
         ) {
             // A referenced instance can own subscriptions and a request budget. Give
             // all borrowers of this exact authorized instance one scoped activation.
             const shared = yield* referenceInstances.get({
-                deployment,
+                deployment: origin.deployment,
                 principal: actor,
-                node: path.node,
+                node: origin.node,
                 inherited: owner,
                 storageOwner: partition.owner,
                 reference,
@@ -668,26 +693,6 @@ export const makeHost = Effect.fn("Host.make")(function* <C = never>(
             upstreamFollow = shared.follow;
             upstreamEgress = shared.view.egress;
             yield* check;
-        } else if (impl.kind === "installed") {
-            // A deployment reference selects a reviewed implementation. Enter
-            // its graph through the same opener as a fixed implementation.
-            // Only declared parameters bind, so the selector remains private.
-            const selected = yield* extensions.load(deployment, path.node, params?.data.deployment);
-            return yield* open({
-                ...selected,
-                node: selected.graph.root,
-                lock: yield* RcMap.get(locks, selected.deployment.name),
-                principal: actor,
-                parentAccess: check,
-                detached: true,
-                grant: path.grant,
-                args: path.args,
-                reference,
-                inherited: owner,
-                // A separately installed owned package gets its own physical
-                // owner, as if the reference led directly to an isolated node.
-                storageOwner: owner,
-            });
         } else if (impl.kind === "adapter") {
             let factory: BackendAdapter["open"];
             if ("artifact" in impl) factory = yield* loadAdapter(graph, impl);
@@ -755,7 +760,7 @@ export const makeHost = Effect.fn("Host.make")(function* <C = never>(
                             lock.read(active.pipe(Effect.andThen(work)), true);
                         const installed = yield* activateModule(bundle, {
                             ...execution,
-                            instanceParameters: extensions.parameters(deployment, graph, node),
+                            instanceParameters: modules.parameters(deployment, graph, node),
                             history: impl.storage === "memory" ? { maxCommits: 0 } : impl.history,
                             expected: current ? revisionGuard(current) : null,
                             installation: {

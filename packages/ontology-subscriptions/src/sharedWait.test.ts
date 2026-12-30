@@ -6,14 +6,15 @@ import {
     type QueryMaintenance,
 } from "@party-stack/ontology-backend/owned";
 import { CurrentUser } from "@party-stack/ontology-backend/policy";
-import { schema as s, program as workflow } from "@party-stack/ontology-spec";
+import { schema as s } from "@party-stack/ontology-spec";
 import { and, eq, lte, now } from "@party-stack/ontology-spec/query";
 import { Runtime } from "@party-stack/runtime";
+import { program as workflow, compileWorkflow } from "@party-stack/workflows";
 import { Effect, Exit, Scope } from "effect";
 import { TestClock } from "effect/testing";
 import { Temporal } from "temporal-polyfill";
 import { fixture } from "./fixture.js";
-import { useProgram as activateWorkflows } from "./testProgram.js";
+import { activateDeliveries } from "./receivers.js";
 
 const ir = s.ontology({
     id: "maintenance",
@@ -47,7 +48,7 @@ const setup = Effect.gen(function* () {
         const runtime = yield* open;
         return yield* Effect.gen(function* () {
             const owner = yield* makeOwnedBackend({ ir, history: { maxCommits: 0 } });
-            const runner = yield* activateWorkflows({
+            const { runner } = yield* activateDeliveries({
                 owner,
                 ir,
                 identity: "maintenance",
@@ -85,7 +86,7 @@ const setup = Effect.gen(function* () {
             yield* runtime.scheduler.start;
             const submit = (id: string, user: string | number = "alice", gate = "a", timeoutMs?: number) =>
                 runner
-                    .start(approval(timeoutMs), { id, parameters: { gate, label: id } })
+                    .start(compileWorkflow(ir, approval(timeoutMs)), { id, parameters: { gate, label: id } })
                     .pipe(Effect.provideService(CurrentUser, user));
             const set = (enabled: boolean, at = 0, id = "a") =>
                 owner.storage.transaction((tx) =>

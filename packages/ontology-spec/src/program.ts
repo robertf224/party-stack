@@ -1,9 +1,11 @@
 import { ObjectEdit } from "./ir/generated/builders.js";
 import { lookup as readReference } from "./query/ir.js";
 import {
-    caseWhen,
+    caseWhen as selectValue,
+    caseArgs,
     eq,
     refOf,
+    declarationOf,
     exprIr,
     lower,
     projectRecord,
@@ -12,6 +14,7 @@ import {
     type Operand,
     type Ref,
 } from "./query/typed.js";
+export { caseArgs };
 import type { ObjectSchema, Shape } from "./author.js";
 import type { AtomicProgram } from "./ir/generated/types.js";
 
@@ -24,18 +27,22 @@ export function atomicProgram(edits: readonly ObjectEdit[]): AtomicProgram {
 
 /** Build both branches once. At execution the same boolean expression as
  * CASE chooses one group of edits, evaluated in the enclosing transaction. */
-export function when(
-    condition: Operand<boolean, "row">,
-    yes: () => readonly ObjectEdit[],
-    no?: () => readonly ObjectEdit[]
-) {
-    return ObjectEdit.if({ condition: lower(condition), then: [...yes()], else: no ? [...no()] : [] });
+type Branch = { readonly when: Operand<boolean, "row">; readonly then: () => readonly ObjectEdit[] };
+type Default = { readonly else: () => readonly ObjectEdit[] };
+export function caseWhen(...args: [Branch, ...Branch[]] | [Branch, ...Branch[], Default]): ObjectEdit {
+    const { branches, otherwise } = caseArgs<Branch, Default>(args, "caseWhen");
+    let edits = [...(otherwise?.else() ?? [])];
+    for (let i = branches.length - 1; i >= 0; i--) {
+        const branch = branches[i]!;
+        edits = [ObjectEdit.if({ condition: lower(branch.when), then: [...branch.then()], else: edits })];
+    }
+    return edits[0]!;
 }
 
-/** A receiving action exchanges its one-use token for the next
- * subscription. The final event clears the optional owner property. */
-export const continueDelivery = (token: Expr<string | undefined, "row">) =>
-    caseWhen({ when: eq(token, null), then: null }, { else: subscribe(token) });
+/** Store the subscription proposed by the receiving action in this transaction.
+ * The final event clears the optional owner property. */
+export const continueDelivery = (actionType: Expr<string | undefined, "row">) =>
+    selectValue({ when: eq(actionType, null), then: null }, { else: subscribe(actionType) });
 
 declare const target: unique symbol;
 /** A parameter identifying an object. Its primary key is the only serialized value. */
@@ -68,7 +75,7 @@ function reference(input: Input<ObjectSchema>) {
 export function lookup<D extends ObjectSchema>(
     input: Input<D> | (Ref<unknown> & UserReference<D>)
 ): Ref<Shape<D["fields"]>> {
-    return refOf(readReference(input[exprIr]));
+    return refOf(readReference(input[exprIr]), undefined, declarationOf(input)?.lookupFields);
 }
 function assignments(fields: Record<string, unknown>) {
     return projectRecord([], () => fields).value.fields.map(({ name, value }) => ({

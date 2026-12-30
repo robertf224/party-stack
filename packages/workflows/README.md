@@ -33,15 +33,36 @@ const app = implementation(ontology, {
 const activity = jobs.activity(app);
 ```
 
-Package the implementation with the ordinary module builder. The authoring compiler lowers each body to subscription bindings. A release carries those bindings, typed private state, private receiver actions and a read projection. The host needs no workflow installation hook. Each delivery checks the submitting user's current access. The activity projection shows only that user's runs. A failed permission check can therefore prevent a later action from running.
+## What ships in a release
 
-A committed start and its private acceptance record share a transaction. Each `WorkflowRun` owns a single private `next` subscription. On a time boundary, a change to the waiting query or an expired lease, the delivery engine checks the current handle and version under the owner lock. A claim advances the private version without rewriting the application object. A worker taking over an expired lease replaces the handle before dispatch. The module records `running` when an external call or action is dispatched. Finishing clears the property. The handle holds a private checkpoint with its binding, the values needed by later requests and any outstanding dispatch receipt. There is no independent workflow wake. The workflow module creates or replaces its own subscription via `continueDelivery(resumeToken)`. The token is valid only in the transaction of the receiving action.
+Package `app` with the ordinary module builder. The workflow callback runs at build time. For the example above, the compiler produces two private actions. The start expression subscribes to a one-minute delay with `id` as an input. The delay's receipt selects the second action, which submits `remind({ id })`. Its receipt finishes the run. The start receipt is available immediately after acceptance.
 
-An application can use `programAction` to choose its own owner and policies. Both lifecycle actions accept an optional, single-use `resumeToken` and write `next: continueDelivery(resumeToken)`. The helper compiles to an ordinary `caseWhen` expression that calls `subscribe` when a token is present and clears the property on completion. The writer validates the token against the current private action and schedules the wake when the owner commits. Exporting an action that removes the owner or clears the property retires the continuation in that same transaction. A late reply cannot restart the program. An external operation already sent can still take effect. The default workflow module exposes read access only. See the [reminder example](../ontology-host/src/atomic.test.ts).
+The workflows package owns the control flow, the `WorkflowRun` schema, the actions that record progress, and the activity query. The host delivers one private request at a time. It evaluates a checked expression against the request's inputs and reply, then commits the selected subscription or terminal result. It never loads this package to resume a run. The release contains no instruction pointer, branch table, or loop operator.
 
-An application that needs the final output can set `receive.completed` to a private action name. Declare a `result` struct parameter on that action. The release checks every terminal branch against the struct. On success, the action saves the projected result in the transaction that clears the subscription. The public start receipt still contains just the run ID. See the [completion example](../ontology-host/src/completion.test.ts).
+## Decisions and iteration
 
-Use `when(condition, yes, no?)` for branches. Both callbacks describe instructions at build time. Only one path executes. A result is available after a join only if every incoming path provides it.
+Use `caseWhen` for the first matching branch. The callbacks describe operations at build time. A receipt can choose the next action directly, without a separate delivery to evaluate the condition. A value used after a branch must be available on every path to that point.
+
+```ts
+caseWhen(
+    { when: eq(parameters.priority, "urgent"), then: () => sleep(1_000) },
+    { when: eq(parameters.priority, "normal"), then: () => sleep(60_000) },
+    { else: () => sleep(300_000) }
+);
+applyAction("remind", { id: parameters.id });
+```
+
+`forEach` reads one authorized snapshot. The compiler turns the loop into ordinary messages containing the selected rows, an index, and the values needed by later operations. After an item, a `CASE` expression compares the next index with the list length. It passes the next row to the body or continues after the loop. An empty snapshot goes straight to the continuation. Select only the columns you need and bound large queries, since the open loop carries its rows through every delivery.
+
+## Ownership and recovery
+
+The submitting user owns the run. The activity query shows that user's runs. Later domain requests use the user's current access, so a permission change can prevent a later action from running.
+
+Acceptance and creation of the private `WorkflowRun` share a transaction. The run owns a single private `next` subscription. A timer, query change, or expired delivery lease can wake it. The delivery service checks that the owner still holds the same subscription before committing a reply. Replacing or removing the property retires the old subscription transactionally. An obsolete reply cannot revive a run, although an external operation already sent can still take effect.
+
+To choose a different owner or policy, use `programAction`. Its accepted and changed actions take an optional `delivery` parameter naming the proposed private action and assign `next: continueDelivery(delivery)`. This helper creates a subscription from the current private delivery or clears the property on completion. The receiving transaction validates the value and schedules the next wake when it commits. The default workflow module exports read access only. See the [reminder example](../ontology-host/src/atomic.test.ts).
+
+An application that needs the final output can set `receive.completed` to a private action name. Declare a `result` struct parameter on that action. The release checks every terminal branch against the struct. On success, the action saves the projected result in the transaction that clears the subscription. See the [completion example](../ontology-host/src/completion.test.ts).
 
 Use `atomic(({ createObject, updateObject, deleteObject }) => […])` to commit local object edits with the next checkpoint. The implementation must still match the installed program and the submitter must still be allowed to run the original action. A rejected edit rolls back the entire block. A wait or network call belongs outside the transaction. See the [review example](../ontology-host/src/atomic.test.ts).
 

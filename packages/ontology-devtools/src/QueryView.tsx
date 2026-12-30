@@ -36,6 +36,7 @@ const operators = {
     gte: "≥",
     in: "in",
     contains: "contains",
+    elementAt: "at",
     like: "matches",
     ilike: "matches (ignore case)",
     add: "+",

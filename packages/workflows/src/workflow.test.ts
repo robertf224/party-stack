@@ -36,8 +36,8 @@ test("workflow authoring compiles to portable data without runtime registrations
     });
     const release = decodeRelease(encodeRelease(buildModule(pkg)));
     const ref = release.manifest.implementation.actionTypes?.start;
-    expect(ref?.kind).toBe("program");
-    if (ref?.kind !== "program") throw new Error("missing program");
+    expect(ref?.kind).toBe("private");
+    if (ref?.kind !== "private") throw new Error("missing program");
     expect(readActivity(release.artifacts[ref.activity]!)).toMatchObject({
         name: "workflows",
         receive: { accepted: "accept", changed: "progress" },

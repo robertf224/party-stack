@@ -64,6 +64,7 @@ export function analyzeActionAccess(
             case "gte":
             case "in":
             case "contains":
+            case "elementAt":
             case "like":
             case "ilike":
             case "add":

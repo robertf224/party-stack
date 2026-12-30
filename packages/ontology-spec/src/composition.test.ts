@@ -4,7 +4,6 @@ import { createOntology } from "./program.js";
 import { exprIr } from "./query/typed.js";
 import {
     implementation,
-    installedOntology,
     adapter,
     exportedOntology,
     provide,
@@ -253,23 +252,6 @@ it("instance arguments follow the adapter through a cache and exclude fixed bind
     createOntology(data, { api, server: 7 });
     // @ts-expect-error An arbitrary URL grants no access.
     createOntology(remote, { api: "https://public.example", server: "test" });
-});
-
-it("createOntology requires the reviewed deployment and its exact runtime inputs", () => {
-    const imports = { api: s.egressReference(), version: s.string() };
-    const provider = installedOntology(home, { imports });
-    const api = { egress: "account" } as const;
-    const deployment = { name: "supplier", release: "release", generation: 1 };
-    const ref = createOntology(provider, { deployment, api, version: "v1" });
-    expectTypeOf(ref).toEqualTypeOf(createOntology(home));
-    // @ts-expect-error An approved deployment is required.
-    createOntology(provider, { api, version: "v1" });
-    // @ts-expect-error Release coordinates alone do not identify an approved generation.
-    createOntology(provider, { api, version: "v1", deployment: { name: "supplier", release: "release" } });
-    // @ts-expect-error Caller data cannot replace approval coordinates.
-    expect(() => installedOntology(home, { imports: { deployment: s.string() } })).toThrow(/deployment/);
-    // @ts-expect-error Supplying an extra grant is an error even when the origin is known.
-    createOntology(provider, { deployment, api, version: "v1", other: api });
 });
 
 it("functions and actions receive only their declared runtime grants", () => {

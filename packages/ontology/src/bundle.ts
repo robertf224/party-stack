@@ -367,7 +367,12 @@ const packageNode = Effect.fnUntraced(function* (
     if (input.bindings) {
         const bindings: Record<string, ModuleBinding> = Object.create(null);
         for (const [slot, provider] of Object.entries(input.bindings)) {
-            if ("origin" in provider || "lexical" in provider || "manifest" in provider) {
+            if (
+                "origin" in provider ||
+                "lexical" in provider ||
+                "manifest" in provider ||
+                "signature" in provider
+            ) {
                 bindings[slot] = provider;
                 continue;
             }
@@ -444,7 +449,6 @@ export const bundleModule = Effect.fn("Module.bundle")(function* (entry: string)
     if (
         !("ontology" in input) ||
         "adapter" in input ||
-        "installed" in input ||
         "parameters" in input ||
         "upstream" in input ||
         "compose" in input
@@ -470,7 +474,6 @@ export const bundleDeployment = Effect.fn("Module.package")(function* (
         "release" in input ||
         "compose" in input ||
         "adapter" in input ||
-        "installed" in input ||
         "parameters" in input ||
         "upstream" in input ||
         "storage" in input

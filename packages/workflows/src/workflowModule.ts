@@ -1,13 +1,9 @@
-import {
-    deliveryFields as properties,
-    programAction,
-    implementation,
-    schema as s,
-} from "@party-stack/ontology-spec";
+import { implementation, schema as s } from "@party-stack/ontology-spec";
 import { continueDelivery, updateObject } from "@party-stack/ontology-spec/program";
 import { user, eq, field, selectField, sub } from "@party-stack/ontology-spec/query/ir";
 import { module } from "@party-stack/ontology-storage/module";
-import { contract, workflowActivity } from "./workflowOntology.js";
+import { programAction } from "./programAction.js";
+import { contract, workflowActivity, properties } from "./workflowOntology.js";
 
 /** A committed start. Query the activity export for the outcome. */
 export const workflowRun = () => s.struct({ runId: s.string() });
@@ -15,7 +11,7 @@ export const workflowRun = () => s.struct({ runId: s.string() });
 // The application decides which fields and which viewers get an activity
 // feed. Neither the host nor the delivery queue knows about WorkflowRun.
 const fields = Object.keys(properties) as (keyof typeof properties)[];
-const event = { ...properties, resumeToken: s.optional(s.string()) };
+const event = { ...properties, delivery: s.optional(s.string()) };
 const record = { ...properties, next: s.optional(s.subscription()) };
 const ontology = s.ontology({
     ...contract,
@@ -23,14 +19,14 @@ const ontology = s.ontology({
     actionTypes: ({ createObject, objectReference }) => ({
         accept: s.actionType({
             parameters: event,
-            program: ({ resumeToken, ...fields }) => [
-                createObject("WorkflowRun", { ...fields, next: continueDelivery(resumeToken) }),
+            program: ({ delivery, ...fields }) => [
+                createObject("WorkflowRun", { ...fields, next: continueDelivery(delivery) }),
             ],
         }),
         progress: s.actionType({
             parameters: { ...event, id: objectReference("WorkflowRun") },
-            program: ({ id, resumeToken, ...changes }) => [
-                updateObject(id, { ...changes, next: continueDelivery(resumeToken) }),
+            program: ({ id, delivery, ...changes }) => [
+                updateObject(id, { ...changes, next: continueDelivery(delivery) }),
             ],
         }),
     }),

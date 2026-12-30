@@ -1,6 +1,6 @@
 import { it } from "@effect/vitest";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
-import { exportedOntology, programAction, implementation, schema as s } from "@party-stack/ontology-spec";
+import { exportedOntology, implementation, schema as s } from "@party-stack/ontology-spec";
 import { continueDelivery, deleteObject, lookup, updateObject } from "@party-stack/ontology-spec/program";
 import {
     and,
@@ -15,7 +15,7 @@ import {
 } from "@party-stack/ontology-spec/query/ir";
 import { build, decodeGraph, encodeGraph } from "@party-stack/ontology-storage/module";
 import { MemoryRuntime, Platform } from "@party-stack/runtime";
-import { workflow, workflowRun, workflowOntology } from "@party-stack/workflows";
+import { programAction, workflow, workflowRun, workflowOntology } from "@party-stack/workflows";
 import { Effect } from "effect";
 import { TestClock } from "effect/testing";
 import { authenticatedHost, session } from "./installation.fixture.js";
@@ -205,14 +205,14 @@ it("rejects invalid edit targets, property types and effects while authoring", (
     ).toThrow(/Only object edits/);
 });
 
-// This module has no workflow dependency and can choose its own public
-// operations. There is no privileged cancellation API.
+// This module uses the workflow builder with its own private state and
+// public operations. There is no privileged cancellation API.
 const reminder = {
     id: s.string(),
     requestedBy: s.optional(s.string()),
     status: s.string(),
 };
-const event = { ...reminder, resumeToken: s.optional(s.string()) };
+const event = { ...reminder, delivery: s.optional(s.string()) };
 const record = { ...reminder, next: s.optional(s.subscription()) };
 const reminders = s.ontology({
     id: "reminders",
@@ -221,14 +221,14 @@ const reminders = s.ontology({
     actionTypes: ({ createObject, objectReference }) => ({
         add: s.actionType({
             parameters: event,
-            program: ({ resumeToken, ...fields }) => [
-                createObject("Reminder", { ...fields, next: continueDelivery(resumeToken) }),
+            program: ({ delivery, ...fields }) => [
+                createObject("Reminder", { ...fields, next: continueDelivery(delivery) }),
             ],
         }),
         update: s.actionType({
             parameters: { ...event, id: objectReference("Reminder") },
-            program: ({ id, resumeToken, ...values }) => [
-                updateObject(id, { ...values, next: continueDelivery(resumeToken) }),
+            program: ({ id, delivery, ...values }) => [
+                updateObject(id, { ...values, next: continueDelivery(delivery) }),
             ],
         }),
         discard: s.actionType({

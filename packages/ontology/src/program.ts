@@ -1,6 +1,6 @@
 export {
     lookup,
-    when,
+    caseWhen,
     subscribe,
     continueDelivery,
     createOntology,

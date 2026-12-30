@@ -1,11 +1,12 @@
 import {
-    deliveryFields as properties,
+    deliveryFields,
     moduleOutput,
     schema as s,
     type ModuleProvider,
     type ObjectOf,
 } from "@party-stack/ontology-spec";
 
+export const properties = { ...deliveryFields, step: s.integer(), steps: s.integer() };
 export const contract = {
     id: "party-stack.workflow",
     user: s.string(),

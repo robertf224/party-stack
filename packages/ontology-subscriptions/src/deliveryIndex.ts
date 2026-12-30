@@ -58,7 +58,7 @@ const invalid = () =>
         message: "The continuation and its subscription must be committed together.",
     });
 
-/** Index the next activation of a single delivery or a longer program.
+/** Index one pending delivery per subscription.
  * Invalidations never need the recipient's data. Only a transaction writing
  * the owner itself can remove or replace the corresponding handle. */
 export const deliveryIndex = Effect.fnUntraced(function* <T = never>(
@@ -175,12 +175,12 @@ export const deliveryIndex = Effect.fnUntraced(function* <T = never>(
         yield* scheduler.refresh;
         return { subscriptionId };
     });
-    // The private action receives a single-use definition. The writer
-    // retains the grant, plan and checkpoint inside this transaction.
+    // A name is not authority. Only the receiving action can store this
+    // subscription, on the declared owner and in the issuing transaction.
     interface Permit {
         readonly id: string;
         readonly operation: string;
-        readonly token: string;
+        readonly actionType: string;
         readonly pending: Pending<T>;
         closed?: boolean;
         issued?: string;
@@ -199,7 +199,7 @@ export const deliveryIndex = Effect.fnUntraced(function* <T = never>(
                         !permit ||
                         permit.closed ||
                         permit.operation !== operation ||
-                        permit.token !== definition ||
+                        permit.actionType !== definition ||
                         permit.issued
                     )
                         return yield* invalid();
@@ -243,11 +243,12 @@ export const deliveryIndex = Effect.fnUntraced(function* <T = never>(
     const issue = Effect.fnUntraced(function* (
         id: string,
         pending: Pending<T>,
-        deliver: (token: string, operation: string) => Effect.Effect<void, BackendError>
+        actionType: string,
+        deliver: (actionType: string, operation: string) => Effect.Effect<void, BackendError>
     ) {
         if (!manage || (yield* transactionMode(tables)) !== "readwrite") return yield* invalid();
-        const permit: Permit = { id, pending, operation: crypto.randomUUID(), token: crypto.randomUUID() };
-        yield* deliver(permit.token, permit.operation).pipe(
+        const permit: Permit = { id, pending, operation: crypto.randomUUID(), actionType };
+        yield* deliver(permit.actionType, permit.operation).pipe(
             Effect.provideService(grant, permit),
             Effect.ensuring(
                 Effect.sync(() => {

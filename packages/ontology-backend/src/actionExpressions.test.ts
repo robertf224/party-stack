@@ -63,6 +63,38 @@ test.each([
     expect(await Effect.runPromise(evaluate(expression))).toEqual(expected);
 });
 
+it.effect.prop(
+    "actions and planned and reference reads agree on dynamically indexed lists",
+    [Schema.Array(Schema.String), Schema.Int.check(Schema.isBetween({ minimum: -2, maximum: 12 }))],
+    ([values, index]) =>
+        Effect.gen(function* () {
+            const ir = definition();
+            const parameters = [p("values", Type.list(Type.string())), p("index", Type.integer())];
+            ir.actionTypes[0]!.parameters = parameters;
+            const read = q.elementAt(q.input("values"), q.input("index"));
+            const args = { values, index };
+            const expected = values[index];
+            const action = actionExpressions({
+                ir,
+                tx: noIO,
+                request: { id: "read", name: "test", parameters: args },
+            });
+            expect(yield* action.evaluate(read)).toBe(expected);
+            for (const strategy of ["planned", "reference"] as const) {
+                const result = yield* executeQuery(
+                    { inputs: parameters, select: [q.selectField("item", read)] },
+                    {
+                        reader: { ir, loadSubset: (type, scan) => noIO.loadSubset(type, scan) },
+                        inputs: args,
+                        strategy,
+                    }
+                );
+                expect(result.value.item).toBe(expected);
+            }
+        }),
+    { arbitrary: { runs: 50 } }
+);
+
 test("boolean/CASE/coalesce short circuit without evaluating failing branches", async () => {
     const invalid = q.divide(q.literal(1), q.literal(0));
     for (const [expression, expected] of [

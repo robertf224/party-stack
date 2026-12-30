@@ -216,6 +216,10 @@ export const Expression = {
         kind: "contains" as const,
         value,
     }),
+    elementAt: <const Value extends Extract<t.Expression, { kind: "elementAt" }>["value"]>(value: Value) => ({
+        kind: "elementAt" as const,
+        value,
+    }),
     like: <const Value extends Extract<t.Expression, { kind: "like" }>["value"]>(value: Value) => ({
         kind: "like" as const,
         value,

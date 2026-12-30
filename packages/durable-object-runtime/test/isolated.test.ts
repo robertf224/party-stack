@@ -4,17 +4,16 @@ import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { makeHost } from "@party-stack/ontology-host";
 import {
     adapter,
-    deploymentReference,
+    moduleReference,
     egress,
     implementation,
-    installedOntology,
     provide,
     schema as s,
     type OntologyReference,
 } from "@party-stack/ontology-spec";
 import { createOntology, deleteObject, lookup } from "@party-stack/ontology-spec/program";
 import { field, sub, selectField } from "@party-stack/ontology-spec/query/ir";
-import { nodeContract, decodeGraph, build } from "@party-stack/ontology-storage/module";
+import { nodeContract, decodeGraph, build, module } from "@party-stack/ontology-storage/module";
 import { MemoryRuntime, Platform } from "@party-stack/runtime";
 import { env } from "cloudflare:workers";
 import { Effect, Stream } from "effect";
@@ -301,13 +300,11 @@ it("a separately installed connector discovers a definition through a scoped gra
             const owner = { credential: "ok" };
             const options = { ...owner, for: { deployment: "catalog", ontology: "directory" } };
             const plan = yield* host.plan("catalog", graph, owner);
-            const slot = plan.nodes.find((n) => n.dynamic)!;
-            expect(slot.implementation).toBe("installed");
-            expect(slot.parameters?.imports.map((f) => f.name).sort()).toEqual([
-                "api",
-                "deployment",
-                "version",
-            ]);
+            const slot = plan.nodes[0]!.imports.directory!;
+            expect(plan.nodes).toHaveLength(1);
+            expect(slot.module?.imports.map((f) => f.name).sort()).toEqual(["api", "version"]);
+            expect(slot.module?.exports?.[0]?.type.kind).toBe("ontologyReference");
+            expect(slot.module?.exports?.[0]?.contract).toBeUndefined();
             yield* host.deploy(plan, owner);
             const app = yield* (yield* host.bind("catalog", nodeContract(graph).ontology)).get({
                 user: "alice",
@@ -341,7 +338,7 @@ it("a separately installed connector discovers a definition through a scoped gra
                 ...options.for,
                 release: plan.release,
                 generation: plan.generation,
-                node: slot.id,
+                slot: slot.node,
             });
             expect(
                 yield* Effect.isFailure(host.deploy("extension", digest, { ...options, credential: "other" }))
@@ -430,7 +427,8 @@ it("a separately installed connector discovers a definition through a scoped gra
 it("an installed owned function borrows an account like an adapter and loses it on revocation", async () => {
     const calls: string[] = [];
     const customer = decodeGraph(handler);
-    const profile = installedOntology(nodeContract(customer).ontology, {
+    const profile = module({
+        exports: { ontology: nodeContract(customer).ontology },
         imports: { api: s.egressReference({ methods: ["GET"], pathPrefix: "/users" }) },
     });
     const account = { id: s.string(), api: s.egressReference("network") };
@@ -441,17 +439,17 @@ it("an installed owned function borrows an account like an adapter and loses it 
             Account: s.objectType({ primaryKey: "id", properties: account }),
             User: s.objectType({
                 primaryKey: "id",
-                properties: { id: s.string(), profile: s.ontologyReference(profile.ontology) },
+                properties: { id: s.string(), profile: s.ontologyReference(profile.target) },
             }),
         },
         actionTypes: ({ createObject, objectReference }) => ({
             login: s.actionType({ parameters: account, program: (args) => [createObject("Account", args)] }),
             attach: s.actionType({
-                parameters: { account: objectReference("Account"), deployment: deploymentReference() },
+                parameters: { account: objectReference("Account"), deployment: moduleReference(profile) },
                 program: ({ account, deployment }) => [
                     createObject("User", {
                         id: "one",
-                        profile: createOntology(profile, { deployment, api: lookup(account).api }),
+                        profile: createOntology(deployment, { api: lookup(account).api }),
                     }),
                 ],
             }),

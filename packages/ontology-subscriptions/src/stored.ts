@@ -104,7 +104,7 @@ export const manageSubscriptions = Effect.fn("Subscription.manage")(function* (
     const checkpoints = Table.make<Signal>({ name: key(defaultQueue.name) });
     const previous = yield* tables.get(installed, "active");
     if (!manage && previous === undefined) return;
-    // A stored once and a program continuation use exactly the same
+    // A stored once and a private receiver use exactly the same
     // receiver, receipt leases, shared watches and indexed activation queue.
     // The creator identity comes from the action and is never an input.
     const identity = JSON.stringify(["subscriptions", owner.storage.namespace]);
@@ -274,6 +274,14 @@ export const manageSubscriptions = Effect.fn("Subscription.manage")(function* (
                         catch: rejected,
                     });
                     if (plan.kind === "once") {
+                        if (definition.kind !== "once") return yield* rejected();
+                        if (definition.onResult) {
+                            const target = ir.actionTypes.find(
+                                (a) => a.name === definition.onResult?.actionType
+                            );
+                            if (!target?.program || !supportsActionRetry(owner, target.name))
+                                return yield* rejected();
+                        }
                         if (!singles) return yield* rejected();
                         yield* tables.put(registrations, id, {
                             object,
@@ -283,7 +291,7 @@ export const manageSubscriptions = Effect.fn("Subscription.manage")(function* (
                             interests: [],
                         });
                         yield* singles.runner
-                            .start(plan.program, { id, parameters: plan.parameters, at: plan.at })
+                            .start(definition, { id, parameters: plan.parameters, at: plan.at })
                             .pipe(Effect.provideService(CurrentUser, draft.user), Effect.mapError(rejected));
                         continue;
                     }

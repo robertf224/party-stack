@@ -84,8 +84,26 @@ An elapsed instant runs on the next wake. A timeout starts at registration
 and ends the wait without invoking the action. Replacing the owning property
 or deleting the owner retires the previous receipt and its wake together.
 The destination still checks the creator's current access when it writes.
-For an action with several steps, the program builder uses the same delivery
-engine for `waitFor`, delays, receipt recovery and subsequent actions.
+
+Supply `onResult` when a local action should receive the result. The result
+is saved before the receiver runs. A retry of the receiver uses the saved
+value, even after a restart. The receiver's local edits and retirement or
+replacement of its subscription share a transaction.
+
+```ts
+const reserve = once(
+    { at: Temporal.Instant.from("2030-01-01T12:00:00Z") },
+    {
+        actionType: "reserve",
+        parameters: { ticket: "42" },
+        onResult: { actionType: "save", parameters: { id: "42" } },
+    }
+);
+```
+
+The subscription supplies `save` with `{ id: "42", result }`. The primary
+action's return type must match the `result` parameter. The receiver is
+authorized again as the creator at delivery time.
 
 ## React to query membership
 
@@ -175,9 +193,10 @@ wake commit together. Replacing the public action stops new submissions without
 losing its pending deliveries.
 
 A module can keep a private `next` subscription on its own object. The
-subscription holds the current instruction, arguments, and dispatch marker.
-The private action receives progress fields and a one-use token for `subscribe`.
-The token only works for that delivery, action and owner. The writer schedules
+subscription holds a single request, its arguments and any dispatch marker.
+A receipt expression chooses the next private action, if any. Only the
+authorized owner transaction can subscribe to it. Knowing the action name
+alone gives no access. The writer schedules
 the wake when the action stores its new handle. Clearing `next`, deleting the object,
 or finishing the run retires its saved state in the same transaction. A
 replacement run with the same key gets a new handle and cannot inherit an

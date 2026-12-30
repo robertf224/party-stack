@@ -5,8 +5,8 @@ import {
     implementation,
     recordExpression,
     schema as s,
-    compileSubscriptions,
-    type ProgramSource,
+    privateAction,
+    type PrivateModule,
 } from "@party-stack/ontology-spec";
 import { updateObject } from "@party-stack/ontology-spec/program";
 import { eq, field, input, literal, selectField, sub } from "@party-stack/ontology-spec/query/ir";
@@ -34,8 +34,8 @@ const tickets = s.ontology({
     }),
 });
 
-// A second library can install its own state, receipts and dispatch graph.
-// This one keeps a private admission log and implements a two-way deadline.
+// Ordinary private actions can implement a deadline and a private
+// admission log without a workflow compiler or runtime registration.
 const log = s.ontology({
     id: "audit.receipts",
     objectTypes: {
@@ -66,55 +66,78 @@ const log = s.ontology({
 });
 const exports = { objectTypes: ["Entry"] };
 const audit = exportedOntology(log, exports);
-const reply = (response: string) =>
-    ({
-        request: {
-            kind: "applyAction",
-            action: "record",
-            parameters: recordExpression({ id: input("id"), response: literal(response) }),
-        },
-    }) as const;
-const entry: ProgramSource = {
-    activity: {
-        name: "audit",
-        state: implementation(log),
-        exports,
-        receive: { accepted: "log", changed: "track" },
-    },
-    receipt: "ticket",
-    program: compileSubscriptions(tickets, {
-        parameters: tickets.actionTypes
-            .find((a) => a.name === "submit")!
-            .parameters.map(({ name, displayName, type }) => ({ name, displayName, type })),
-        entry: "pending",
-        receivers: {
-            reject: reply("expired"),
-            pending: {
-                request: {
-                    kind: "waitFor",
-                    timeoutMs: 1000,
-                    query: {
-                        select: [
-                            sub("approvals", {
-                                from: { source: { objectType: "Approval" }, binding: "a" },
-                                where: eq(field("a", "id"), input("id")),
-                                select: [selectField("id", field("a", "id"))],
-                            }),
-                        ],
-                    },
-                },
-                then: "accept",
-                onTimeout: "reject",
-            },
-            accept: reply("accepted"),
-        },
-    }),
+const entry: PrivateModule = {
+    name: "audit",
+    state: implementation(log),
+    exports,
+    receive: { accepted: "log", changed: "track" },
 };
-const app = (submit: ProgramSource = entry) => build(implementation(tickets, { actionTypes: { submit } }));
+const send = (actionType: string) =>
+    recordExpression({
+        subscription: recordExpression({
+            actionType: literal(actionType),
+            parameters: recordExpression({ id: input("id") }),
+        }),
+    });
+const app = (activity: PrivateModule = entry) =>
+    build(
+        implementation(tickets, {
+            actionTypes: {
+                submit: privateAction(
+                    activity,
+                    (_, parameters) => {
+                        const reply = (response: string) =>
+                            ({
+                                parameters,
+                                request: {
+                                    kind: "applyAction",
+                                    action: "record",
+                                    parameters: recordExpression({
+                                        id: input("id"),
+                                        response: literal(response),
+                                    }),
+                                },
+                                onResult: recordExpression({}),
+                            }) as const;
+                        return {
+                            parameters,
+                            start: send("pending"),
+                            actions: {
+                                pending: {
+                                    parameters,
+                                    request: {
+                                        kind: "waitFor",
+                                        timeoutMs: 1000,
+                                        query: {
+                                            select: [
+                                                sub("approvals", {
+                                                    from: {
+                                                        source: { objectType: "Approval" },
+                                                        binding: "a",
+                                                    },
+                                                    where: eq(field("a", "id"), input("id")),
+                                                    select: [selectField("id", field("a", "id"))],
+                                                }),
+                                            ],
+                                        },
+                                    },
+                                    onResult: send("accept"),
+                                    onTimeout: send("reject"),
+                                },
+                                reject: reply("expired"),
+                                accept: reply("accepted"),
+                            },
+                        };
+                    },
+                    { receipt: "ticket" }
+                ),
+            },
+        })
+    );
 const submit = (id: string) => ({ name: "submit", id, parameters: { id } });
 
 it.effect(
-    "an independent program races data and time, drains across deployment, and exports only its own contract",
+    "a private subscription races data and time, drains across deployment, and exports only its own contract",
     ({ expect }) =>
         Effect.gen(function* () {
             const host = yield* authenticatedHost();
@@ -182,7 +205,7 @@ it.effect(
 it.effect("a private rejection rolls back receipt, private edits and scheduled work together", ({ expect }) =>
     Effect.gen(function* () {
         const host = yield* authenticatedHost();
-        const refused = app({ ...entry, activity: { ...entry.activity, receive: { accepted: "reject" } } });
+        const refused = app({ ...entry, receive: { accepted: "reject" } });
         yield* host.deploy("tickets", refused, issuer);
         const binding = yield* host.bind("tickets", tickets);
         const open = binding.get({ user: "alice" });
@@ -222,8 +245,7 @@ it("rejects a handler which asks for a private continuation or a value of the wr
             }),
         })
     );
-    const compile = (accepted: string) =>
-        app({ ...entry, activity: { ...entry.activity, state, receive: { accepted } } });
+    const compile = (accepted: string) => app({ ...entry, state, receive: { accepted } });
     expect(() => compile("leak")).toThrow("Unknown event parameter");
     expect(() => compile("invalid")).toThrow("incompatible");
     expect(() => compile("missing")).toThrow("Missing portable receiver");

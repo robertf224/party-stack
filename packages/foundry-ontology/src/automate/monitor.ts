@@ -99,7 +99,7 @@ export const compileMonitor = Effect.fn("Foundry.compileMonitor")(function* (
     if (rule.kind !== "onSchedule" && (rule.kind !== "onEnter" || rule.includeExisting))
         return unsupported("shape");
     const { action } = rule;
-    if (manifest.implementation.actionTypes?.[action.name]?.kind === "program") return unsupported("program");
+    if (manifest.implementation.actionTypes?.[action.name]?.kind === "private") return unsupported("program");
     if (Object.hasOwn(manifest.implementation.actionTypes ?? {}, action.name)) return unsupported("action");
     if (rule.kind === "onSchedule") {
         const cron = intervalCron(rule.intervalMs);

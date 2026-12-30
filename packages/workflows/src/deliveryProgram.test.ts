@@ -1,9 +1,9 @@
+import { preparePrivateActions, inputPath, recordExpression } from "@party-stack/ontology-spec";
+import * as s from "@party-stack/ontology-spec/author";
+import { eq } from "@party-stack/ontology-spec/query";
 import { expect, test } from "vite-plus/test";
-import * as s from "./author.js";
-import { bindSubscriptions, compileSubscriptions, analyzeDelivery } from "./delivery.js";
+import { compileWorkflow, analyzeDelivery } from "./compiler.js";
 import { program as build } from "./deliveryProgram.js";
-import { eq } from "./query/typed.js";
-import { inputPath, recordExpression } from "./records.js";
 
 const ontology = s.ontology({
     id: "shipping",
@@ -59,7 +59,7 @@ test("a resumed program cannot reference future receipts or a removed action", (
             ...definition,
             receivers: {
                 ...definition.receivers,
-                $step0: { ...last, then: "$step1", output: undefined },
+                $step0: { ...last, after: "$step1", output: undefined },
                 $step2: { request: first.request },
             },
         })
@@ -117,7 +117,7 @@ test("sleeps have typed, deterministic deadlines", () => {
     expect(first.deadline({}, 40)).toBe(60);
     expect(next.deadline({ delay: 30 }, 60)).toBe(90);
     for (const delay of [-1, 0.1, Number.NaN, Number.MAX_SAFE_INTEGER])
-        expect(() => next.deadline({ delay }, 60)).toThrow();
+        expect(() => next.deadline({ delay }, 60)).toThrow(/milliseconds/);
     expect(() => build({ ontology, parameters: {}, steps: ({ sleep }) => sleep(-1) })).toThrow(
         /milliseconds/
     );
@@ -207,27 +207,27 @@ test("durable receiver graphs check joins, cycles, reachability and deadlines be
     const plan = definition;
     const [start, wait] = Object.values(plan.receivers);
     const first = plan.entry;
-    const second = start!.then!;
+    const second = start!.after!;
     const compile = (receivers: typeof plan.receivers) =>
         analyzeDelivery(ontology, { ...plan, receivers: { ...plan.receivers, ...receivers } });
     expect(() => compile({ extra: start! })).toThrow(/Unreachable/);
-    expect(() => compile({ [first]: { ...start!, then: first } })).toThrow(/Recursive/);
-    expect(() => compile({ [first]: { ...start!, then: "no-such-callback" } })).toThrow(/Unknown receiver/);
+    expect(() => compile({ [first]: { ...start!, after: first } })).toThrow(/Recursive/);
+    expect(() => compile({ [first]: { ...start!, after: "no-such-callback" } })).toThrow(/Unknown receiver/);
     expect(() => compile({ [first]: { ...start!, onTimeout: second } })).toThrow(/requires a query deadline/);
     expect(() => compile({ [second]: { ...wait!, onTimeout: first } })).toThrow(/Recursive/);
     const query = plan.receivers[second]!.request;
     if (query.kind !== "waitFor") throw new TypeError("Missing gate.");
     expect(() =>
         compile({
-            [second]: { request: query, then: "b", onTimeout: "a" },
-            b: { request: start!.request, save: "saved", then: "a" },
+            [second]: { request: query, after: "b", onTimeout: "a" },
+            b: { request: start!.request, save: "saved", after: "a" },
             a: {
                 request: {
                     kind: "applyAction",
                     action: "reserve",
                     parameters: recordExpression({ order: inputPath("saved") }),
                 },
-                then: wait!.then,
+                after: wait!.after,
             },
         })
     ).toThrow(/input/);
@@ -266,27 +266,38 @@ test("branch joins accept only dominating results, including on the empty arm", 
     const graph = build({
         ontology,
         parameters: { order: s.string() },
-        steps: ({ parameters, applyAction, when }) => {
+        steps: ({ parameters, applyAction, caseWhen }) => {
             const reservation = applyAction("reserve", parameters);
-            when(eq(parameters.order, "A"), () => {
-                applyAction("ship", { box: "A", reservation });
+            caseWhen({
+                when: eq(parameters.order, "A"),
+                then: () => {
+                    applyAction("ship", { box: "A", reservation });
+                },
             });
             return { reservation };
         },
     });
     const [entry, branch, ship] = analyzeDelivery(ontology, graph);
     expect(branch?.request.kind).toBe("notify");
-    expect(branch?.receive({ order: "A" })).toEqual({ next: 2 });
-    expect(branch?.receive({ order: "B", $step0: "x" })).toEqual({ next: -1, result: { reservation: "x" } });
+    const { actions } = preparePrivateActions(ontology, compileWorkflow(ontology, graph));
+    expect([...actions.keys()]).toEqual(["reserve_0", "ship_2"]);
+    const choose = actions.get("reserve_0")!;
+    expect(choose.onResult({ order: "A", $step0: "x" })).toEqual({
+        subscription: { actionType: "ship_2", parameters: { $step0: "x" } },
+    });
+    expect(choose.onResult({ order: "B", $step0: "x" })).toEqual({
+        metadata: { step: 3, steps: 3 },
+        result: { reservation: "x" },
+    });
     for (const end of [branch, ship]) expect(end?.output?.({ $step0: "x" })).toEqual({ reservation: "x" });
     expect(entry?.output).toBeUndefined();
     expect(() =>
         build({
             ontology,
             parameters: { order: s.string() },
-            steps: ({ parameters, when, sleep }) => {
+            steps: ({ parameters, caseWhen, sleep }) => {
                 // @ts-expect-error A string cannot be used as a condition.
-                when(parameters.order, () => sleep(1));
+                caseWhen({ when: parameters.order, then: () => sleep(1) });
             },
         })
     ).toThrow(/boolean expression/);
@@ -294,10 +305,13 @@ test("branch joins accept only dominating results, including on the empty arm", 
         build({
             ontology,
             parameters: { order: s.string() },
-            steps: ({ parameters, applyAction, when, sleep }) => {
+            steps: ({ parameters, applyAction, caseWhen, sleep }) => {
                 let hidden: unknown;
-                when(eq(parameters.order, "A"), () => {
-                    hidden = applyAction("reserve", parameters);
+                caseWhen({
+                    when: eq(parameters.order, "A"),
+                    then: () => {
+                        hidden = applyAction("reserve", parameters);
+                    },
                 });
                 sleep(1);
                 return { hidden };
@@ -309,13 +323,19 @@ test("nested branches share their successor even when one arm emits no operation
     const graph = build({
         ontology,
         parameters: { order: s.string() },
-        steps: ({ parameters, when, sleep }) => {
+        steps: ({ parameters, caseWhen, sleep }) => {
             for (let i = 0; i < 50; i++)
-                when(eq(parameters.order, "A"), () => when(eq(parameters.order, "B"), () => sleep(1)));
+                caseWhen({
+                    when: eq(parameters.order, "A"),
+                    then: () => caseWhen({ when: eq(parameters.order, "B"), then: () => sleep(1) }),
+                });
             sleep(2);
         },
     });
     expect(analyzeDelivery(ontology, graph)).toHaveLength(151);
+    const compiled = compileWorkflow(ontology, graph);
+    expect(JSON.stringify(compiled).length).toBeLessThan(2_000_000);
+    expect(() => preparePrivateActions(ontology, compiled)).not.toThrow();
     expect(() =>
         analyzeDelivery(ontology, {
             ...graph,
@@ -365,31 +385,37 @@ test("an empty prediction disables replay of a nonempty authoritative program", 
 });
 
 test("item and scalar dependencies are derived without capturing unused inputs", () => {
-    const source = compileSubscriptions(ontology, definition);
-    const [first, wait, selection, send] = bindSubscriptions(ontology, source);
+    const source = compileWorkflow(ontology, definition);
+    const [first, wait, selection, send] = analyzeDelivery(ontology, definition);
     expect(first?.captures).toEqual(new Set(["order"]));
     expect(wait?.dependencies).toEqual([0]);
     expect(selection?.dependencies).toEqual([0]);
     expect(send?.dependencies).toEqual([2]);
     expect(send?.captures).toEqual(new Set(["$step2"]));
-    expect(source.bindings.map((b) => b.request.kind)).toEqual([
+    expect(Object.values(source.actions).map((b) => b.request.kind)).toEqual([
         "applyAction",
         "waitFor",
         "snapshot",
         "applyAction",
     ]);
     expect(() =>
-        bindSubscriptions(ontology, {
+        preparePrivateActions(ontology, {
             ...source,
-            bindings: source.bindings.map((b, i) => (i === 0 ? { ...b, receive: inputPath("order") } : b)),
+            start: recordExpression({
+                subscription: recordExpression({
+                    actionType: inputPath("order"),
+                    parameters: recordExpression({}),
+                }),
+            }),
         })
-    ).toThrow(/literal receipt target/);
+    ).toThrow(/declared private action/);
     expect(() =>
-        bindSubscriptions(ontology, {
-            ...source,
-            bindings: source.bindings.map((b, i) =>
-                i === 2 ? { ...b, receive: b.each!, output: undefined } : b
-            ),
+        analyzeDelivery(ontology, {
+            ...definition,
+            receivers: {
+                ...definition.receivers,
+                $step2: { ...definition.receivers.$step2!, after: "$step3", output: undefined },
+            },
         })
     ).toThrow(/item scopes/);
 });
@@ -411,4 +437,164 @@ test("a result produced in a row cannot be used in the enclosing action", () => 
             },
         })
     ).toThrow(/input/);
+});
+
+test("snapshot actions send all and only the values needed by their recipients", () => {
+    const source = compileWorkflow(ontology, definition);
+    const { actions, start } = preparePrivateActions(ontology, source);
+    expect(start({ order: "order-1", privateNote: "secret" })).toEqual({
+        subscription: { actionType: "reserve_0", parameters: { order: "order-1" } },
+    });
+    const wait = actions.get("reserve_0")!.onResult({ order: "order-1", $step0: "accepted" });
+    expect(wait.subscription).toEqual({ actionType: "waitFor_1", parameters: { $step0: "accepted" } });
+    const collect = actions.get("waitFor_1")!.onResult(wait.subscription!.parameters);
+    expect(collect.subscription).toEqual({ actionType: "snapshot_2", parameters: { $step0: "accepted" } });
+    const snapshot = actions.get("snapshot_2")!;
+    if (snapshot.request.kind !== "snapshot") throw new Error("Expected a single read.");
+    const read = (rows: { box: string; reservation: string }[]) =>
+        snapshot.onResult({
+            ...collect.subscription!.parameters,
+            $step2_rows: rows,
+        });
+    const complete = { result: { reservation: "accepted" }, metadata: { step: 4, steps: 4 } };
+    expect(read([])).toEqual(complete);
+    const rows = [
+        { box: "a", reservation: "first" },
+        { box: "b", reservation: "second" },
+    ];
+    const shipping = actions.get("ship_3")!;
+    if (shipping.request.kind !== "applyAction") throw new Error("Expected shipping.");
+    const first = read(rows).subscription!;
+    expect(shipping.request.parameters(first.parameters)).toEqual(rows[0]);
+    const second = shipping.onResult(first.parameters).subscription!;
+    expect(shipping.request.parameters(second.parameters)).toEqual(rows[1]);
+    expect(shipping.onResult(second.parameters)).toEqual(complete);
+});
+
+test("serialized private messages suffice for nested loops, empty branches, joins and restarts", () => {
+    const nested = build({
+        ontology,
+        parameters: { batch: s.string(), privateNote: s.string() },
+        steps: ({ query, parameters, forEach, applyAction, caseWhen, sleep }) => {
+            forEach(
+                query.from({ p: "Package" }).select(({ p }) => ({ id: p.id })),
+                (outer) => {
+                    const reservation = applyAction("reserve", { order: outer.id });
+                    forEach(
+                        query
+                            .from({ p: "Package" })
+                            .where(({ p }) => eq(p.reservation, reservation))
+                            .select(({ p }) => ({ id: p.id })),
+                        (inner) => {
+                            caseWhen(
+                                { when: eq(inner.id, "hold"), then: () => sleep(50) },
+                                {
+                                    else: () => {
+                                        applyAction("ship", { box: inner.id, reservation });
+                                    },
+                                }
+                            );
+                        }
+                    );
+                    applyAction("ship", { box: outer.id, reservation: parameters.batch });
+                }
+            );
+            return { batch: parameters.batch };
+        },
+    });
+    const encoded = JSON.stringify(compileWorkflow(ontology, nested));
+    const restore = () => preparePrivateActions(ontology, JSON.parse(encoded));
+    const orders = ["first", "empty", "last"];
+    const expected: string[] = [];
+    const boxes = (id: string) => (id === "empty" ? [] : [id + "-a", "hold", id + "-b"]);
+    for (const id of orders) {
+        expected.push("reserve:" + id);
+        for (const box of boxes(id)) expected.push(box === "hold" ? "wait" : id + ":" + box);
+        expected.push("batch:" + id);
+    }
+    // This driver can execute one action and acknowledge its reply. Reopen
+    // the emitted package and the sole outstanding message every time.
+    const seen: string[] = [];
+    let reply = restore().start({ batch: "batch", privateNote: "secret" });
+    for (let count = 0; reply.subscription; count++) {
+        if (count === 50) throw new Error("Unexpected extra deliveries");
+        const serialized = JSON.stringify(reply.subscription);
+        expect(serialized).not.toContain("secret");
+        const message: NonNullable<typeof reply.subscription> = JSON.parse(serialized);
+        const { actionType, parameters } = message;
+        const action = restore().actions.get(actionType)!;
+        const request = action.request;
+        const values = { ...parameters };
+        if (request.kind === "snapshot") {
+            const order = request.query.inputs?.[0]?.name;
+            const keys = order ? boxes(String(parameters[order])) : orders;
+            values[request.result!] = keys.map((id) => ({ id }));
+        } else if (request.kind === "applyAction") {
+            const args = request.parameters(parameters);
+            if (request.action === "reserve") {
+                seen.push("reserve:" + String(args.order));
+                values[request.result!] = args.order;
+            } else seen.push(String(args.reservation) + ":" + String(args.box));
+        } else if (request.kind === "sleep") seen.push("wait");
+        else throw new Error("Unexpected request.");
+        reply = action.onResult(values);
+    }
+    expect(seen).toEqual(expected);
+    expect(reply.result).toEqual({ batch: "batch" });
+});
+
+test("caseWhen dispatches only the first match and an empty arm discards private inputs", () => {
+    const plan = build({
+        ontology,
+        parameters: { order: s.string(), secret: s.string() },
+        steps: ({ parameters, caseWhen, applyAction, sleep }) => {
+            caseWhen(
+                { when: eq(parameters.order, "fast"), then: () => sleep(5) },
+                { when: eq(parameters.order, "fast"), then: () => sleep(50) },
+                {
+                    when: eq(parameters.order, "ship"),
+                    then: () => applyAction("ship", { box: "box", reservation: parameters.secret }),
+                }
+            );
+            return { order: parameters.order };
+        },
+    });
+    const { start, actions } = preparePrivateActions(ontology, compileWorkflow(ontology, plan));
+    const select = (order: string) => start({ order, secret: "confidential" }).subscription!;
+    const fast = select("fast");
+    const wait = actions.get(fast.actionType)!.request;
+    if (wait.kind !== "sleep") throw new Error("Expected a direct delay.");
+    expect(wait.deadline(fast.parameters, 100)).toEqual(105);
+    expect(fast.parameters).toEqual({ order: "fast" });
+    const send = select("ship");
+    expect(actions.get(send.actionType)!.request.kind).toEqual("applyAction");
+    expect(send.parameters).toEqual({ order: "ship", secret: "confidential" });
+    const skipped = select("other");
+    expect(skipped.parameters).toEqual({ order: "other" });
+    expect(actions.get(skipped.actionType)!.onResult(skipped.parameters).result).toEqual({ order: "other" });
+});
+
+test("an atomic action keeps entry arguments for reauthorization but forgets unused private receipts", () => {
+    const plan = build({
+        ontology,
+        parameters: { order: s.string(), account: s.string() },
+        steps: ({ parameters, applyAction, atomic }) => {
+            applyAction("reserve", { order: "unrelated" });
+            const needed = applyAction("reserve", { order: parameters.order });
+            atomic(({ createObject }) => [
+                createObject("Package", { id: parameters.order, reservation: needed }),
+            ]);
+        },
+    });
+    const handlers = compileWorkflow(ontology, plan);
+    const atomic = handlers.actions.atomic_2!;
+    expect(atomic.parameters.map((f) => f.name)).toEqual(["order", "account", "$step1"]);
+    expect(() => preparePrivateActions(ontology, handlers)).not.toThrow();
+});
+
+test("snapshot internals cannot shadow declared arguments or later results", () => {
+    const savedField = { ...definition.parameters[0]!, name: "$step2_rows" };
+    expect(() =>
+        compileWorkflow(ontology, { ...definition, parameters: [...definition.parameters, savedField] })
+    ).toThrow(/snapshot input/);
 });

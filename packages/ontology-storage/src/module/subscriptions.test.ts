@@ -1,12 +1,25 @@
-import { programAction } from "@party-stack/ontology-spec";
+import {
+    privateAction,
+    recordExpression,
+    Expression,
+    type RecordExpression,
+} from "@party-stack/ontology-spec";
 import { compose, implementation, onEnter, onSchedule, owned, schema as s } from "@party-stack/ontology-spec";
-import { and, eq, lte, now, queryBuilder } from "@party-stack/ontology-spec/query";
+import { and, eq, lte, now, queryBuilder, compileQuery } from "@party-stack/ontology-spec/query";
+import * as q from "@party-stack/ontology-spec/query/ir";
 import { expect, test } from "vite-plus/test";
 import { decodeValue } from "../storage/values.js";
 import { moduleObjects } from "./objects.js";
 import { buildModule, decodeRelease, encodeRelease, verifyRelease, verifyGraph, build } from "./index.js";
 
-const workflow = programAction({ name: "test" }, { receipt: "runId" });
+const message = (actionType: string, parameters: RecordExpression) =>
+    recordExpression({ subscription: recordExpression({ actionType: q.literal(actionType), parameters }) });
+const ticket = recordExpression({ ticket: q.input("ticket") });
+const submit = (action: string) => ({
+    kind: "applyAction" as const,
+    action,
+    parameters: ticket,
+});
 const ontology = s.ontology({
     id: "queue",
     objectTypes: {
@@ -204,21 +217,52 @@ export function typeTests() {
     });
 }
 
-test("a durable program backs a regular action and ships as one verified artifact", () => {
+test("a public action packages private delivery handlers and their result messages", () => {
     const definition = implementation(ontology, {
         actionTypes: {
-            process: workflow(({ query, parameters, applyAction, waitFor, sleep }) => {
-                applyAction("assign", parameters);
-                sleep(100);
-                waitFor(
-                    query
-                        .from({ t: "Ticket" })
-                        .where(({ t }) => eq(t.id, parameters.ticket))
-                        .select(({ t }) => ({ id: t.id })),
-                    { timeoutMs: 5_000 }
-                );
-                applyAction("archive", parameters);
-            }),
+            process: privateAction(
+                { name: "test" },
+                (_, parameters) => ({
+                    parameters,
+                    start: message("assignTicket", ticket),
+                    actions: {
+                        assignTicket: {
+                            parameters,
+                            request: submit("assign"),
+                            onResult: message("delay", ticket),
+                        },
+                        delay: {
+                            parameters,
+                            request: { kind: "sleep", milliseconds: q.literal(100) },
+                            onResult: message("check", ticket),
+                        },
+                        check: {
+                            parameters,
+                            request: {
+                                kind: "waitFor",
+                                query: {
+                                    select: [
+                                        q.sub("tickets", {
+                                            from: { source: { objectType: "Ticket" }, binding: "t" },
+                                            where: q.eq(q.field("t", "id"), q.input("ticket")),
+                                            select: [q.selectField("id", q.field("t", "id"))],
+                                        }),
+                                    ],
+                                },
+                                timeoutMs: 5_000,
+                            },
+                            onResult: message("archiveTicket", ticket),
+                            onTimeout: recordExpression({}),
+                        },
+                        archiveTicket: {
+                            parameters,
+                            request: submit("archive"),
+                            onResult: recordExpression({}),
+                        },
+                    },
+                }),
+                { receipt: "runId" }
+            ),
         },
         objects: {
             Automation: [{ id: "dispatch", subscription: onEnter(pending, { actionType: "process" }) }],
@@ -227,11 +271,10 @@ test("a durable program backs a regular action and ships as one verified artifac
     const release = buildModule(definition);
     const copy = decodeRelease(encodeRelease(release), release.id);
     const binding = copy.manifest.implementation.actionTypes!.process!;
-    if (binding.kind !== "program") throw new Error("Missing workflow implementation.");
-    const packaged = decodeValue(copy.artifacts[binding.artifact] as string) as { program: object };
-    expect(packaged.program).not.toHaveProperty("receivers");
-    expect(packaged.program).not.toHaveProperty("entry");
-    expect(packaged.program).toHaveProperty("bindings");
+    if (binding.kind !== "private") throw new Error("Missing private action implementation.");
+    const packaged = decodeValue(copy.artifacts[binding.artifact] as string);
+    expect(packaged).toEqual({ handlers: definition.actionTypes.process.handlers, receipt: "runId" });
+    expect(packaged).not.toHaveProperty("program");
     expect(Object.keys(copy.artifacts).sort()).toEqual([binding.artifact, binding.activity].sort());
     expect(moduleObjects(copy.manifest)[0]?.subscriptions.subscription).toMatchObject({
         kind: "onEnter",
@@ -242,9 +285,9 @@ test("a durable program backs a regular action and ships as one verified artifac
     expect(() =>
         buildModule({
             ontology,
-            actionTypes: { process: { ...entry, program: { ...entry.program, bindings: [] } } },
+            actionTypes: { process: { ...entry, handlers: { ...entry.handlers, actions: {} } } },
         })
-    ).toThrow(/subscriptions/);
+    ).toThrow(/private actions/);
     expect(() => buildModule({ ontology, actionTypes: { assign: entry } })).toThrow(/receipt/);
     expect(() =>
         verifyRelease({ ...copy, artifacts: { ...copy.artifacts, [binding.activity]: "{}" } })
@@ -252,21 +295,64 @@ test("a durable program backs a regular action and ships as one verified artifac
     expect(() => verifyRelease({ ...copy, artifacts: { [binding.artifact]: "{}" } })).toThrow(/artifact/);
 });
 
-test("durable submissions cannot recurse through applyAction or through a selected batch", () => {
+test("private handlers cannot recursively submit public actions, including after a snapshot", () => {
     const verify = implementation(ontology, {
         actionTypes: {
-            verify: workflow(({ parameters, applyAction }) => {
-                applyAction("process", parameters);
-            }),
+            verify: privateAction(
+                { name: "test" },
+                (_, parameters) => ({
+                    parameters,
+                    start: message("send", ticket),
+                    actions: {
+                        send: { parameters, request: submit("process"), onResult: recordExpression({}) },
+                    },
+                }),
+                { receipt: "runId" }
+            ),
         },
     });
     const process = implementation(ontology, {
         actionTypes: {
-            process: workflow(({ forEach, applyAction }) => {
-                forEach(pending, (row) => applyAction("verify", { ticket: row.ticket }));
-            }),
+            process: privateAction(
+                { name: "test" },
+                (_, parameters) => ({
+                    parameters,
+                    start: message("select", recordExpression({})),
+                    actions: {
+                        select: {
+                            parameters: [],
+                            request: {
+                                kind: "snapshot",
+                                query: compileQuery(pending).document,
+                                key: "ticket",
+                            },
+                            save: "tickets",
+                            onResult: q.caseExpression({
+                                branches: [
+                                    {
+                                        condition: q.gt(q.length(q.input("tickets")), q.literal(0)),
+                                        result: message(
+                                            "forward",
+                                            recordExpression({
+                                                ticket: Expression.getAt({
+                                                    source: q.elementAt(q.input("tickets"), q.literal(0)),
+                                                    path: ["ticket"],
+                                                }),
+                                            })
+                                        ),
+                                    },
+                                ],
+                                else: recordExpression({}),
+                            }),
+                        },
+                        forward: { parameters, request: submit("verify"), onResult: recordExpression({}) },
+                    },
+                }),
+                { receipt: "runId" }
+            ),
         },
     });
+    expect(() => buildModule(process)).not.toThrow();
     expect(() => buildModule(verify)).not.toThrow();
     expect(() =>
         buildModule({ ...verify, actionTypes: { ...verify.actionTypes, ...process.actionTypes } })

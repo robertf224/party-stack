@@ -5,9 +5,9 @@ export * from "./records.js";
 export * from "./module.js";
 export * from "./action.js";
 export * from "./router.js";
-export * from "./deliveryProgram.js";
+export * from "./invocations.js";
 export * from "./delivery.js";
-export * from "./programAction.js";
+export * from "./privateAction.js";
 export {
     onSchedule,
     once,

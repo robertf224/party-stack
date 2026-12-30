@@ -218,12 +218,16 @@ const support = implementation(ontology, {
 const { result } = await app.actions.process({ ticket: "123" });
 ```
 
-The module compiles the callback into portable delivery requests. Its own
-actions maintain a private activity log. A release pins the activity projection and
-the requested deliveries separately. Look for `kind: "program"` in
-`plan.nodes[i].actionTypes`. Normal policy checks control who may
-start one. Each step uses the submitter’s current authority. A service account
-can start a run by authenticating and invoking the action itself.
+The [workflows library](../workflows/README.md) compiles the callback at
+build time. Look for `kind: "private"` in `plan.nodes[i].actionTypes.process`.
+The release pins the private state and its handlers. Each handler requests
+one operation. Its reply expression selects a new subscription or produces
+a final result. The same host can run a [custom private action](src/programs.test.ts)
+without the workflows library.
+
+Normal policy checks control who may submit an action. Each domain operation
+uses the submitter’s current authority. A service account can start a run by
+authenticating and invoking the action itself.
 The receipt and run are written in one transaction. A retry with the same
 action key returns the same `result.runId`. Use the ticket itself to track
 business progress. The private checkpoint can contain action inputs and
@@ -241,7 +245,7 @@ stops the run at that call. Results already saved can still feed subsequent
 actions. Use an encrypted handle for any credential a step must retain.
 
 Use `call("respond", parameters, { batchSize: 8, flushMs: 30 })` when the function returns a stream and
-the program defines a private `batch` action. Its `items` parameter must be
+the module declares a private `receive.batch` action. Its `items` parameter must be
 a list of the stream's element type. Each batch has a stable `batchId`,
 its run `id` and a zero-based item `offset`. The receiver chooses what
 to persist and what to expose. The [assistant example](../ontology/src/examples/assistant.ts)
@@ -258,10 +262,11 @@ time boundary or timeout. Recheck critical preconditions inside the action.
 `forEach(selection, row => applyAction("archive", { id: row.id }))` freezes
 one keyed selection before the first call. Use `{ key: "id" }` as the third
 argument when the key cannot be inferred. The body can call functions,
-branch, wait, edit atomically and issue further actions. Each row has private
-results. The continuation after the loop sees only the outer bindings.
-The compiler discards unused inputs and computes dependencies. The queue
-processes rows sequentially. A retry continues with the saved items.
+branch with `caseWhen`, wait, edit atomically and issue further actions.
+Each row has private results. The compiler generates ordinary parameters for
+the selected rows and current index, and computes the inputs needed after
+each reply. The next subscription carries those parameters, so a retry can
+continue with the saved items. After the loop only the outer bindings remain.
 No transaction stays open during a wait.
 
 A module can save a final result with a private `receive.completed` action.
@@ -301,9 +306,10 @@ const summarize = Effect.gen(function* () {
 });
 ```
 
-Ordinary replicas can follow that binding with a live query. `step` is the
-zero-based index of the current instruction, equal to `steps` after success.
-It can skip indices or move backward when branches rejoin. `attempts` counts action
+Ordinary replicas can follow that binding with a live query. The module
+provides `step` and `steps` as progress metadata. `step` is the zero-based
+position in the authored program, equal to `steps` after success. It can
+skip positions or move backward during branches and loops. `attempts` counts action
 dispatch attempts including retries. `wakeAt` reports a scheduled delay, retry
 or query timeout. `failure` is a code. Raw arguments, intermediate results,
 private lease deadlines and failure messages stay out of the published view.
@@ -599,17 +605,23 @@ Deleting or replacing the final copy retires them at commit. A replay receipt
 cannot revive them. This leaves the child’s storage and any external account
 alone. On upgrade, existing inputs are matched to their live owners once.
 
-To let a customer supply an implementation after the application has shipped,
-declare a slot with the inputs it can receive. The slot can also sit behind a
-proxy or replica. Import `installedOntology` and `deploymentReference` from
-`@party-stack/ontology/module`.
+A package can supply an implementation after the application ships. Use
+`module` without a build function to describe the imports that package can
+receive and the ontology it must export. Supply the signature to `provide`
+directly or as the upstream of a proxy or replica. It stays on the import
+in the release graph. The host resolves that import when a caller opens
+an instance.
 
 ```ts
 const imports = { api: s.egressReference({ pathPrefix: "/people", methods: ["GET"] }), version: s.string() };
-const directory = installedOntology(Directory, { imports });
+const directory = module({ imports, exports: { ontology: Directory } });
+const app = provide(implementation(App), { directory });
 
-// In the application, declare a deploymentReference() parameter named deployment.
-const data = createOntology(directory, { deployment, api: lookup(account).access, version });
+// On a Connector object or action parameter, declare a typed choice.
+const connector = { id: s.string(), provider: s.moduleReference(directory) };
+
+// In an action program, take the provider from a readable Connector.
+const data = createOntology(lookup(connectorRef).provider, { api: lookup(account).access, version });
 
 // On the host, after deploying "app". The customer supplies a standalone
 // bundled adapter with the same contract and inputs.
@@ -634,10 +646,10 @@ adapter invalidates existing references. A new application generation needs
 fresh approval. HTTP installers include the same `for` target at review and
 activation.
 
-The same slot can accept a separately installed owned ontology. For example,
-`installedOntology(Notes)` accepts either `build(implementation(Notes))` or
+The same import can accept a separately installed owned ontology. For example,
+`module({ exports: { ontology: Notes } })` accepts either `build(implementation(Notes))` or
 a packaged `adapter(Notes, ...)` with no additional inputs. Each call to
-`createOntology(notes, { deployment })` creates a distinct instance. The
+`createOntology(lookup(bookRef).provider)` creates a distinct instance. The
 selected package must be self-contained. Owned packages cannot bring
 external handlers, background work, installer actions, named storage or
 service identities. Only packaged adapters can discover a dynamic schema.
@@ -652,8 +664,10 @@ covers both path restrictions and revoking a previously opened connection.
 ```ts
 // In the application
 const imports = { api: s.egressReference({ methods: ["GET"], pathPrefix: "/users" }) };
-const profile = installedOntology(Profile, { imports });
-const ref = createOntology(profile, { deployment, api: lookup(account).access });
+const profile = module({ imports, exports: { ontology: Profile } });
+const parameters = { provider: s.moduleReference(profile) };
+// In the action program
+const ref = createOntology(provider, { api: lookup(account).access });
 
 // In the independently built package
 const service = implementation(Profile, {

@@ -23,7 +23,6 @@ export interface PlannedModule {
     readonly implementation:
         | "owned"
         | "adapter"
-        | "installed"
         | "export"
         | "proxy"
         | "cachedProxy"
@@ -50,7 +49,14 @@ export interface PlannedModule {
         readonly kind: import("@party-stack/ontology-spec").SubscriptionDefinition["kind"];
     }[];
     readonly imports: Readonly<
-        Record<string, { readonly node: string; readonly via: "reference" | "import" | "lexical" }>
+        Record<
+            string,
+            {
+                readonly node: string;
+                readonly via: "reference" | "import" | "lexical";
+                readonly module?: ReleaseNode["imports"][string]["module"];
+            }
+        >
     >;
     readonly change: "add" | "update" | "keep" | "remove";
 }
@@ -120,8 +126,7 @@ export function describePlan(
             implementation: impl.kind === "upstream" ? impl.mode : impl.kind,
             ...(node.version && { version: node.version }),
             ...(adapter && { adapter }),
-            ...((impl.kind === "adapter" || impl.kind === "installed") &&
-                impl.dynamic && { dynamic: true as const }),
+            ...(impl.kind === "adapter" && impl.dynamic && { dynamic: true as const }),
             ...(node.parameters && { parameters: node.parameters }),
             ...(node.egress && { egress: node.egress }),
             ...(node.router && { router: node.router }),
@@ -137,6 +142,7 @@ export function describePlan(
                     name,
                     {
                         node: link.target,
+                        ...(link.module && { module: link.module }),
                         via: link.scope
                             ? ("lexical" as const)
                             : link.reference

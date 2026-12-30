@@ -1,9 +1,10 @@
 import { Expression as IRExpression, QuerySelection as IRQuerySelection } from "../ir/generated/builders.js";
-import { referenceTarget } from "../ir/ontologyReference.js";
+import { moduleInput, referenceTarget } from "../ir/ontologyReference.js";
 import { isContentSelection, type ContentSelection } from "../slice.js";
 import { queryBrand } from "./brand.js";
 import { resolveQuerySource } from "./sources.js";
 import type { Value } from "../author.js";
+import type { ModuleReference, ModuleSignature } from "../composition.js";
 import type {
     Expression,
     FieldDef,
@@ -122,16 +123,24 @@ export type RowRef<O extends OntologyDefinition, N extends string, S extends Exp
  * A reference: any property read returns a reference one level deeper. Symbols reach the
  * expression underneath, so object properties never clash with it.
  */
-export const refOf = (ir: Expression): never =>
+// Preserve declaration information when a builder traverses an object
+// parameter. This never enters the expression, the wire value or a receipt.
+type Declaration = { readonly module?: ModuleSignature; readonly lookupFields?: Record<string, Value> };
+const fieldSchema = Symbol.for("@party-stack/ontology-spec/query/v1/field");
+export const declarationOf = (ref: object): Declaration | undefined => Reflect.get(ref, fieldSchema);
+export const refOf = (ir: Expression, field?: Value, fields?: Record<string, Value>): never =>
     new Proxy(new TypedExpr(ir, new Map()), {
         get: (target, key) =>
             typeof key === "string"
                 ? refOf(
                       ir.kind === "getAt"
                           ? IRExpression.getAt({ ...ir.value, path: [...ir.value.path, key] })
-                          : IRExpression.getAt({ source: ir, path: [key] })
+                          : IRExpression.getAt({ source: ir, path: [key] }),
+                      fields?.[key]
                   )
-                : Reflect.get(target, key),
+                : key === fieldSchema
+                  ? field
+                  : Reflect.get(target, key),
     }) as never;
 const local = (name: string) => IRExpression.localReference({ name });
 const single = <V>(record: Record<string, V>, where: string): [string, V] => {
@@ -202,6 +211,17 @@ export const contains = <
     item: R
 ): Expr<boolean, S | ScopeOf<R>, I | InputsOf<R>> =>
     expr(IRExpression.contains({ left: irOf(list), right: lower(item) }), list, item);
+/** The item at a zero-based integer index. Negative and past-end indices return undefined. */
+export const elementAt = <
+    T,
+    S extends ExprScope = never,
+    I = never,
+    const R extends AnyOperand<number | Nullish> = never,
+>(
+    list: Expr<readonly T[] | Nullish, S, I>,
+    index: R
+): Expr<T | undefined, S | ScopeOf<R>, I | InputsOf<R>> =>
+    expr(IRExpression.elementAt({ left: irOf(list), right: lower(index) }), list, index);
 const pattern =
     (kind: "like" | "ilike") =>
     <S extends ExprScope = never, I = never, const R extends AnyOperand<string> = never>(
@@ -258,7 +278,7 @@ type CaseValue<A> = A extends readonly [...infer B extends readonly CaseBranch[]
       : never;
 type CaseOperands<P> = P extends CaseBranch ? P["when"] | P["then"] : P extends CaseElse ? P["else"] : never;
 /** Splits case arguments into their branches and the trailing `{ else }`, checking the order. */
-const caseArgs = <B extends { readonly when: unknown }, E extends { readonly else: unknown }>(
+export const caseArgs = <B extends { readonly when: unknown }, E extends { readonly else: unknown }>(
     args: readonly (B | E)[],
     name: string
 ): { readonly branches: readonly B[]; readonly otherwise?: E } => {
@@ -339,15 +359,39 @@ export function createOntology<
         P["ontology"] extends { readonly Type: infer O extends OntologyDefinition } ? O : OntologyDefinition
     >
 >;
+export function createOntology<const M extends ModuleSignature, const A extends InstanceArguments<M>>(
+    provider: Expr<ModuleReference<M>, "row">,
+    ...args: keyof InstanceArguments<M> extends never
+        ? []
+        : [inputs: A & Record<Exclude<keyof A, keyof InstanceArguments<M>>, never>]
+): Expr<
+    OntologyReference<
+        M["target"]["id"] & string,
+        M["target"] extends { readonly Type: infer O extends OntologyDefinition } ? O : OntologyDefinition
+    >
+>;
 export function createOntology(
-    target: string | OntologyIR | { readonly ontology: OntologyIR },
+    target: string | OntologyIR | { readonly ontology: OntologyIR } | Expr<ModuleReference, "row">,
     inputs?: Readonly<Record<string, unknown>>
 ): Expr<OntologyReference> {
-    const provider = typeof target === "object" && "ontology" in target;
-    if (inputs && !provider) throw new TypeError("Instance inputs require an ontology provider.");
+    let ontology: string;
+    if (typeof target === "object" && exprIr in target) {
+        const signature = declarationOf(target)?.module;
+        if (!signature) throw new TypeError("Expected a module reference field.");
+        ontology = referenceTarget(signature.target);
+        const name = moduleInput(ontology);
+        if (Object.hasOwn(inputs ?? {}, name)) throw new TypeError("Conflicting module input.");
+        inputs = { ...inputs, [name]: target };
+    } else {
+        if (typeof target === "object" && "signature" in target)
+            throw new TypeError("Select an implementation with a module reference.");
+        const provider = typeof target === "object" && "ontology" in target;
+        if (inputs && !provider) throw new TypeError("Instance inputs require an ontology provider.");
+        ontology = referenceTarget(provider ? target.ontology : target);
+    }
     return expr(
         IRExpression.createOntology({
-            ontology: referenceTarget(provider ? target.ontology : target),
+            ontology,
             ...(inputs && {
                 inputs: IRExpression.struct({
                     fields: Object.entries(inputs).map(([name, value]) => ({ name, value: lower(value) })),
@@ -945,11 +989,14 @@ const struct = (
     });
 };
 /** References shared by closed projections and action programs. */
-export function inputReferences<Row>(names: readonly string[]): Ref<Row> {
+export function inputReferences<Row>(
+    names: readonly string[],
+    declarations?: Record<string, Value>
+): Ref<Row> {
     const fields = names.map((name) => ({ name, value: IRExpression.inputReference(name) }));
     const row = new TypedExpr(IRExpression.struct({ fields }), new Map());
     for (const { name, value } of fields)
-        Object.defineProperty(row, name, { value: refOf(value), enumerable: true });
+        Object.defineProperty(row, name, { value: refOf(value, declarations?.[name]), enumerable: true });
     return row as unknown as Ref<Row>;
 }
 /** Compile a query fragment against a closed record of named inputs.

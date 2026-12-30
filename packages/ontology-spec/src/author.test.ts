@@ -1,5 +1,5 @@
 import { describe, expect, expectTypeOf, it } from "vitest";
-import { createOntology, lookup, when, deleteObject, updateObject } from "./program.js";
+import { createOntology, lookup, caseWhen as chooseEdits, deleteObject, updateObject } from "./program.js";
 import {
     ensureContent,
     caseWhen,
@@ -530,15 +530,19 @@ it("shares conditions between expression CASE and nested atomic edits", () => {
                 program: ({ task, remove }) => {
                     const done = lookup(task).done;
                     return [
-                        when(
-                            done,
-                            () => [when(remove, () => [deleteObject(task)])],
-                            () => [
-                                updateObject(task, {
-                                    done: true,
-                                    title: caseWhen({ when: remove, then: "Archived" }, { else: "Done" }),
-                                }),
-                            ]
+                        chooseEdits(
+                            {
+                                when: done,
+                                then: () => [chooseEdits({ when: remove, then: () => [deleteObject(task)] })],
+                            },
+                            {
+                                else: () => [
+                                    updateObject(task, {
+                                        done: true,
+                                        title: caseWhen({ when: remove, then: "Archived" }, { else: "Done" }),
+                                    }),
+                                ],
+                            }
                         ),
                     ];
                 },
@@ -568,8 +572,8 @@ it("shares conditions between expression CASE and nested atomic edits", () => {
     ]);
     if (false) {
         // @ts-expect-error Conditions must be boolean
-        when("yes", () => []);
+        chooseEdits({ when: "yes", then: () => [] });
         // @ts-expect-error A branch produces edits
-        when(true, () => [123]);
+        chooseEdits({ when: true, then: () => [123] });
     }
 });

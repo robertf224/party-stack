@@ -1,9 +1,9 @@
-import { ontologyDefinitionContractSignature } from "@party-stack/ontology-storage";
+import { moduleInput } from "@party-stack/ontology-spec/utils";
 import {
     instanceParameters,
-    moduleFingerprint,
+    matchesModuleInputs,
+    nodeContract,
     moduleObjects,
-    nodeOntology,
     type ReleaseGraph,
     type ReleaseNode,
 } from "@party-stack/ontology-storage/module";
@@ -19,23 +19,26 @@ import { requiresPersistence } from "./subscriptions.js";
 
 const denied = () => failure("NotFound", "Ontology installation unavailable.");
 const pin = Schema.Struct({ name: Schema.String, release: Schema.String, generation: Schema.Int });
-const byName = (a: { name: string }, b: { name: string }) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
-// The consumer and package must agree on each capability, including
-// paths and verbs. The selector itself never enters the guest environment.
-const signature = (graph: ReleaseGraph, node: ReleaseNode) => {
-    const impl = node.implementation;
-    const ontology = nodeOntology(graph, node);
-    return moduleFingerprint({
-        id: ontology.id,
-        contract: ontologyDefinitionContractSignature(ontology),
-        dynamic: "dynamic" in impl && !!impl.dynamic,
-        imports: (node.parameters?.imports ?? [])
-            .filter((f) => impl.kind !== "installed" || f.name !== "deployment")
-            .sort(byName),
-        types: [...(node.parameters?.types ?? [])].sort(byName),
-        keys: node.parameters?.objectKeys ?? {},
-    });
-};
+// Index unresolved imports by their verified path. Only the parent can
+// resolve these pins. The selected module receives its own inputs alone.
+const unresolved = new WeakMap<
+    ReleaseGraph,
+    Map<string, { ontology: string; edge: ReleaseNode["imports"][string] }>
+>();
+function imports(graph: ReleaseGraph) {
+    const known = unresolved.get(graph);
+    if (known) return known;
+    const slots = new Map<string, { ontology: string; edge: ReleaseNode["imports"][string] }>();
+    for (const node of Object.values(graph.nodes))
+        for (const edge of Object.values(node.imports)) {
+            const output = edge.module?.exports?.[0]?.type;
+            if (output?.kind === "ontologyReference")
+                slots.set(edge.target, { ontology: output.value.ontology, edge });
+        }
+    unresolved.set(graph, slots);
+    return slots;
+}
+
 function packaged(graph: ReleaseGraph) {
     const root = graph.nodes[graph.root]!;
     const impl = root.implementation;
@@ -65,7 +68,7 @@ function packaged(graph: ReleaseGraph) {
     throw new TypeError("Only self-contained ontology implementations can be installed.");
 }
 
-export function installedOntologies(catalog: Deployments, isolated: boolean) {
+export function moduleBindings(catalog: Deployments, isolated: boolean) {
     const approve = Effect.fnUntraced(function* (
         graph: ReleaseGraph,
         target?: InstallationTarget,
@@ -89,18 +92,23 @@ export function installedOntologies(catalog: Deployments, isolated: boolean) {
         const parent = yield* catalog.resolve(consumer.release);
         return yield* attempt(() => {
             const root = packaged(graph);
-            const slots = Object.entries(parent.nodes).filter(
-                ([, n]) =>
-                    n.implementation.kind === "installed" && n.implementation.ontology.id === target.ontology
-            );
-            if (slots.length !== 1 || signature(parent, slots[0]![1]) !== signature(graph, root))
+            const slots = [...imports(parent).values()].filter((s) => s.ontology === target.ontology);
+            const edge = slots[0]?.edge;
+            const dynamic = root.implementation.kind === "adapter" && !!root.implementation.dynamic;
+            if (
+                slots.length !== 1 ||
+                !edge?.module ||
+                edge.contract !== nodeContract(graph).id ||
+                (edge.module.exports?.[0]?.contract === undefined) !== dynamic ||
+                !matchesModuleInputs(edge.module, root.parameters)
+            )
                 throw new TypeError("Mismatched ontology contract or permissions.");
             return {
                 deployment: consumer.name,
                 release: consumer.release,
                 generation: consumer.generation,
                 ontology: target.ontology,
-                node: slots[0]![0],
+                slot: edge.target,
             };
         }, "The installed ontology must match a unique slot, contract and set of permissions.");
     });
@@ -120,7 +128,7 @@ export function installedOntologies(catalog: Deployments, isolated: boolean) {
             approval.deployment !== parent.name ||
             approval.release !== parent.release ||
             approval.generation !== parent.generation ||
-            approval.node !== node
+            approval.slot !== node
         )
             return yield* denied();
         return provider;
@@ -129,21 +137,32 @@ export function installedOntologies(catalog: Deployments, isolated: boolean) {
         new Map(
             Array.from(
                 instanceParameters(graph, node),
-                ([id, { inputs, installed }]) =>
+                ([id, { inputs, modules }]) =>
                     [
                         id,
                         {
                             inputs,
-                            ...(installed && {
+                            ...(modules.size && {
                                 check: (values: Readonly<Record<string, unknown>>) =>
-                                    Effect.asVoid(resolve(deployment, installed, values.deployment)),
+                                    Effect.forEach(
+                                        modules,
+                                        ([name, target]) => resolve(deployment, target, values[name]),
+                                        { discard: true }
+                                    ),
                             }),
                         },
                     ] as const
             )
         );
-    const load = Effect.fnUntraced(function* (deployment: Deployment, node: string, selection: unknown) {
-        const provider = yield* resolve(deployment, node, selection);
+    const load = Effect.fnUntraced(function* (
+        deployment: Deployment,
+        parent: ReleaseGraph,
+        node: string,
+        values?: Readonly<Record<string, unknown>>
+    ) {
+        const slot = imports(parent).get(node);
+        if (!slot || !values) return yield* denied();
+        const provider = yield* resolve(deployment, node, values[moduleInput(slot.ontology)]);
         const graph = yield* catalog.resolve(provider.release);
         return { graph, deployment: provider };
     });

@@ -44,7 +44,7 @@ export interface InstallationTarget {
 export interface InstallationApproval extends InstallationTarget {
     readonly release: string;
     readonly generation: number;
-    readonly node: string;
+    readonly slot: string;
 }
 export interface Deployment {
     readonly for?: InstallationApproval;

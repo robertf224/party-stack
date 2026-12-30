@@ -73,6 +73,7 @@ const binary =
             | "gte"
             | "in"
             | "contains"
+            | "elementAt"
             | "like"
             | "ilike"
             | "add"
@@ -90,6 +91,8 @@ export const gt = binary("gt");
 export const gte = binary("gte");
 export const inArray = binary("in");
 export const contains = binary("contains");
+/** Zero-based list lookup. A missing index or item returns undefined. */
+export const elementAt = binary("elementAt");
 export const like = binary("like");
 export const ilike = binary("ilike");
 export const add = binary("add");

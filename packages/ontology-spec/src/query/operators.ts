@@ -124,6 +124,13 @@ export function evaluateOperator(
                 (kind === "lt" ? c < 0 : kind === "lte" ? c <= 0 : kind === "gt" ? c > 0 : c >= 0)
         );
     }
+    if (kind === "elementAt") {
+        if (a == null || b == null) return certain(undefined);
+        if (!Array.isArray(a)) throw new TypeError("elementAt requires a list.");
+        if (typeof b !== "number" || !Number.isSafeInteger(b))
+            throw new TypeError("elementAt requires an integer index.");
+        return certain(b >= 0 && b < a.length && Object.hasOwn(a, b) ? a[b] : undefined);
+    }
     if (kind === "in" || kind === "contains") {
         const array = kind === "in" ? b : a,
             value = kind === "in" ? a : b;

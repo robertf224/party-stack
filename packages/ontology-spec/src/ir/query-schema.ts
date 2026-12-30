@@ -31,6 +31,7 @@ export const queryExpressionVariants = [
         "gte",
         "in",
         "contains",
+        "elementAt",
         "like",
         "ilike",
         "add",

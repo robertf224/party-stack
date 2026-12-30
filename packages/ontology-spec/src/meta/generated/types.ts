@@ -710,6 +710,7 @@ export type Expression = v.Union<{
     gte: BinaryExpression;
     in: BinaryExpression;
     contains: BinaryExpression;
+    elementAt: BinaryExpression;
     like: BinaryExpression;
     ilike: BinaryExpression;
     add: BinaryExpression;

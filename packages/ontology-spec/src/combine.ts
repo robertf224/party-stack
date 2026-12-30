@@ -9,7 +9,7 @@ type Source = Extract<ModuleNode, { readonly ontology: OntologyIR }> & {
     readonly compose?: never;
     readonly upstream?: never;
     readonly adapter?: never;
-    readonly installed?: never;
+    readonly signature?: never;
 };
 
 function localParts(composition: ModuleNode & ComposedModule) {
@@ -26,7 +26,7 @@ function localParts(composition: ModuleNode & ComposedModule) {
             "lexical" in input ||
             "compose" in input ||
             "adapter" in input ||
-            "installed" in input ||
+            "signature" in input ||
             "upstream" in input ||
             "storage" in input ||
             "history" in input

@@ -18,8 +18,8 @@ import { usesActionState } from "@party-stack/ontology-spec";
 import { resolveType, userId, type UserId } from "@party-stack/ontology-spec/utils";
 import { contractId, moduleObjects } from "@party-stack/ontology-storage/module";
 import {
-    hasPrograms,
-    preparePrograms,
+    hasPrivateActions,
+    prepareModules,
     manageSubscriptions,
 } from "@party-stack/ontology-subscriptions/hosting";
 import { Effect, Stream } from "effect";
@@ -35,7 +35,7 @@ import type { backgroundEgress, DispatchHttp } from "./egress.js";
 import type { ReleaseManifest, ModuleRelease, OntologyIR } from "@party-stack/ontology-spec";
 
 export const requiresPersistence = (manifest: ReleaseManifest) =>
-    subscriptionFields(manifest.ontology).size > 0 || hasPrograms(manifest);
+    subscriptionFields(manifest.ontology).size > 0 || hasPrivateActions(manifest);
 
 export const checkInstallation = Effect.fnUntraced(function* (
     manifest: ReleaseManifest,
@@ -114,13 +114,19 @@ export const activateModule = Effect.fn("Host.activateModule")(function* (
 ) {
     const { installation, guard, ...bindings } = options;
     yield* checkInstallation(release.manifest, installation.installedBy);
-    const programs = yield* attempt(
-        () => preparePrograms(release, guard?.destinations),
+    const privateModules = yield* attempt(
+        () => prepareModules(release, guard?.destinations),
         "Invalid module actions."
     );
-    const installed = yield* deploy(release, { ...bindings, mutators: programs.mutators });
+    const installed = yield* deploy(release, { ...bindings, mutators: privateModules.mutators });
     const backend = yield* installed.open;
-    const active = yield* activateSubscriptions(release.manifest, backend, programs, installation, guard);
+    const active = yield* activateSubscriptions(
+        release.manifest,
+        backend,
+        privateModules,
+        installation,
+        guard
+    );
     return { id: installed.id, backend, ...active };
 }, outsideSession);
 
@@ -129,7 +135,7 @@ export const activateModule = Effect.fn("Host.activateModule")(function* (
 const activateSubscriptions = Effect.fn("Host.subscriptions")(function* (
     manifest: ReleaseManifest,
     owner: OwnedBackendService,
-    programs: ReturnType<typeof preparePrograms>,
+    privateModules: ReturnType<typeof prepareModules>,
     installation: Installation,
     guard?: OntologyProjectionOptions["guard"] & { readonly egress?: ReturnType<typeof backgroundEgress> }
 ) {
@@ -278,7 +284,7 @@ const activateSubscriptions = Effect.fn("Host.subscriptions")(function* (
         )
     );
     const resources = new Map<string, InstalledExport>();
-    const outputs = yield* protect(programs.activate(address, { owner, forUser: sourceFor }));
+    const outputs = yield* protect(privateModules.activate(address, { owner, forUser: sourceFor }));
     for (const output of outputs) {
         const id = output.surface.id;
         if (!id || resources.has(id))

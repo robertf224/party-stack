@@ -3,7 +3,9 @@ import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { makeHost, type BoundOntology } from "@party-stack/ontology-host";
 import {
     implementation,
-    programAction,
+    privateAction,
+    recordExpression,
+    ObjectEdit,
     exportedOntology,
     provide,
     owned,
@@ -13,7 +15,7 @@ import {
     type OntologyReference,
 } from "@party-stack/ontology-spec";
 import { continueDelivery, createOntology, updateObject } from "@party-stack/ontology-spec/program";
-import { sub, selectField, field } from "@party-stack/ontology-spec/query/ir";
+import { sub, selectField, field, literal, input } from "@party-stack/ontology-spec/query/ir";
 import { build, generateMigration } from "@party-stack/ontology-storage/module";
 import { MemoryBlobBytesStore, Platform } from "@party-stack/runtime";
 import { Effect, Layer, Redacted } from "effect";
@@ -397,39 +399,43 @@ test("one catalog deployment isolates workspace schemas and shares each workspac
 }, 30_000);
 
 test("object-owned continuations share a wait and resume across a cold PostgreSQL host", async () => {
-    // This application owns its own progress and uses only generic program instructions.
+    // The owner arms a delivery in the same transaction that records its current status.
     const summary = { id: s.string(), status: s.string() };
     const job = { ...summary, next: s.optional(s.subscription()) };
-    const event = { ...summary, resumeToken: s.optional(s.string()) };
+    const event = { ...summary, delivery: s.optional(s.string()) };
     const log = s.ontology({
         id: "print-history",
         objectTypes: { Job: s.objectType({ primaryKey: "id", properties: job }) },
         actionTypes: (actions) => ({
             accepted: s.actionType({
                 parameters: event,
-                program: ({ resumeToken, ...fields }) => [
-                    actions.createObject("Job", { ...fields, next: continueDelivery(resumeToken) }),
+                program: ({ delivery, ...fields }) => [
+                    actions.createObject("Job", { ...fields, next: continueDelivery(delivery) }),
                 ],
             }),
             changed: s.actionType({
                 parameters: { ...event, id: actions.objectReference("Job") },
-                program: ({ id, resumeToken, ...changes }) => [
-                    updateObject(id, { ...changes, next: continueDelivery(resumeToken) }),
+                program: ({ id, delivery, ...changes }) => [
+                    updateObject(id, { ...changes, next: continueDelivery(delivery) }),
                 ],
             }),
         }),
     });
     const selection = { objectTypes: { Job: ["id", "status"] } };
     const history = exportedOntology(log, selection);
-    const print = programAction(
-        {
-            name: "printer",
-            state: implementation(log),
-            exports: selection,
-            receive: { accepted: "accepted", changed: "changed" },
-        },
-        { receipt: "id" }
-    );
+    const printer = {
+        name: "printer",
+        state: implementation(log),
+        exports: selection,
+        receive: { accepted: "accepted", changed: "changed" },
+    };
+    const message = (actionType: string) =>
+        recordExpression({
+            subscription: recordExpression({
+                actionType: literal(actionType),
+                parameters: recordExpression({ id: input("id") }),
+            }),
+        });
     const queue = s.ontology({
         id: "printer",
         user: s.string(),
@@ -451,10 +457,44 @@ test("object-owned continuations share a wait and resume across a cold PostgreSQ
     const graph = build(
         implementation(queue, {
             actionTypes: {
-                submit: print(({ parameters, query, waitFor, atomic }) => {
-                    waitFor(query.from({ r: "Ready" }).select(({ r }) => ({ id: r.id })));
-                    atomic(({ createObject }) => [createObject("Printed", { id: parameters.id })]);
-                }),
+                submit: privateAction(
+                    printer,
+                    (_, parameters) => ({
+                        parameters,
+                        start: message("wait"),
+                        actions: {
+                            wait: {
+                                parameters,
+                                request: {
+                                    kind: "waitFor",
+                                    query: {
+                                        select: [
+                                            sub("ready", {
+                                                from: { source: { objectType: "Ready" }, binding: "r" },
+                                                select: [selectField("id", field("r", "id"))],
+                                            }),
+                                        ],
+                                    },
+                                },
+                                onResult: message("print"),
+                            },
+                            print: {
+                                parameters,
+                                request: {
+                                    kind: "atomic",
+                                    edits: [
+                                        ObjectEdit.createObject({
+                                            objectType: "Printed",
+                                            values: [{ property: ["id"], value: input("id") }],
+                                        }),
+                                    ],
+                                },
+                                onResult: recordExpression({}),
+                            },
+                        },
+                    }),
+                    { receipt: "id" }
+                ),
             },
         })
     );

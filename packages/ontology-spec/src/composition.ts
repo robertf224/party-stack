@@ -1,4 +1,4 @@
-import { struct, string, integer } from "./author.js";
+export { moduleReference } from "./author.js";
 import { combineImplementations } from "./combine.js";
 import {
     checkedGrants,
@@ -187,39 +187,24 @@ export const makeAdapterBuilder = <Open extends InlineAdapter = InlineAdapter>()
     adapterModule as AdapterBuilder<Open>;
 export const adapter = makeAdapterBuilder();
 
-/** Public coordinates of an approved deployment. A readable reference
- * to its consumer instance is still required to open it. */
-export const deploymentReference = () => struct({ name: string(), release: string(), generation: integer() });
-type RuntimeInputs = Readonly<Record<string, EgressRequirement | Value>>;
-export interface InstalledOntology extends ModuleComposition {
-    readonly installed: true;
-    readonly ontology: OntologyIR;
-    readonly dynamic?: true;
-    readonly parameters: RuntimeInputs;
+export type RuntimeInputs = Readonly<Record<string, EgressRequirement | Value>>;
+
+/** A module with an ontology export and instance inputs. A signature is a
+ * requirement on an import edge, never an ontology implementation. */
+export interface ModuleSignature<I extends RuntimeInputs = RuntimeInputs, O extends OntologyIR = OntologyIR> {
+    readonly signature: ModuleInterface;
+    readonly target: O;
+    readonly parameters: I;
 }
-/** An ontology import selected on creation. Supply a contract to accept
- * implementations of that ontology or an ID for a schema discovered on
- * first open. Only the selected package receives the other inputs. */
-export function installedOntology<const C extends OntologyIR | string, const E extends RuntimeInputs = {}>(
-    contract: C,
-    options?: { readonly imports: E & { readonly deployment?: never } }
-): {
-    readonly installed: true;
-    readonly ontology: C extends string ? OntologyIR & { readonly id: C } : C;
-    readonly parameters: E & { readonly deployment: ReturnType<typeof deploymentReference> };
-} & (C extends string ? { readonly dynamic: true } : {});
-export function installedOntology(
-    contract: OntologyIR | string,
-    options?: { readonly imports: RuntimeInputs }
-): InstalledOntology {
-    if (options && (!options.imports || Object.hasOwn(options.imports, "deployment")))
-        throw new TypeError("Supply a deployment reference when creating the ontology.");
-    return immutableDefinition({
-        ...providerContract(contract),
-        installed: true,
-        parameters: { ...options?.imports, deployment: deploymentReference() },
-    });
-}
+
+declare const interfaceOf: unique symbol;
+export type ModuleReference<M extends ModuleSignature = ModuleSignature> = {
+    readonly name: string;
+    readonly release: string;
+    readonly generation: number;
+    readonly [interfaceOf]: M;
+};
+
 /** A storage name selects a host-provided implementation, never a URL or credentials. */
 export type StorageLayout =
     | "isolated"
@@ -264,7 +249,6 @@ export function owned<const IR extends OntologyIR, const S extends StorageLayout
 export function owned<
     const M extends ModuleNode & {
         readonly adapter?: never;
-        readonly installed?: never;
         readonly upstream?: never;
         readonly compose?: never;
         readonly storage?: never;
@@ -355,19 +339,23 @@ export function alias<
 declare const expectedOntology: unique symbol;
 /** Build-time resource slots bind a provider. Ordinary fields contain their
  * decoded values. A stored handle is never itself an installation grant. */
-export type ModuleRequirements = Readonly<Record<string, ModuleContract | EgressRequirement | Value>>;
+export type ModuleRequirements = Readonly<
+    Record<string, ModuleContract | EgressRequirement | Value | ModuleSignature>
+>;
 type Resource<T> = T extends ModuleContract
     ? ContractIR<T>
     : T extends { target: infer U extends OntologyIR }
       ? U
       : never;
-type Argument<T> = T extends { ir: { kind: "egressReference" } }
-    ? EgressBinding
-    : T extends ModuleContract | { target: string | OntologyIR }
-      ? ModuleProvider
-      : T extends Value
-        ? T["Type"]
-        : never;
+type Argument<T> = T extends ModuleSignature
+    ? ModuleProvider
+    : T extends { ir: { kind: "egressReference" } }
+      ? EgressBinding
+      : T extends ModuleContract | { target: string | OntologyIR }
+        ? ModuleProvider
+        : T extends Value
+          ? T["Type"]
+          : never;
 type OptionalKeys<I extends ModuleRequirements> = {
     [K in keyof I]: undefined extends Argument<I[K]> ? (unknown extends Argument<I[K]> ? never : K) : never;
 }[keyof I];
@@ -376,10 +364,19 @@ export type ModuleArguments<I extends ModuleRequirements> = {
 } & {
     readonly [K in OptionalKeys<I>]?: Argument<I[K]>;
 };
+// A parameterized import either remains open or has a concrete
+// implementation with the exact instance arguments checked at assembly.
+type CheckedInput<T> =
+    T extends ModuleSignature<infer Args, infer O>
+        ? | T
+          | (keyof Args extends never
+                ? Exclude<ModuleProvider, ModuleSignature>
+                : ModuleNode & { readonly ontology: O; readonly parameters: Args })
+        : [Resource<T>] extends [never]
+          ? Argument<T>
+          : ModuleProvider & { readonly [expectedOntology]: Resource<T> };
 export type ModuleInputs<I extends ModuleRequirements> = {
-    readonly [K in keyof I]: [Resource<I[K]>] extends [never]
-        ? Argument<I[K]>
-        : ModuleProvider & { readonly [expectedOntology]: Resource<I[K]> };
+    readonly [K in keyof I]: CheckedInput<I[K]>;
 };
 export interface ModuleField extends FieldDef {
     /** An ontology name alone matches a dynamic contract. A full declaration pins its shape too. */
@@ -387,6 +384,8 @@ export interface ModuleField extends FieldDef {
     readonly range?: string;
     /** An omitted restriction passes on the installer's original grant. */
     readonly limits?: EgressLimits;
+    /** Interface of a provider chosen by the supplying module. */
+    readonly module?: ModuleInterface;
 }
 /** Data for a registry or installation UI. It contains no build code, bound
  * services or credentials. Exports are open only for build-time helpers. */
@@ -404,6 +403,7 @@ export type Module<I extends ModuleRequirements, Out> = {
     : <const B extends ModuleArguments<I>>(inputs: B & Record<Exclude<keyof B, keyof I>, never>) => Out);
 
 export function providerOntology(provider: ModuleProvider): OntologyIR {
+    if ("signature" in provider) return exportedOntology(provider.target);
     if ("manifest" in provider) return exportedOntology(provider.manifest.ontology);
     const ir = "release" in provider ? provider.release.manifest.ontology : provider.ontology;
     return exportedOntology(ir, "exports" in provider ? provider.exports : undefined);
@@ -628,7 +628,6 @@ export type ModuleNode = (
           >;
       })
     | AdapterModule
-    | InstalledOntology
     | (PackagedModule & { readonly storage?: StorageLayout; readonly history?: OwnedHistory })
     | UpstreamModule
     | ComposedModule
@@ -643,7 +642,7 @@ export type ModuleNode = (
         readonly locals?: Readonly<Record<string, ModuleNode | ModuleRelease>>;
     };
 export type ModuleBinding = ModuleProvider | EgressBinding;
-export type ModuleProvider = ModuleNode | ModuleRelease | ModuleSelf;
+export type ModuleProvider = ModuleNode | ModuleRelease | ModuleSelf | ModuleSignature;
 type ReferenceIds<T, Kind extends "ontology" | "egress", Depth extends 1[] = []> =
     T extends OntologyReference<infer Id>
         ? Kind extends "ontology"
@@ -767,7 +766,7 @@ type CheckedBindings<M, B> = B & { [K in keyof B]: K extends Unbound<M> ? Bindin
 function capture(module: ModuleNode, self: ModuleSelf, supplied: Readonly<Record<string, ModuleBinding>>) {
     const names = new Map<ModuleBinding, string>();
     const fixed = (value: ModuleBinding): value is ModuleNode | ModuleRelease =>
-        !("origin" in value || "lexical" in value);
+        !("origin" in value || "lexical" in value || "signature" in value);
     const { targets } = moduleSlots(module);
     for (const name of Object.keys(supplied).sort()) {
         const value = supplied[name]!;
@@ -985,7 +984,7 @@ export function requirements(module: ModuleProvider): readonly (readonly string[
     const paths: string[][] = [];
     const active = new Set<ModuleNode>();
     function visit(node: ModuleProvider, path: string[]) {
-        if ("lexical" in node) return;
+        if ("lexical" in node || "signature" in node) return;
         if ("manifest" in node) {
             for (const id of [...moduleSlots({ release: node }).slots].sort()) paths.push([...path, id]);
             return;

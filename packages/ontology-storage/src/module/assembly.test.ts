@@ -1,17 +1,24 @@
 import {
     implementation,
+    adapter,
+    moduleReference,
+    proxy,
     egress,
     schema as s,
     provide,
     type EgressBinding,
     type ModuleInterface,
 } from "@party-stack/ontology-spec";
+import { createOntology, lookup } from "@party-stack/ontology-spec/program";
 import { expect, expectTypeOf, test } from "vite-plus/test";
 import {
     module as mod,
     checkModuleInputs,
     build,
     buildModule,
+    decodeGraph,
+    encodeGraph,
+    lockfile,
     releaseInterface,
     decodeRelease,
     encodeRelease,
@@ -249,4 +256,108 @@ test("snapshot values before validating them and preserve shared resources", () 
     });
     const pair = share({ first: directory, second: directory });
     expect(pair.one).toBe(pair.two);
+});
+
+test("module imports can be filled by a package or deferred until an action chooses a reviewed release", () => {
+    const args = { api: s.egressReference({ methods: ["GET"] }), deployment: s.string() };
+    const source = mod({ imports: args, exports: { ontology: accounts } });
+    // @ts-expect-error A signature is not an implementation you can deploy.
+    expect(() => build(source)).toThrow(/requires a provider/);
+    const selection = moduleReference(source);
+    // A selection is plain data. Its interface belongs to the importing module.
+    expectTypeOf(selection.Input).toEqualTypeOf<{
+        readonly name: string;
+        readonly release: string;
+        readonly generation: number;
+    }>();
+    const catalog = mod({
+        imports: { directory: source },
+        build({ directory }) {
+            const app = s.ontology({
+                id: "app",
+                objectTypes: {
+                    Connector: s.objectType({
+                        primaryKey: "id",
+                        properties: { id: s.string(), source: selection },
+                    }),
+                    Target: s.objectType({
+                        primaryKey: "id",
+                        properties: { id: s.string(), data: s.ontologyReference(accounts) },
+                    }),
+                },
+                actionTypes: ({ createObject, objectReference }) => ({
+                    add: s.actionType({
+                        parameters: {
+                            connector: objectReference("Connector"),
+                            api: s.egressReference("url"),
+                            id: s.string(),
+                        },
+                        program: ({ connector, api, id }) => {
+                            const chosen = lookup(connector).source;
+                            const data =
+                                "signature" in directory
+                                    ? createOntology(chosen, { api, deployment: id })
+                                    : createOntology(directory, { api, deployment: id });
+                            expectTypeOf(data).toEqualTypeOf(createOntology(accounts));
+                            // @ts-expect-error The chosen module needs a deployment input of its own.
+                            createOntology(chosen, { api });
+                            // @ts-expect-error Extra grants do not match the module's interface.
+                            createOntology(chosen, { api, deployment: id, other: api });
+                            // @ts-expect-error A module can only receive capabilities, never a raw URL in their place.
+                            createOntology(chosen, { api: "https://example.org", deployment: id });
+                            return [createObject("Target", { id, data })];
+                        },
+                    }),
+                }),
+            });
+            return { app: provide(implementation(app), { directory }) };
+        },
+    });
+    expect(catalog.ir.imports[0]?.module).toEqual(source.signature);
+    const graph = decodeGraph(encodeGraph(build(catalog({ directory: source }).app)));
+    expect(Object.keys(graph.nodes)).toEqual([graph.root]);
+    expect(graph.nodes[graph.root]?.imports.directory?.module).toEqual(source.signature);
+    expect(lockfile(graph).packages[graph.root]?.modules?.directory).toEqual(source.signature);
+    const code = { javascript: "export default () => {}" };
+    const packaged = adapter(accounts, code, { imports: args });
+    const fixed = build(catalog({ directory: packaged }).app);
+    expect(Object.keys(fixed.nodes)).toHaveLength(2);
+    expect(fixed.nodes[fixed.root]?.imports.directory).not.toHaveProperty("module");
+    expect(() => catalog({ directory: adapter(accounts, code) })).toThrow(/inputs/);
+    expect(() =>
+        catalog({ directory: adapter(accounts, code, { imports: { ...args, api: s.egressReference() } }) })
+    ).toThrow(/inputs/);
+    // @ts-expect-error The signature describes the inputs. It cannot select a release on its own.
+    expect(() => createOntology(source, { api: { egress: "url" }, deployment: "org" })).toThrow(/Select/);
+});
+
+test("late module imports must be reached through an authorized reference and cannot change the reviewed grant", () => {
+    const provider = mod({ exports: { ontology: accounts } });
+    const service = implementation(s.ontology({ id: "fixed" }), { imports: { directory: accounts } });
+    expect(() => build(provide(service, { directory: provider }))).toThrow(/below a reference/);
+
+    const app = implementation(
+        s.ontology({
+            id: "contacts",
+            objectTypes: {
+                Account: s.objectType({
+                    primaryKey: "id",
+                    properties: { id: s.string(), people: s.ontologyReference(accounts) },
+                }),
+            },
+        })
+    );
+    const narrow = mod({
+        imports: { api: s.egressReference({ methods: ["GET"] }) },
+        exports: { ontology: accounts },
+    });
+    const unrestricted = mod({ imports: { api: s.egressReference() }, exports: { ontology: accounts } });
+    const release = (upstream: typeof narrow) =>
+        provide(app, { directory: provide(proxy(accounts), { upstream }) });
+    const reviewed = build(release(narrow));
+    expect(() => build(release(unrestricted), { lock: lockfile(reviewed) })).toThrow(/lock/i);
+    const mismatched = mod({ exports: { ontology: s.ontology({ id: "directory" }) } });
+    expect(() =>
+        build(provide(app, { directory: { ...provider, signature: mismatched.signature } }))
+    ).toThrow(/Incompatible/);
 });

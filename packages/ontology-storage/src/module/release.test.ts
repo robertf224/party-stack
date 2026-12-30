@@ -1,6 +1,8 @@
 import {
-    programAction,
-    type ProgramActivity,
+    recordExpression,
+    type Invocation,
+    type PrivateModule,
+    type PrivateSource,
     inputPath,
     Expression,
     implementation as makeImplementation,
@@ -8,6 +10,7 @@ import {
 } from "@party-stack/ontology-spec";
 import { continueDelivery } from "@party-stack/ontology-spec/program";
 import { literal, length } from "@party-stack/ontology-spec/query";
+import { literal as value } from "@party-stack/ontology-spec/query/ir";
 import { expect, test } from "vite-plus/test";
 import { contentAndPins } from "../testing/notes.js";
 import { schemaRevision } from "./identity.js";
@@ -31,10 +34,19 @@ test("a shallow freeze or changing getter never pins a schema identity", () => {
     expect(schemaRevision(dynamic)).not.toBe(initial);
 });
 
-const testAction = (component: ProgramActivity) =>
-    programAction(component, {
-        receipt: "runId",
-    });
+const testAction = (activity: PrivateModule, request: Invocation): PrivateSource => ({
+    activity,
+    receipt: "runId",
+    handlers: {
+        parameters: [],
+        start: recordExpression({
+            subscription: recordExpression({ actionType: value("send"), parameters: recordExpression({}) }),
+        }),
+        actions: {
+            send: { parameters: [], request, onResult: recordExpression({}) },
+        },
+    },
+});
 const ir = s.ontology({
     objectTypes: {
         Task: s.objectType({ properties: { id: s.string(), label: s.string() }, primaryKey: "id" }),
@@ -294,19 +306,25 @@ test("only a private receiver with matching item types can subscribe to function
             }),
         }),
     });
-    for (const component of [
-        testAction({ name: "missing" }),
-        testAction({
+    for (const activity of [
+        { name: "missing" },
+        {
             name: "mismatch",
             state: makeImplementation(target),
             receive: { batch: "append" },
-        }),
+        },
     ]) {
         expect(() =>
             buildModule(
                 makeImplementation(input, {
                     functions: { text: { external: "text", version: "1" } },
-                    actionTypes: { ask: component(({ call }) => call("text", {})) },
+                    actionTypes: {
+                        ask: testAction(activity, {
+                            kind: "call",
+                            function: "text",
+                            parameters: recordExpression({}),
+                        }),
+                    },
                 })
             )
         ).toThrow(/private batch/);
@@ -342,6 +360,47 @@ test("a Wasm dependency is pinned with its handler and cannot change after verif
         expect(() => pack(invalid)).toThrow(/WebAssembly/);
 });
 
+test("a private action cannot impersonate the caller or leak a receipt through metadata", () => {
+    const source = s.ontology({
+        id: "events",
+        objectTypes: {},
+        actionTypes: () => ({
+            submit: s.actionType({ parameters: {}, returnType: s.struct({ runId: s.string() }) }),
+        }),
+    });
+    function release(metadata: Record<string, unknown>, declaration?: string, dynamic = false) {
+        const submit = testAction(
+            {
+                name: "events",
+                metadata: declaration
+                    ? [{ name: declaration, displayName: declaration, type: s.string().ir }]
+                    : [],
+            },
+            { kind: "notify" }
+        );
+        const send = {
+            ...submit.handlers.actions.send!,
+            metadata,
+            ...(dynamic && { onResult: recordExpression({ metadata: inputPath("caller") }) }),
+        };
+        return buildModule(
+            makeImplementation(source, {
+                actionTypes: {
+                    submit: {
+                        ...submit,
+                        handlers: { ...submit.handlers, actions: { send } },
+                    },
+                },
+            })
+        );
+    }
+    expect(() => release({ label: "started" }, "label")).not.toThrow();
+    expect(() => release({ requestedBy: "alice" }, "requestedBy")).toThrow(/reserved/i);
+    expect(() => release({ failure: "Forbidden" })).toThrow(/undeclared/i);
+    expect(() => release({ label: 0 }, "label")).toThrow();
+    expect(() => release({}, undefined, true)).toThrow(/static delivery metadata/i);
+});
+
 test("a continuation and lifecycle actions stay private in the packaged contract", () => {
     const input = s.ontology({
         id: "posts",
@@ -350,7 +409,7 @@ test("a continuation and lifecycle actions stay private in the packaged contract
             submit: s.actionType({ parameters: {}, returnType: s.struct({ runId: s.string() }) }),
         }),
     });
-    const event = { id: s.string(), resumeToken: s.optional(s.string()) };
+    const event = { id: s.string(), delivery: s.optional(s.string()) };
     const fields = { id: s.string(), next: s.optional(s.subscription()) };
     const state = makeImplementation(
         s.ontology({
@@ -363,18 +422,19 @@ test("a continuation and lifecycle actions stay private in the packaged contract
                 }),
                 save: s.actionType({
                     parameters: event,
-                    program: ({ id, resumeToken }) => [
-                        createObject("Receipt", { id, next: continueDelivery(resumeToken) }),
+                    program: ({ id, delivery }) => [
+                        createObject("Receipt", { id, next: continueDelivery(delivery) }),
                     ],
                 }),
             }),
         })
     );
-    const make = (exports: ProgramActivity["exports"], changed?: string) => {
-        const run = testAction({ state, name: "posts", exports, receive: { accepted: "save", changed } });
-        return buildModule(
-            makeImplementation(input, { actionTypes: { submit: run(({ sleep }) => sleep(100)) } })
+    const make = (exports: PrivateModule["exports"], changed?: string) => {
+        const submit = testAction(
+            { state, name: "posts", exports, receive: { accepted: "save", changed } },
+            { kind: "sleep", milliseconds: value(100) }
         );
+        return buildModule(makeImplementation(input, { actionTypes: { submit } }));
     };
     expect(() => make({ objectTypes: { Receipt: ["id"] } })).toThrow(/both lifecycle/i);
     expect(() => make({ objectTypes: { Receipt: ["id"] } }, "skip")).toThrow(/both lifecycle/i);

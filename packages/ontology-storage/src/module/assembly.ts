@@ -1,5 +1,10 @@
-import { immutableDefinition, providerOntology, restrictEgress } from "@party-stack/ontology-spec";
-import { describeModule, moduleFields } from "./interface.js";
+import {
+    immutableDefinition,
+    providerOntology,
+    restrictEgress,
+    schema as s,
+} from "@party-stack/ontology-spec";
+import { describeModule, moduleFields, matchesModuleInputs } from "./interface.js";
 import { contractId, satisfiesModuleVersion } from "./release.js";
 import type {
     Module,
@@ -7,6 +12,9 @@ import type {
     ModuleRequirements,
     ModuleArguments,
     ModuleInterface,
+    ModuleSignature,
+    RuntimeInputs,
+    OntologyIR,
     ModuleProvider,
     EgressBinding,
 } from "@party-stack/ontology-spec";
@@ -49,7 +57,12 @@ function checker(ir: ModuleInterface, side: "imports" | "exports") {
                 if (
                     !input ||
                     typeof input !== "object" ||
-                    !("manifest" in input || "release" in input || "ontology" in input)
+                    !(
+                        "manifest" in input ||
+                        "release" in input ||
+                        "ontology" in input ||
+                        "signature" in input
+                    )
                 )
                     throw new TypeError("Expected ontology " + label + " " + slot);
                 const provider = input as ModuleProvider;
@@ -59,6 +72,21 @@ function checker(ir: ModuleInterface, side: "imports" | "exports") {
                     (field.contract && contractId(target) !== field.contract)
                 )
                     throw new TypeError("Incompatible module " + label + " " + slot);
+                if (field.module) {
+                    const actual =
+                        "parameters" in provider && provider.parameters
+                            ? describeModule(provider.parameters)
+                            : undefined;
+                    const dynamic =
+                        "signature" in provider
+                            ? provider.signature.exports?.[0]?.contract === undefined
+                            : "dynamic" in provider && !!provider.dynamic;
+                    if (
+                        dynamic !== (field.contract === undefined) ||
+                        !matchesModuleInputs(field.module, actual)
+                    )
+                        throw new TypeError("Incompatible module inputs for " + slot);
+                }
                 const version =
                     "manifest" in provider
                         ? provider.manifest.version
@@ -90,6 +118,16 @@ export function checkModuleInputs(ir: ModuleInterface, inputs: Exports) {
     return checker(ir, "imports")(inputs);
 }
 
+type Signature<I extends RuntimeInputs, O extends OntologyIR | string> = {
+    readonly imports?: I;
+    readonly exports: { readonly ontology: O };
+    readonly build?: never;
+};
+// Omit build to declare the interface of a module supplied by the caller.
+// Only one export is selected when creating an ontology instance.
+export function module<const I extends RuntimeInputs = {}, const O extends OntologyIR | string = OntologyIR>(
+    definition: Signature<I, O>
+): ModuleSignature<I, O extends string ? OntologyIR & { readonly id: O } : O & OntologyIR>;
 /** A call constructs one lexical instance. Reusing an export shares that instance. */
 export function module<
     const I extends ModuleRequirements = {},
@@ -100,7 +138,20 @@ export function module<
     I extends ModuleRequirements,
     E extends ModuleRequirements | undefined,
     Out extends Exports,
->(definition: Factory<I, E, Out>) {
+>(definition: Factory<I, E, Out> | Signature<RuntimeInputs, OntologyIR | string>): unknown {
+    if (!definition.build) {
+        const output = definition.exports.ontology;
+        const parameters = definition.imports ?? {};
+        const ontology = typeof output === "string" ? s.ontology({ id: output }) : output;
+        if (Object.keys(definition.exports).length !== 1)
+            throw new TypeError("A module used to create an ontology must declare one ontology export.");
+        const signature = describeModule(parameters, {
+            ontology: typeof output === "string" ? s.ontologyReference(output) : output,
+        });
+        moduleFields(signature, "imports");
+        moduleFields(signature, "exports");
+        return immutableDefinition({ target: ontology, signature, parameters });
+    }
     const imports = immutableDefinition(definition.imports ?? {});
     const ir = describeModule(imports, definition.exports);
     const { build } = definition;

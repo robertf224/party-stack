@@ -1,3 +1,4 @@
+export { moduleInput, moduleReferenceType } from "../ir/ontologyReference.js";
 export { handleTypes } from "./handleTypes.js";
 export * from "./links.js";
 export { bindLookupScope, resolveLookupReference, type LookupScope } from "./lookup.js";

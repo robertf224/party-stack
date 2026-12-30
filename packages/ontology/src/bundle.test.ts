@@ -276,7 +276,7 @@ test("bundleDeployment compiles workflows, inline actions and pinned provider im
         if (!("releases" in graph)) throw new Error("Expected a locked deployment.");
         expect(graph.releases[first.id]).toEqual(first);
         const actions = first.manifest.implementation.actionTypes!;
-        expect(actions.process!.kind).toBe("program");
+        expect(actions.process!.kind).toBe("private");
         expect(actions.notify).toEqual({ kind: "external", external: "messages", version: "v2" });
         if (actions.assign?.kind !== "javascript" || actions.assign.mode !== "edits")
             throw new Error("Missing bundled action.");

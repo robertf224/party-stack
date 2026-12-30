@@ -16,11 +16,20 @@ import { fixture } from "./fixture.js";
 import { manageSubscriptions } from "./hosting.js";
 import { checkpoints } from "./observation.js";
 
+const delayed = (ticket: string, ms: number) =>
+    once(
+        { at: Temporal.Instant.fromEpochMilliseconds(ms) },
+        { actionType: "notify", parameters: { ticket } }
+    );
+
 const assignment = s.ontology({
     id: "work",
     objectTypes: {
         Ticket: s.objectType({ primaryKey: "id", properties: { id: s.string(), stage: s.string() } }),
-        Rule: s.objectType({ primaryKey: "id", properties: { id: s.string(), listener: s.subscription() } }),
+        Rule: s.objectType({
+            primaryKey: "id",
+            properties: { id: s.string(), listener: s.subscription(), reservation: s.optional(s.string()) },
+        }),
         Notice: s.objectType({ primaryKey: "ticket", properties: { ticket: s.string() } }),
     },
     actionTypes: ({ createObject, objectReference }) => ({
@@ -32,6 +41,17 @@ const assignment = s.ontology({
             parameters: { rule: objectReference("Rule"), definition: s.subscriptionDefinition() },
             program: ({ rule, definition }) => [updateObject(rule, { listener: subscribe(definition) })],
         }),
+        reserve: s.actionType({ parameters: { ticket: s.string() }, returnType: s.string() }),
+        save: s.actionType({
+            parameters: { id: objectReference("Rule"), result: s.string() },
+            program: ({ id, result }) => [
+                updateObject(id, {
+                    reservation: result,
+                    listener: subscribe(delayed("confirmed", 2000)),
+                }),
+            ],
+        }),
+        externalSave: s.actionType({ parameters: { id: objectReference("Rule"), result: s.string() } }),
         changed: s.actionType({
             parameters: { ticket: s.string(), stage: s.string() },
             program: ({ ticket }) => [createObject("Notice", { ticket })],
@@ -56,11 +76,20 @@ const setup = Effect.gen(function* () {
     const calls: { user: string | number; request: ActionRequest }[] = [];
     let before = Effect.void;
     let lost = false;
+    let canSave = true;
+    let reservations = 0;
     const session = Effect.gen(function* () {
         const runtime = yield* open;
-        const owner = yield* makeOwnedBackend({ ir: assignment }).pipe(
-            Effect.provideService(Runtime, runtime)
-        );
+        const owner = yield* makeOwnedBackend({
+            ir: assignment,
+            mutators: {
+                reserve: (_tx, { parameters }) =>
+                    Effect.sync(() => {
+                        reservations++;
+                        return "reserved-" + String(parameters.ticket);
+                    }),
+            },
+        }).pipe(Effect.provideService(Runtime, runtime));
         yield* manageSubscriptions(
             owner,
             (user) => ({
@@ -72,7 +101,7 @@ const setup = Effect.gen(function* () {
                         Effect.gen(function* () {
                             calls.push({ user, request });
                             yield* before;
-                            const receipt = yield* owner.applyAction(request);
+                            const receipt = yield* apply(user, request);
                             if (lost) {
                                 lost = false;
                                 return yield* new BackendError({
@@ -111,7 +140,18 @@ const setup = Effect.gen(function* () {
                         context: {},
                     },
                     parameterSchemas: schemas.actionParameterSchemas,
-                    apply: (tx, request) => Effect.succeed({ read: tx, parameters: request.parameters }),
+                    apply: (tx, request) =>
+                        request.name === "save" && !canSave
+                            ? Effect.fail(
+                                  new BackendError({
+                                      operation: "applyAction",
+                                      kind: "Forbidden",
+                                      message: "Permission revoked.",
+                                      retryable: false,
+                                      actionOutcome: "not-committed",
+                                  })
+                              )
+                            : Effect.succeed({ read: tx, parameters: request.parameters }),
                 })
             );
         const follow = (id = "test", definition: unknown = rule("new"), user: string | number = "alice") =>
@@ -133,6 +173,10 @@ const setup = Effect.gen(function* () {
         session,
         calls,
         slot,
+        reservations: () => reservations,
+        revokeSave: () => {
+            canSave = false;
+        },
         lose: () => {
             lost = true;
         },
@@ -475,11 +519,6 @@ it.effect("two owned namespaces on the same runtime register independent subscri
     })
 );
 
-const delayed = (ticket: string, ms: number) =>
-    once(
-        { at: Temporal.Instant.fromEpochMilliseconds(ms) },
-        { actionType: "notify", parameters: { ticket } }
-    );
 const whenOpen = (ticket: string, timeoutMs?: number) =>
     once(
         {
@@ -582,5 +621,161 @@ it.effect(
             }
             yield* wake;
             expect(calls).toEqual([]);
+        })
+);
+
+const reserve = {
+    actionType: "reserve",
+    parameters: { ticket: "book" },
+    onResult: { actionType: "save", parameters: { id: "test" } },
+} as const;
+const reservation = once({ at: Temporal.Instant.fromEpochMilliseconds(0) }, reserve);
+
+it.effect(
+    "a replayed receipt saves the action result and replaces the listener as its creator",
+    ({ expect }) =>
+        Effect.gen(function* () {
+            const { session, calls, reservations, lose } = yield* setup;
+            const first = yield* Scope.fork(yield* Effect.scope);
+            const old = yield* Scope.provide(session, first);
+            yield* old.follow("test", reservation);
+            const original = yield* old.get();
+            lose();
+            yield* old.wake;
+            expect(yield* old.get()).toEqual(original);
+            yield* Scope.close(first, Exit.void);
+            yield* TestClock.adjust(1000);
+            const resumed = yield* Scope.fork(yield* Effect.scope);
+            const active = yield* Scope.provide(session, resumed);
+            yield* active.wake;
+            expect(reservations()).toBe(1);
+            expect(calls[1]).toEqual(calls[0]);
+            expect(calls[2]).toMatchObject({
+                user: "alice",
+                request: { name: "save", parameters: { id: "test", result: "reserved-book" } },
+            });
+            const saved = yield* active.get();
+            expect(saved?.reservation).toBe("reserved-book");
+            expect(saved?.listener).not.toEqual(original?.listener);
+            yield* Scope.close(resumed, Exit.void);
+            yield* TestClock.adjust(1000);
+            const next = yield* session;
+            expect(yield* next.get()).toEqual(saved);
+            yield* next.wake;
+            yield* next.wake;
+            expect(calls.slice(3)).toMatchObject([
+                { user: "alice", request: { name: "notify", parameters: { ticket: "confirmed" } } },
+            ]);
+        })
+);
+
+it.effect("a matching query delivers one result even when several rows enter", ({ expect }) =>
+    Effect.gen(function* () {
+        const { session, calls, reservations } = yield* setup;
+        const { follow, get, put, wake } = yield* session;
+        yield* follow("test", once({ when: tickets.select(({ t }) => ({ id: t.id })) }, reserve));
+        yield* wake;
+        expect(calls).toEqual([]);
+        yield* put("one");
+        yield* put("two");
+        yield* wake;
+        yield* wake;
+        expect(reservations()).toBe(1);
+        expect(calls.map(({ request }) => request.name)).toEqual(["reserve", "save"]);
+        expect((yield* get())?.reservation).toBe("reserved-book");
+    })
+);
+
+it.effect("a failed result transaction cannot leak the edit or its replacement listener", ({ expect }) =>
+    Effect.gen(function* () {
+        const { session, calls, reservations, hook, lose } = yield* setup;
+        const first = yield* Scope.fork(yield* Effect.scope);
+        const { follow, get, wake } = yield* Scope.provide(session, first);
+        yield* follow("test", reservation);
+        const original = yield* get();
+        hook(
+            Effect.sync(() => {
+                if (calls.length === 2 && calls[1]?.request.name === "save") lose();
+            })
+        );
+        yield* wake;
+        expect(calls.map(({ request }) => request.name)).toEqual(["reserve", "save"]);
+        expect(yield* get()).toEqual(original);
+        yield* Scope.close(first, Exit.void);
+        yield* TestClock.adjust(60_000);
+        const restored = yield* session;
+        yield* restored.wake;
+        expect(calls.filter(({ request }) => request.name === "reserve")).toHaveLength(1);
+        expect(reservations()).toBe(1);
+        expect(calls.filter(({ request }) => request.name === "save")).toEqual([calls[1], calls[1]]);
+        expect((yield* restored.get())?.reservation).toBe("reserved-book");
+        yield* restored.wake;
+        expect(calls.filter(({ request }) => request.name === "notify")).toHaveLength(1);
+    })
+);
+
+it.effect("the result receiver still needs permission after the primary action commits", ({ expect }) =>
+    Effect.gen(function* () {
+        const { session, calls, reservations, revokeSave, lose } = yield* setup;
+        const { follow, get, wake } = yield* session;
+        yield* follow("test", reservation);
+        const original = yield* get();
+        lose();
+        yield* wake;
+        revokeSave();
+        yield* TestClock.adjust(1000);
+        yield* wake;
+        yield* TestClock.adjust(60_000);
+        yield* wake;
+        expect(reservations()).toBe(1);
+        expect(calls.map(({ request }) => request.name)).toEqual(["reserve", "reserve", "save"]);
+        expect(yield* get()).toEqual(original);
+    })
+);
+
+it.effect("replacing a listener after a lost receipt retires the result receiver too", ({ expect }) =>
+    Effect.gen(function* () {
+        const { session, calls, reservations, lose } = yield* setup;
+        const { follow, replace, get, wake } = yield* session;
+        yield* follow("test", reservation);
+        lose();
+        yield* wake;
+        expect(reservations()).toBe(1);
+        yield* replace(delayed("replacement", 100));
+        const replacement = yield* get();
+        yield* TestClock.adjust(2000);
+        yield* wake;
+        expect(yield* get()).toEqual(replacement);
+        expect(calls.map(({ user, request }) => [user, request.name])).toEqual([
+            ["alice", "reserve"],
+            ["bob", "notify"],
+        ]);
+    })
+);
+
+it.effect(
+    "a malformed, forged or nonlocal result receiver cannot displace an installed listener",
+    ({ expect }) =>
+        Effect.gen(function* () {
+            const { session, calls } = yield* setup;
+            const { follow, replace, get, wake } = yield* session;
+            yield* follow("test", delayed("original", 0));
+            const original = yield* get();
+            for (const invalid of [
+                { ...reservation, onResult: { actionType: "absent" } },
+                { ...reservation, onResult: { actionType: "save" } },
+                { ...reservation, onResult: { actionType: "save", parameters: { id: 123 } } },
+                {
+                    ...reservation,
+                    onResult: { actionType: "save", parameters: { id: "test", result: "forged" } },
+                },
+                { ...reservation, onResult: { actionType: "externalSave", parameters: { id: "test" } } },
+                { ...delayed("void", 0), onResult: reservation.onResult },
+            ]) {
+                expect(yield* Effect.isFailure(replace(invalid))).toBe(true);
+                expect(yield* get()).toEqual(original);
+            }
+            yield* wake;
+            expect(calls).toMatchObject([{ user: "alice", request: { parameters: { ticket: "original" } } }]);
         })
 );

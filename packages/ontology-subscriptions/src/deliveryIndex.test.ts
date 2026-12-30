@@ -101,7 +101,7 @@ it.effect(
         })
 );
 
-it.effect("only the current private receipt may exchange its token and save the handle", ({ expect }) =>
+it.effect("only the current private receipt may exchange its actionType and save the handle", ({ expect }) =>
     Effect.gen(function* () {
         const runtime = yield* (yield* fixture()).open;
         const ir = s.ontology({
@@ -114,9 +114,9 @@ it.effect("only the current private receipt may exchange its token and save the 
             },
             actionTypes: ({ createObject }) => ({
                 accept: s.actionType({
-                    parameters: { id: s.string(), resumeToken: s.string() },
-                    program: ({ id, resumeToken }) => [
-                        createObject("Receipt", { id, wake: subscribe(resumeToken) }),
+                    parameters: { id: s.string(), delivery: s.string() },
+                    program: ({ id, delivery }) => [
+                        createObject("Receipt", { id, wake: subscribe(delivery) }),
                     ],
                 }),
             }),
@@ -129,18 +129,20 @@ it.effect("only the current private receipt may exchange its token and save the 
                 partition: "private",
             });
             const pending = { next: { version: 0, deadline: 42 }, options: { claimed: false, fresh: true } };
-            const issue = (save: Parameters<typeof queue.issue>[2]) =>
-                runtime.tables.withTransaction(queue.issue("a", pending, save));
-            const accept = (resumeToken: string, operation: string, id = "a") =>
+            const issue = (save: Parameters<typeof queue.issue>[3]) =>
+                runtime.tables.withTransaction(queue.issue("a", pending, "save", save));
+            const accept = (delivery: string, operation: string, id = "a") =>
                 deliverPrivate(jobs, {
                     id: operation,
                     name: "accept",
-                    parameters: { id, resumeToken },
+                    parameters: { id, delivery },
                 });
             const row = jobs.storage.read((tx) => tx.get("Receipt", "a"));
-            expect(yield* Effect.isFailure(issue((token) => accept(token, "foreign")))).toBe(true);
+            expect(yield* Effect.isFailure(issue((actionType) => accept(actionType, "foreign")))).toBe(true);
             expect(yield* Effect.isFailure(issue((_, op) => accept("forged", op)))).toBe(true);
-            expect(yield* Effect.isFailure(issue((token, op) => accept(token, op, "other")))).toBe(true);
+            expect(yield* Effect.isFailure(issue((actionType, op) => accept(actionType, op, "other")))).toBe(
+                true
+            );
             expect(
                 yield* Effect.isFailure(
                     issue(() =>
@@ -154,8 +156,8 @@ it.effect("only the current private receipt may exchange its token and save the 
             let leaked: ReturnType<typeof accept> | undefined;
             const aborted = runtime.tables.withTransaction(
                 queue
-                    .issue("a", pending, (token, op) => {
-                        leaked = accept(token, op);
+                    .issue("a", pending, "save", (actionType, op) => {
+                        leaked = accept(actionType, op);
                         return leaked;
                     })
                     .pipe(Effect.andThen(Effect.fail("abort")))

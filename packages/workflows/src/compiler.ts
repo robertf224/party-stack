@@ -1,0 +1,405 @@
+import {
+    Type,
+    analyzeRecord,
+    cloneDefinition,
+    compileRecord,
+    inputPath,
+    prepareInvocation,
+    recordExpression,
+    type Expression,
+    type FieldDef,
+    type Invocation,
+    type ObjectEdit,
+    type OntologyIR,
+    type PrivateAction,
+    type PrivateActions,
+    type RecordExpression,
+    type TypeDef,
+} from "@party-stack/ontology-spec";
+import {
+    add,
+    caseExpression,
+    cast,
+    elementAt,
+    length,
+    literal,
+    lt,
+} from "@party-stack/ontology-spec/query/ir";
+
+/** Build-time syntax only. The release contains a collection of private
+ * actions and expression-valued subscriptions, with no control graph. */
+export type DeliveryRequest =
+    | { readonly kind: "if"; readonly condition: Expression }
+    | Exclude<Invocation, { kind: "snapshot" }>
+    | (Extract<Invocation, { kind: "snapshot" }> & { readonly input: string });
+
+export interface Receiver {
+    readonly request: DeliveryRequest;
+    readonly save?: string;
+    readonly each?: string;
+    readonly after?: string;
+    readonly otherwise?: string;
+    readonly onTimeout?: string;
+    readonly output?: RecordExpression;
+}
+
+export interface DeliveryPlan<P = Record<string, unknown>> {
+    readonly parameters: readonly FieldDef[];
+    readonly entry: string;
+    readonly receivers: Readonly<Record<string, Receiver>>;
+    readonly __input?: P;
+}
+
+const choose = (condition: Expression, result: Expression, fallback: Expression) =>
+    caseExpression({ branches: [{ condition, result }], else: fallback });
+
+function projection(ir: OntologyIR, fields: FieldDef[], expr: RecordExpression) {
+    const { issues } = analyzeRecord(ir, fields, expr);
+    if (issues.length) throw new TypeError("Invalid workflow expression. " + issues[0]!.message);
+    return compileRecord(expr);
+}
+
+function orderOf(plan: DeliveryPlan<unknown>) {
+    const names = Object.keys(plan.receivers);
+    if (!names.length || names.length > 256 || names.some((k) => !k.trim()))
+        throw new TypeError("A workflow needs between 1 and 256 named receivers.");
+    const order: string[] = [];
+    const visiting = new Set<string>();
+    const indices = new Map<string, number>();
+    function visit(name?: string) {
+        if (name === undefined) return;
+        if (!Object.hasOwn(plan.receivers, name)) throw new TypeError("Unknown receiver " + name);
+        if (visiting.has(name)) throw new TypeError("Recursive delivery " + name);
+        if (indices.has(name)) return;
+        indices.set(name, indices.size);
+        visiting.add(name);
+        const node = plan.receivers[name]!;
+        visit(node.each);
+        visit(node.after);
+        visit(node.otherwise);
+        visit(node.onTimeout);
+        visiting.delete(name);
+        order.push(name);
+    }
+    visit(plan.entry);
+    if (indices.size !== names.length) throw new TypeError("Unreachable delivery receiver.");
+    return { order: order.reverse(), indices };
+}
+
+const field = (name: string, type: TypeDef): FieldDef => ({ name, displayName: name, type });
+
+interface Iteration {
+    rows: FieldDef;
+    index: FieldDef;
+    item: FieldDef;
+    /** Values to carry across item boundaries, including those used after the loop. */
+    carry: Set<string>;
+}
+
+interface Operation {
+    name: string;
+    invocation: Invocation;
+    request: ReturnType<typeof prepareInvocation>;
+    before: FieldDef[];
+    captures: Set<string>;
+    dependencies: number[];
+    parent?: string;
+    loop?: Iteration;
+    output?: ReturnType<typeof compileRecord>;
+}
+
+function invocation(request: DeliveryRequest): Invocation {
+    if (request.kind === "if") return { kind: "notify" };
+    if (request.kind === "snapshot") return { kind: request.kind, query: request.query, key: request.key };
+    return request;
+}
+
+// Walk validated expressions and object edits only. Literal values may
+// themselves look like instructions and must never become dependencies.
+function references(value: unknown, visit: (name: string) => Expression | undefined) {
+    if (!value || typeof value !== "object") return;
+    if ("kind" in value) {
+        if (value.kind === "literal") return;
+        if (value.kind === "inputReference") {
+            const ref = value as Extract<Expression, { kind: "inputReference" }>;
+            const next = visit(ref.value.name);
+            if (next) Object.assign(ref, next);
+            return;
+        }
+        if (value.kind === "updateObject" || value.kind === "deleteObject") {
+            const edit = value as Extract<ObjectEdit, { kind: "updateObject" | "deleteObject" }>;
+            visit(edit.value.object.name);
+        }
+    }
+    for (const child of Object.values(value)) references(child, visit);
+}
+
+/** Intersect incoming scopes before checking a shared tail. An input must
+ * name the very same field on all paths, including timeout and empty arms. */
+export function analyzeDelivery(ir: OntologyIR, plan: DeliveryPlan<unknown>) {
+    const { indices, order } = orderOf(plan);
+    const inputs = [...plan.parameters];
+    if (new Set(inputs.map((f) => f.name)).size !== inputs.length || inputs.some((f) => !f.name.trim()))
+        throw new TypeError("Choose distinct parameter names.");
+    const declared = new Set(inputs.map((f) => f.name));
+    for (const { request, save } of Object.values(plan.receivers)) {
+        if (request.kind === "snapshot") declared.add(request.input);
+        if (save) declared.add(save);
+    }
+    const available = new Map([[plan.entry, inputs]]);
+    const scopes = new Map<string, string | undefined>();
+    const producers = new Map<FieldDef, number>();
+    const operations: Operation[] = [];
+    for (const name of order) {
+        const index = indices.get(name)!;
+        const node = plan.receivers[name]!;
+        const { save, output } = node;
+        const before = available.get(name)!;
+        const fields = [...before];
+        const parent = scopes.get(name);
+        if (
+            save !== undefined &&
+            (!save.trim() ||
+                fields.some((f) => f.name === save) ||
+                !["applyAction", "call"].includes(node.request.kind))
+        )
+            throw new TypeError("Invalid delivery binding.");
+        if (node.otherwise !== undefined && node.request.kind !== "if")
+            throw new TypeError("An otherwise branch requires a condition.");
+        if ((node.each !== undefined) !== (node.request.kind === "snapshot"))
+            throw new TypeError("A snapshot requires an item handler.");
+        const source = invocation(node.request);
+        const request = prepareInvocation(ir, fields, source, save);
+        if (node.onTimeout && (request.kind !== "waitFor" || request.timeoutMs === undefined))
+            throw new TypeError("A timeout handler requires a query deadline.");
+        if (save) producers.set(fields.at(-1)!, index);
+        const captures = new Set<string>();
+        let loop: Iteration | undefined;
+        switch (request.kind) {
+            case "snapshot": {
+                if (node.request.kind !== "snapshot") throw new TypeError("Missing snapshot input.");
+                const { input } = node.request;
+                const item = field(input, request.item);
+                loop = {
+                    item,
+                    rows: field(input + "_rows", Type.list({ elementType: request.item })),
+                    index: field(input + "_index", Type.integer({})),
+                    carry: new Set(),
+                };
+                if (
+                    !input.trim() ||
+                    before.some((f) => f.name === input) ||
+                    declared.has(loop.rows.name) ||
+                    declared.has(loop.index.name)
+                )
+                    throw new TypeError("Invalid snapshot input.");
+                producers.set(item, index);
+                for (const f of request.query.inputs ?? []) captures.add(f.name);
+                break;
+            }
+            case "waitFor":
+                for (const f of request.query.inputs ?? []) captures.add(f.name);
+                break;
+            case "atomic":
+                // Reauthorization needs every entry argument. Earlier private
+                // receipts, however, should survive only if the edits read them.
+                for (const f of inputs) captures.add(f.name);
+                references(source, (name) => {
+                    captures.add(name);
+                    return undefined;
+                });
+                break;
+            case "notify":
+                if (node.request.kind === "if") {
+                    const predicate = choose(node.request.condition, literal(true), literal(false));
+                    const check = projection(ir, fields, recordExpression({ predicate }));
+                    for (const f of check.inputs) captures.add(f);
+                }
+                break;
+            case "sleep":
+                for (const f of request.inputs) captures.add(f);
+                break;
+            default:
+                for (const f of request.parameters.inputs) captures.add(f);
+        }
+        const project = output && projection(ir, fields, output);
+        if (project && (parent || (node.after && (node.request.kind !== "if" || node.otherwise))))
+            throw new TypeError("A nonterminal receiver cannot return a result.");
+        for (const input of project?.inputs ?? []) {
+            if (input !== save) captures.add(input);
+            loop?.carry.add(input);
+        }
+        const edge = (target: string | undefined, supplied = fields, scope = parent) => {
+            if (target === undefined) return;
+            if (scopes.has(target) && scopes.get(target) !== scope)
+                throw new TypeError("A receipt cannot transfer between item scopes.");
+            scopes.set(target, scope);
+            const prev = available.get(target);
+            available.set(target, prev ? prev.filter((f) => supplied.includes(f)) : supplied);
+        };
+        edge(node.after);
+        edge(node.otherwise);
+        edge(node.onTimeout, before);
+        if (loop) edge(node.each, [...fields, loop.item], name);
+        operations[index] = {
+            name,
+            invocation: source,
+            request,
+            before,
+            captures,
+            parent,
+            loop,
+            output: project,
+            dependencies: before
+                .filter((f) => captures.has(f.name) && producers.has(f))
+                .map((f) => producers.get(f)!),
+        };
+    }
+    // Propagate required inputs backwards once. A loop carries outer
+    // values across each item, but never captures results from a prior item.
+    for (const name of order.reverse()) {
+        const node = plan.receivers[name]!;
+        const op = operations[indices.get(name)!]!;
+        for (const target of [node.after, node.otherwise, node.onTimeout, node.each]) {
+            if (!target) continue;
+            for (const name of operations[indices.get(target)!]!.captures) {
+                if (name === node.save || name === op.loop?.item.name) continue;
+                op.captures.add(name);
+                op.loop?.carry.add(name);
+            }
+        }
+    }
+    return operations;
+}
+
+/** Lower each lexical construct to ordinary private actions. The response
+ * chooses a complete message. All data needed by a later invocation travels
+ * through its declared parameters, including every open iteration. */
+export function compileWorkflow(ir: OntologyIR, plan: DeliveryPlan<unknown>): PrivateActions {
+    const operations = analyzeDelivery(ir, plan);
+    const steps = operations.length;
+    const actions = new Map(
+        operations.map((op, step) => {
+            const req = op.invocation;
+            const label =
+                req.kind === "applyAction" ? req.action : req.kind === "call" ? req.function : req.kind;
+            return [op.name, { op, actionType: label + "_" + step, step }];
+        })
+    );
+
+    // A nested action has ordinary typed inputs for the current item and
+    // each enclosing collection. No address or cursor is inferred on resume.
+    const required = new Map<string, { name: string; exit: boolean; fields: FieldDef[] }>();
+    function address(name: string, overrides?: Record<string, Expression>, exit = false) {
+        const { op, actionType, step } = actions.get(name)!;
+        const target = exit ? "skip_" + step : actionType;
+        const needed = new Set(exit ? op.output?.inputs : op.captures);
+        const extra: FieldDef[] = [];
+        for (let scope = op.parent; scope;) {
+            const parent = actions.get(scope)!.op;
+            const { rows, index, carry } = parent.loop!;
+            for (const name of carry) needed.add(name);
+            extra.push(rows, index);
+            scope = parent.parent;
+        }
+        const fields = [...op.before.filter((f) => needed.has(f.name)), ...extra];
+        required.set(target, { name, exit, fields });
+        const args = fields.map(
+            ({ name }) =>
+                [
+                    name,
+                    overrides && Object.hasOwn(overrides, name) ? overrides[name]! : inputPath(name),
+                ] as const
+        );
+        return recordExpression({
+            subscription: recordExpression({
+                actionType: literal(target),
+                parameters: recordExpression(Object.fromEntries(args)),
+            }),
+        });
+    }
+
+    // Inline decisions in the preceding receipt (or start). Bound copying
+    // at diamond joins and deep chains. An empty first arm still needs an
+    // acknowledgement so an item can advance or a run can finish.
+    function submit(
+        name: string,
+        overrides?: Record<string, Expression>,
+        mustDispatch = false,
+        budget = { remaining: 16 }
+    ): Expression {
+        const node = plan.receivers[name]!;
+        if (node.request.kind !== "if" || budget.remaining === 0) return address(name, overrides);
+        budget.remaining--;
+        const resume = (target?: string): Expression => {
+            if (target) return submit(target, overrides, mustDispatch, budget);
+            return mustDispatch ? address(name, overrides, true) : finish(name);
+        };
+        const condition = cloneDefinition(node.request.condition);
+        if (overrides)
+            references(condition, (field) =>
+                Object.hasOwn(overrides, field) ? overrides[field] : undefined
+            );
+        return choose(condition, resume(node.after), resume(node.otherwise));
+    }
+
+    function finish(name: string): Expression {
+        const parent = actions.get(name)!.op.parent;
+        if (parent) return iterate(parent, false);
+        const output = plan.receivers[name]!.output;
+        return recordExpression({
+            metadata: literal({ step: steps, steps }),
+            ...(output && { result: output }),
+        });
+    }
+
+    // CASE short-circuits before an out-of-bounds array access. The body
+    // receives a fresh item scope, and the exit forgets its local inputs.
+    function iterate(name: string, initial: boolean): Expression {
+        const node = plan.receivers[name]!;
+        const { rows, index, item } = actions.get(name)!.op.loop!;
+        const all = inputPath(rows.name);
+        const ordinal = cast(initial ? literal(0) : add(inputPath(index.name), literal(1)), "integer");
+        return choose(
+            lt(ordinal, length(all)),
+            submit(
+                node.each!,
+                {
+                    [item.name]: elementAt(all, ordinal),
+                    [index.name]: ordinal,
+                },
+                true
+            ),
+            node.after ? submit(node.after) : finish(name)
+        );
+    }
+
+    const start = submit(plan.entry, undefined, true);
+    const compiled: [string, PrivateAction][] = [];
+    // Each projection discovers more reachable private action names.
+    for (const [actionType, { name, exit, fields }] of required) {
+        const { op, step } = actions.get(name)!;
+        const node = plan.receivers[name]!;
+        const resume = (target?: string) => (target ? submit(target) : finish(name));
+        const onResult = exit
+            ? finish(name)
+            : op.loop
+              ? iterate(name, true)
+              : node.request.kind === "if"
+                ? choose(node.request.condition, resume(node.after), resume(node.otherwise))
+                : resume(node.after);
+        const save = op.loop?.rows.name ?? node.save;
+        compiled.push([
+            actionType,
+            {
+                parameters: fields,
+                request: op.invocation,
+                onResult,
+                metadata: { step, steps },
+                ...(save !== undefined && { save }),
+                ...(node.onTimeout && { onTimeout: submit(node.onTimeout) }),
+            },
+        ]);
+    }
+    return { parameters: plan.parameters, start, actions: Object.fromEntries(compiled) };
+}

@@ -3,18 +3,17 @@ import { objectSubset } from "@party-stack/ontology-backend/subset";
 import {
     exportedOntology,
     implementation,
-    programAction,
+    privateAction,
     recordExpression,
     schema as s,
-    type ProgramActivity,
-    compileSubscriptions,
-    type ProgramSource,
+    type PrivateModule,
 } from "@party-stack/ontology-spec";
 import { continueDelivery, updateObject } from "@party-stack/ontology-spec/program";
 import { eq } from "@party-stack/ontology-spec/query";
-import { input, literal } from "@party-stack/ontology-spec/query/ir";
+import { caseExpression, input, literal } from "@party-stack/ontology-spec/query/ir";
 import { build, decodeGraph, encodeGraph } from "@party-stack/ontology-storage/module";
 import { MemoryRuntime, Platform } from "@party-stack/runtime";
+import { programAction } from "@party-stack/workflows";
 import { Effect, Scope } from "effect";
 import { TestClock } from "effect/testing";
 import { authenticatedHost, session } from "./installation.fixture.js";
@@ -31,7 +30,7 @@ const app = s.ontology({
         }),
     },
 });
-const event = { id: s.string(), status: s.string(), resumeToken: s.optional(s.string()) };
+const event = { id: s.string(), status: s.string(), delivery: s.optional(s.string()) };
 const result = s.struct({ label: s.string() });
 const history = s.ontology({
     id: "printer.history",
@@ -49,14 +48,14 @@ const history = s.ontology({
     actionTypes: ({ createObject, objectReference }) => ({
         accept: s.actionType({
             parameters: event,
-            program: ({ id, status, resumeToken }) => [
-                createObject("Print", { id, status, next: continueDelivery(resumeToken) }),
+            program: ({ id, status, delivery }) => [
+                createObject("Print", { id, status, next: continueDelivery(delivery) }),
             ],
         }),
         progress: s.actionType({
             parameters: { ...event, id: objectReference("Print") },
-            program: ({ id, status, resumeToken }) => [
-                updateObject(id, { status, next: continueDelivery(resumeToken) }),
+            program: ({ id, status, delivery }) => [
+                updateObject(id, { status, next: continueDelivery(delivery) }),
             ],
         }),
         save: s.actionType({
@@ -67,7 +66,7 @@ const history = s.ontology({
 });
 const selection = { objectTypes: { Print: ["id", "status", "payload"] } };
 const output = exportedOntology(history, selection);
-const activity: ProgramActivity = {
+const activity: PrivateModule = {
     name: "prints",
     state: implementation(history),
     exports: selection,
@@ -77,11 +76,10 @@ const print = programAction(activity, { receipt: "ticket" });
 const graph = build(
     implementation(app, {
         actionTypes: {
-            print: print(({ parameters, sleep, when }) => {
-                when(
-                    eq(parameters.label, "published"),
-                    () => sleep(200),
-                    () => sleep(5000)
+            print: print(({ parameters, sleep, caseWhen }) => {
+                caseWhen(
+                    { when: eq(parameters.label, "published"), then: () => sleep(200) },
+                    { else: () => sleep(5000) }
                 );
                 return { label: parameters.label };
             }),
@@ -156,27 +154,42 @@ it("checks each terminal projection against the private result, including an unc
 }) => {
     const output = recordExpression({ label: input("label") });
     const compile = (other?: typeof output, receiver = activity) => {
-        const source: ProgramSource = {
-            receipt: "ticket",
-            activity: receiver,
-            program: compileSubscriptions(app, {
-                parameters: app.actionTypes[0]!.parameters,
-                entry: "choose",
-                receivers: {
-                    choose: {
-                        request: { kind: "if", condition: literal(true) },
-                        then: "yes",
-                        otherwise: "no",
-                    },
-                    yes: { request: { kind: "sleep", milliseconds: literal(1) }, output },
-                    no: {
-                        request: { kind: "sleep", milliseconds: literal(1) },
-                        ...(other && { output: other }),
-                    },
-                },
-            }),
-        };
-        return build(implementation(app, { actionTypes: { print: source } }));
+        const impl = implementation(app, {
+            actionTypes: {
+                print: privateAction(
+                    receiver,
+                    (_, parameters) => ({
+                        parameters,
+                        start: recordExpression({
+                            subscription: recordExpression({
+                                actionType: literal("choose"),
+                                parameters: recordExpression({
+                                    label: input("label"),
+                                    secret: input("secret"),
+                                }),
+                            }),
+                        }),
+                        actions: {
+                            choose: {
+                                parameters,
+                                request: { kind: "sleep", milliseconds: literal(1) },
+                                onResult: caseExpression({
+                                    branches: [
+                                        {
+                                            condition: literal(true),
+                                            result: recordExpression({ result: output }),
+                                        },
+                                    ],
+                                    else: recordExpression(other ? { result: other } : {}),
+                                }),
+                            },
+                        },
+                    }),
+                    { receipt: "ticket" }
+                ),
+            },
+        });
+        return build(impl);
     };
     expect(() => compile(output)).not.toThrow();
     const headless = s.ontology({ id: "audit", objectTypes: {} });

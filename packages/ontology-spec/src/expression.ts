@@ -7,6 +7,7 @@ export {
     concat,
     contains,
     divide,
+    elementAt,
     eq,
     gt,
     gte,

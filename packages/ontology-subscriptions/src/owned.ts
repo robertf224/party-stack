@@ -88,7 +88,7 @@ export function ownedDocument<Row>(
 
 export const subscriptionScope = (name: string) => JSON.stringify(["subscription", name]);
 
-// A handle's principal, key and program are immutable. The registration
+// A handle's principal, key and definition are immutable. The registration
 // cannot be reassigned, and replacing the handle retires its state.
 export function subscriptionState(
     binding: Pick<StateBinding, "tables" | "scope">,

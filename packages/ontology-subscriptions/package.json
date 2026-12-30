@@ -32,6 +32,7 @@
     "devDependencies": {
         "@effect/vitest": "^4.1.7",
         "@party-stack/build-config": "workspace:*",
+        "@party-stack/workflows": "workspace:*",
         "effect": "^4.1.7",
         "typescript": "~7.0.2",
         "vite": "catalog:",

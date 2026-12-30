@@ -1,10 +1,11 @@
 import { checkedEgressLimits, type EgressLimits, type EgressRequirement } from "./egress.js";
 import { TypeDef as IRType, StringConstraint, AttachmentContentConstraint } from "./ir/generated/builders.js";
-import { referenceTarget } from "./ir/ontologyReference.js";
+import { moduleReferenceType, referenceTarget } from "./ir/ontologyReference.js";
 import { validate } from "./ir/validate.js";
 import { atomicProgram, createFor, type ObjectParameter, type UserReference } from "./program.js";
 import { exprIr, inputReferences, user as userExpression, type Expr, type Ref } from "./query/typed.js";
 import { resolveType } from "./utils/types.js";
+import type { ModuleReference, ModuleSignature } from "./composition.js";
 import type { ObjectEdit } from "./ir/generated/types.js";
 import type {
     ActionParameterDef,
@@ -72,6 +73,13 @@ export const image = <const M extends ImageMediaType>(mediaTypes: readonly [M, .
             constraint: { content: AttachmentContentConstraint.image({ mediaTypes: [...mediaTypes] }) },
         })
     );
+
+/** A release pin is an ordinary, serializable value. The host checks
+ * installer approval and generation when allocating and using an instance. */
+export function moduleReference<const M extends ModuleSignature>(signature: M) {
+    type Pin = Pick<ModuleReference, "name" | "release" | "generation">;
+    return { ...value<ModuleReference<M>, Pin>(moduleReferenceType()), module: signature };
+}
 
 /** Reference an instance by its target's logical ID. A module supplies the matching implementation. */
 // When the caller supplied a contract the module linker can check it. Only
@@ -242,6 +250,7 @@ export const subscriptionDefinition = () =>
             concurrency: optional(integer()),
             includeExisting: optional(boolean()),
             intervalMs: optional(double()),
+            onResult: optional(struct({ actionType: string(), parameters: optional(map(unknown())) })),
             parameters: optional(map(unknown())),
         }).ir
     );
@@ -335,10 +344,11 @@ export function actionType<
     program?: Program<Normalized<NoInfer<F>>>;
     prediction?: Program<Normalized<NoInfer<F>>>;
 }) {
+    const fields = normalize<F>(parameters);
     const compile = (build: Program<Normalized<NoInfer<F>>>) =>
-        atomicProgram(build(inputReferences(Object.keys(parameters)) as Inputs<Normalized<F>>));
+        atomicProgram(build(inputReferences(Object.keys(fields), fields) as Inputs<Normalized<F>>));
     return {
-        fields: normalize<F>(parameters),
+        fields,
         options: {
             ...options,
             ...(program && { program: compile(program) }),
@@ -434,7 +444,9 @@ function bindings<B extends Objects, T extends Types, Id extends string, U exten
                     : key === "integer"
                       ? objectReference(name, key)
                       : objectReference(name);
-            return field as unknown as Value<B[N]["fields"][B[N]["options"]["primaryKey"]]["Type"]> &
+            return { ...field, lookupFields: def.fields } as unknown as Value<
+                B[N]["fields"][B[N]["options"]["primaryKey"]]["Type"]
+            > &
                 Target<N> &
                 ObjectParameter<B[N]>;
         },

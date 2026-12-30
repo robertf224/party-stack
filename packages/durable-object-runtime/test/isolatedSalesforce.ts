@@ -2,7 +2,7 @@ import { connectModule } from "@party-stack/connect/server";
 import { compose, implementation, owned, provide, router, schema as s } from "@party-stack/ontology-spec";
 import { createOntology, lookup } from "@party-stack/ontology-spec/program";
 import { eq, input, field, literal, or, selectField, sub, user } from "@party-stack/ontology-spec/query/ir";
-import { deploymentReference, installedOntology } from "@party-stack/ontology/module";
+import { moduleReference, module } from "@party-stack/ontology/module";
 
 const origin = "https://forms.example.my.salesforce.com";
 const admin = eq(user(), literal("issuer"));
@@ -56,10 +56,11 @@ const { connections, callbackRouter } = connectModule({
 
 // Neither a URL, account credential nor connector code is required to
 // author a form. The installer approves a separate package for this slot.
-const crm = installedOntology("crm", {
+const crm = module({
+    exports: { ontology: "crm" },
     imports: { api: s.egressReference({ pathPrefix: "/services/data/v65.0", methods: ["GET", "POST"] }) },
 });
-const connector = { id: s.string(), deployment: deploymentReference() };
+const connector = { id: s.string(), deployment: moduleReference(crm) };
 
 const fields = { id: s.string(), shared: s.optional(s.string()) };
 const forms = s.ontology({
@@ -91,7 +92,7 @@ const forms = s.ontology({
             program: ({ owner, api, connector }) => [
                 actions.createObject("Target", {
                     owner,
-                    data: createOntology(crm, { api, deployment: lookup(connector).deployment }),
+                    data: createOntology(lookup(connector).deployment, { api }),
                 }),
             ],
             prediction: () => [],

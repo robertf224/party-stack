@@ -24,7 +24,10 @@ const run = Effect.gen(function* () {
     const binding = yield* host.bind("app", contract);
     const alice = yield* binding.get({ user: "alice" });
     const bob = yield* binding.get({ user: "bob" });
-    const submit = { id: "request", name: "schedule", parameters: { id: "next" } };
+    for (const id of ["a", "hold", "z"]) {
+        yield* alice.backend.applyAction({ id, name: "add", parameters: { id } });
+    }
+    const submit = { id: "request", name: "schedule", parameters: { skip: "hold" } };
     const receipt = yield* alice.backend.applyAction(submit);
     assert.deepEqual(yield* alice.backend.applyAction(submit), receipt);
     const jobs = (yield* alice.openExport(activity)).backend;
@@ -42,8 +45,8 @@ const run = Effect.gen(function* () {
     assert.equal(done.rows[0].value.id, receipt.result.runId);
     assert.deepEqual((yield* other.query(objectSubset("WorkflowRun"))).rows, []);
     assert.deepEqual(
-        (yield* alice.backend.query(objectSubset("Reminder"))).rows.map((r) => r.value.id),
-        ["next"]
+        (yield* alice.backend.query(objectSubset("Reminder"))).rows.map((r) => r.value.id).sort(),
+        ["a", "z"]
     );
     const service = decodeGraph(connections);
     const network = [];

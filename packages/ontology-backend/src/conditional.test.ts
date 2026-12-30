@@ -1,6 +1,11 @@
 import { it } from "@effect/vitest";
 import { schema as s, ObjectEdit, inputPath, type OntologyIR } from "@party-stack/ontology-spec";
-import { deleteObject, lookup, updateObject, when } from "@party-stack/ontology-spec/program";
+import {
+    deleteObject,
+    lookup,
+    updateObject,
+    caseWhen as chooseEdits,
+} from "@party-stack/ontology-spec/program";
 import * as q from "@party-stack/ontology-spec/query/ir";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Effect } from "effect";
@@ -17,13 +22,17 @@ const ir = s.ontology({
         advance: s.actionType({
             parameters: { task: objectReference("Task"), next: s.string(), prune: s.boolean() },
             program: ({ task, next, prune }) => [
-                when(
-                    lookup(task).done,
-                    () => [when(prune, () => [deleteObject(task)])],
-                    () => [
-                        updateObject(task, { done: true }),
-                        createObject("Task", { id: next, done: false }),
-                    ]
+                chooseEdits(
+                    {
+                        when: lookup(task).done,
+                        then: () => [chooseEdits({ when: prune, then: () => [deleteObject(task)] })],
+                    },
+                    {
+                        else: () => [
+                            updateObject(task, { done: true }),
+                            createObject("Task", { id: next, done: false }),
+                        ],
+                    }
                 ),
             ],
         }),

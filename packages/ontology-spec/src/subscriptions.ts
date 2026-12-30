@@ -1,9 +1,7 @@
 import { Temporal } from "temporal-polyfill";
-import { bindSubscriptions, type SubscriptionBindings } from "./delivery.js";
-import { inferredKey, analyzeRows, actionParameters } from "./invocations.js";
-import { literal as destination } from "./query/ir.js";
+import { prepareInvocation } from "./delivery.js";
+import { checkArguments, inferredKey, analyzeRows, actionParameters } from "./invocations.js";
 import { compileQuery, type TypedQuery } from "./query/typed.js";
-import { inputPath, recordExpression } from "./records.js";
 import type { TypedOntology } from "./author.js";
 import type { OntologyIR, QueryDocument } from "./ir/index.js";
 import type { OntologyDefinition, PrimaryKeyOf } from "./model.js";
@@ -48,6 +46,7 @@ export type OnceSubscription<
     P extends Record<string, unknown> = Record<string, unknown>,
 > = {
     readonly kind: "once";
+    readonly onResult?: { readonly actionType: string; readonly parameters?: Record<string, unknown> };
     readonly actionType: A;
     readonly parameters: P;
 } & (
@@ -183,11 +182,16 @@ type OnceTrigger =
     | { readonly when: TypedQuery<unknown[]>; readonly timeoutMs?: number; readonly at?: never };
 export function once<const A extends string, P extends Record<string, unknown> = {}>(
     trigger: OnceTrigger,
-    effect: { readonly actionType: A; readonly parameters?: P },
+    effect: {
+        readonly actionType: A;
+        readonly parameters?: P;
+        readonly onResult?: OnceSubscription["onResult"];
+    },
     options?: { readonly ir: OntologyIR }
 ): OnceSubscription<A, P> {
     const target = {
         kind: "once" as const,
+        ...(effect.onResult && { onResult: effect.onResult }),
         actionType: effect.actionType,
         parameters: effect.parameters ?? ({} as P),
     };
@@ -222,18 +226,6 @@ export function onSchedule(
 export function analyzeSubscription(ir: OntologyIR, rule: SubscriptionDefinition) {
     if (rule.kind === "once") {
         const action = actionParameters(ir, rule.actionType);
-        const parameters = action.parameters
-            .filter((p) => Object.hasOwn(rule.parameters, p.name))
-            .map(({ name, displayName, type }) => ({ name, displayName, type }));
-        const deliver = {
-            request: {
-                kind: "applyAction" as const,
-                action: action.name,
-                parameters: recordExpression(
-                    Object.fromEntries(parameters.map(({ name }) => [name, inputPath(name)]))
-                ),
-            },
-        };
         const query = rule.query;
         if (query !== undefined && rule.at !== undefined)
             throw new TypeError("A single delivery needs only one trigger.");
@@ -247,26 +239,34 @@ export function analyzeSubscription(ir: OntologyIR, rule: SubscriptionDefinition
                       }).epochMilliseconds
                   )
                 : undefined;
-        const program: SubscriptionBindings = {
-            parameters,
-            bindings: [
-                ...(query
-                    ? [
-                          {
-                              request: {
-                                  kind: "waitFor" as const,
-                                  query,
-                                  ...(rule.timeoutMs !== undefined && { timeoutMs: rule.timeoutMs }),
-                              },
-                              receive: destination(1),
-                          },
-                      ]
-                    : []),
-                { ...deliver, receive: destination(-1) },
-            ],
-        };
-        bindSubscriptions(ir, program);
-        return { kind: rule.kind, action, parameters: rule.parameters, program, at } as const;
+        const trigger = query
+            ? {
+                  kind: "waitFor" as const,
+                  query,
+                  ...(rule.timeoutMs !== undefined && { timeoutMs: rule.timeoutMs }),
+              }
+            : undefined;
+        if (trigger) prepareInvocation(ir, [], trigger);
+        if (rule.onResult) {
+            if (!action.returnType || Object.hasOwn(rule.onResult.parameters ?? {}, "result"))
+                throw new TypeError("The action must supply the result.");
+            const receiver = actionParameters(ir, rule.onResult.actionType);
+            const fields = new Map(
+                receiver.parameters
+                    .filter((f) => Object.hasOwn(rule.onResult!.parameters ?? {}, f.name))
+                    .map((f) => [f.name, f.type])
+            );
+            fields.set("result", action.returnType);
+            checkArguments(ir, receiver.parameters, fields);
+        }
+        return {
+            kind: rule.kind,
+            action,
+            parameters: rule.parameters,
+            at,
+            trigger,
+            onResult: rule.onResult,
+        } as const;
     }
     if (rule.kind === "onSchedule") {
         if (!Number.isSafeInteger(rule.intervalMs) || rule.intervalMs < 1)

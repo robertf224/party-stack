@@ -3,16 +3,9 @@ import { BackendError } from "@party-stack/ontology-backend";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { functionProvider, makeHost } from "@party-stack/ontology-host";
 import { loadTrustedJavaScript } from "@party-stack/ontology-host/node";
-import {
-    adapter,
-    implementation,
-    installedOntology,
-    provide,
-    router,
-    schema as s,
-} from "@party-stack/ontology-spec";
+import { adapter, implementation, provide, router, schema as s } from "@party-stack/ontology-spec";
 import { eq, literal, user } from "@party-stack/ontology-spec/query/ir";
-import { build } from "@party-stack/ontology-storage/module";
+import { build, module } from "@party-stack/ontology-storage/module";
 import { MemoryRuntime, Platform } from "@party-stack/runtime";
 import { Effect, Stream } from "effect";
 import { expect, test } from "vite-plus/test";
@@ -134,7 +127,9 @@ test("a remote install pins the reviewed consumer and slot, and never accepts a 
                     }),
                 },
             });
-            const parent = build(provide(implementation(app), { directory: installedOntology(provider) }));
+            const parent = build(
+                provide(implementation(app), { directory: module({ exports: { ontology: provider } }) })
+            );
             const token = login("admin");
             for (const name of ["first", "second"])
                 yield* host.deploy(name, parent, { credential: post("/", {}, token) });

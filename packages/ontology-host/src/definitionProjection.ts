@@ -355,6 +355,7 @@ function projectExpression(opts: {
         case "gte":
         case "in":
         case "contains":
+        case "elementAt":
         case "like":
         case "ilike":
         case "add":

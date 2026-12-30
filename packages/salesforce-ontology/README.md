@@ -49,19 +49,17 @@ when connecting an account.
 ```ts
 import { schema as s } from "@party-stack/ontology-spec";
 import { createOntology, lookup } from "@party-stack/ontology-spec/program";
-import { deploymentReference, installedOntology } from "@party-stack/ontology/module";
+import { module } from "@party-stack/ontology/module";
 
-const slot = installedOntology("crm", {
+const crm = module({
     imports: { api: s.egressReference({ pathPrefix: "/services/data/v65.0", methods: ["GET", "POST"] }) },
+    exports: { ontology: "crm" },
 });
-const connector = { id: s.string(), deployment: deploymentReference() };
+const connector = { id: s.string(), deployment: s.moduleReference(crm) };
 
-// Supply { crm: slot } to provide. Inside the action's program,
+// Supply { crm } to provide. Inside the action's program,
 // connectorRef identifies an installer-approved Connector object.
-const data = createOntology(slot, {
-    api,
-    deployment: lookup(connectorRef).deployment,
-});
+const data = createOntology(lookup(connectorRef).deployment, { api });
 ```
 
 The [Worker integration test](../durable-object-runtime/test/salesforce.test.ts)

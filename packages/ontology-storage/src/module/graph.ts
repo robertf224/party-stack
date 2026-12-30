@@ -1,6 +1,6 @@
 import {
     usesActionState,
-    deploymentReference,
+    schema as s,
     type InlineActionSource,
     type ActionSource,
     fixedEgress,
@@ -14,7 +14,12 @@ import {
     validate,
 } from "@party-stack/ontology-spec";
 import { OntologyIRSchema } from "@party-stack/ontology-spec/effect";
-import { referenceTargets, egressTargets } from "@party-stack/ontology-spec/utils";
+import {
+    referenceTargets,
+    egressTargets,
+    moduleInput,
+    moduleReferenceType,
+} from "@party-stack/ontology-spec/utils";
 import { Schema } from "effect";
 import { decodeValue, encodeValue } from "../storage/values.js";
 import { artifactSchema, contentId } from "./artifact.js";
@@ -42,7 +47,6 @@ import type {
     ModuleField,
     NamedTypeDef,
     TypeDef,
-    ModuleProvider,
     ModuleRelease,
     OntologyIR,
     StorageLayout,
@@ -113,11 +117,6 @@ const instance = Schema.Struct({
             ),
         }),
         Schema.Struct({
-            kind: Schema.Literal("installed"),
-            dynamic: Schema.optionalKey(Schema.Literal(true)),
-            ontology: OntologyIRSchema,
-        }),
-        Schema.Struct({
             kind: Schema.Literal("adapter"),
             dynamic: Schema.optionalKey(Schema.Literal(true)),
             name: text,
@@ -168,6 +167,9 @@ const instance = Schema.Struct({
             contract: text,
             version: Schema.optional(versionRange),
             reference: Schema.optional(Schema.Literal(true)),
+            // A module supplied at instance creation occupies an import
+            // edge. It contributes no implementation node to this release.
+            module: Schema.optionalKey(moduleInterfaceSchema),
         })
     ),
 });
@@ -265,7 +267,7 @@ export function verifyGraph(input: unknown, expectedId?: string): ReleaseGraph {
             const edge = node.imports.upstream;
             if (!edge) throw new TypeError("Expected one matching upstream.");
             if (edge.scope === edge.target) throw new TypeError("A cache cannot retain its lexical scope.");
-            detachedRoots.add(edge.target);
+            if (!edge.module) detachedRoots.add(edge.target);
         }
     }
     function verify(id: string, origin?: ReferenceOrigin, scopes: readonly string[] = []): string {
@@ -316,18 +318,19 @@ export function verifyGraph(input: unknown, expectedId?: string): ReleaseGraph {
             !Object.keys(node.egress ?? {}).length;
         if (node.parameters) {
             if (
-                (impl.kind !== "owned" && impl.kind !== "adapter" && impl.kind !== "installed") ||
+                (impl.kind !== "owned" && impl.kind !== "adapter") ||
                 (!origin && !standalone) ||
                 node.parameters.exports ||
                 !node.parameters.imports.length
             )
                 throw new TypeError("Instance inputs require an ontology reference.");
-            for (const name of moduleFields(node.parameters, "imports").names) {
+            for (const { name, module } of moduleFields(node.parameters, "imports").fields) {
+                if (module) throw new TypeError("A runtime input must be a value or handle.");
                 if (Object.hasOwn(node.imports, name) || Object.hasOwn(node.egress ?? {}, name))
                     throw new TypeError("Ambiguous instance input " + name + ".");
             }
         }
-        if (impl.kind === "adapter" || impl.kind === "installed") {
+        if (impl.kind === "adapter") {
             if (impl.dynamic) {
                 if (
                     (!origin && !standalone) ||
@@ -356,22 +359,6 @@ export function verifyGraph(input: unknown, expectedId?: string): ReleaseGraph {
                 )
                     throw new TypeError("Missing or invalid adapter artifact.");
                 referenced.add(impl.artifact);
-            } else if (impl.kind === "installed") {
-                const input = node.parameters?.imports.find((f) => f.name === "deployment");
-                const expected = describeModule({ deployment: deploymentReference() }).imports[0];
-                if (
-                    !origin ||
-                    node.exports ||
-                    node.router ||
-                    node.version ||
-                    !ir.id ||
-                    !input ||
-                    fingerprint(input) !== fingerprint(expected) ||
-                    Object.keys(node.imports).length ||
-                    Object.keys(node.egress ?? {}).length ||
-                    Object.keys(node.locals ?? {}).length
-                )
-                    throw new TypeError("Invalid installed ontology slot.");
             } else if (!impl.name.trim()) throw new TypeError("Missing adapter name.");
         }
         if (impl.kind === "upstream" && impl.mode === "parentObject") {
@@ -461,6 +448,38 @@ export function verifyGraph(input: unknown, expectedId?: string): ReleaseGraph {
             )
                 throw new TypeError("Import does not match its release at " + slot);
             requirements.delete(slot);
+            if (edge.module) {
+                // Caller inputs exist only after crossing an authorized reference.
+                // Proxies and replicas can forward those inputs to their upstream.
+                const wrapper =
+                    impl.kind === "upstream" &&
+                    (impl.mode === "replica" || impl.mode === "proxy" || impl.mode === "cachedProxy");
+                const target = ref ? slot : ir.id;
+                if (
+                    !target ||
+                    (!ref && (!origin || !wrapper)) ||
+                    edge.scope ||
+                    edge.version ||
+                    edge.target !== JSON.stringify(ref ? referencePath(path, slot) : [...path, slot])
+                )
+                    throw new TypeError("Expected a module import below a reference.");
+                const { fields } = moduleFields(edge.module, "exports");
+                const output = fields[0];
+                if (
+                    fields.length !== 1 ||
+                    output?.name !== "ontology" ||
+                    output.type.kind !== "ontologyReference" ||
+                    output.type.value.ontology !== target ||
+                    output.range ||
+                    output.module ||
+                    (output.contract ?? contractId(s.ontology({ id: target }))) !== edge.contract ||
+                    (requirement?.type && requirement.type.value.ontology !== target)
+                )
+                    throw new TypeError("Incompatible module export for " + slot + " at " + id);
+                if (moduleFields(edge.module, "imports").fields.some((f) => f.module))
+                    throw new TypeError("A runtime input must be a value or handle.");
+                continue;
+            }
             if (edge.scope !== undefined) {
                 // A lexical edge names the enclosing node or a *fixed* direct
                 // dependency of that node. Never follow a reference by ID alone.
@@ -471,7 +490,7 @@ export function verifyGraph(input: unknown, expectedId?: string): ReleaseGraph {
                 const sibling =
                     parent &&
                     Object.values(parent.imports).some(
-                        (e) => e.target === edge.target && !e.reference && !e.scope
+                        (e) => e.target === edge.target && !e.reference && !e.scope && !e.module
                     );
                 if (
                     ref ||
@@ -526,6 +545,7 @@ export function verifyGraph(input: unknown, expectedId?: string): ReleaseGraph {
             active.add(id);
             for (const target of Object.values(node.locals ?? {})) walk(target);
             for (const edge of Object.values(node.imports)) {
+                if (edge.module) continue;
                 if (!edge.scope) walk(edge.target);
                 else if (!active.has(edge.scope)) {
                     if (
@@ -554,7 +574,8 @@ export function verifyGraph(input: unknown, expectedId?: string): ReleaseGraph {
         const node = graph.nodes[id]!;
         const impl = node.implementation;
         if (impl.kind !== "owned" && !(impl.kind === "upstream" && impl.mode === "parentObject"))
-            for (const edge of Object.values(node.imports)) if (!edge.reference) activation(edge.target);
+            for (const edge of Object.values(node.imports))
+                if (!edge.reference && !edge.module) activation(edge.target);
         active.delete(id);
         ready.add(id);
     }
@@ -594,8 +615,9 @@ export function build(
         };
     }
     const lexical = new Map<symbol, NodePath>();
-    function visit(value: Exclude<ModuleProvider, { lexical: symbol }>, current: NodePath): string {
+    function visit(value: ModuleNode | ModuleRelease, current: NodePath): string {
         const id = JSON.stringify(current);
+        if ("signature" in value) throw new TypeError("A module signature requires a provider.");
         const definition: ModuleNode = "manifest" in value ? { release: value } : value;
         if (active.has(definition)) throw new TypeError("Cyclic module import " + id);
         active.add(definition);
@@ -653,19 +675,6 @@ export function build(
                 kind: "composed",
                 ontology: source.ontology,
                 ...(source.aliases && { aliases: source.aliases }),
-            };
-        } else if ("installed" in source) {
-            if (
-                source.installed !== true ||
-                history !== undefined ||
-                storage !== undefined ||
-                Object.keys(source).some((k) => k !== "ontology" && k !== "installed" && k !== "dynamic")
-            )
-                throw new TypeError("Unexpected installed ontology options.");
-            implementation = {
-                kind: "installed",
-                ontology: source.ontology,
-                ...(source.dynamic && { dynamic: source.dynamic }),
             };
         } else if ("adapter" in source || "upstream" in source) {
             const kind = "adapter" in source ? "adapter" : "upstream";
@@ -750,6 +759,20 @@ export function build(
                     bundle?.manifest.imports && Object.hasOwn(bundle.manifest.imports, slot)
                         ? bundle.manifest.imports[slot]
                         : undefined;
+                if ("signature" in child) {
+                    const contract = contractId(child.target);
+                    if (declared && contractId(declared) !== contract)
+                        throw new TypeError("Incompatible module signature for " + slot + ".");
+                    return [
+                        slot,
+                        {
+                            target: JSON.stringify(ref ? referencePath(current, slot) : [...current, slot]),
+                            contract,
+                            ...(ref && { reference: true as const }),
+                            module: child.signature,
+                        },
+                    ] as const;
+                }
                 let provider = child;
                 if ("lexical" in child && child.parentObject) {
                     const object = required?.object ?? (declared && objectSelection(declared)?.object);
@@ -852,6 +875,7 @@ export interface ModuleLock {
                 readonly egress?: ReleaseNode["egress"];
                 readonly router?: ReleaseNode["router"];
                 readonly imports: Readonly<Record<string, string>>;
+                readonly modules?: Readonly<Record<string, ModuleInterface>>;
             }
         >
     >;
@@ -866,6 +890,9 @@ export function lockfile(input: ReleaseGraph): ModuleLock {
                 .map((id) => {
                     const node = graph.nodes[id]!;
                     const ontology = nodeOntology(graph, node).id;
+                    const modules = Object.entries(node.imports).flatMap(([slot, edge]) =>
+                        edge.module ? [[slot, edge.module] as const] : []
+                    );
                     return [
                         id,
                         {
@@ -876,6 +903,7 @@ export function lockfile(input: ReleaseGraph): ModuleLock {
                             }),
                             ...(node.egress && { egress: node.egress }),
                             ...(node.router && { router: node.router }),
+                            ...(modules.length && { modules: Object.fromEntries(modules) }),
                             imports: Object.fromEntries(
                                 Object.entries(node.imports)
                                     .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
@@ -903,7 +931,7 @@ export function decodeDeployment(text: string, expectedId?: string) {
 /** Each crossed reference introduces a new set of parameters. Only fixed
  * resources constructed inside that boundary inherit its inputs. */
 export function instanceParameters(graph: ReleaseGraph, owner: ReleaseNode) {
-    const result = new Map<string, { inputs: ModuleInterface; installed?: string }>();
+    const result = new Map<string, { inputs: ModuleInterface; modules: ReadonlyMap<string, string> }>();
     for (const [target, edge] of Object.entries(owner.imports)) {
         if (!edge.reference) continue;
         const fields = new Map<string, ModuleField>();
@@ -914,26 +942,36 @@ export function instanceParameters(graph: ReleaseGraph, owner: ReleaseNode) {
                 throw new TypeError("Conflicting instance inputs for " + name + ".");
             out.set(name, item);
         }
-        let installed: string | undefined;
+        const modules = new Map<string, string>();
         const visited = new Set<string>();
-        function collect(id: string) {
+        function parameters(spec: ModuleInterface) {
+            for (const field of spec.imports) {
+                if (modules.has(field.name)) throw new TypeError("Conflicting module input.");
+                merge(fields, field.name, field);
+            }
+            for (const type of spec.types) merge(types, type.name, type);
+            for (const [name, key] of Object.entries(spec.objectKeys)) merge(keys, name, key);
+        }
+        function collect(edge: ReleaseNode["imports"][string]) {
+            if (!edge.module) return visit(edge.target);
+            const output = edge.module.exports?.[0]?.type;
+            if (output?.kind !== "ontologyReference") throw new TypeError("Missing module export.");
+            const id = output.value.ontology;
+            const name = moduleInput(id);
+            parameters(edge.module);
+            if (fields.has(name)) throw new TypeError("Conflicting module input.");
+            fields.set(name, { name, displayName: id, type: moduleReferenceType() });
+            modules.set(name, edge.target);
+        }
+        function visit(id: string) {
             if (visited.has(id)) return;
             visited.add(id);
             const node = graph.nodes[id]!;
-            if (node.parameters) {
-                if (node.implementation.kind === "installed") {
-                    if (installed) throw new TypeError("An instance can select one installed ontology.");
-                    installed = id;
-                }
-                for (const field of node.parameters.imports) merge(fields, field.name, field);
-                for (const type of node.parameters.types) merge(types, type.name, type);
-                for (const [name, key] of Object.entries(node.parameters.objectKeys)) merge(keys, name, key);
-            }
-            for (const local of Object.values(node.locals ?? {})) collect(local);
-            for (const item of Object.values(node.imports))
-                if (!item.scope && !item.reference) collect(item.target);
+            if (node.parameters) parameters(node.parameters);
+            for (const local of Object.values(node.locals ?? {})) visit(local);
+            for (const item of Object.values(node.imports)) if (!item.scope && !item.reference) collect(item);
         }
-        collect(edge.target);
+        collect(edge);
         if (!fields.size) continue;
         if (owner.implementation.kind !== "owned")
             throw new TypeError("Only an owned action can allocate a parameterized instance.");
@@ -951,11 +989,11 @@ export function instanceParameters(graph: ReleaseGraph, owner: ReleaseNode) {
                 !binding ||
                 !binding.reference ||
                 (field.contract && field.contract !== binding.contract) ||
-                !satisfiesModuleVersion(graph.nodes[binding.target]!.version, field.range)
+                !satisfiesModuleVersion(graph.nodes[binding.target]?.version, field.range)
             )
                 throw new TypeError("Incompatible instance reference input " + field.name + ".");
         }
-        result.set(target, { inputs: spec, ...(installed && { installed }) });
+        result.set(target, { inputs: spec, modules });
     }
     return result;
 }

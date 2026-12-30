@@ -1,4 +1,12 @@
-export { workflow, workflows, workflowActivity, workflowRun, workflowOntology } from "@party-stack/workflows";
+export {
+    programAction,
+    type DeliveryPlan,
+    workflow,
+    workflows,
+    workflowActivity,
+    workflowRun,
+    workflowOntology,
+} from "@party-stack/workflows";
 import { makeAdapterBuilder, type AdapterBuilder } from "@party-stack/ontology-spec";
 import type { BackendAdapter } from "@party-stack/ontology-host";
 
@@ -16,14 +24,15 @@ export {
     type HttpEndpoint,
     type HttpInput,
     type HttpRouter,
-    programAction,
-    type ProgramActivity,
-    type DeliveryPlan,
-    type ProgramSource,
+    privateAction,
+    type PrivateModule,
+    type PrivateSource,
+    type PrivateActions,
     type Module,
     egress,
-    deploymentReference,
-    installedOntology,
+    moduleReference,
+    type ModuleReference,
+    type ModuleSignature,
     type FunctionEgress,
     type ActionEdit,
     type ActionContext,

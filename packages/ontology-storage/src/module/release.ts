@@ -1,7 +1,9 @@
 import {
     Type,
-    bindSubscriptions,
+    preparePrivateActions,
     validateActivityReceiver,
+    deliveryFields,
+    deliveryBatchFields,
     activityOwner,
     declaredEgress,
     actionEgress,
@@ -13,6 +15,7 @@ import {
     immutableDefinition,
 } from "@party-stack/ontology-spec";
 import {
+    compileEffectStruct,
     OntologyIRSchema,
     TypeDefSchema,
     AtomicProgramSchema,
@@ -35,8 +38,8 @@ import { compileUpgradePlan } from "./plan.js";
 import type {
     ModuleContract,
     ActionBinding,
-    ProgramSource,
-    ProgramActivity,
+    PrivateSource,
+    PrivateModule,
     FunctionEgress,
     FunctionBinding,
     FunctionDef,
@@ -101,7 +104,7 @@ const actions = Schema.Record(
             kind: Schema.Literal("javascript"),
             ...stateAccess,
         }),
-        Schema.Struct({ artifact: text, activity: text, kind: Schema.Literal("program") }),
+        Schema.Struct({ artifact: text, activity: text, kind: Schema.Literal("private") }),
         Schema.Struct({ ...external.fields, kind: Schema.Literal("external") }),
     ])
 );
@@ -178,23 +181,23 @@ const operations = [
         kind: Schema.Literal("snapshot"),
         query: QueryDocumentSchema,
         key: text,
-        input: text,
     }),
 ] as const;
+const fields = Schema.Array(Schema.Struct({ name: text, displayName: Schema.String, type: TypeDefSchema }));
 const installed = Schema.Struct({
     receipt: Schema.optional(text),
-    program: Schema.Struct({
-        parameters: Schema.Array(
-            Schema.Struct({ name: text, displayName: Schema.String, type: TypeDefSchema })
-        ),
-        bindings: Schema.Array(
+    handlers: Schema.Struct({
+        parameters: fields,
+        start: ExpressionSchema,
+        actions: Schema.Record(
+            text,
             Schema.Struct({
+                parameters: fields,
                 request: Schema.Union([Schema.Struct({ kind: Schema.Literal("notify") }), ...operations]),
                 save: Schema.optional(text),
-                receive: ExpressionSchema,
-                each: Schema.optional(ExpressionSchema),
-                expired: Schema.optional(ExpressionSchema),
-                output: Schema.optional(projectionSchema),
+                metadata: Schema.optional(Schema.Record(text, Schema.Unknown)),
+                onResult: ExpressionSchema,
+                onTimeout: Schema.optional(ExpressionSchema),
             })
         ),
     }),
@@ -252,6 +255,7 @@ const common = {
     ),
 };
 const activity = Schema.Struct({
+    metadata: Schema.optional(fields),
     name: text,
     state: Schema.optional(
         Schema.Struct({
@@ -380,11 +384,23 @@ function validateEgress(
 
 /** A private installation is data. A receiver may only update its own
  * ontology through portable actions and publish an explicit projection. */
-export function readActivity(source: JavaScriptArtifact): ProgramActivity {
-    if (typeof source !== "string") throw new TypeError("Expected a private program artifact.");
-    const definition = Schema.decodeUnknownSync(activity, strict)(decodeValue(source)) as ProgramActivity;
+export function readActivity(source: JavaScriptArtifact): PrivateModule {
+    if (typeof source !== "string") throw new TypeError("Expected a private module artifact.");
+    const definition = Schema.decodeUnknownSync(activity, strict)(decodeValue(source)) as PrivateModule;
     const { name, state, receive, exports: selection } = definition;
     if (!name.trim() || name !== name.trim()) throw new TypeError("Invalid activity name.");
+    const reserved = new Set([
+        ...Object.keys(deliveryFields),
+        ...Object.keys(deliveryBatchFields),
+        "result",
+        "items",
+        "delivery",
+    ]);
+    for (const { name } of definition.metadata ?? []) {
+        if (!name.trim() || reserved.has(name))
+            throw new TypeError("Invalid or reserved delivery metadata field.");
+        reserved.add(name);
+    }
     if (!state) {
         if (selection || receive) throw new TypeError("A private receiver needs an implementation.");
         return definition;
@@ -407,7 +423,7 @@ export function readActivity(source: JavaScriptArtifact): ProgramActivity {
     }
     for (const kind of ["accepted", "changed", "completed", "batch"] as const) {
         const handler = receive?.[kind];
-        if (handler) validateActivityReceiver(ir, handler, kind);
+        if (handler) validateActivityReceiver(ir, handler, kind, definition.metadata);
     }
     buildModule(state);
     return definition;
@@ -416,11 +432,11 @@ export function readEntry(
     ir: OntologyIR,
     name: string,
     source: JavaScriptArtifact,
-    activity: ProgramActivity
-): Omit<ProgramSource, "activity"> {
-    if (typeof source !== "string") throw new TypeError("Expected a portable program artifact.");
+    activity: PrivateModule
+): Omit<PrivateSource, "activity"> {
+    if (typeof source !== "string") throw new TypeError("Expected a private action artifact.");
     const parsed = Schema.decodeUnknownSync(installed, strict)(decodeValue(source)) as Omit<
-        ProgramSource,
+        PrivateSource,
         "activity"
     >;
     const action = ir.actionTypes.find((a) => a.name === name);
@@ -434,9 +450,23 @@ export function readEntry(
               result.value.fields[0]!.type.kind !== "string"
             : result !== undefined) ||
         fingerprint(action.parameters.map(({ name, displayName, type }) => ({ name, displayName, type }))) !==
-            fingerprint(parsed.program.parameters)
+            fingerprint(parsed.handlers.parameters)
     )
-        throw new TypeError("A program action needs matching parameters and a compatible receipt.");
+        throw new TypeError("A private action needs matching parameters and a compatible receipt.");
+    const decodeMetadata = Schema.decodeUnknownSync(
+        Schema.toEncoded(compileEffectStruct(activity.state?.ontology ?? ir, activity.metadata ?? [])),
+        { onExcessProperty: "error" }
+    );
+    const checkMetadata = (value: unknown) => {
+        if (
+            !value ||
+            typeof value !== "object" ||
+            Array.isArray(value) ||
+            Object.keys(value).some((key) => !activity.metadata?.some((f) => f.name === key))
+        )
+            throw new TypeError("Undeclared delivery metadata.");
+        decodeMetadata(value);
+    };
     const completed = activity.receive?.completed;
     if (completed) {
         const state = activity.state!.ontology;
@@ -446,27 +476,33 @@ export function readEntry(
         // Compare the whole projected record across ontology boundaries,
         // including named types, nested fields and optionality.
         const fields = result.value.fields;
-        bindSubscriptions(ir, parsed.program, (types) => {
-            if (
-                !types ||
-                types.size !== fields.length ||
-                fields.some((field) => {
-                    const source = types.get(field.name);
-                    return (
-                        !source ||
-                        fingerprint(typeIdentity(ir, source)) !== fingerprint(typeIdentity(state, field.type))
-                    );
-                })
-            )
-                throw new TypeError("Every terminal output must match the completion receiver's result.");
-        });
-    } else bindSubscriptions(ir, parsed.program);
+        preparePrivateActions(
+            ir,
+            parsed.handlers,
+            (types) => {
+                if (
+                    !types ||
+                    types.size !== fields.length ||
+                    fields.some((field) => {
+                        const source = types.get(field.name);
+                        return (
+                            !source ||
+                            fingerprint(typeIdentity(ir, source)) !==
+                                fingerprint(typeIdentity(state, field.type))
+                        );
+                    })
+                )
+                    throw new TypeError("Every terminal output must match the completion receiver's result.");
+            },
+            checkMetadata
+        );
+    } else preparePrivateActions(ir, parsed.handlers, undefined, checkMetadata);
     return parsed;
 }
 
 // Calls across activity boundaries still use ordinary actions. Reject
 // cycles before any receiver can start submitting new receipts forever.
-function checkEntries(ir: OntologyIR, entries: ReadonlyMap<string, ProgramSource>) {
+function checkEntries(ir: OntologyIR, entries: ReadonlyMap<string, PrivateSource>) {
     const components = new Map<string, string>();
     const outputs = new Set<string>();
     const done = new Set<string>(),
@@ -486,7 +522,7 @@ function checkEntries(ir: OntologyIR, entries: ReadonlyMap<string, ProgramSource
         }
         components.set(activity.name, key);
         visiting.add(name);
-        for (const { request } of entry.program.bindings) {
+        for (const { request } of Object.values(entry.handlers.actions)) {
             if ("action" in request) visit(request.action);
             if (request.kind === "call") {
                 const state = activity.state?.ontology;
@@ -556,10 +592,10 @@ export function buildModule<IR extends OntologyIR>(input: OntologyImplementation
         }
     }
     const functions = Object.fromEntries(bindings);
-    const entries = new Map<string, ProgramSource>();
+    const entries = new Map<string, PrivateSource>();
     const actions: Record<string, ActionBinding> = Object.fromEntries(
         Object.entries(module.actionTypes ?? {}).map(([name, handler]) => {
-            if ("program" in handler) {
+            if ("handlers" in handler) {
                 const { activity: state, ...receiver } = handler;
                 const privateSource = encodeValue(state);
                 const source = encodeValue(receiver);
@@ -570,7 +606,7 @@ export function buildModule<IR extends OntologyIR>(input: OntologyImplementation
                     ...readEntry(ontology, name, source, definition),
                     activity: definition,
                 });
-                return [name, { artifact, kind: "program" as const, activity }];
+                return [name, { artifact, kind: "private" as const, activity }];
             }
             if ("external" in handler)
                 return [
@@ -679,7 +715,7 @@ export function verifyRelease(value: unknown, expectedId?: string): ModuleReleas
     }
     const actions = manifest.implementation.actionTypes;
     validateEgress(manifest.ontology, manifest.imports, actionEgress(actions), true);
-    const entries = new Map<string, ProgramSource>();
+    const entries = new Map<string, PrivateSource>();
     for (const [name, binding] of Object.entries(actions ?? {})) {
         if ("external" in binding) continue;
         if (usesActionState(binding)) checkStateAccess(manifest, name, binding);
@@ -689,7 +725,7 @@ export function verifyRelease(value: unknown, expectedId?: string): ModuleReleas
                 contentId(artifacts[binding.artifact]!) !== binding.artifact)
         )
             throw new TypeError("Invalid action artifact for " + name + ".");
-        if ("kind" in binding && binding.kind === "program") {
+        if ("kind" in binding && binding.kind === "private") {
             if (
                 !Object.hasOwn(artifacts, binding.activity) ||
                 contentId(artifacts[binding.activity]!) !== binding.activity

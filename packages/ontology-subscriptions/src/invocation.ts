@@ -7,9 +7,9 @@ import {
     type QueryWrites,
 } from "@party-stack/ontology-backend/query";
 import {
-    type bindSubscriptions,
+    type prepareInvocation,
     type OntologyIR,
-    type SubscriptionBindings,
+    type PrivateActions,
     type ModuleRelease,
 } from "@party-stack/ontology-spec";
 import { compileEffectSchemas } from "@party-stack/ontology-spec/effect";
@@ -24,16 +24,16 @@ import {
 } from "./delivery.js";
 import { invalid } from "./deliveryStore.js";
 import { fingerprint } from "./identity.js";
-import type { DeliveryStore, Claim, Run, DeliveryState, WorkItem } from "./deliveryStore.js";
+import type { DeliveryStore, Claim, Run, DeliveryState } from "./deliveryStore.js";
 import type { QuerySnapshot } from "./types.js";
 import type { UserId } from "@party-stack/ontology-spec/utils";
 import type { OntologyStorageError } from "@party-stack/ontology-storage";
 
 type Values = Record<string, unknown>;
-type Step = ReturnType<typeof bindSubscriptions>[number]["request"];
-type Waiting = Extract<Step, { kind: "waitFor" }>;
-type Selection = Extract<Step, { kind: "snapshot" }>;
-type DispatchStep = Extract<Step, { kind: "applyAction" | "call" | "stream" }>;
+type Prepared = ReturnType<typeof prepareInvocation>;
+type Waiting = Extract<Prepared, { kind: "waitFor" }>;
+type Selection = Extract<Prepared, { kind: "snapshot" }>;
+type DispatchRequest = Extract<Prepared, { kind: "applyAction" | "call" | "stream" }>;
 type PlanRow = Record<string, unknown>;
 export type DeliveryOptions = SubscriptionSource & {
     readonly ir: OntologyIR;
@@ -56,30 +56,28 @@ export interface HostedDeliveries {
     /** Reenter a verified local action through the submitting user's view. */
     readonly prepareAtomic?: (
         run: Run,
-        plan: SubscriptionBindings,
+        module: PrivateActions,
         source: DeliverySource
     ) => Effect.Effect<Effect.Effect<void, BackendError>, BackendError>;
 }
-function fanout(step: Selection, rows: readonly PlanRow[]): WorkItem[] {
+function validatedRows(request: Selection, rows: readonly PlanRow[]) {
     const keys = new Set<string>();
     return rows.map((row) => {
-        const raw = row[step.key];
-        const key = step.keyType === "integer" ? (Number.isSafeInteger(raw) ? String(raw) : undefined) : raw;
+        const raw = row[request.key];
+        const key =
+            request.keyType === "integer" ? (Number.isSafeInteger(raw) ? String(raw) : undefined) : raw;
         if (typeof key !== "string" || !key || keys.has(key))
             throw new TypeError("Expected unique keys in a delivery selection.");
         keys.add(key);
-        return {
-            key,
-            parameters: Object.fromEntries(
-                step.parameters.flatMap((name) => (Object.hasOwn(row, name) ? [[name, row[name]]] : []))
-            ),
-        };
+        return Object.fromEntries(
+            request.parameters.flatMap((name) => (Object.hasOwn(row, name) ? [[name, row[name]]] : []))
+        );
     });
 }
-const inputsFor = (step: Waiting | Selection, values: Values) =>
-    step.query.inputs?.length
+const inputsFor = (request: Waiting | Selection, values: Values) =>
+    request.query.inputs?.length
         ? Object.fromEntries(
-              step.query.inputs.flatMap(({ name }) =>
+              request.query.inputs.flatMap(({ name }) =>
                   Object.hasOwn(values, name) ? [[name, values[name]]] : []
               )
           )
@@ -88,7 +86,6 @@ const inputsFor = (step: Waiting | Selection, values: Values) =>
 export interface Receipt {
     readonly values?: Values;
     readonly expired?: boolean;
-    readonly rows?: readonly WorkItem[];
     readonly commit?: Effect.Effect<void, BackendError>;
 }
 export type Reply = (
@@ -117,7 +114,7 @@ export function invoker(
         timeout?: number,
         priorUnknown = false
     ) {
-        if (!(error instanceof BackendError)) return yield* finish(run, "failed", "InvalidProgram");
+        if (!(error instanceof BackendError)) return yield* finish(run, "failed", "InvalidRequest");
         const now = yield* Clock.currentTimeMillis;
         const { dispatch } = run;
         const attempt = run.attempt + (dispatch ? 0 : 1);
@@ -137,30 +134,30 @@ export function invoker(
         });
     });
     const expired = (reply: Reply, run: Run) => reply(run, { expired: true });
-    const timeout = (step: Waiting, run: Run) =>
-        step.timeoutMs === undefined
+    const timeout = (request: Waiting, run: Run) =>
+        request.timeoutMs === undefined
             ? undefined
-            : Math.min(Number.MAX_SAFE_INTEGER, run.started! + step.timeoutMs);
+            : Math.min(Number.MAX_SAFE_INTEGER, run.started! + request.timeoutMs);
     const select = Effect.fnUntraced(function* (
         { backend, maintain, principal }: DeliverySource,
         run: Run,
         reply: Reply,
-        step: Waiting | Selection,
+        request: Waiting | Selection,
         claimed: QueryWrites | null
     ) {
-        const until = step.kind === "waitFor" ? timeout(step, run) : undefined;
-        const inputs = inputsFor(step, run.values);
-        if (owner && step.kind === "waitFor") {
+        const until = request.kind === "waitFor" ? timeout(request, run) : undefined;
+        const inputs = inputsFor(request, run.values);
+        if (owner && request.kind === "waitFor") {
             // A match shares one bit, never the observer's authority, data or
             // continuation. Recheck admission on the follower's own wake too.
             let scope: string | undefined;
             if (principal) {
                 const admitted = yield* Effect.result(principal);
                 if (admitted._tag === "Failure") return yield* failed(run, admitted.failure, until);
-                scope = sharedReadScope(admitted.success.projection, step.query);
+                scope = sharedReadScope(admitted.success.projection, request.query);
             }
-            const privateKey = () => fingerprint([1, contract, run.user, step.query, inputs]);
-            const key = scope ? fingerprint([2, contract, scope, step.query, inputs]) : privateKey();
+            const privateKey = () => fingerprint([1, contract, run.user, request.query, inputs]);
+            const key = scope ? fingerprint([2, contract, scope, request.query, inputs]) : privateKey();
             if (
                 run.observation?.kind === "matched" &&
                 (run.observation.key === key ||
@@ -170,7 +167,7 @@ export function invoker(
                 return yield* reply(run);
             if (until !== undefined && until <= (yield* Clock.currentTimeMillis))
                 return yield* expired(reply, run);
-            const dependencies = yield* queryInterests(ir, step.query, inputs, run.user);
+            const dependencies = yield* queryInterests(ir, request.query, inputs, run.user);
             const observation = yield* store.listen(run, dependencies, key);
             if (!observation) return false;
             if (observation.kind === "matched")
@@ -187,22 +184,22 @@ export function invoker(
                 });
         } else if (until !== undefined && until <= (yield* Clock.currentTimeMillis))
             return yield* expired(reply, run);
-        const project = (value: Values) => value[step.name] as PlanRow[];
-        const source = planRead(backend.query, ir, step.query, project, inputs);
+        const project = (value: Values) => value[request.name] as PlanRow[];
+        const source = planRead(backend.query, ir, request.query, project, inputs);
         const read = Effect.gen(function* (): Effect.fn.Return<
             QuerySnapshot<PlanRow>,
             BackendError | RuntimeError
         > {
             // A wait resumes on its first match. Its committed prior result is
-            // always empty. A fanout, by contrast, consumes a full snapshot once.
+            // always empty. A snapshot request reads the full result once.
             const local = owner && owner === backend && !owner.readLimits && !ir.context && !ir.policy;
             const plan = maintain ?? (local ? maintainFromStorage(owner.storage, { ir }) : undefined);
-            if (owner && step.kind === "waitFor" && plan) {
+            if (owner && request.kind === "waitFor" && plan) {
                 const delta = yield* plan(
-                    step.query,
-                    durableSelection(step.query, inputs, {
+                    request.query,
+                    durableSelection(request.query, inputs, {
                         ...store.waitState(run.id),
-                        contract: fingerprint([1, contract, run.program, run.user, run.step, inputs]),
+                        contract: fingerprint([1, contract, run.revision, run.user, run.operation, inputs]),
                         project,
                     })
                 )(store.writes(run, claimed));
@@ -215,7 +212,7 @@ export function invoker(
         const { rows, next } = answer.success;
         if (!Array.isArray(rows)) return yield* finish(run, "failed", "InvalidResponse");
         const now = yield* Clock.currentTimeMillis;
-        if (step.kind === "waitFor") {
+        if (request.kind === "waitFor") {
             if (until !== undefined && until <= now) return yield* expired(reply, run);
             if (rows.length) return yield* reply(run);
             const wake = Math.min(
@@ -234,25 +231,26 @@ export function invoker(
                 { evidence: answer.success.commit }
             );
         }
-        if (!rows.length) return yield* reply(run);
-        const items = yield* Effect.result(Effect.try(() => fanout(step, rows)));
+        const items = yield* Effect.result(Effect.try(() => validatedRows(request, rows)));
         if (items._tag === "Failure") return yield* finish(run, "failed", "InvalidResponse");
-        return yield* reply(run, { rows: items.success });
+        return yield* reply(run, {
+            values: request.result ? { ...run.values, [request.result]: items.success } : run.values,
+        });
     });
     const dispatch = Effect.fnUntraced(function* (
         backend: SubscriptionSource["backend"],
         run: Run,
         reply: Reply,
-        step: DispatchStep
+        request: DispatchRequest
     ) {
-        const args = yield* Effect.result(Effect.try(() => step.parameters(run.values)));
-        if (args._tag === "Failure") return yield* finish(run, "failed", "InvalidProgram");
-        const name = step.kind === "call" || step.kind === "stream" ? step.function : step.action;
-        if (step.kind === "stream" && !backend.streamFunction)
+        const args = yield* Effect.result(Effect.try(() => request.parameters(run.values)));
+        if (args._tag === "Failure") return yield* finish(run, "failed", "InvalidRequest");
+        const name = request.kind === "call" || request.kind === "stream" ? request.function : request.action;
+        if (request.kind === "stream" && !backend.streamFunction)
             return yield* finish(run, "failed", "NotImplemented");
         const parameters = args.success;
-        const id = fingerprint([scope, run.id, run.program, run.step, run.selections?.map((c) => c.key)]);
-        const isAction = step.kind !== "call" && step.kind !== "stream";
+        const id = fingerprint([scope, run.id, run.operation]);
+        const isAction = request.kind !== "call" && request.kind !== "stream";
         const receipts = isAction ? owner?.externalReceipts?.get(name) : undefined;
         const signature = fingerprint([name, parameters, ...(receipts ? [receipts.sourceId] : [])]);
         const now = yield* Clock.currentTimeMillis;
@@ -272,7 +270,7 @@ export function invoker(
         // Arm recovery before dispatching. A new owner will see this marker
         // even after a crash between the destination's commit and our receipt.
         if (!(yield* store.update(running))) return false;
-        if (step.kind === "stream") {
+        if (request.kind === "stream") {
             const stream = Effect.gen(function* () {
                 let offset = 0;
                 const decode = Schema.decodeUnknownEffect(
@@ -280,7 +278,7 @@ export function invoker(
                 );
                 const items = backend.streamFunction!(name, parameters).pipe(
                     Stream.mapEffect((item) => decode(item, { onExcessProperty: "error" })),
-                    Stream.groupedWithin(step.batchSize, step.flushMs),
+                    Stream.groupedWithin(request.batchSize, request.flushMs),
                     Stream.runForEach((batch) =>
                         Effect.gen(function* () {
                             if (!(yield* store.emit(running, offset, batch)))
@@ -325,7 +323,7 @@ export function invoker(
             );
             return true;
         }
-        if (step.kind === "call") {
+        if (request.kind === "call") {
             // There is no action receipt for a function. The zero-length
             // window above also covers crashes after an external side effect
             // but before we could checkpoint its response.
@@ -344,7 +342,7 @@ export function invoker(
             );
             if (decoded._tag === "Failure") return yield* finish(running, "uncertain", "InvalidResponse");
             return yield* reply(running, {
-                values: step.result ? { ...run.values, [step.result]: decoded.success } : run.values,
+                values: request.result ? { ...run.values, [request.result]: decoded.success } : run.values,
             });
         }
         const response = yield* Effect.result(
@@ -360,32 +358,32 @@ export function invoker(
             return yield* failed(running, response.failure, undefined, !!run.dispatch);
         const receipt = response.success;
         const values =
-            step.kind === "applyAction" && step.result
-                ? { ...run.values, [step.result]: receipt.result }
+            request.kind === "applyAction" && request.result
+                ? { ...run.values, [request.result]: receipt.result }
                 : run.values;
         return yield* reply(running, { values });
     });
     const sleep = Effect.fnUntraced(function* (
         run: Run,
         reply: Reply,
-        step: Extract<Step, { kind: "sleep" }>
+        request: Extract<Prepared, { kind: "sleep" }>
     ) {
         // The first claim persisted started before evaluating this expression.
         // A restart or a duplicate alarm must never reset a relative delay.
-        const resolved = yield* Effect.result(Effect.try(() => step.deadline(run.values, run.started!)));
-        if (resolved._tag === "Failure") return yield* finish(run, "failed", "InvalidProgram");
+        const resolved = yield* Effect.result(Effect.try(() => request.deadline(run.values, run.started!)));
+        if (resolved._tag === "Failure") return yield* finish(run, "failed", "InvalidRequest");
         if (resolved.success <= (yield* Clock.currentTimeMillis)) return yield* reply(run);
         return yield* store.update({ ...run, status: "sleeping", deadline: resolved.success });
     });
     const invoke = Effect.fn("Delivery.invoke")(function* (
         claim: Claim,
-        step: Step,
+        request: Prepared,
         reply: Reply,
         prepare?: (source: DeliverySource) => Effect.Effect<Effect.Effect<void, BackendError>, BackendError>
     ) {
         const { run } = claim;
-        if (step.kind === "notify") return yield* reply(run);
-        if (step.kind === "sleep") return yield* sleep(run, reply, step);
+        if (request.kind === "notify") return yield* reply(run);
+        if (request.kind === "sleep") return yield* sleep(run, reply, request);
         // No installer fallback, including after a restart or a revoked grant.
         const source: DeliverySource | undefined = hosted
             ? run.user === undefined
@@ -394,7 +392,7 @@ export function invoker(
             : options;
         if (!source || source.backend.sourceId !== sourceId)
             return yield* finish(run, run.dispatch ? "uncertain" : "failed", "Forbidden");
-        if (step.kind === "atomic") {
+        if (request.kind === "atomic") {
             if (!prepare) return yield* finish(run, "failed", "ContractChanged");
             // Opening the caller's view can prepare indexes, so do that before
             // taking the writer. The action authorizes on the actual transaction.
@@ -407,9 +405,9 @@ export function invoker(
             if (!(result.failure instanceof BackendError)) return yield* result.failure;
             return yield* failed(run, result.failure);
         }
-        if (step.kind === "waitFor" || step.kind === "snapshot")
-            return yield* select(source, run, reply, step, claim.claimed);
-        return yield* dispatch(source.backend, run, reply, step);
+        if (request.kind === "waitFor" || request.kind === "snapshot")
+            return yield* select(source, run, reply, request, claim.claimed);
+        return yield* dispatch(source.backend, run, reply, request);
     });
-    return { invoke, finish };
+    return { invoke, finish, failed };
 }

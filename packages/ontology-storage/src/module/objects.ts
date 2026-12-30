@@ -167,7 +167,7 @@ export function planObjectAction(
         if (implementation || action.program?.edits.length !== 1 || action.program.edits[0]?.kind === "if") {
             if (
                 !declared ||
-                implementation?.kind === "program" ||
+                implementation?.kind === "private" ||
                 implementation?.kind === "external" ||
                 usesActionState(implementation)
             )

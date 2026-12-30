@@ -19,7 +19,7 @@ import type { FunctionContext, OntologyClient, EffectOntologyClient } from "./cl
 import type { ModuleComposition, ModuleImports, PackagedModule } from "./composition.js";
 import type { OntologyIR, Expression, TypeDef } from "./ir/index.js";
 import type { OntologyDefinition, ObjectOf, PrimaryKeyOf } from "./model.js";
-import type { ProgramSource, ProgramImplementation } from "./programAction.js";
+import type { PrivateSource, PrivateImplementation } from "./privateAction.js";
 import type { RecordExpression } from "./records.js";
 import type { Effect, Scope, Stream } from "effect";
 
@@ -144,7 +144,7 @@ export type JavaScriptActionSource = StateAccess & {
     readonly javascript: JavaScriptArtifact;
     readonly export?: string;
 };
-export type ActionSource = FunctionSource | ProgramSource | JavaScriptActionSource;
+export type ActionSource = FunctionSource | PrivateSource | JavaScriptActionSource;
 export type ActionBinding =
     | ({ readonly kind: "javascript"; readonly artifact: string; readonly export: string } & (
           | { readonly mode: "edits" }
@@ -153,7 +153,7 @@ export type ActionBinding =
     | { readonly kind: "external"; readonly external: string; readonly version: string }
     | {
           readonly artifact: string;
-          readonly kind: "program";
+          readonly kind: "private";
           readonly activity: string;
           readonly export?: never;
       };
@@ -300,11 +300,11 @@ type Actions<IR extends OntologyIR> =
 type ActionTypes<O extends OntologyDefinition, G extends FunctionImports = {}> = {
     readonly [K in keyof O["actionTypes"]]?:
         | FunctionSource
-        | ProgramSource
+        | PrivateSource
         | ActionArtifact
         | InlineAction<O, K, K extends keyof G ? G[K] : {}>
         | ActionHandlers<O>[K]
-        | ProgramImplementation<
+        | PrivateImplementation<
               O,
               O["actionTypes"][K]["parameters"],
               O["actionTypes"][K]["returnType"],
@@ -419,7 +419,7 @@ type DefinedModule<M> = DeclaredGrants<M, EgressBinding, "bindings"> &
                 : K extends "actionTypes"
                   ? {
                         [A in keyof M[K]]: M[K][A] extends { compile: unknown }
-                            ? ProgramSource
+                            ? PrivateSource
                             : M[K][A] extends { run: CallableFunction; mode: string }
                               ? Omit<M[K][A], "imports"> & { readonly egress?: readonly string[] }
                               : M[K][A] extends { mode: string; imports: Grants }
@@ -479,7 +479,7 @@ export function implementation<
             [K in keyof A]:
                 | { readonly imports?: A[K] }
                 | FunctionSource
-                | ProgramSource
+                | PrivateSource
                 | CallableFunction
                 | { readonly compile: unknown };
         } & Record<Exclude<keyof NonNullable<M["actionTypes"]>, keyof Actions<IR>>, never>;

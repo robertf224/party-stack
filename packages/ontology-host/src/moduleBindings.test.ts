@@ -5,10 +5,9 @@ import { it } from "@effect/vitest";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import {
     adapter,
-    deploymentReference,
+    moduleReference,
     egress,
     implementation,
-    installedOntology,
     provide,
     replica,
     schema as s,
@@ -32,7 +31,7 @@ const inputs = {
     version: s.string(),
     api: s.egressReference({ methods: ["GET"], pathPrefix: "/directory" }),
 };
-const slot = installedOntology(directory, { imports: inputs });
+const slot = module({ imports: inputs, exports: { ontology: directory } });
 const app = s.ontology({
     id: "app",
     user: s.string(),
@@ -55,12 +54,12 @@ const app = s.ontology({
             parameters: {
                 account: objectReference("Account"),
                 version: s.string(),
-                deployment: deploymentReference(),
+                deployment: moduleReference(slot),
             },
             program: ({ account, version, deployment }) => [
                 createObject("Source", {
                     id: version,
-                    data: createOntology(slot, { api: lookup(account).api, version, deployment }),
+                    data: createOntology(deployment, { api: lookup(account).api, version }),
                 }),
             ],
         }),
@@ -117,9 +116,7 @@ it.effect(
                         imports: { ...inputs, api: s.egressReference({ methods: ["GET"], pathPrefix: "/" }) },
                     })
                 ),
-                build(
-                    adapter(directory, code, { imports: { ...inputs, deployment: deploymentReference() } })
-                ),
+                build(adapter(directory, code, { imports: { ...inputs, deployment: s.string() } })),
                 build(adapter(directory, code, { imports: { api: inputs.api } })),
             ]) {
                 expect((yield* Effect.flip(host.plan("acme", invalid, target))).kind).toBe(
@@ -202,7 +199,7 @@ it.effect(
                     }),
                 }),
             });
-            const provider = installedOntology(notes);
+            const provider = module({ exports: { ontology: notes } });
             const notebooks = s.ontology({
                 id: "books",
                 user: s.string(),
@@ -214,9 +211,9 @@ it.effect(
                 },
                 actionTypes: ({ createObject }) => ({
                     create: s.actionType({
-                        parameters: { id: s.string(), deployment: deploymentReference() },
+                        parameters: { id: s.string(), deployment: moduleReference(provider) },
                         program: ({ id, deployment }) => [
-                            createObject("Book", { id, notes: createOntology(provider, { deployment }) }),
+                            createObject("Book", { id, notes: createOntology(deployment) }),
                         ],
                     }),
                 }),

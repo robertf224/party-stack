@@ -22,6 +22,12 @@ const rowTrigger = {
 };
 const single = {
     kind: Schema.Literal("once"),
+    onResult: Schema.optional(
+        Schema.Struct({
+            actionType: Schema.NonEmptyString,
+            parameters: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
+        })
+    ),
     actionType: Schema.NonEmptyString,
     parameters: Schema.Record(Schema.String, Schema.Unknown),
 };
@@ -55,6 +61,19 @@ export function validateSubscription(ir: OntologyIR, definition: SubscriptionDef
             )
         );
         Schema.decodeUnknownSync(Schema.toEncoded(schema), { onExcessProperty: "error" })(plan.parameters);
+    }
+    if (plan.kind === "once" && plan.onResult) {
+        const reply = plan.onResult;
+        const target = ir.actionTypes.find((a) => a.name === reply.actionType)!;
+        const bound = ir.policy?.actions?.find((policy) => policy.actionType === target.name)?.bind;
+        const args = target.parameters
+            .filter((f) => f.name !== "result" && !bound?.some((b) => b.parameter === f.name))
+            .map((p) =>
+                p.defaultValue ? { ...p, type: { kind: "optional" as const, value: { type: p.type } } } : p
+            );
+        Schema.decodeUnknownSync(Schema.toEncoded(compileEffectStruct(ir, args)), {
+            onExcessProperty: "error",
+        })(reply.parameters ?? {});
     }
     return plan;
 }

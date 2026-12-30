@@ -1,20 +1,15 @@
-import {
-    programAction,
-    egress,
-    exportedOntology,
-    implementation,
-    schema as s,
-} from "@party-stack/ontology-spec";
+import { egress, exportedOntology, implementation, schema as s } from "@party-stack/ontology-spec";
 import { continueDelivery, updateObject } from "@party-stack/ontology-spec/program";
 import { user, eq as equals, queryBuilder } from "@party-stack/ontology-spec/query";
 import { user as viewer, eq, field, literal, selectField, sub } from "@party-stack/ontology-spec/query/ir";
+import { programAction } from "@party-stack/workflows";
 
 // The agent owns its output. There is no client-facing action to append
 // arbitrary text on behalf of the assistant.
 const id = s.string();
 const requestedBy = s.optional(s.string());
 const turn = { id, requestedBy, status: s.string(), failure: s.optional(s.string()) };
-const event = { ...turn, resumeToken: s.optional(s.string()) };
+const event = { ...turn, delivery: s.optional(s.string()) };
 const pending = { ...turn, next: s.optional(s.subscription()) };
 const packet = { batchId: id, id, requestedBy, offset: s.integer(), items: s.list(s.string()) };
 const mine = (name: string, objectType: string, shape: object, owner = "requestedBy") =>
@@ -33,14 +28,14 @@ const answers = s.ontology({
     actionTypes: ({ createObject, objectReference }) => ({
         start: s.actionType({
             parameters: event,
-            program: ({ resumeToken, ...fields }) => [
-                createObject("Turn", { ...fields, next: continueDelivery(resumeToken) }),
+            program: ({ delivery, ...fields }) => [
+                createObject("Turn", { ...fields, next: continueDelivery(delivery) }),
             ],
         }),
         progress: s.actionType({
             parameters: { ...event, id: objectReference("Turn") },
-            program: ({ id, resumeToken, ...changes }) => [
-                updateObject(id, { ...changes, next: continueDelivery(resumeToken) }),
+            program: ({ id, delivery, ...changes }) => [
+                updateObject(id, { ...changes, next: continueDelivery(delivery) }),
             ],
         }),
         append: s.actionType({ parameters: packet, program: (p) => [createObject("TextBatch", p)] }),

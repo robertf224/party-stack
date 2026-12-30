@@ -1,12 +1,19 @@
-import { type BackendError } from "@party-stack/ontology-backend";
+import { BackendError } from "@party-stack/ontology-backend";
 import { CurrentUser } from "@party-stack/ontology-backend/policy";
 import { invoker, type DeliveryOptions, type HostedDeliveries, type Receipt } from "./invocation.js";
 export type { HostedDeliveries } from "./invocation.js";
 import {
-    bindSubscriptions,
+    preparePrivateActions,
+    prepareInvocation,
     cloneDefinition,
+    recordExpression,
+    inputPath,
+    actionParameters,
+    type PrivateActions,
+    type OnceSubscription,
     type OntologyIR,
-    type SubscriptionBindings,
+    type PrivateMessage,
+    type PrivateReply,
 } from "@party-stack/ontology-spec";
 import { compileEffectStruct } from "@party-stack/ontology-spec/effect";
 import {
@@ -15,57 +22,90 @@ import {
 } from "@party-stack/ontology-storage";
 import { Runtime, type RuntimeError } from "@party-stack/runtime";
 import { Clock, Effect, Exit, Schema, Scope } from "effect";
-import { sourceIssue, receiptWindow } from "./delivery.js";
+import { sourceIssue, receiptWindow, dispatchAction } from "./delivery.js";
 import {
     invalid,
     type Definition,
-    type DeliveryStore,
     type ContinuationOwner,
     type Receive,
     type Claim,
     deliveryStore,
     type Run,
     type DeliveryState,
+    type DeliveryStore,
 } from "./deliveryStore.js";
 import { fingerprint } from "./identity.js";
-import { decodeDelivery, restoreSelection } from "./ledger.js";
 import type { Submission } from "./events.js";
 type Values = Record<string, unknown>;
-type Plan = { definition: SubscriptionBindings; receivers: ReturnType<typeof bindSubscriptions> } & Pick<
-    Definition,
-    "functions"
->;
-const capture = (values: Values, inputs: ReadonlySet<string>): Values =>
-    Object.fromEntries(Object.entries(values).filter(([name]) => inputs.has(name)));
-
-type Handler = Plan["receivers"][number];
-export type ProjectReceipt = (
-    select: Handler["receive"],
-    values: Values,
-    result: Handler["output"]
-) => Effect.Effect<ReturnType<Handler["receive"]>, BackendError>;
-
+type Installation = PrivateActions | OnceSubscription;
+interface Message {
+    actionType: string;
+    parameters: Values;
+    metadata?: Values;
+    wait?: boolean;
+}
 export interface DeliveryRunner {
     readonly start: (
-        program: SubscriptionBindings,
-        request: {
-            readonly id: string;
-            readonly parameters: Values;
-            readonly at?: number;
-            readonly submission?: Submission;
-        }
+        source: Installation,
+        request: { id: string; parameters: Values; at?: number; submission?: Submission }
     ) => Effect.Effect<DeliveryState, BackendError | RuntimeError | OntologyStorageError>;
     readonly state: (id: string) => Effect.Effect<DeliveryState | undefined, BackendError>;
 }
-
 export const deliveryScope = (identity: string, ir: OntologyIR) => fingerprint([identity, ir.id]);
 
-/** Each live subscription carries its own current instruction and saved inputs.
- * A caller can close this scope at any instruction and reopen from durable state. */
+/** Bind an ordinary one-shot listener directly to its action. A query is a
+ * gate on this delivery. After it opens, retries no longer consult the query. */
+function bindOnce(ir: OntologyIR, rule: OnceSubscription) {
+    const action = actionParameters(ir, rule.actionType);
+    const fields = action.parameters.filter((p) => Object.hasOwn(rule.parameters, p.name));
+    const parameters = recordExpression(Object.fromEntries(fields.map((p) => [p.name, inputPath(p.name)])));
+    const request = prepareInvocation(
+        ir,
+        [...fields],
+        { kind: "applyAction", action: action.name, parameters },
+        rule.onResult ? "$receipt" : undefined
+    );
+    const gate =
+        rule.query &&
+        prepareInvocation(ir, [], { kind: "waitFor", query: rule.query, timeoutMs: rule.timeoutMs });
+    return { rule, gate, request };
+}
+
+/** Private actions are independently addressable. Validation of the emitted
+ * message happens before the receipt commits, including on cold activation. */
+function bindPrivate(ir: OntologyIR, handlers: PrivateActions) {
+    const { start, actions } = preparePrivateActions(ir, handlers);
+    const decode = (fields: PrivateActions["parameters"]) =>
+        Schema.decodeUnknownSync(Schema.toEncoded(compileEffectStruct(ir, fields)), {
+            onExcessProperty: "error",
+        });
+    const accept = decode(handlers.parameters);
+    const codecs = new Map(Array.from(actions, ([name, action]) => [name, decode(action.parameters)]));
+    function message(input: PrivateMessage): Message {
+        const action = actions.get(input.actionType);
+        if (!action) throw new TypeError("Unknown private action.");
+        const parameters = codecs.get(input.actionType)!(input.parameters) as Values;
+        return {
+            actionType: input.actionType,
+            parameters,
+            metadata: action.metadata,
+            wait: action.request.kind === "waitFor",
+        };
+    }
+    return {
+        actions,
+        handlers,
+        message,
+        start: (values: Values) => message(start(accept(values) as Values).subscription!),
+    };
+}
+function bind(ir: OntologyIR, definition: Definition) {
+    return definition.once ? bindOnce(ir, definition.once) : bindPrivate(ir, definition.handlers);
+}
+type Bound = ReturnType<typeof bind>;
 export const activateDeliveries = Effect.fn("Delivery.activate")(function* (
     options: DeliveryOptions | HostedDeliveries,
     projection?: {
-        readonly project?: ProjectReceipt;
         readonly owner?: ContinuationOwner;
         readonly receive?: Receive;
         readonly retired: boolean;
@@ -96,197 +136,213 @@ export const activateDeliveries = Effect.fn("Delivery.activate")(function* (
                 : undefined;
         return fingerprint(env ? [fn, env] : fn);
     };
-    const versions = (program: SubscriptionBindings) => {
-        if (!hosted) return;
-        const calls = program.bindings.flatMap(({ request: s }) => {
-            if (s.kind !== "call") return [];
-            const version = binding(s.function);
-            if (!version) throw new TypeError("Unbound delivery function.");
-            return [[s.function, version] as const];
-        });
-        return calls.length ? Object.fromEntries(calls) : undefined;
-    };
-    const revisionOf = ({ contract, program, functions }: Definition) =>
-        fingerprint(functions ? [contract, program, functions] : [contract, program]);
+    function install(source: Installation): Definition {
+        const frozen = cloneDefinition(source);
+        if ("kind" in frozen) return { contract, once: frozen };
+        const functions: Record<string, string> = Object.create(null);
+        for (const { request } of Object.values(frozen.actions)) {
+            if (!hosted && request.kind === "atomic")
+                throw new TypeError("Atomic edits require an installed action.");
+            if (request.kind !== "call" || !hosted) continue;
+            const version = binding(request.function);
+            if (!version) throw new TypeError("Unbound function.");
+            functions[request.function] = version;
+        }
+        return { contract, handlers: frozen, ...(Object.keys(functions).length && { functions }) };
+    }
     const store: DeliveryStore = yield* deliveryStore(
         scope,
         projection?.receive,
         (lease) => resume(lease),
         projection?.owner
     );
-    const cache = new Map<string, Plan>();
-    const start: DeliveryRunner["start"] = (program, request) =>
+    const cache = new Map<string, { definition: Definition; installed: Bound }>();
+    function remember(key: string, definition: Definition) {
+        const record = { definition, installed: bind(ir, definition) };
+        if (cache.size >= 64) cache.clear();
+        cache.set(key, record);
+        return record;
+    }
+    const start: DeliveryRunner["start"] = (source, request) =>
         Effect.gen(function* () {
             const { id, parameters } = request;
             const user = yield* CurrentUser;
             if (hosted && user === undefined) return yield* invalid("Expected a delivery submitter.");
-            if (!id.trim()) return yield* invalid("Choose a stable run id.");
+            if (!id.trim()) return yield* invalid("Choose a stable delivery id.");
             const prepared = yield* Effect.try({
                 try: () => {
-                    const frozen = cloneDefinition(program);
-                    const functions = versions(frozen);
-                    const definition = { contract, program: frozen, ...(functions && { functions }) };
-                    const revision = revisionOf(definition);
-                    const plan = { definition: frozen, receivers: bindSubscriptions(ir, frozen), functions };
-                    if (!hosted && plan.receivers.some((r) => r.request.kind === "atomic"))
-                        throw new TypeError("Atomic edits need an installed action implementation.");
-                    const schema = Schema.toEncoded(compileEffectStruct(ir, frozen.parameters));
-                    const values = Schema.decodeUnknownSync(schema)(parameters, {
-                        onExcessProperty: "error",
-                    }) as Values;
-                    return {
-                        revision,
-                        definition,
-                        values,
-                        input: fingerprint([values, user]),
-                        plan,
-                    };
+                    const definition = install(source);
+                    const revision = fingerprint(definition);
+                    const { installed } = cache.get(revision) ?? remember(revision, definition);
+                    const message =
+                        "rule" in installed
+                            ? {
+                                  actionType: installed.rule.actionType,
+                                  parameters: installed.rule.parameters,
+                                  wait: !!installed.gate,
+                              }
+                            : installed.start(parameters);
+                    return { revision, definition, message, input: fingerprint([parameters, user]) };
                 },
-                catch: () => invalid("Invalid delivery program or parameters."),
+                catch: () => invalid("Invalid subscription or parameters."),
             });
-            const { revision, definition, values, input, plan } = prepared;
-            if (cache.size >= 64) cache.clear();
-            cache.set(revision, plan);
             return yield* store.add(
-                revision,
-                definition,
+                prepared.revision,
+                prepared.definition,
                 id,
-                input,
-                capture(values, plan.receivers[0]!.captures),
+                prepared.input,
+                prepared.message,
                 request.submission,
                 user,
                 request.at
             );
         });
-    const planFor = Effect.fnUntraced(function* (key: string) {
-        const plan = cache.get(key);
-        if (plan) return plan;
-        const definition = yield* store.definition(key);
-        if (!definition || definition.contract !== contract || revisionOf(definition) !== key) return;
-        const parsed = yield* Effect.result(
-            Effect.try(() => {
-                const program = decodeDelivery(ir, definition.program);
-                return {
-                    definition: program,
-                    receivers: bindSubscriptions(ir, program),
-                    functions: definition.functions,
-                };
-            })
+    const installedFor = Effect.fnUntraced(function* (revision: string) {
+        const saved = cache.get(revision);
+        if (saved) return saved;
+        const definition = yield* store.definition(revision);
+        if (!definition || definition.contract !== contract || fingerprint(definition) !== revision) return;
+        return yield* Effect.try(() => remember(revision, definition)).pipe(
+            Effect.catch(() => Effect.succeed(undefined))
         );
-        if (parsed._tag === "Failure") return;
-        if (cache.size >= 64) cache.clear();
-        const restored = parsed.success;
-        cache.set(key, restored);
-        return restored;
     });
+    const { invoke, finish, failed } = invoker(options, store, scope, contract, safeWindow);
 
-    const { invoke, finish } = invoker(options, store, scope, contract, safeWindow);
-    // An invocation has exactly one receipt. The installed projection returns
-    // its replacement, if any. Commit both with the private owner action.
-    const deliver = Effect.fnUntraced(function* (
-        plan: Plan,
+    /** Resolve a receipt while holding its ownership fence. Only the recipient
+     * authors a replacement. Scheduling and the receiver's local writes commit
+     * in the same transaction. No caller can submit an internal message. */
+    const receive = Effect.fnUntraced(function* (
+        endpoint: Bound,
         prior: Run,
         run: Run,
-        { values = run.values, expired = false, rows, commit }: Receipt = {}
+        { values = run.values, expired = false, commit }: Receipt = {}
     ) {
-        const reject = (failure: DeliveryState["failure"]) =>
+        const fail = (failure: DeliveryState["failure"]) =>
             store.commitClaim(prior, { ...run, status: "failed", deadline: undefined, failure });
-        const action = plan.receivers[run.step]!;
-        const cursor = [...(run.selections ?? [])];
-        const project = expired ? action.expired : rows ? action.each : action.receive;
-        if (!project) return yield* reject("Timeout");
-        const receipt = yield* projection?.project
-            ? Effect.result(projection.project(project, values, action.output))
-            : Effect.result(Effect.try(() => project(values)));
-        if (receipt._tag === "Failure") return yield* reject("InvalidProgram");
-        let { next, result } = receipt.success;
-        if (rows && action.request.kind === "snapshot") {
-            const first = rows[0]!;
-            const after = yield* Effect.result(Effect.try(() => action.receive(values)));
-            if (after._tag === "Failure") return yield* reject("InvalidProgram");
-            const input = action.request.input.name;
-            cursor.push({
-                slot: run.step,
-                count: rows.length,
-                index: 0,
-                key: first.key,
-                captures: values,
-                item: next,
-                input,
-                after: after.success,
-            });
-            values = { ...values, [input]: first.parameters };
+        const completed = {
+            ...run,
+            values: {},
+            response: undefined,
+            dispatch: undefined,
+            attempt: 0,
+            started: undefined,
+            failure: undefined,
+            deadline: undefined,
+            status: "completed" as const,
+        };
+        if ("rule" in endpoint) {
+            if (expired) return yield* fail("Timeout");
+            if (endpoint.gate && !run.triggered) {
+                return yield* store.commitClaim(
+                    prior,
+                    {
+                        ...run,
+                        triggered: true,
+                        started: undefined,
+                        attempt: 0,
+                        failure: undefined,
+                        status: "pending",
+                        deadline: yield* Clock.currentTimeMillis,
+                    },
+                    { matched: true }
+                );
+            }
+            const receiver = endpoint.rule.onResult;
+            if (receiver) {
+                if (!hosted || run.user === undefined) return yield* fail("Forbidden");
+                // Checkpoint the external receipt before trying the local transaction.
+                // A rejected receiver can retry without repeating the external call.
+                if (!run.response)
+                    return yield* store.commitClaim(prior, {
+                        ...completed,
+                        response: { result: values.$receipt },
+                        status: "pending",
+                        deadline: yield* Clock.currentTimeMillis,
+                    });
+                const backend = options.forUser(run.user).backend;
+                if (backend.sourceId !== sourceId) return yield* fail("Forbidden");
+                const action = dispatchAction(
+                    backend,
+                    {
+                        id: fingerprint([scope, run.id, run.operation, "result"]),
+                        name: receiver.actionType,
+                        parameters: { ...receiver.parameters, result: run.response.result },
+                    },
+                    undefined,
+                    options.owner,
+                    options.guard?.(run.id)
+                );
+                commit = Effect.asVoid(action);
+            }
+            return yield* store.commitClaim(prior, completed, { commit });
         }
-        // The worklist contains fully addressed messages. Finishing one
-        // takes the nearest remaining row or the already-bound join.
-        if (next < 0 && cursor.length) {
-            const at = cursor.reduce(
-                (last, c, i) => (c.index + 1 < c.count || c.after.next >= 0 ? i : last),
-                0
-            );
-            const frame = cursor[at]!;
-            cursor.length = at;
-            values = frame.captures;
-            const index = frame.index + 1;
-            if (index < frame.count) {
-                const row = yield* store.item({ id: run.id, step: frame.slot }, index);
-                if (!row) return yield* reject("InvalidProgram");
-                cursor.push({ ...frame, index, key: row.key });
-                values = { ...values, [frame.input]: row.parameters };
-                next = frame.item;
-                result = undefined;
-            } else ({ next, result } = frame.after);
-        }
-        return yield* store.commitClaim(
-            prior,
-            {
-                ...run,
-                values: next < 0 ? {} : capture(values, plan.receivers[next]!.captures),
-                selections: cursor.length ? cursor : undefined,
-                dispatch: undefined,
-                batch: undefined,
-                attempt: 0,
-                started: undefined,
-                failure: undefined,
-                step: next < 0 ? plan.receivers.length : next,
-                status: next < 0 ? "completed" : "pending",
-                deadline: next < 0 ? undefined : yield* Clock.currentTimeMillis,
-                result,
-            },
-            { matched: !expired && action.request.kind === "waitFor", commit, batch: rows }
+        const target = endpoint.actions.get(run.actionType)!;
+        const handler = expired ? target.onTimeout : target.onResult;
+        if (!handler) return yield* fail("Timeout");
+        const output = yield* Effect.result(
+            Effect.try(() => {
+                const reply: PrivateReply = handler(values);
+                return { ...reply, subscription: reply.subscription && endpoint.message(reply.subscription) };
+            })
         );
+        if (output._tag === "Failure") return yield* fail("InvalidResponse");
+        const { subscription, result, metadata } = output.success;
+        const changes = subscription
+            ? {
+                  ...completed,
+                  status: "pending" as const,
+                  operation: crypto.randomUUID(),
+                  actionType: subscription.actionType,
+                  metadata: subscription.metadata,
+                  values: subscription.parameters,
+                  deadline: yield* Clock.currentTimeMillis,
+              }
+            : { ...completed, metadata: metadata ?? run.metadata, result };
+        return yield* store.commitClaim(prior, changes, {
+            matched: !expired && target.request.kind === "waitFor",
+            commit,
+        });
     });
     const resume = Effect.fn("Delivery.resume")(function* (claim: Claim) {
-        let { run } = claim;
-        const plan = yield* planFor(run.program);
-        if (plan && run.batch) {
-            const item = yield* store.item(run, run.batch.index);
-            if (!item) return yield* finish(run, "failed", "InvalidProgram");
-            const old = run;
-            const migrated = yield* Effect.result(
-                Effect.try(() => restoreSelection(old, item, plan.receivers))
+        const { run } = claim;
+        if (!run.revision || !run.operation || !run.actionType)
+            return yield* invalid(
+                "Cannot resume an incompatible delivery. Drain pending subscriptions before upgrading."
             );
-            if (migrated._tag === "Failure") return yield* finish(run, "failed", "InvalidProgram");
-            run = migrated.success;
-            claim = { ...claim, run };
+        const record = yield* installedFor(run.revision);
+        if (!record) return yield* finish(run, run.dispatch ? "uncertain" : "failed", "ContractChanged");
+        const { installed, definition } = record;
+        if (run.response) {
+            if (!("rule" in installed) || !installed.rule.onResult)
+                return yield* finish(run, "failed", "ContractChanged");
+            const result = yield* Effect.result(
+                store.withClaim(run, (prior) => receive(installed, prior, run))
+            );
+            if (result._tag === "Success") return result.success;
+            if (!(result.failure instanceof BackendError)) return yield* result.failure;
+            return yield* failed(run, result.failure);
         }
-        const step = plan?.receivers[run.step]?.request;
-        if (!plan || !step)
-            return yield* finish(run, run.dispatch ? "uncertain" : "failed", "ContractChanged");
+        const request =
+            "rule" in installed
+                ? (!run.triggered && installed.gate) || installed.request
+                : installed.actions.get(run.actionType)?.request;
+        if (!request) return yield* finish(run, run.dispatch ? "uncertain" : "failed", "ContractChanged");
         if (
-            (step.kind === "call" || step.kind === "stream") &&
+            (request.kind === "call" || request.kind === "stream") &&
             hosted &&
-            (!plan.functions ||
-                !Object.hasOwn(plan.functions, step.function) ||
-                plan.functions[step.function] !== binding(step.function))
+            (!definition.functions ||
+                !Object.hasOwn(definition.functions, request.function) ||
+                definition.functions[request.function] !== binding(request.function))
         )
             return yield* finish(run, run.dispatch ? "uncertain" : "failed", "ContractChanged");
         const prepare = hosted && options.prepareAtomic;
+        const handlers = definition.handlers;
         return yield* invoke(
             claim,
-            step,
-            (current, receipt) => store.withClaim(current, (prior) => deliver(plan, prior, current, receipt)),
-            prepare ? (source) => prepare(run, plan.definition, source) : undefined
+            request,
+            (current, receipt) =>
+                store.withClaim(current, (prior) => receive(installed, prior, current, receipt)),
+            prepare && handlers ? (source) => prepare(run, handlers, source) : undefined
         );
     });
     const runner = { start, state: store.state };

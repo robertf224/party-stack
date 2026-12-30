@@ -1,11 +1,12 @@
 import { it } from "@effect/vitest";
 import { BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
-import { program, schema as s } from "@party-stack/ontology-spec";
+import { schema as s } from "@party-stack/ontology-spec";
 import { Runtime } from "@party-stack/runtime";
+import { program, compileWorkflow } from "@party-stack/workflows";
 import { Effect, Exit, Scope } from "effect";
 import { TestClock } from "effect/testing";
 import { fixture } from "./fixture.js";
-import { useProgram } from "./testProgram.js";
+import { activateDeliveries } from "./receivers.js";
 
 const ontology = s.ontology({
     id: "shipping",
@@ -28,7 +29,7 @@ it.effect.each([1_000, 1_499, 1_500, 1_501])(
         Effect.gen(function* () {
             const { open } = yield* fixture();
             // Only the remote service keeps these receipts. Restarting recreates
-            // the adapter, runtime and program runner over the same local tables.
+            // the adapter, runtime and delivery queue over the same local tables.
             const requests: { id: string; parameters: Record<string, unknown> }[] = [];
             const receipts = new Map<string, { ticket: string; position: number }>();
             const restart = Effect.fnUntraced(function* (resultRetentionMs: number) {
@@ -59,7 +60,7 @@ it.effect.each([1_000, 1_499, 1_500, 1_501])(
                             }),
                     }),
                 });
-                const runner = yield* useProgram({
+                const { runner } = yield* activateDeliveries({
                     ir: ontology,
                     backend,
                     identity: "dispatcher",
@@ -72,7 +73,7 @@ it.effect.each([1_000, 1_499, 1_500, 1_501])(
             const first = yield* Scope.fork(yield* Effect.scope);
             const active = yield* Scope.provide(restart(1_500), first);
             const input = { id: "shipment", parameters: { order: "order-17" } };
-            yield* active.start(shipment, input);
+            yield* active.start(compileWorkflow(ontology, shipment), input);
             yield* active.wake;
             expect(yield* active.state(input.id)).toMatchObject({ status: "retrying" });
             expect(requests).toHaveLength(1);

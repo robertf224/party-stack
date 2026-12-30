@@ -17,6 +17,7 @@ import {
 import { TypeDefSchema, compileEffectStruct } from "@party-stack/ontology-spec/effect";
 import { handleTypes, resolveType } from "@party-stack/ontology-spec/utils";
 import { Schema } from "effect";
+import { fingerprint } from "./identity.js";
 import { contractId, versionRange, verifyRelease } from "./release.js";
 
 /** An install form needs the field types and contract IDs, never the
@@ -50,6 +51,17 @@ export function describeModule(inputs: ModuleRequirements, outputs?: ModuleRequi
     function fields(ports: ModuleRequirements) {
         return Object.entries(ports).map(([name, field]): ModuleField => {
             const base = { name, displayName: name };
+            if ("signature" in field) {
+                const output = field.signature.exports?.[0];
+                if (
+                    !output ||
+                    output.type.kind !== "ontologyReference" ||
+                    field.signature.exports?.length !== 1 ||
+                    output.type.value.ontology !== field.target.id
+                )
+                    throw new TypeError("Expected a module with one ontology export.");
+                return { ...output, ...base, module: field.signature };
+            }
             if ("ir" in field) {
                 if ("limits" in field) {
                     if (field.ir.kind !== "egressReference")
@@ -153,11 +165,17 @@ const port = Schema.Struct({
         })
     ),
 });
-export const moduleInterfaceSchema = Schema.Struct({
+const signature = Schema.Struct({
     imports: Schema.Array(port),
     exports: Schema.optional(Schema.Array(port)),
     types: Schema.Array(named),
     objectKeys: Schema.Record(name, TypeDefSchema),
+});
+const fieldSchema = Schema.Struct({ ...port.fields, module: Schema.optionalKey(signature) });
+export const moduleInterfaceSchema = Schema.Struct({
+    ...signature.fields,
+    imports: Schema.Array(fieldSchema),
+    exports: Schema.optional(Schema.Array(fieldSchema)),
 });
 const decode = Schema.decodeUnknownSync(moduleInterfaceSchema);
 
@@ -209,6 +227,20 @@ export function moduleFields(input: ModuleInterface, side: "imports" | "exports"
         }
         if ((field.range !== undefined || field.contract !== undefined) && type.kind !== "ontologyReference")
             throw new TypeError("A module contract requires an ontology input.");
+        if (field.module) {
+            const target = moduleFields(field.module, "exports").fields;
+            const output = target[0];
+            if (
+                target.length !== 1 ||
+                output?.type.kind !== "ontologyReference" ||
+                type.kind !== "ontologyReference" ||
+                output.type.value.ontology !== type.value.ontology ||
+                output.contract !== field.contract ||
+                output.range !== field.range
+            )
+                throw new TypeError("Mismatched module interface.");
+            moduleFields(field.module, "imports");
+        }
         if (type.kind === "ontologyReference" || type.kind === "egressReference") continue;
         if (
             [...handleTypes(type, types)].some(
@@ -225,4 +257,19 @@ export function moduleFields(input: ModuleInterface, side: "imports" | "exports"
         onExcessProperty: "error",
     });
     return { fields, names, values, verify };
+}
+
+// Exact equality is intentional. A module cannot gain a larger egress
+// grant or a new handle simply by claiming a compatible ontology export.
+export function matchesModuleInputs(expected: ModuleInterface, actual?: ModuleInterface) {
+    const signature = (ir?: ModuleInterface) => {
+        const order = (a: { name: string }, b: { name: string }) =>
+            a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
+        return fingerprint({
+            imports: [...(ir?.imports ?? [])].sort(order),
+            types: [...(ir?.types ?? [])].sort(order),
+            keys: ir?.objectKeys ?? {},
+        });
+    };
+    return signature(expected) === signature(actual);
 }
