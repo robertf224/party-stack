@@ -1,10 +1,21 @@
 import { createFetchOrThrow } from "@osdk/shared.net.fetch";
 import { createFoundryFetch, createFoundryWebSocket } from "./network.js";
 import type { SharedClient, SharedClientContext } from "@osdk/shared.client2";
+import type { Effect, Scope } from "effect";
 
 type Optional<T, K extends keyof T> = Pick<Partial<T>, K> & Omit<T, K>;
 
 export interface Client extends SharedClientContext {
+    /** A scoped, authenticated message channel for hosted connections.
+     * The credential and underlying transport stay with the grant issuer. */
+    openWebSocket?: (url: string) => Effect.Effect<
+        {
+            send(message: string): Effect.Effect<void, unknown>;
+            receive(): Effect.Effect<string | Uint8Array | null, unknown>;
+        },
+        unknown,
+        Scope.Scope
+    >;
     createWebSocket?: (url: string | URL, protocols?: string | string[]) => Promise<WebSocket>;
 }
 
@@ -45,6 +56,7 @@ export function createClient(context: ClientOptions): Client {
     return {
         baseUrl,
         fetch: createFetchOrThrow(fetchImpl),
+        ...(context.openWebSocket ? { openWebSocket: context.openWebSocket } : {}),
         tokenProvider,
         createWebSocket:
             context.createWebSocket ??

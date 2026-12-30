@@ -133,6 +133,66 @@ beside the backend. Interactive OAuth uses the ordinary Connect actions and the
 tab runtime's browser presentation capability. Opening a saved connection does
 not start interactive authentication.
 
+### One adapter per connection
+
+`makeFoundryAdapter` supplies both parts of a dynamic replica. It loads the
+selection through a metadata backend and compiles a data backend for each IR.
+All generations within that scope share one request budget and one object-set
+watcher. Keep the caller's runtime partition separate for each account and
+connection, including when two accounts point at the same URL.
+
+```ts
+import { makeFoundryAdapter } from "@party-stack/foundry-ontology";
+import { requestBudget } from "@party-stack/ontology-backend";
+import { makeInstancePool } from "@party-stack/ontology-host";
+import { makeReplica } from "@party-stack/ontology-replica";
+import { Effect } from "effect";
+
+// Run inside a single deployment, verified user and upstream ontology.
+// accounts is a binding to the installed Connect ontology.
+const pool =
+    yield *
+    makeInstancePool(
+        Effect.fnUntraced(function* (connectionId: string) {
+            const view = yield* accounts.get({ user });
+            const egress = yield* view.egress!.open({
+                egress: "api",
+                source: { objectType: "OAuthConnection", primaryKey: connectionId, property: "access" },
+            });
+            return yield* makeFoundryAdapter({
+                baseUrl,
+                ontologyId,
+                context: { user },
+                egress,
+                select: { objectTypeNames: ["Task"], actionTypeNames: [], functionNames: [] },
+                requestBudget: requestBudget(4),
+            });
+        }),
+        { idleRetentionMs: 60_000 }
+    );
+
+// Acquire and release the replica and adapter in the same Effect scope.
+const adapter = yield * pool.get(connectionId);
+const replica = yield * makeReplica({ ...adapter, id: connectionId });
+```
+
+Open the grant in the pool's acquisition scope. Borrowing the first request's
+grant would close it when that request finishes. If the pool spans several
+users, tenants, authorization scopes or upstream ontologies, use a separate
+pool for each scope or include all of them in the key. Never use token text
+as a cache key. Explicit eviction releases active consumers.
+
+The first watch opens the socket, equal object sets share a registration, and
+the last watch closes the socket even when the pool retains the adapter.
+Pass `watch: false` for HTTP alone or tune `heartbeatMs`, `responseTimeoutMs`
+and `retryDelayMs` inside `watch`. A lagging view that overflows its queue
+invalidates its coverage and reads a new snapshot. Sibling views can keep
+receiving row updates. Reconnects repair current state. To observe every
+transition, use a replayable source.
+
+The [hosted test](src/hosted.test.ts) uses synthetic provider responses with
+real SDK requests, encrypted grants, overlapping views and revocation.
+
 ## Read limits
 
 The data and Admin backends each have an independent row budget (see `ReadLimits` and [the live view's guide](../ontology/read-limits.md)):

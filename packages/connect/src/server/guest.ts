@@ -126,7 +126,13 @@ const authorize = Effect.fnUntraced(function* (
     const handle = "application" in row ? row.accessToken : "sessionId" in row ? row.credential : row.apiKey;
     if (!handle) return yield* expired();
     const token = yield* values.decrypt(Schema.String, handle).pipe(Effect.mapError(unavailable));
-    return { authorization: scheme + " " + token, version };
+    const useProtocol = instance.webSocketAuthentication === "bearer-subprotocol";
+    if (useProtocol && scheme !== "Bearer") return yield* unavailable();
+    return {
+        authorization: scheme + " " + token,
+        version,
+        ...(useProtocol ? { protocols: ["Bearer-" + token] } : {}),
+    };
 });
 
 function failure(name: string, error: ConnectError) {

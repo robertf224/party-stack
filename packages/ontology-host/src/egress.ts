@@ -55,7 +55,14 @@ export function platformEgress(network?: PlatformEgress) {
 }
 type Transport = ReturnType<typeof platformEgress>;
 
-const signed = Schema.Struct({ authorization: Schema.NonEmptyString, version: Schema.NonEmptyString });
+// Applications never see the handshake. Some services authenticate via
+// Sec-WebSocket-Protocol instead of an Authorization request header.
+const protocol = Schema.NonEmptyString.check(Schema.isPattern(/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/));
+const signed = Schema.Struct({
+    authorization: Schema.NonEmptyString,
+    version: Schema.NonEmptyString,
+    protocols: Schema.optional(Schema.NonEmptyArray(protocol)),
+});
 
 export function approveEgress(graph: ReleaseGraph, network: Transport) {
     let used = false;
@@ -276,7 +283,14 @@ export function bindEgress(
                             // before the channel installs its listeners must still close it.
                             Effect.acquireRelease(
                                 Effect.suspend(() =>
-                                    connect(url, handshake ? { authorization: handshake.authorization } : {})
+                                    connect(
+                                        url,
+                                        handshake?.protocols
+                                            ? { protocols: handshake.protocols }
+                                            : handshake
+                                              ? { authorization: handshake.authorization }
+                                              : {}
+                                    )
                                 ).pipe(
                                     Effect.mapError(unreachable),
                                     Effect.catchDefect(() => Effect.fail(unreachable()))

@@ -227,7 +227,7 @@ the same object. Another document or tenant gets a different object.
 1. Build the owned release with `buildModule`. Declare the public leaf with
    `adapter(implementation(pad, { imports }), "pad")` and supply its
    dependencies with `provide`. For a contract with ID `"pad"`, register
-   `adapters: { pad: durableObjectProvider(env.PADS, release.id) }` on the host.
+   `providers: [adapterProvider("pad", durableObjectProvider(env.PADS, release.id))]` on the host.
    The deployment pins the physical worker version. An object handler can call
    `providerEnvironment({ imports })`, then `open(env.upstream)`.
    Each fixed import has a request-scoped RPC capability. Opening the object
@@ -297,12 +297,36 @@ the account that submitted its action. The host checks policy on reads and
 writes. Only the account ID survives a wake. Declare `user` as an object
 reference to require a live account, and read its current permissions in policy.
 
-Expose `workflows(verifiedUserId)` to trusted server code for a read-only
+Expose `openExport(workflowOntology, verifiedUserId)` to trusted server code for a read-only
 view of the user's runs. The endpoint installs its sources before starting
 the scheduler, including on an alarm wake. Return the endpoint's `alarm`
 effect from the object's alarm handler and await completion.
 The [hosted example](test/hosted.ts) uses a service identity to install a
 subscription that calls an action interactive callers cannot invoke.
+
+## Open upstream WebSockets
+
+Use `workerWebSocket()` on a Workers platform approved for a specific origin.
+The host restricts the request to the released grant, checks access and supplies
+authentication. The transport upgrades the HTTPS request with manual redirects.
+
+```ts
+import { workerWebSocket } from "@party-stack/durable-object-runtime";
+import { egress } from "@party-stack/ontology-spec";
+
+const network = {
+    version: "1",
+    allow: [egress("https://events.example/api", { webSocket: true })],
+    createWebSocket: workerWebSocket(),
+};
+```
+
+Pass `egress: network` to `Platform.layer`. Keep the socket inside the
+instance that owns it and close it on the last watch. Cloudflare supports
+[hibernation for incoming WebSockets](https://developers.cloudflare.com/durable-objects/best-practices/websockets/).
+An outbound subscription needs active compute while connected. Store durable
+progress separately and arrange for a webhook or alarm if the object must
+resume after eviction.
 
 ## Isolate JavaScript
 
@@ -322,6 +346,8 @@ const platform = Platform.layer(MemoryRuntime.layer, {
 
 Choose storage separately. Each invocation gets an isolated worker without
 ambient outbound access. Only the provided ontology and egress calls cross
-the boundary. Defaults are 100 ms of CPU, 15 seconds for the invocation,
-32 calls and 1 MiB per transfer. Streaming consumers must release their scope
-when finished. Use a trusted loader only for code that may run in the host.
+the boundary. Defaults are 100 ms of CPU, 15 seconds for a finite call or
+opening and closing a stream, 32 callbacks and 1 MiB per transfer. The callback
+budget renews when the consumer takes a stream item. Outstanding requests and
+unread response bodies still count against the limit. Release the scope when
+finished to close outstanding calls, sockets and the worker. Use a trusted loader only for code that may run in the host.

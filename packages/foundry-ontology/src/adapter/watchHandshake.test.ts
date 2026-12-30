@@ -196,3 +196,52 @@ test("closing the acquisition scope cancels an unacknowledged Foundry registrati
         ).pipe(Effect.timeout("2 seconds"))
     );
 });
+
+test("a slow view repairs coverage without stalling another consumer of the same registration", async () => {
+    await Effect.runPromise(
+        Effect.scoped(
+            Effect.gen(function* () {
+                const sent = yield* Queue.unbounded<Request>();
+                const socket = new Socket(sent);
+                const backend = yield* open(socket);
+                const listen = backend.watch!(objectDocument(objectSubset("Issue")))!;
+                const slow = yield* Effect.forkScoped(listen, { startImmediately: true });
+                socket.acknowledge(yield* Queue.take(sent));
+                const lagging = yield* Fiber.join(slow);
+                const current = yield* listen;
+                for (let i = 0; i < 257; i++) {
+                    const key = "item-" + i;
+                    socket.message({
+                        type: "objectSetChanged",
+                        id: "remote-Issue",
+                        updates: [
+                            {
+                                type: "object",
+                                state: "ADDED_OR_UPDATED",
+                                object: { __primaryKey: key, id: key },
+                            },
+                        ],
+                    });
+                    expect(yield* Stream.runHead(current)).toMatchObject({
+                        _tag: "Some",
+                        value: { changes: [{ kind: "put", key }] },
+                    });
+                }
+                // The lagging client gets one invalidation, never a truncated series
+                // of row deltas masquerading as complete coverage.
+                expect(yield* Stream.runHead(lagging)).toMatchObject({ _tag: "Some", value: undefined });
+                socket.message({
+                    type: "objectSetChanged",
+                    id: "remote-Issue",
+                    updates: [
+                        { type: "object", state: "REMOVED", object: { __primaryKey: "end", id: "end" } },
+                    ],
+                });
+                expect(yield* Stream.runHead(lagging)).toMatchObject({
+                    _tag: "Some",
+                    value: { changes: [{ kind: "exit", key: "end" }] },
+                });
+            })
+        ).pipe(Effect.timeout(5000))
+    );
+}, 10000);

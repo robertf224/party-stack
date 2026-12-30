@@ -15,9 +15,9 @@ import {
 import { user, field, eq, selectField, sub, literal } from "@party-stack/ontology-spec/query/ir";
 import { build, generateMigration } from "@party-stack/ontology-storage/module";
 import { MemoryRuntime, Runtime, Platform } from "@party-stack/runtime";
-import { Effect, Layer, Stream, Fiber, Scope, Exit } from "effect";
-import { TestClock } from "effect/testing";
+import { Effect, Layer, Stream, Fiber, Scope, Exit, Deferred } from "effect";
 import { expect } from "vite-plus/test";
+import { makeAdmission } from "./admission.js";
 import { functionProvider, adapterProvider } from "./index.js";
 import { makeHost, makeDeployments } from "./index.js";
 
@@ -226,9 +226,65 @@ it.effect("rolls compatible updates through a stable binding, rejects stale oper
     }).pipe(Effect.provide(memory))
 );
 
+it.effect("an admitted writer takes precedence over newly arriving readers", () =>
+    Effect.gen(function* () {
+        const lock = yield* makeAdmission();
+        const release = yield* Deferred.make<void>();
+        const entered = yield* Deferred.make<void>();
+        const order: string[] = [];
+        const active = yield* Effect.forkScoped(
+            lock.read(
+                Deferred.succeed(entered, undefined).pipe(
+                    Effect.andThen(Deferred.await(release)),
+                    Effect.andThen(
+                        Effect.sync(() => {
+                            order.push("drain");
+                        })
+                    )
+                )
+            )
+        );
+        yield* Deferred.await(entered);
+        // Run to the first suspension. The old read keeps the writer waiting
+        // and that writer in turn must stop each new independent reader.
+        const writer = yield* Effect.forkScoped(
+            lock.write(
+                Effect.sync(() => {
+                    order.push("writer");
+                })
+            ),
+            { startImmediately: true }
+        );
+        const readers = yield* Effect.forEach([1, 2, 3], () =>
+            Effect.forkScoped(
+                lock.read(
+                    Effect.sync(() => {
+                        order.push("reader");
+                    })
+                ),
+                { startImmediately: true }
+            )
+        );
+        // An already admitted read may need a dependent read to finish.
+        yield* lock.read(
+            Effect.sync(() => {
+                order.push("dependency");
+            }),
+            true
+        );
+        yield* Deferred.succeed(release, undefined);
+        yield* Fiber.join(active);
+        yield* Fiber.join(writer);
+        yield* Effect.forEach(readers, Fiber.join);
+        expect(order).toEqual(["dependency", "drain", "writer", "reader", "reader", "reader"]);
+    })
+);
 it.effect("deployment drains in-flight reads and cuts over under uninterrupted new demand", () =>
     Effect.gen(function* () {
         let busy = false;
+        let active = 0;
+        const readersReady = yield* Deferred.make<void>();
+        const releaseReaders = yield* Deferred.make<void>();
         const platform = yield* Platform;
         const store = yield* platform.acquire({ owner: "test", namespace: "deployment" });
         const catalog = makeDeployments(store.tables);
@@ -236,13 +292,15 @@ it.effect("deployment drains in-flight reads and cuts over under uninterrupted n
             deployments: {
                 ...catalog,
                 current: (name) =>
-                    catalog
-                        .current(name)
-                        .pipe(
-                            Effect.tap((head) =>
-                                busy && head.generation === 1 ? Effect.sleep(5) : Effect.void
-                            )
-                        ),
+                    catalog.current(name).pipe(
+                        Effect.tap((head) =>
+                            Effect.gen(function* () {
+                                if (!busy || head.generation !== 1) return;
+                                if (++active === 3) yield* Deferred.succeed(readersReady, undefined);
+                                yield* Deferred.await(releaseReaders);
+                            })
+                        )
+                    ),
             },
         });
         yield* host.deploy("notes", graph);
@@ -253,34 +311,23 @@ it.effect("deployment drains in-flight reads and cuts over under uninterrupted n
             build({ ...module, ontology, migrations: [generateMigration(notes, ontology)] })
         );
         busy = true;
-        const versions = new Set<string>();
-        // Three staggered streams. Without a stop on new entrants at least
-        // one reader always holds a lock, even though every request is finite.
-        const streams = yield* Effect.forEach([0, 2, 4], (delay) =>
+        const streams = yield* Effect.forEach([1, 2, 3], () =>
             Effect.forkScoped(
                 Effect.gen(function* () {
-                    yield* Effect.sleep(delay);
-                    while (true) {
-                        const { ir } = yield* Effect.scoped(binding.get(principal));
-                        versions.add(ir.description ?? "old");
-                        if (ir.description === "new") return;
-                    }
+                    const read = Effect.scoped(binding.get(principal));
+                    expect((yield* read).ir.description).toBe(notes.description);
+                    while ((yield* read).ir.description !== "new") yield* Effect.yieldNow;
                 })
             )
         );
-        yield* TestClock.adjust(7);
-        const rollout = yield* Effect.forkScoped(host.deploy("notes", release, { expected: 1 }));
-        yield* TestClock.adjust(2);
+        yield* Deferred.await(readersReady);
+        const rollout = yield* Effect.forkScoped(host.deploy("notes", release, { expected: 1 }), {
+            startImmediately: true,
+        });
         expect(rollout.pollUnsafe()).toBeUndefined();
-        // Give the queued readers a bounded number of quanta. A single
-        // large jump can precede the readers scheduling their next sleep.
-        for (let step = 0; step < 10 && !rollout.pollUnsafe(); step++) yield* TestClock.adjust(5);
-        expect(rollout.pollUnsafe()).toBeDefined();
+        yield* Deferred.succeed(releaseReaders, undefined);
         expect((yield* Fiber.join(rollout)).generation).toBe(2);
-        // Advancing virtual time does not guarantee that the readers have
-        // finished opening their new views. Require each one to cross the cutover.
         yield* Effect.forEach(streams, Fiber.join);
-        expect(versions).toEqual(new Set(["old", "new"]));
         expect(yield* Effect.isFailure(old.backend.query(rows))).toBe(true);
     }).pipe(Effect.provide(memory))
 );

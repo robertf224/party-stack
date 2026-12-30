@@ -2,9 +2,17 @@
  * message. The guest can replace this entire module. */
 import { compileQuery, isTypedQuery } from "@party-stack/ontology-spec/query";
 import { Table } from "@party-stack/ontology-storage/tables";
-import { Effect, Scope, Stream } from "effect";
+import { Effect, Scope, Stream, Schema } from "effect";
+import { frame, encodeFrame, decodeFrame } from "./socketFrame.js";
 import type { OntologyBackendService } from "@party-stack/ontology-backend";
-import type { EgressRequest, QueryDocument } from "@party-stack/ontology-spec";
+import type {
+    EgressClient,
+    EgressRequest,
+    EffectEgressClient,
+    EffectEgressSocket,
+    EgressSocket,
+    QueryDocument,
+} from "@party-stack/ontology-spec";
 
 type Values = Record<string, unknown>;
 type Callback = (message: string) => Promise<string | Response>;
@@ -14,23 +22,18 @@ const finish = (value: unknown) =>
     Effect.isEffect(value)
         ? (value as Effect.Effect<unknown, unknown, Scope.Scope>)
         : Effect.promise(async () => value);
-type Remote = { fetch: (path: string, init?: EgressRequest) => Promise<Response> };
+const incoming = Schema.decodeUnknownSync(frame);
 type Query = (q: unknown, opts?: { inputs?: Values }) => Promise<unknown>;
 type Api = {
     query: (...args: Parameters<Query>) => Effect.Effect<unknown, unknown>;
     egress: {
-        open: (
-            ref: unknown
-        ) => Effect.Effect<
-            { fetch: (path: string, init?: EgressRequest) => Effect.Effect<Response, unknown> },
-            unknown
-        >;
+        open: (ref: unknown) => Effect.Effect<EffectEgressClient, unknown>;
     };
 };
 interface GuestView {
     open: (ref: unknown) => Promise<GuestView>;
     query: Query;
-    egress: { open: (ref: unknown) => Promise<Remote> };
+    egress: { open: (ref: unknown) => Promise<EgressClient> };
     effect: Api;
 }
 interface EffectView extends Api {
@@ -72,9 +75,20 @@ function bridge(body: string, dispatch: Callback) {
         };
         const open = async (ref: unknown): Promise<GuestView> =>
             view(await call<number>({ kind: "open", port, ...locate(ref) }));
-        const connect = async (ref: unknown) => {
+        const connect = async (ref: unknown): Promise<EgressClient> => {
             const handle = await call<number>({ kind: "egress", port, ...locate(ref) });
             return {
+                webSocket: async (path: string): Promise<EgressSocket> => {
+                    const socket = await call<number>({ kind: "socket", handle, path });
+                    return {
+                        send: (data) => call<void>({ kind: "send", socket, data: encodeFrame(data) }),
+                        receive: async () => {
+                            const data = await call<unknown>({ kind: "receive", socket });
+                            return data === null ? null : decodeFrame(incoming(data));
+                        },
+                        close: () => call<void>({ kind: "close", socket }),
+                    };
+                },
                 fetch: async (path: string, init?: EgressRequest) => {
                     if (init?.body !== undefined && init.body !== null && typeof init.body !== "string")
                         throw new Error("Expected a text request body.");
@@ -101,6 +115,21 @@ function bridge(body: string, dispatch: Callback) {
                     Effect.tryPromise(async () => {
                         const client = await connect(ref);
                         return {
+                            webSocket: (path: string) =>
+                                Effect.acquireRelease(
+                                    Effect.tryPromise(() => client.webSocket(path)),
+                                    (socket) => Effect.ignore(Effect.tryPromise(() => socket.close())),
+                                    { interruptible: true }
+                                ).pipe(
+                                    Effect.map(
+                                        (socket) =>
+                                            ({
+                                                send: (data) => Effect.tryPromise(() => socket.send(data)),
+                                                receive: () => Effect.tryPromise(() => socket.receive()),
+                                                close: () => Effect.tryPromise(() => socket.close()),
+                                            }) satisfies EffectEgressSocket
+                                    )
+                                ),
                             fetch: (path: string, init?: EgressRequest) =>
                                 Effect.tryPromise(() => client.fetch(path, init)),
                         };

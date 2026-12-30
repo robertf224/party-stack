@@ -16,7 +16,7 @@ test("the composited tracker reads renamed profile fields only from Admin and re
                     watch: false,
                     egress: {
                         createWebSocket: () => Effect.die("Unexpected websocket"),
-                        fetch: (input) =>
+                        fetch: (input: RequestInfo | URL) =>
                             Effect.sync(() => {
                                 const url = new Request(input).url;
                                 seen.push(url);

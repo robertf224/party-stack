@@ -1,5 +1,4 @@
 import { Users } from "@osdk/foundry.admin";
-import { toWebEgress, type ConnectionEgress } from "@party-stack/connect";
 import { createClient, createOntologyClient, type Client } from "@party-stack/foundry-client";
 import {
     BackendError,
@@ -16,6 +15,7 @@ import { buildModule, verifyRelease } from "@party-stack/ontology-storage/module
 import { Effect, Schema } from "effect";
 import { classifyFoundryFailure } from "../adapter/foundryErrors.js";
 import { makeFoundryMetadataBackend } from "../meta/backend.js";
+import { transport, type FoundryConnection } from "../transport.js";
 import { withRequestSignal } from "../utils/withRequestSignal.js";
 import {
     compileMonitor,
@@ -30,7 +30,7 @@ import type { ModuleRelease, SubscriptionDefinition } from "@party-stack/ontolog
 
 export interface FoundryAutomateOptions {
     readonly baseUrl: string;
-    readonly egress: ConnectionEgress;
+    readonly egress: FoundryConnection["egress"];
     /** Override the same-origin service root if this enrollment uses a custom path. */
     readonly monitorApi?: string;
     /** Read and create monitors in this folder only. */
@@ -113,7 +113,7 @@ export const makeFoundryAutomateBackend = Effect.fn("Foundry.automate.open")(fun
     });
     const limits = resolveReadLimits(options);
     if (limits instanceof BackendError) return yield* limits;
-    const web = yield* toWebEgress(options.egress);
+    const web = yield* transport(options);
     const client = createClient({ baseUrl: options.baseUrl, fetch: web.fetch });
     const monitors = registry(client, web.fetch, api, parentRid);
 
@@ -131,8 +131,7 @@ export const makeFoundryAutomateBackend = Effect.fn("Foundry.automate.open")(fun
             client: createOntologyClient({
                 baseUrl: options.baseUrl,
                 ontologyRid,
-                fetch: web.fetch,
-                createWebSocket: web.createWebSocket,
+                ...web,
             }),
             refetchInterval: false,
         });

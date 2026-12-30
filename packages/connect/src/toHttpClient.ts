@@ -1,7 +1,6 @@
-import { BackendError } from "@party-stack/ontology-backend";
-import { egressMethods } from "@party-stack/ontology-spec";
 import { Effect, Stream } from "effect";
 import { HttpClient, HttpClientError, type HttpClientRequest, HttpClientResponse } from "effect/http";
+import { hostedRequest } from "./hostedRequest.js";
 import type { ConnectionEgress, ConnectionEgressHandlers } from "./types.js";
 import type { OpenedEgress } from "@party-stack/ontology-backend/owned";
 
@@ -43,26 +42,14 @@ export const toHttpClient = (
         Effect.gen(function* () {
             const body = yield* toBody(request);
             if ("client" in egress) {
-                const method = egressMethods.find((m) => m === request.method);
-                if (!method || url.origin !== egress.origin || url.username || url.password || url.hash)
-                    return yield* new BackendError({
-                        operation: "egress.fetch",
-                        kind: "Forbidden",
-                        retryable: false,
-                        message: "The request is outside the approved origin or method set.",
-                    });
-                // The egress transport creates a new request. Never propagate
-                // ambient trace context across this boundary or forward a caller's
-                // framing. All other headers still have to pass the grant.
-                const headers = new Headers(Object.entries(request.headers));
-                for (const name of ["b3", "traceparent", "tracestate", "baggage", "content-length"])
-                    headers.delete(name);
-                const response = yield* egress.client.fetch(url.pathname + url.search, {
-                    method,
-                    headers,
-                    body,
+                const response = yield* hostedRequest(
+                    egress,
+                    url,
+                    request.method,
+                    new Headers(Object.entries(request.headers)),
                     signal,
-                });
+                    body
+                );
                 return HttpClientResponse.fromWeb(request, response);
             }
             const response = yield* egress.fetch(

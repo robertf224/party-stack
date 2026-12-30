@@ -28,6 +28,7 @@ import type { OntologyClient } from "@party-stack/foundry-client";
 import type {
     ObjectSetSubscriptionMessage,
     WatcherError,
+    ObjectSetWatcherService,
 } from "@party-stack/foundry-client/object-set-watcher";
 import type {
     OntologyBackendService,
@@ -205,8 +206,10 @@ const acquireWatch = Effect.fn("Foundry.acquireWatch")(function* (
     decode: (updates: readonly ObjectSetChange[]) => SubsetWatchEvent
 ) {
     const ready = yield* Deferred.make<void, BackendError>();
-    // Row changes cannot be coalesced or dropped; hints can, but keep them in order.
-    const events = yield* Effect.acquireRelease(Queue.unbounded<SubsetWatchEvent, BackendError>(), (queue) =>
+    // Each consumer has its own backlog. A lagging consumer must not hold up
+    // every other object set on this socket. A void event invalidates the
+    // entire selected view, so no one relies on a partial sequence of edits.
+    const events = yield* Effect.acquireRelease(Queue.bounded<SubsetWatchEvent, BackendError>(256), (queue) =>
         Queue.shutdown(queue).pipe(Effect.asVoid)
     );
     const interrupted = () =>
@@ -216,10 +219,13 @@ const acquireWatch = Effect.fn("Foundry.acquireWatch")(function* (
             retryable: true,
             message: "The Foundry object-set subscription is no longer active.",
         });
+    const publish = (event: SubsetWatchEvent) =>
+        Queue.offerUnsafe(events, event)
+            ? Effect.void
+            : Queue.clear(events).pipe(Effect.andThen(Queue.offer(events, undefined)), Effect.asVoid);
     const receive = Stream.runForEach(messages, (message) => {
-        if (message.type === "change")
-            return Queue.offer(events, decode(message.updates)).pipe(Effect.asVoid);
-        if (message.type !== "state") return Queue.offer(events, undefined).pipe(Effect.asVoid);
+        if (message.type === "change") return publish(decode(message.updates));
+        if (message.type !== "state") return publish(undefined);
         return message.status === "open"
             ? Deferred.succeed(ready, undefined).pipe(Effect.asVoid)
             : Effect.fail(subscriptionStateError(message));
@@ -228,6 +234,8 @@ const acquireWatch = Effect.fn("Foundry.acquireWatch")(function* (
         Effect.andThen(Effect.fail(interrupted())),
         Effect.catchCause((cause) =>
             Deferred.failCause(ready, cause).pipe(
+                // Discard pending data before reporting a lost or revoked grant.
+                Effect.andThen(Effect.ignore(Queue.clear(events))),
                 Effect.andThen(Queue.failCause(events, cause)),
                 Effect.asVoid
             )
@@ -246,7 +254,8 @@ export const makeFoundryBackend = Effect.fn("FoundryBackend.make")(function* (op
     client: OntologyClient;
     ir: OntologyIR;
     context: Record<string, unknown>;
-    watch?: boolean;
+    watch?: boolean | ObjectSetWatcherService;
+    requestBudget?: OntologyBackendService["requestBudget"];
     /** How many rows one object read may fetch (see `ReadLimits`). Default 2. */
     maxOverfetchFactor?: number;
     /** Default 10,000. `Infinity`, with `maxOverfetchFactor` set to `Infinity`, holds reads to no limit. */
@@ -278,7 +287,9 @@ export const makeFoundryBackend = Effect.fn("FoundryBackend.make")(function* (op
     const watcher =
         options.watch === false
             ? undefined
-            : yield* makeObjectSetWatcher(options.client).pipe(Effect.mapError(unavailable));
+            : typeof options.watch === "object"
+              ? options.watch
+              : yield* makeObjectSetWatcher(options.client).pipe(Effect.mapError(unavailable));
     // Which string struct fields Foundry compares exactly, from each object type's render
     // hints, asked only when a filter compares a struct field that needs one. A successful
     // lookup is kept for the backend's lifetime. A failed or slow one marks none exact, and for
@@ -353,6 +364,7 @@ export const makeFoundryBackend = Effect.fn("FoundryBackend.make")(function* (op
         ir: options.ir,
         context: options.context,
         name: "foundry",
+        requestBudget: options.requestBudget,
         sourceId: `foundry:${options.client.baseUrl}:${options.client.ontologyRid}`,
         // Actions are applied with their request ID as Foundry's idempotency key.
         supportsIdempotency: true,

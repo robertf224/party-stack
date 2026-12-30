@@ -124,12 +124,32 @@ const streaming = {
     export async function* source(input,call) {
         for(let i=1;i<=4;i++) yield await call(input+i);
     }
+    export async function* excess(input,call) {
+        yield await call(input);
+        yield (await call(input))+(await call(input));
+    }
     export async function* broken(input) {
         yield input;
         throw new Error("secret details");
     }
     `,
 } as const;
+it("grants a bounded callback budget per consumed stream item", async () => {
+    const worker = workerExecutor({ loader: env.LOADER, compatibilityDate: "2026-08-27", maxCalls: 1 });
+    const calls: string[] = [];
+    const stream = (name: string) =>
+        Stream.runCollect(
+            worker.stream(streaming, name, "x", (m) =>
+                Effect.sync(() => {
+                    calls.push(m);
+                    return m;
+                })
+            )
+        );
+    expect(await run(stream("source"))).toEqual(["x1", "x2", "x3", "x4"]);
+    expect((await run(Effect.flip(stream("excess")))).reason).toBe("Failed");
+    expect(calls).toEqual(["x1", "x2", "x3", "x4", "x", "x"]);
+});
 it("a stream reads only on demand, releases early and keeps each channel's grants separate", async () => {
     const worker = executor();
     const seen: string[] = [];

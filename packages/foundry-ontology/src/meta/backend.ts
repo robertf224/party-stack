@@ -31,6 +31,7 @@ const failure = (operation: string, cause: unknown) => classifyBackendFailure(op
 export function makeFoundryMetadataBackend(options: {
     client: OntologyClient;
     refetchInterval?: number | false;
+    requestBudget?: OntologyBackendService["requestBudget"];
     /** Public query metadata does not distinguish a streamed array from an ordinary list. */
     streamingFunctions?: readonly string[];
 }): OntologyBackendService {
@@ -49,6 +50,7 @@ export function makeFoundryMetadataBackend(options: {
     return makeOntologyBackend({
         ir: metaOntology,
         name: "foundry-metadata",
+        requestBudget: options.requestBudget,
         sourceId:
             `foundry-metadata:${options.client.baseUrl}:${options.client.ontologyRid}` +
             (streams.size ? `:streams=${JSON.stringify([...streams].sort())}` : ""),

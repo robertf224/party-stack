@@ -19,6 +19,9 @@ const service = Schema.Struct({
     title: text,
     service: text,
     instanceUrl: text,
+    /** The default sends the same Authorization header as HTTPS. A bearer
+     * subprotocol is useful for services that support browser WebSockets. */
+    webSocketAuthentication: Schema.optional(Schema.Literal("bearer-subprotocol")),
     oauth: Schema.optional(
         Schema.Struct({
             authorize: Schema.optional(path),

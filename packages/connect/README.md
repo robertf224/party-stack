@@ -316,6 +316,10 @@ return (await remote.fetch("/api/me")).text();
 The platform passes the signed request to the selected origin. Only Connect
 reads the credential. For live updates, allow `webSocket: true` on both the
 account's grant and the platform, and supply `createWebSocket` on the platform.
+The default handshake uses the HTTPS Authorization header. For a service
+such as Foundry, set `webSocketAuthentication: "bearer-subprotocol"` on the
+reviewed service instance. The credential travels in the subprotocol during
+upgrade. Application code receives only a channel for sending and receiving data.
 Connect checks the stored account, credential version and expiry during the
 handshake, before sending and on both sides of a receive. A fresh login
 requires a new approval even if the account ID stays the same.

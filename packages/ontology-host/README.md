@@ -536,8 +536,10 @@ try {
 ```
 
 The socket closes with the invocation. Access is checked on send and before
-and after each receive. Packaged functions running inside a Dynamic Worker
-can stream HTTP responses. The isolated bridge does not expose raw sockets.
+and after each receive. Packaged functions and adapters running inside a
+Dynamic Worker use this same channel. Only data frames cross the boundary.
+Each invocation can retain up to 64 open ontology, egress and socket handles.
+Close sockets when finished, including before reconnecting in a long stream.
 A clean peer disconnect delivers preceding messages and then returns `null`.
 Closing locally, releasing the scope or losing permission discards buffered
 messages. An overflow closes the socket and returns an error.

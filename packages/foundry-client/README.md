@@ -24,6 +24,11 @@ Subscriptions share a socket. Scopes own subscription leases, reconnects,
 heartbeats, acknowledgments, and cancellation. Closing the last consumer releases
 its socket. Bounded queues fail explicitly rather than dropping object updates.
 
+A device client supplies `createWebSocket` or a token provider. A hosted
+client can supply `openWebSocket` to return a scoped message channel.
+Authentication happens at the issuing connection. Both transports run
+the same subscription protocol.
+
 The manager shares logical consumers by object-set definition. The session retains
 desired subscriptions across reconnects; the connection owns one physical socket,
 request acknowledgments, heartbeat and frame decoding. A late logical consumer sees

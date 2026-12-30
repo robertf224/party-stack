@@ -2,12 +2,14 @@ import { CurrentUser } from "@party-stack/ontology-backend/policy";
 import { objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { makeHost } from "@party-stack/ontology-host";
+import { egress } from "@party-stack/ontology-spec";
 import { nodeContract, decodeGraph } from "@party-stack/ontology-storage/module";
 import { MemoryRuntime, Platform } from "@party-stack/runtime";
 import { env } from "cloudflare:workers";
 import { Effect, Stream } from "effect";
 import { expect, it } from "vite-plus/test";
 import { workerExecutor } from "../src/executor.js";
+import { workerWebSocket } from "../src/webSocket.js";
 import account from "../temp/account.graph?raw";
 import directory from "../temp/directory.graph?raw";
 import source from "../temp/isolated.graph?raw";
@@ -97,6 +99,8 @@ it("a packaged function can query a packaged adapter with a separate worker for 
 
 it("isolated adapters scope registration, invalidate without exposing raw events and serve streamed results", async () => {
     const requests: string[] = [];
+    const opened: string[] = [];
+    let closed = 0;
     await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
@@ -106,7 +110,20 @@ it("isolated adapters scope registration, invalidate without exposing raw events
                         ...p,
                         egress: {
                             version: "1",
-                            allow: ["https://external.example"],
+                            allow: [egress("https://external.example/watch", { webSocket: true })],
+                            createWebSocket: workerWebSocket(async (request) => {
+                                opened.push(request.url);
+                                const { 0: client, 1: server } = new WebSocketPair();
+
+                                server.binaryType = "arraybuffer";
+                                server.accept();
+                                server.addEventListener("message", (event) => server.send(event.data));
+                                server.addEventListener("close", () => {
+                                    closed++;
+                                    server.close();
+                                });
+                                return new Response(null, { status: 101, webSocket: client });
+                            }),
                             fetch: (request: Request) =>
                                 Effect.sync(() => {
                                     requests.push(new URL(request.url).pathname);
@@ -121,9 +138,16 @@ it("isolated adapters scope registration, invalidate without exposing raw events
                 expect(requests).toEqual([]);
                 const watch = view.backend.watch?.(objectDocument(objectSubset("Profile")));
                 expect(watch).toBeDefined();
-                const stream = yield* watch!;
-                expect(requests).toEqual(["/watch/start"]);
-                expect(yield* stream.pipe(Stream.take(1), Stream.runCollect)).toEqual([undefined]);
+                yield* Effect.scoped(
+                    Effect.gen(function* () {
+                        const stream = yield* watch!;
+                        expect(requests).toEqual(["/watch/start"]);
+                        expect(opened).toEqual(["https://external.example/watch/stream"]);
+                        expect(yield* stream.pipe(Stream.take(41), Stream.runCollect)).toEqual(
+                            Array(41).fill(undefined)
+                        );
+                    })
+                );
                 expect(requests).toEqual(["/watch/start", "/watch/event"]);
                 expect(yield* Stream.runCollect(view.backend.streamFunction!("events", {}))).toEqual([
                     "alice",
@@ -138,6 +162,7 @@ it("isolated adapters scope registration, invalidate without exposing raw events
             )
         )
     );
+    expect(closed).toBe(1);
 }, 20000);
 
 it("Connect logs in and signs requests in an isolated worker with only the installed grants", async () => {

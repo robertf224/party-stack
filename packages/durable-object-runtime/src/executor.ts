@@ -24,13 +24,16 @@ const asPort = dispatch => {
         if (typeof message!=="string") throw new Error("Denied");
         const value=await dispatch(message);
         if (value === null) throw new Error("Denied");
-        if (value instanceof Response && value.body) bodies.add(value.body);
+        if (value instanceof Response && value.body) {
+            for (const response of bodies) if (response.bodyUsed || response.body.locked) bodies.delete(response);
+            bodies.add(value);
+        }
         return value;
     };
     // A producer can finish while its guest still owns a transferred response.
     // Release idle RPC bodies on both normal completion and early cancellation.
     const close=async()=>{
-        await Promise.all(Array.from(bodies,body=>body.locked ? undefined : body.cancel().catch(()=>{})));
+        await Promise.all(Array.from(bodies,response=>response.body.locked ? undefined : response.body.cancel().catch(()=>{})));
         bodies.clear();
     };
     return {send:call,close};
@@ -90,6 +93,8 @@ export interface WorkerExecutorOptions {
     /** Time to open or close a call and to run a finite function. Waiting for
      * the next event can legitimately take much longer, e.g. an idle watch. */
     readonly timeoutMs?: number;
+    /** Per finite invocation, or per delivered stream item. Also bounds all
+     * outstanding calls and unread HTTP responses across the stream. */
     readonly maxCalls?: number;
     readonly maxBytes?: number;
 }
@@ -134,6 +139,7 @@ export function workerExecutor({
         const lifetime = yield* Scope.fork(yield* Effect.scope);
         const run = yield* FiberSet.makeRuntimePromise().pipe(Scope.provide(lifetime));
         let remaining = maxCalls;
+        let running = 0;
         let active = true;
         const readers = new Set<ReadableStreamDefaultReader<Uint8Array>>();
         const close = Effect.suspend(() => {
@@ -144,7 +150,15 @@ export function workerExecutor({
         });
         yield* Effect.addFinalizer(() => close);
         const call: Port = async (message) => {
-            if (!active || !dispatch || --remaining < 0 || !valid(message)) return null;
+            if (
+                !active ||
+                !dispatch ||
+                --remaining < 0 ||
+                running + readers.size >= maxCalls ||
+                !valid(message)
+            )
+                return null;
+            running++;
             try {
                 const value = await run(Effect.suspend(() => dispatch(message)));
                 if (typeof value === "string") return active && valid(value) ? value : null;
@@ -186,9 +200,16 @@ export function workerExecutor({
                 return new Response(body, { headers, status });
             } catch {
                 return null;
+            } finally {
+                running--;
             }
         };
-        return { call, close };
+        // A long-lived watch keeps its port and grant. Only the consumer
+        // accepting an item refills the budget. Concurrent calls remain counted.
+        const delivered = () => {
+            remaining = maxCalls;
+        };
+        return { call, close, delivered };
     });
     const rpc = <T>(operation: () => PromiseLike<T>) =>
         bounded(
@@ -249,7 +270,9 @@ export function workerExecutor({
                                 catch: () => error("Failed"),
                             });
                             if (next === null) return undefined;
-                            return [yield* check(next), 0] as const;
+                            const value = yield* check(next);
+                            port.delivered();
+                            return [value, 0] as const;
                         })
                     );
                 })

@@ -216,7 +216,9 @@ const prepareFoundryActionInvocation = Effect.fnUntraced(function* (options: {
 export interface FoundryOntologyBackendOptions {
     client: OntologyClient;
     ir: OntologyIR;
-    watch?: boolean;
+    /** Reuse only a watcher scoped to this exact authenticated client. */
+    watch?: boolean | import("@party-stack/foundry-client/object-set-watcher").ObjectSetWatcherService;
+    requestBudget?: import("@party-stack/ontology-backend").RequestBudget;
     /**
      * How many rows one object read may fetch, as a multiple of the `offset + limit` it asks for,
      * to apply a filter, sort or cursor Foundry cannot. At least 1; never more than
@@ -891,6 +893,7 @@ export const makeFoundryOntologyBackend = Effect.fn("Foundry.makeBackend")(funct
         ir: opts.ir,
         context,
         watch: opts.watch,
+        requestBudget: opts.requestBudget,
         maxOverfetchFactor: opts.maxOverfetchFactor,
         maxUnboundedRows: opts.maxUnboundedRows,
         encrypted: makeFoundryEncryptedValues(opts.client, opts.ir),

@@ -124,6 +124,30 @@ const openFailure = (error: Socket.SocketError) =>
 
 const decoder = new TextDecoder();
 
+// Only the handshake differs. Both paths use the same registration,
+// heartbeat, reconnect and frame handling below.
+const openChannel = Effect.fnUntraced(function* (client: OntologyClient, url: string) {
+    if (client.openWebSocket) {
+        const peer = yield* client
+            .openWebSocket(url)
+            .pipe(Effect.mapError((cause) => new WatcherError({ reason: "Open", cause })));
+        return {
+            pull: Effect.suspend(() => peer.receive()).pipe(
+                Effect.flatMap((chunk) =>
+                    chunk === null
+                        ? Effect.fail(new WatcherError({ reason: "Closed" }))
+                        : Effect.succeed([chunk] as const)
+                )
+            ),
+            write: (text: string) => peer.send(text),
+        };
+    }
+    const socket = yield* clientSocket(client)(url);
+    const reader = yield* socket.reader.pipe(Effect.mapError(openFailure));
+    const writer = yield* socket.writer;
+    return { pull: reader.pull, write: (text: string) => writer.write(text) };
+});
+
 export const runWatcherConnection = Effect.fn("ObjectSetWatcher.connection")(function* (
     options: WatcherConnectionOptions
 ) {
@@ -133,10 +157,7 @@ export const runWatcherConnection = Effect.fn("ObjectSetWatcher.connection")(fun
         client.baseUrl
     );
     url.protocol = url.protocol === "http:" ? "ws:" : "wss:";
-    const socket = yield* clientSocket(client)(url.toString());
-    // Reading opens the socket and waits for it to be open.
-    const reader = yield* socket.reader.pipe(Effect.mapError(openFailure));
-    const writer = yield* socket.writer;
+    const channel = yield* openChannel(client, url.toString());
     const frames = yield* Queue.bounded<Frame, WatcherError>(256);
     yield* Effect.addFinalizer(() => Queue.shutdown(frames));
     const put = (frame: Frame) => {
@@ -145,7 +166,7 @@ export const runWatcherConnection = Effect.fn("ObjectSetWatcher.connection")(fun
     };
     yield* Effect.forkScoped(
         Effect.forever(
-            Effect.flatMap(reader.pull, (chunks) =>
+            Effect.flatMap(channel.pull, (chunks) =>
                 Effect.sync(() => {
                     for (const chunk of chunks)
                         put({
@@ -188,7 +209,7 @@ export const runWatcherConnection = Effect.fn("ObjectSetWatcher.connection")(fun
         lastSent = yield* Clock.currentTimeMillis;
         pending = { id: bigIntToUuid(id), requests, sent: lastSent };
         dirty = false;
-        yield* writer
+        yield* channel
             .write(serializeRequest(id, requests))
             .pipe(Effect.mapError((cause) => new WatcherError({ reason: "Closed", cause })));
     });

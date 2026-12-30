@@ -1691,6 +1691,12 @@ importers:
       '@party-stack/build-config':
         specifier: workspace:*
         version: link:../build-config
+      '@party-stack/ontology-host':
+        specifier: workspace:*
+        version: link:../ontology-host
+      '@party-stack/ontology-replica':
+        specifier: workspace:*
+        version: link:../ontology-replica
       '@party-stack/ontology-server':
         specifier: workspace:*
         version: link:../ontology-server

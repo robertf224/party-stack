@@ -8,6 +8,7 @@
 "@party-stack/ontology-host": minor
 "@party-stack/ontology-server": minor
 "@party-stack/foundry-ontology": minor
+"@party-stack/foundry-client": minor
 "@party-stack/ontology-replica": minor
 "@party-stack/connect": minor
 "@party-stack/salesforce-ontology": minor
@@ -46,3 +47,5 @@ Set `outbox.concurrency` on a replica to overlap independent actions. The defaul
 Owned views and workflow waits can share incremental state across equivalent read grants. Each delivery retains its own user, approval and progress.
 
 Use schema types in module imports and exports. An installer can read `module(...).ir`, check field values with `checkModuleInputs`, and inspect a packaged implementation with `releaseInterface`. `egress("https://example.com/api")` grants GET under that path on an approved platform. Durable Object endpoints now accept grants used only by action types.
+
+Open one `makeFoundryAdapter` per connection and authorization scope. Its dynamic definition and backend factory share a request budget and demand-driven WebSocket. A hosted Connect service can sign WebSocket subprotocols. Use `workerWebSocket()` on Workers. Isolated functions and adapters can use the same scoped message channel as trusted code. Each consumed stream item renews the callback budget. Pending calls, response bodies and open handles remain bounded.

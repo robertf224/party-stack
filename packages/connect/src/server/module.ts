@@ -253,7 +253,11 @@ function definition<const E extends Destinations>({
                               mode: s.oneOf(["sign", "refresh", "check"]),
                               version: s.optional(s.string()),
                           },
-                          returnType: s.struct({ authorization: s.string(), version: s.string() }),
+                          returnType: s.struct({
+                              authorization: s.string(),
+                              version: s.string(),
+                              protocols: s.optional(s.list(s.string())),
+                          }),
                       }),
                   }
                 : {}),

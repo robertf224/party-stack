@@ -1,3 +1,4 @@
+export { workerWebSocket } from "./webSocket.js";
 export { workerExecutor, type WorkerExecutorOptions } from "./executor.js";
 export {
     makeDurableObjectRuntime,

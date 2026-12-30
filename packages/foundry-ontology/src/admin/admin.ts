@@ -1,4 +1,3 @@
-import { toWebEgress } from "@party-stack/connect";
 import { createClient, type Client } from "@party-stack/foundry-client";
 import {
     BackendError,
@@ -12,6 +11,7 @@ import { compileLens, projectFields, type Lens } from "@party-stack/ontology-spe
 import { sliceByteSource } from "@party-stack/ontology-storage/blobs";
 import { Effect } from "effect";
 import { classifyFoundryFailure } from "../adapter/foundryErrors.js";
+import { transport, type FoundryConnection } from "../transport.js";
 import { readDirectory } from "./directory.js";
 import {
     createFoundryUserObjectType,
@@ -21,7 +21,6 @@ import {
 } from "./foundryUser.js";
 import { readMemberships, supportsMemberships } from "./memberships.js";
 import { readProfilePicture } from "./profile.js";
-import type { ConnectionEgress } from "@party-stack/connect";
 
 const groups = compileLens(projectFields("id", "name", "description"));
 const users = compileLens(projectFields(...foundryUserObjectType.properties.map((p) => p.name)));
@@ -161,9 +160,9 @@ export function projectFoundryUsers(name: string, lens: Lens) {
     return {
         ir,
         open: Effect.fn("Foundry.admin.users")(function* (
-            options: Limits & { baseUrl: string; egress: ConnectionEgress }
+            options: Limits & { baseUrl: string; egress: FoundryConnection["egress"] }
         ) {
-            const web = yield* toWebEgress(options.egress);
+            const web = yield* transport(options);
             const client = createClient({ baseUrl: options.baseUrl, fetch: web.fetch });
             return { ir, backend: yield* adminBackend(client, options, projection) };
         }),
@@ -173,10 +172,10 @@ export function projectFoundryUsers(name: string, lens: Lens) {
 export const makeFoundryAdminBackend = Effect.fn("Foundry.admin.open")(function* (
     options: Limits & {
         readonly baseUrl: string;
-        readonly egress: ConnectionEgress;
+        readonly egress: FoundryConnection["egress"];
         readonly context?: Record<string, unknown>;
     }
 ) {
-    const web = yield* toWebEgress(options.egress);
+    const web = yield* transport(options);
     return yield* adminBackend(createClient({ baseUrl: options.baseUrl, fetch: web.fetch }), options);
 });
