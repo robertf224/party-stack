@@ -1,3 +1,4 @@
+import { struct, string, integer } from "./author.js";
 import { combineImplementations } from "./combine.js";
 import {
     checkedGrants,
@@ -58,7 +59,7 @@ export interface ModuleComposition<IR extends OntologyIR = OntologyIR> {
  * for the source bundler. Driver credentials always stay on the host. */
 export type AdapterSource = string | { readonly javascript: JavaScriptArtifact; readonly export?: string };
 type InlineAdapter = (...args: never[]) => unknown;
-type AdapterInput = AdapterSource | InlineAdapter;
+type AdapterInput = AdapterSource | InlineAdapter | { readonly installed: true };
 export interface AdapterModule<IR extends OntologyIR = OntologyIR> extends ModuleComposition<IR> {
     readonly ontology: IR;
     readonly adapter: AdapterInput;
@@ -132,53 +133,79 @@ export interface AdapterBuilder<Open extends InlineAdapter = InlineAdapter> {
     ): Adapted<M, E>;
 }
 
+function adapterModule(
+    contract: OntologyIR | Adaptable | string,
+    implementation: AdapterInput,
+    options?: AdapterOptions<GrantInputs>
+) {
+    if (typeof implementation === "string" && !implementation.trim())
+        throw new TypeError("An adapter must have a binding name.");
+    if (typeof contract === "string" && (!contract.trim() || contract.trim() !== contract))
+        throw new TypeError("Expected a dynamic ontology ID.");
+    const module =
+        typeof contract === "string"
+            ? {
+                  ontology: {
+                      id: contract,
+                      types: [],
+                      objectTypes: [],
+                      linkTypes: [],
+                      actionTypes: [],
+                      functions: [],
+                  },
+                  dynamic: true as const,
+              }
+            : "ontology" in contract
+              ? contract
+              : { ontology: contract };
+    if (options && !("imports" in options))
+        throw new TypeError("Declare adapter imports beside the handler.");
+    const fixed: Record<string, EgressBinding> = Object.create(null);
+    const parameters: Record<string, EgressRequirement | Value> = Object.create(null);
+    for (const [name, input] of Object.entries(options?.imports ?? {})) {
+        if (!name.trim() || name !== name.trim() || !input || typeof input !== "object")
+            throw new TypeError("Expected a named adapter import.");
+        if ("origin" in input) fixed[name] = input;
+        else if ("ir" in input || ("kind" in input && input.kind === "egress")) parameters[name] = input;
+        else throw new TypeError("Expected an egress binding or a typed instance input.");
+    }
+    const bindings = checkedGrants(fixed);
+    return immutableDefinition({
+        ...module,
+        adapter: implementation,
+        egress: Object.keys(bindings).sort(),
+        bindings,
+        parameters,
+    });
+}
 export const makeAdapterBuilder = <Open extends InlineAdapter = InlineAdapter>(): AdapterBuilder<Open> =>
-    ((
-        contract: OntologyIR | Adaptable | string,
-        implementation: AdapterInput,
-        options?: AdapterOptions<GrantInputs>
-    ) => {
-        if (typeof implementation === "string" && !implementation.trim())
-            throw new TypeError("An adapter must have a binding name.");
-        if (typeof contract === "string" && (!contract.trim() || contract.trim() !== contract))
-            throw new TypeError("Expected a dynamic ontology ID.");
-        const module =
-            typeof contract === "string"
-                ? {
-                      ontology: {
-                          id: contract,
-                          types: [],
-                          objectTypes: [],
-                          linkTypes: [],
-                          actionTypes: [],
-                          functions: [],
-                      },
-                      dynamic: true as const,
-                  }
-                : "ontology" in contract
-                  ? contract
-                  : { ontology: contract };
-        if (options && !("imports" in options))
-            throw new TypeError("Declare adapter imports beside the handler.");
-        const fixed: Record<string, EgressBinding> = Object.create(null);
-        const parameters: Record<string, EgressRequirement | Value> = Object.create(null);
-        for (const [name, input] of Object.entries(options?.imports ?? {})) {
-            if (!name.trim() || name !== name.trim() || !input || typeof input !== "object")
-                throw new TypeError("Expected a named adapter import.");
-            if ("origin" in input) fixed[name] = input;
-            else if ("ir" in input || ("kind" in input && input.kind === "egress")) parameters[name] = input;
-            else throw new TypeError("Expected an egress binding or a typed instance input.");
-        }
-        const bindings = checkedGrants(fixed);
-        return immutableDefinition({
-            ...module,
-            adapter: implementation,
-            egress: Object.keys(bindings).sort(),
-            bindings,
-            parameters,
-        });
-    }) as AdapterBuilder<Open>;
+    adapterModule as AdapterBuilder<Open>;
 export const adapter = makeAdapterBuilder();
+
+/** Public coordinates only. The installed deployment and the issuing
+ * ontology grant authority. Knowing these fields does not. */
+export const adapterRelease = () => struct({ name: string(), release: string(), generation: integer() });
+type RuntimeInputs = Readonly<Record<string, EgressRequirement | Value>>;
+/** A slot for a separately deployed adapter. The parent fixes the contract
+ * and input permissions. Only the package and the arguments vary by instance. */
+export function installedAdapter<const C extends OntologyIR | string, const E extends RuntimeInputs = {}>(
+    contract: C,
+    options?: AdapterOptions<E>
+): Adapted<
+    C extends string
+        ? { readonly ontology: OntologyIR & { readonly id: C }; readonly dynamic: true }
+        : { readonly ontology: C },
+    E & { readonly implementation: ReturnType<typeof adapterRelease> }
+>;
+export function installedAdapter(
+    contract: OntologyIR | string,
+    options?: AdapterOptions<RuntimeInputs>
+): AdapterModule {
+    if (options?.imports && Object.hasOwn(options.imports, "implementation"))
+        throw new TypeError("The installed adapter selects its implementation at instantiation.");
+    const fields = { ...options?.imports, implementation: adapterRelease() };
+    return adapterModule(contract, { installed: true }, { imports: fields });
+}
 /** A storage name selects a host-provided implementation, never a URL or credentials. */
 export type StorageLayout =
     | "isolated"

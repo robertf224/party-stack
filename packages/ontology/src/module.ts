@@ -23,6 +23,8 @@ export {
     type ProgramSource,
     type Module,
     egress,
+    adapterRelease,
+    installedAdapter,
     type FunctionEgress,
     type ActionEdit,
     type ActionContext,

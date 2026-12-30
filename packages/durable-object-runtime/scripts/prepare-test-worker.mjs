@@ -45,6 +45,7 @@ for (const [entry, name] of [
     ["isolatedFixture", "isolated"],
     ["isolatedDirectory", "directory"],
     ["isolatedCatalog", "catalog"],
+    ["isolatedCustomer", "customer"],
     ["isolatedFoundry", "upstream"],
     ["isolatedSalesforce", "salesforce"],
 ]) {

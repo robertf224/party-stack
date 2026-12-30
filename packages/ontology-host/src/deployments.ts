@@ -35,7 +35,19 @@ export const protect = <A, E, R>(work: Effect.Effect<A, E, R>) =>
         )
     );
 
+/** A customer package is installed into one exact consuming application.
+ * A new release or generation cannot inherit its predecessor's grants. */
+export interface AdapterTarget {
+    readonly deployment: string;
+    readonly adapter: string;
+}
+export interface AdapterApproval extends AdapterTarget {
+    readonly release: string;
+    readonly generation: number;
+    readonly node: string;
+}
 export interface Deployment {
+    readonly for?: AdapterApproval;
     readonly name: string;
     readonly generation: number;
     readonly release: string;
@@ -112,7 +124,8 @@ export function makeDeployments(tables: TablesService) {
         expected?: number | null,
         adapters?: Readonly<Record<string, string>>,
         egress?: Deployment["egress"],
-        installedBy?: Deployment["installedBy"]
+        installedBy?: Deployment["installedBy"],
+        approval?: AdapterApproval
     ) {
         if (!name.trim()) return yield* failure("InvalidConfiguration", "Expected a deployment name.");
         const release = graph.id;
@@ -147,7 +160,9 @@ export function makeDeployments(tables: TablesService) {
                     ...(impl.kind === "owned" && impl.history?.maxCommits === 0 ? ["watch-only"] : []),
                     ...(impl.kind === "upstream" ? [impl.mode] : []),
                     // Updating the implementation in place keeps the instance address.
-                    ...(impl.kind === "adapter" ? ["name" in impl ? impl.name : null] : []),
+                    ...(impl.kind === "adapter"
+                        ? ["name" in impl ? impl.name : "installed" in impl ? { installed: true } : null]
+                        : []),
                 ]),
                 manifest,
                 identities,
@@ -156,7 +171,29 @@ export function makeDeployments(tables: TablesService) {
         return yield* protect(
             tables.transaction((tx) =>
                 Effect.gen(function* () {
+                    if (approval) {
+                        const consumer = yield* tx.get(heads, approval.deployment, { forUpdate: apply });
+                        if (
+                            !consumer ||
+                            consumer.for ||
+                            approval.deployment === name ||
+                            consumer.generation !== approval.generation ||
+                            consumer.release !== approval.release
+                        )
+                            return yield* stale();
+                        if (installedBy === undefined || consumer.installedBy !== installedBy)
+                            return yield* failure(
+                                "Forbidden",
+                                "Only the application installer can approve an adapter."
+                            );
+                    }
                     const previous = yield* tx.get(heads, name, { forUpdate: apply });
+                    if (
+                        previous &&
+                        (previous.for?.deployment !== approval?.deployment ||
+                            previous.for?.adapter !== approval?.adapter)
+                    )
+                        return yield* failure("Conflict", "A deployment cannot change adapter targets.");
                     if (expected !== undefined && expected !== (previous?.generation ?? null))
                         return yield* failure("Conflict", "Deployment generation changed.");
                     if (previous?.installedBy !== undefined && previous.installedBy !== installedBy)
@@ -164,7 +201,8 @@ export function makeDeployments(tables: TablesService) {
                     if (
                         previous?.release === release &&
                         previous.installedBy === installedBy &&
-                        identity([previous.adapters, previous.egress]) === identity([adapters, egress])
+                        identity([previous.adapters, previous.egress, previous.for]) ===
+                            identity([adapters, egress, approval])
                     )
                         return { previous, result: { ...previous, changed: false } };
                     for (const { id, key, manifest, identities } of shapes) {
@@ -224,6 +262,7 @@ export function makeDeployments(tables: TablesService) {
                         release,
                         generation,
                         ...(installedBy !== undefined && { installedBy }),
+                        ...(approval && { for: approval }),
                         ...(adapters && { adapters }),
                         ...(egress && { egress }),
                     };
@@ -243,18 +282,21 @@ export function makeDeployments(tables: TablesService) {
         expected?: number | null,
         adapters?: Deployment["adapters"],
         egress?: Deployment["egress"],
-        installedBy?: Deployment["installedBy"]
+        installedBy?: Deployment["installedBy"],
+        approval?: AdapterApproval
     ) {
         const graph = yield* resolve(release);
-        return (yield* transition(true, name, graph, expected, adapters, egress, installedBy)).result;
+        return (yield* transition(true, name, graph, expected, adapters, egress, installedBy, approval))
+            .result;
     });
     const preview = (
         name: string,
         graph: ReleaseGraph,
         pins?: Deployment["adapters"],
         egress?: Deployment["egress"],
-        installedBy?: Deployment["installedBy"]
-    ) => transition(false, name, graph, undefined, pins, egress, installedBy);
+        installedBy?: Deployment["installedBy"],
+        approval?: AdapterApproval
+    ) => transition(false, name, graph, undefined, pins, egress, installedBy, approval);
     return { inspect, publish, resolve, current, check, activate, preview };
 }
 export type Deployments = ReturnType<typeof makeDeployments>;

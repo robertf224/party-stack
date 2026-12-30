@@ -12,7 +12,6 @@ import { SourcedOntologyReference } from "@party-stack/ontology-spec/effect";
 import { callerType, replicaOwner, resolveType, userId, type UserId } from "@party-stack/ontology-spec/utils";
 import {
     compositionPlan,
-    instanceParameters,
     contractId,
     nodeContract,
     nodeOntology,
@@ -37,6 +36,7 @@ import {
     protect,
     type Deployment,
     type Deployments,
+    type AdapterTarget,
 } from "./deployments.js";
 import {
     bindEgress,
@@ -47,6 +47,7 @@ import {
     type DispatchHttp,
     type EgressCheck,
 } from "./egress.js";
+import { installedAdapters } from "./installedAdapters.js";
 import { makeInstances } from "./instances.js";
 import { isolatedJavaScript } from "./isolated.js";
 import { bindParameters, type ReadInputs, type Arguments } from "./parameters.js";
@@ -74,6 +75,7 @@ import type {
 } from "@party-stack/ontology-spec";
 
 type Values = Record<string, unknown>;
+const omitSelector = ({ implementation: _, ...values }: Values) => values;
 /** Only the credential verifier can supply an installer identity. This service
  * lives outside the candidate release and must also work for a first install. */
 export interface InstallationPolicy<C> {
@@ -95,6 +97,10 @@ export interface HostOptions<C = never> extends Pick<FunctionResolvers, "loadJav
 interface Install<C> {
     readonly credential?: C;
 }
+interface Target<C> extends Install<C> {
+    /** Approve a customer package for one installed application's adapter. */
+    readonly for?: AdapterTarget;
+}
 export interface Host<C = never> {
     /** Store immutable build output without changing a running deployment. */
     readonly publish: Deployments["publish"];
@@ -103,7 +109,7 @@ export interface Host<C = never> {
     readonly plan: (
         name: string,
         release: ReleaseGraph | string,
-        options?: Install<C>
+        options?: Target<C>
     ) => Effect.Effect<DeploymentPlan, BackendError>;
     readonly deploy: (
         ...args:
@@ -111,7 +117,7 @@ export interface Host<C = never> {
             | [
                   name: string,
                   release: ReleaseGraph | string,
-                  options?: Install<C> & { readonly expected?: number | null },
+                  options?: Target<C> & { readonly expected?: number | null },
               ]
     ) => Effect.Effect<Deployment & { readonly changed: boolean }, BackendError>;
     readonly bind: <const C extends ModuleContract>(
@@ -288,6 +294,7 @@ export const makeHost = Effect.fn("Host.make")(function* <C = never>(
         externalFunctions,
         externalActions,
     };
+    const extensions = installedAdapters(catalog, !!platform.executor);
     const loadAdapter = makeAdapterLoader(execution.loadJavaScript);
     const planned = new WeakMap<DeploymentPlan, ReleaseGraph>();
     const prepare = Effect.fnUntraced(function* (
@@ -321,6 +328,14 @@ export const makeHost = Effect.fn("Host.make")(function* <C = never>(
                     return yield* failure(
                         "InvalidConfiguration",
                         "A JavaScript loader is required for packaged adapters."
+                    );
+                continue;
+            }
+            if ("installed" in node.implementation) {
+                if (!platform.executor || installedBy === undefined)
+                    return yield* failure(
+                        "InvalidConfiguration",
+                        "An installed adapter needs an authenticated installer and isolated executor."
                     );
                 continue;
             }
@@ -365,18 +380,20 @@ export const makeHost = Effect.fn("Host.make")(function* <C = never>(
     const review = Effect.fnUntraced(function* (
         name: string,
         input: ReleaseGraph | string,
-        installedBy?: UserId
+        installedBy?: UserId,
+        target?: AdapterTarget
     ) {
         const { graph, pins, egress } = yield* prepare(input, installedBy);
+        const approval = yield* extensions.approve(graph, target, installedBy);
         for (const release of Object.values(graph.releases)) yield* preflightRelease(release, execution);
-        const { previous, result } = yield* catalog.preview(name, graph, pins, egress, installedBy);
+        const { previous, result } = yield* catalog.preview(name, graph, pins, egress, installedBy, approval);
         const old = previous ? yield* catalog.resolve(previous.release) : undefined;
         const output = describePlan(result, graph, previous, old);
         return { output, graph };
     });
     const plan: Host<C>["plan"] = Effect.fn("Host.plan")(function* (name, input, settings) {
         const installedBy = yield* authenticate(name, settings);
-        const { output, graph } = yield* review(name, input, installedBy);
+        const { output, graph } = yield* review(name, input, installedBy, settings?.for);
         yield* authorize(output, "plan");
         planned.set(output, graph);
         return output;
@@ -402,7 +419,10 @@ export const makeHost = Effect.fn("Host.make")(function* <C = never>(
         const installedBy = yield* authenticate(name, credentials);
         if (reviewed && reviewed.installedBy !== installedBy)
             return yield* failure("Forbidden", "Deploy a reviewed plan as the user who planned it.");
-        const direct = !reviewed && installation ? yield* review(name, input, installedBy) : undefined;
+        const direct =
+            !reviewed && (installation || settings?.for)
+                ? yield* review(name, input, installedBy, settings?.for)
+                : undefined;
         const candidate = reviewed ?? direct?.output;
         const expected = reviewed
             ? reviewed.expected
@@ -413,6 +433,7 @@ export const makeHost = Effect.fn("Host.make")(function* <C = never>(
             return yield* failure("ViewReplaced", "The target changed.");
         if (candidate) yield* authorize(candidate, "deploy");
         const { graph, pins, egress } = yield* prepare(direct?.graph ?? input, installedBy);
+        if (!candidate) yield* extensions.approve(graph);
         for (const bundle of Object.values(graph.releases)) yield* resolveRelease(bundle, execution);
         for (const { implementation } of Object.values(graph.nodes))
             if (implementation.kind === "adapter" && "artifact" in implementation)
@@ -425,7 +446,15 @@ export const makeHost = Effect.fn("Host.make")(function* <C = never>(
                 yield* authorize(candidate, "deploy");
             }
             const release = yield* catalog.publish(graph);
-            return yield* catalog.activate(name, release, expected, pins, egress, installedBy);
+            return yield* catalog.activate(
+                name,
+                release,
+                expected,
+                pins,
+                egress,
+                installedBy,
+                candidate?.for
+            );
         });
         return yield* Effect.scoped(Effect.flatMap(RcMap.get(locks, name), (lock) => lock.write(commit)));
     });
@@ -634,7 +663,10 @@ export const makeHost = Effect.fn("Host.make")(function* <C = never>(
         } else if (impl.kind === "adapter") {
             let factory: BackendAdapter["open"];
             if ("artifact" in impl) factory = yield* loadAdapter(graph, impl);
-            else {
+            else if ("installed" in impl) {
+                const selected = yield* extensions.load(deployment, path.node, params?.data.implementation);
+                factory = yield* loadAdapter(selected.graph, selected.impl);
+            } else {
                 const provider = adapters.get(impl.name);
                 if (!provider || deployment.adapters?.[impl.name] !== provider.version)
                     return yield* failure("InvalidConfiguration", "Pinned provider unavailable.");
@@ -656,7 +688,10 @@ export const makeHost = Effect.fn("Host.make")(function* <C = never>(
                             ...bindings,
                             ...(impl.dynamic && { dynamic: true as const }),
                             ...(params && {
-                                env: Object.freeze({ ...bindings.env, ...params.data }),
+                                env: Object.freeze({
+                                    ...bindings.env,
+                                    ...("installed" in impl ? omitSelector(params.data) : params.data),
+                                }),
                                 open: (ref: OntologyReference) =>
                                     params.imports.get(ref) ?? bindings.open(ref),
                             }),
@@ -695,7 +730,7 @@ export const makeHost = Effect.fn("Host.make")(function* <C = never>(
                             lock.read(active.pipe(Effect.andThen(work)), true);
                         const installed = yield* activateModule(bundle, {
                             ...execution,
-                            instanceParameters: instanceParameters(graph, node),
+                            instanceParameters: extensions.parameters(deployment, graph, node),
                             history: impl.storage === "memory" ? { maxCommits: 0 } : impl.history,
                             expected: current ? revisionGuard(current) : null,
                             installation: {
@@ -852,12 +887,13 @@ export const makeHost = Effect.fn("Host.make")(function* <C = never>(
             const type = projected.view.ir.objectTypes.find((t) => t.name === source?.objectType);
             if (!source || !type) return yield* failure("NotFound", "Resource not found.");
             const inputs = readInputs ? yield* readInputs(ref) : undefined;
+            const admission = inputs?.check ? read.pipe(Effect.andThen(inputs.check)) : Effect.asVoid(read);
             const checks = inputs?.handles.map(({ ref: argument }) =>
                 "egress" in argument ? egressGrant(argument) : Effect.asVoid(sourceRow(argument))
             );
             const parentAccess = checks?.length
-                ? Effect.asVoid(read.pipe(Effect.andThen(Effect.all(checks))))
-                : Effect.asVoid(read);
+                ? Effect.asVoid(admission.pipe(Effect.andThen(Effect.all(checks))))
+                : admission;
             return {
                 parentAccess,
                 issuers: [
@@ -869,8 +905,8 @@ export const makeHost = Effect.fn("Host.make")(function* <C = never>(
                         ...inputs,
                         // A socket can dispatch after the request that opened it.
                         // Require both the instance grant and the captured handle then.
-                        egress: (value) => egress.sourced(value, undefined, Effect.asVoid(read)),
-                        open: (value: OntologyReference) => openReference!(value, Effect.asVoid(read)),
+                        egress: (value) => egress.sourced(value, undefined, admission),
+                        open: (value: OntologyReference) => openReference!(value, admission),
                     },
                 }),
                 grant: {
@@ -990,6 +1026,7 @@ export const makeHost = Effect.fn("Host.make")(function* <C = never>(
             const range = "ontology" in contract ? contract.range : undefined;
             const lookup = Effect.gen(function* () {
                 const deployment = Object.freeze(yield* catalog.current(name));
+                if (deployment.for) return yield* failure("NotFound", "Open the issuing ontology reference.");
                 const graph = yield* catalog.resolve(deployment.release);
                 if (
                     nodeContract(graph).id !== expected ||

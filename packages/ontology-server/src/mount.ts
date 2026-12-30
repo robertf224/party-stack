@@ -169,6 +169,12 @@ const installInput = Schema.Struct({
     name: Schema.NonEmptyString,
     release: Schema.NonEmptyString,
     review: Schema.optional(Schema.NonEmptyString),
+    for: Schema.optionalKey(
+        Schema.Struct({
+            deployment: Schema.NonEmptyString,
+            adapter: Schema.NonEmptyString,
+        })
+    ),
 });
 /** Publish through the artifact channel. HTTP can only review and install
  * an existing content address. Credentials come from the incoming request,
@@ -180,11 +186,16 @@ export function installations(host: Pick<Host<Request>, "plan" | "deploy">): Mou
         run: (request, body) =>
             Effect.gen(function* () {
                 const data = yield* readJson(body);
-                const { name, release, review } = yield* Schema.decodeUnknownEffect(installInput, {
+                const {
+                    name,
+                    release,
+                    review,
+                    for: target,
+                } = yield* Schema.decodeUnknownEffect(installInput, {
                     onExcessProperty: "error",
                 })(data).pipe(Effect.mapError(() => error(400)));
                 if (operation === "plan" ? review !== undefined : review === undefined) return error(400);
-                const options = { credential: request };
+                const options = { credential: request, ...(target && { for: target }) };
                 const plan = yield* host.plan(name, release, options);
                 const digest = moduleFingerprint(plan);
                 if (operation === "plan") return json({ plan, review: digest });

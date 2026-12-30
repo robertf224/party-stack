@@ -2,9 +2,9 @@ import { CurrentUser } from "@party-stack/ontology-backend/policy";
 import { objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { makeHost } from "@party-stack/ontology-host";
-import { egress, type OntologyReference } from "@party-stack/ontology-spec";
+import { adapter, egress, schema as s, type OntologyReference } from "@party-stack/ontology-spec";
 import { field, sub, selectField } from "@party-stack/ontology-spec/query/ir";
-import { nodeContract, decodeGraph } from "@party-stack/ontology-storage/module";
+import { nodeContract, decodeGraph, build } from "@party-stack/ontology-storage/module";
 import { MemoryRuntime, Platform } from "@party-stack/runtime";
 import { env } from "cloudflare:workers";
 import { Effect, Stream } from "effect";
@@ -13,6 +13,7 @@ import { workerExecutor } from "../src/executor.js";
 import { workerWebSocket } from "../src/webSocket.js";
 import account from "../temp/account.graph?raw";
 import catalog from "../temp/catalog.graph?raw";
+import customer from "../temp/customer.graph?raw";
 import directory from "../temp/directory.graph?raw";
 import source from "../temp/isolated.graph?raw";
 
@@ -274,18 +275,29 @@ it("Connect logs in and signs requests in an isolated worker with only the insta
     );
 }, 30000);
 
-it("a packaged connector discovers a customer's definition over a runtime-bound grant", async () => {
+it("a separately installed connector discovers a definition through a scoped grant and loses access on replacement", async () => {
     const calls: string[] = [];
     await Effect.runPromise(
         Effect.gen(function* () {
             const graph = decodeGraph(catalog);
-            const host = yield* makeHost();
-            const plan = yield* host.plan("catalog", graph);
-            expect(plan.nodes.find((n) => n.dynamic)?.parameters?.imports.map((f) => f.name)).toEqual([
+            const provider = decodeGraph(customer);
+            const host = yield* makeHost({
+                installation: {
+                    authenticate: (key: string) => Effect.succeed(key === "ok" ? "owner" : "other"),
+                    authorize: () => Effect.succeed(true),
+                },
+            });
+            const owner = { credential: "ok" };
+            const options = { ...owner, for: { deployment: "catalog", adapter: "directory" } };
+            const plan = yield* host.plan("catalog", graph, owner);
+            const slot = plan.nodes.find((n) => n.dynamic)!;
+            expect(slot.adapter).toEqual({ installed: true });
+            expect(slot.parameters?.imports.map((f) => f.name).sort()).toEqual([
                 "api",
+                "implementation",
                 "version",
             ]);
-            yield* host.deploy(plan);
+            yield* host.deploy(plan, owner);
             const app = yield* (yield* host.bind("catalog", nodeContract(graph).ontology)).get({
                 user: "alice",
             });
@@ -294,33 +306,95 @@ it("a packaged connector discovers a customer's definition over a runtime-bound 
                 name: "enroll",
                 parameters: { id: "account", api: { egress: "network" } },
             });
-            yield* app.backend.applyAction({
-                id: "data",
-                name: "attach",
-                parameters: { account: "account", version: "v2" },
+            const attach = (
+                version: string,
+                implementation: { name: string; release: string; generation: number }
+            ) =>
+                app.backend.applyAction({
+                    id: version,
+                    name: "attach",
+                    parameters: { account: "account", version, implementation },
+                });
+            const pin = ({
+                name,
+                release,
+                generation,
+            }: {
+                name: string;
+                release: string;
+                generation: number;
+            }) => ({ name, release, generation });
+            const digest = yield* host.publish(provider);
+            const proposal = yield* host.plan("extension", digest, options);
+            expect(proposal.for).toEqual({
+                ...options.for,
+                release: plan.release,
+                generation: plan.generation,
+                node: slot.id,
             });
-            const result = yield* app.backend.query({
-                select: [
-                    sub("all", {
-                        from: { source: { objectType: "Source" }, binding: "s" },
-                        select: [selectField("data", field("s", "data"))],
-                    }),
-                ],
+            expect(
+                yield* Effect.isFailure(host.deploy("extension", digest, { ...options, credential: "other" }))
+            ).toBe(true);
+            // Even possession of an accurate prediction of an installation confers nothing.
+            expect(yield* Effect.isFailure(attach("v2", pin(proposal)))).toBe(true);
+            const selected = pin(yield* host.deploy(proposal, owner));
+            expect(
+                yield* Effect.isFailure(attach("v2", { ...selected, generation: selected.generation + 1 }))
+            ).toBe(true);
+            expect(yield* Effect.isFailure(attach("v2", { ...selected, release: "wrong" }))).toBe(true);
+            yield* attach("v2", selected);
+            const read = Effect.gen(function* () {
+                const result = yield* app.backend.query({
+                    select: [
+                        sub("all", {
+                            from: { source: { objectType: "Source" }, binding: "s" },
+                            select: [selectField("data", field("s", "data"))],
+                        }),
+                    ],
+                });
+                return (result.all as { data: OntologyReference }[]).map((row) => row.data);
             });
-            const ref = (result.all as { data: OntologyReference }[])[0]!.data;
+            const ref = (yield* read)[0]!;
             expect(calls).toEqual([]);
             const first = yield* app.open(ref);
             const second = yield* app.open(ref);
             expect(first.ir.objectTypes.map((o) => o.name)).toEqual(["Person"]);
-            expect((yield* second.backend.query(objectSubset("Person"))).rows[0]?.key).toBe("ok");
+            expect((yield* second.backend.query(objectSubset("Person"))).rows[0]?.key).toBe("guest-1:ok");
             expect(calls).toEqual(["/data/v2/type", "/data/v2/items"]);
+            const impl = provider.nodes[provider.root]!.implementation;
+            if (impl.kind !== "adapter" || !("artifact" in impl))
+                throw new Error("expected an adapter artifact");
+            const code = provider.artifacts![impl.artifact]!;
+            if (typeof code !== "string") throw new Error("expected a JavaScript artifact");
+            const replacement = build(
+                adapter(
+                    "directory",
+                    { javascript: code.replace("guest-1:", "guest-2:"), export: impl.export },
+                    {
+                        imports: {
+                            api: egress({ methods: ["GET"], pathPrefix: "/data" }),
+                            version: s.string(),
+                        },
+                    }
+                )
+            );
+            const next = pin(yield* host.deploy("extension", replacement, options));
+            expect(next.generation).toBe(selected.generation + 1);
+            expect(yield* Effect.isFailure(first.backend.query(objectSubset("Person")))).toBe(true);
+            expect(yield* Effect.isFailure(app.open(ref))).toBe(true);
+            expect(yield* Effect.isFailure(attach("v3", selected))).toBe(true);
+            expect(calls).toHaveLength(2);
+            yield* attach("v3", next);
+            const latest = yield* app.open((yield* read).find((r) => r.id !== ref.id)!);
+            expect((yield* latest.backend.query(objectSubset("Person"))).rows[0]?.key).toBe("guest-2:ok");
+            expect(calls.slice(-2)).toEqual(["/data/v3/type", "/data/v3/items"]);
             yield* app.backend.applyAction({
                 id: "remove",
                 name: "revoke",
                 parameters: { account: "account" },
             });
-            expect(yield* Effect.isFailure(first.backend.query(objectSubset("Person")))).toBe(true);
-            expect(calls).toHaveLength(2);
+            expect(yield* Effect.isFailure(latest.backend.query(objectSubset("Person")))).toBe(true);
+            expect(calls).toHaveLength(4);
         }).pipe(
             Effect.scoped,
             Effect.provide(

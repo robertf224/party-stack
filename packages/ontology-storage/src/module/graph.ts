@@ -1,5 +1,6 @@
 import {
     usesActionState,
+    adapterRelease,
     type InlineActionSource,
     type ActionSource,
     fixedEgress,
@@ -88,6 +89,12 @@ const instance = Schema.Struct({
                     })
                 )
             ),
+        }),
+        Schema.Struct({
+            kind: Schema.Literal("adapter"),
+            dynamic: Schema.optionalKey(Schema.Literal(true)),
+            installed: Schema.Literal(true),
+            ontology: OntologyIRSchema,
         }),
         Schema.Struct({
             kind: Schema.Literal("adapter"),
@@ -269,10 +276,20 @@ export function verifyGraph(input: unknown, expectedId?: string): ReleaseGraph {
             throw new TypeError(
                 "An intermediate replica requires an already authorized upstream with the same public contract."
             );
+        // Standalone adapter packages consume only the arguments of a
+        // reference. They cannot add a static grant, dependency or export.
+        const standalone =
+            id === graph.root &&
+            impl.kind === "adapter" &&
+            "artifact" in impl &&
+            !node.exports &&
+            !Object.keys(node.imports).length &&
+            !Object.keys(node.locals ?? {}).length &&
+            !Object.keys(node.egress ?? {}).length;
         if (node.parameters) {
             if (
                 impl.kind !== "adapter" ||
-                !origin ||
+                (!origin && !standalone) ||
                 node.parameters.exports ||
                 !node.parameters.imports.length
             )
@@ -285,7 +302,7 @@ export function verifyGraph(input: unknown, expectedId?: string): ReleaseGraph {
         if (impl.kind === "adapter") {
             if (impl.dynamic) {
                 if (
-                    !origin ||
+                    (!origin && !standalone) ||
                     !ir.id ||
                     node.exports ||
                     ir.policy ||
@@ -311,6 +328,19 @@ export function verifyGraph(input: unknown, expectedId?: string): ReleaseGraph {
                 )
                     throw new TypeError("Missing or invalid adapter artifact.");
                 referenced.add(impl.artifact);
+            } else if ("installed" in impl) {
+                const input = node.parameters?.imports.find((f) => f.name === "implementation");
+                const expected = describeModule({ implementation: adapterRelease() }).imports[0];
+                if (
+                    !origin ||
+                    !ir.id ||
+                    !input ||
+                    fingerprint(input) !== fingerprint(expected) ||
+                    Object.keys(node.imports).length ||
+                    Object.keys(node.egress ?? {}).length ||
+                    Object.keys(node.locals ?? {}).length
+                )
+                    throw new TypeError("Invalid installed adapter slot.");
             } else if (!impl.name.trim()) throw new TypeError("Missing adapter name.");
         }
         if (impl.kind === "upstream" && impl.mode === "parentObject") {
@@ -602,7 +632,16 @@ export function build(
                     throw new TypeError("Bundle inline adapters with bundleDeployment.");
                 if (typeof driver === "string")
                     implementation = { kind: "adapter", ...dynamic, name: driver, ontology: source.ontology };
-                else {
+                else if ("installed" in driver) {
+                    if (driver.installed !== true || Object.keys(driver).length !== 1)
+                        throw new TypeError("Unexpected adapter options.");
+                    implementation = {
+                        kind: "adapter",
+                        ...dynamic,
+                        installed: true,
+                        ontology: source.ontology,
+                    };
+                } else {
                     if (Object.keys(driver).some((k) => k !== "javascript" && k !== "export"))
                         throw new TypeError("Unexpected adapter options.");
                     const artifact = contentId(driver.javascript);
@@ -815,7 +854,7 @@ export function decodeDeployment(text: string, expectedId?: string) {
 /** Each crossed reference introduces a new set of parameters. Only fixed
  * resources constructed inside that boundary inherit its inputs. */
 export function instanceParameters(graph: ReleaseGraph, owner: ReleaseNode) {
-    const result = new Map<string, ModuleInterface>();
+    const result = new Map<string, { inputs: ModuleInterface; adapter?: string }>();
     for (const [target, edge] of Object.entries(owner.imports)) {
         if (!edge.reference) continue;
         const fields = new Map<string, ModuleField>();
@@ -826,12 +865,17 @@ export function instanceParameters(graph: ReleaseGraph, owner: ReleaseNode) {
                 throw new TypeError("Conflicting instance inputs for " + name + ".");
             out.set(name, item);
         }
+        let adapter: string | undefined;
         const visited = new Set<string>();
         function collect(id: string) {
             if (visited.has(id)) return;
             visited.add(id);
             const node = graph.nodes[id]!;
             if (node.parameters) {
+                if (node.implementation.kind === "adapter" && "installed" in node.implementation) {
+                    if (adapter) throw new TypeError("An instance can select one installed adapter.");
+                    adapter = id;
+                }
                 for (const field of node.parameters.imports) merge(fields, field.name, field);
                 for (const type of node.parameters.types) merge(types, type.name, type);
                 for (const [name, key] of Object.entries(node.parameters.objectKeys)) merge(keys, name, key);
@@ -862,7 +906,7 @@ export function instanceParameters(graph: ReleaseGraph, owner: ReleaseNode) {
             )
                 throw new TypeError("Incompatible instance reference input " + field.name + ".");
         }
-        result.set(target, spec);
+        result.set(target, { inputs: spec, ...(adapter && { adapter }) });
     }
     return result;
 }

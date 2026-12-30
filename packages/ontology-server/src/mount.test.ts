@@ -3,11 +3,18 @@ import { BackendError } from "@party-stack/ontology-backend";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { functionProvider, makeHost } from "@party-stack/ontology-host";
 import { loadTrustedJavaScript } from "@party-stack/ontology-host/node";
-import { implementation, router, schema as s } from "@party-stack/ontology-spec";
+import {
+    adapter,
+    implementation,
+    installedAdapter,
+    provide,
+    router,
+    schema as s,
+} from "@party-stack/ontology-spec";
 import { eq, literal, user } from "@party-stack/ontology-spec/query/ir";
 import { build } from "@party-stack/ontology-storage/module";
 import { MemoryRuntime, Platform } from "@party-stack/runtime";
-import { Effect } from "effect";
+import { Effect, Stream } from "effect";
 import { expect, test } from "vite-plus/test";
 import { mount, serve, installations } from "./http.js";
 
@@ -98,6 +105,61 @@ test("HTTP review and activation each authenticate, reject caller identities, an
             const local = yield* makeHost<Request>();
             const closed = serve(origin, { "/": installations(local) });
             expect((yield* closed(post("/plan", target, fresh))).status).toBe(401);
+        })
+    ));
+test("a remote install pins the reviewed consumer and slot, and never accepts a caller-supplied approval", () =>
+    run(
+        Effect.gen(function* () {
+            const { login, installation } = credentials();
+            const host = yield* makeHost({ installation }).pipe(
+                Effect.updateService(Platform, (p) => ({
+                    ...p,
+                    executor: {
+                        inspect: () => Effect.succeed(["default"]),
+                        invoke: () => Effect.die("unexpected guest invocation"),
+                        stream: () => Stream.die("unexpected stream"),
+                    },
+                }))
+            );
+            const provider = s.ontology({
+                id: "directory",
+                objectTypes: { Person: s.objectType({ primaryKey: "id", properties: { id: s.string() } }) },
+            });
+            const app = s.ontology({
+                id: "app",
+                objectTypes: {
+                    Source: s.objectType({
+                        primaryKey: "id",
+                        properties: { id: s.string(), data: s.ontologyReference(provider) },
+                    }),
+                },
+            });
+            const parent = build(provide(implementation(app), { directory: installedAdapter(provider) }));
+            const token = login("admin");
+            for (const name of ["first", "second"])
+                yield* host.deploy(name, parent, { credential: post("/", {}, token) });
+            const release = yield* host.publish(
+                build(adapter(provider, { javascript: "export default () => {}" }))
+            );
+            const target = { name: "guest", release, for: { deployment: "first", adapter: "directory" } };
+            const http = serve(origin, { "/": installations(host) });
+            const request = (path: string, input: unknown) => http(post(path, input, token));
+            expect(
+                (yield* request("/plan", { ...target, for: { ...target.for, node: "extra" } })).status
+            ).toBe(400);
+            const planned = yield* request("/plan", target);
+            expect(planned.status).toBe(200);
+            const { review, plan } = yield* inspect(planned);
+            expect(plan).toMatchObject({ for: { ...target.for, generation: 1 } });
+            expect(
+                (yield* request("/deploy", {
+                    ...target,
+                    review,
+                    for: { ...target.for, deployment: "second" },
+                })).status
+            ).toBe(409);
+            expect((yield* request("/deploy", { ...target, review })).status).toBe(200);
+            expect((yield* host.current("guest")).for).toMatchObject(target.for);
         })
     ));
 test("a nested webhook keeps the original bytes for verification and invokes only its declared action", () =>

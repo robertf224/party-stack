@@ -12,7 +12,13 @@ export {
     type BackendAdapter,
     type AdapterRequest,
 } from "./binding.js";
-export { makeDeployments, type Deployment, type Deployments } from "./deployments.js";
+export {
+    makeDeployments,
+    type Deployment,
+    type Deployments,
+    type AdapterTarget,
+    type AdapterApproval,
+} from "./deployments.js";
 export { makeReplicaHost, type HostedReplica, type ManagedReplica, type ReplicaHost } from "./managed.js";
 export { makeInstancePool } from "./pool.js";
 export type { UpstreamAddress } from "./upstream.js";

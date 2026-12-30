@@ -550,6 +550,41 @@ context borrow one active adapter. Sharing a service credential still keeps
 different local callers separate. The issuer rechecks access to the stored
 reference and its account on use, including on socket traffic.
 
+To let a customer supply the adapter after the application has shipped,
+declare a slot with the inputs it can receive. The slot can also sit behind a
+proxy or replica. Import `installedAdapter` and `adapterRelease` from
+`@party-stack/ontology/module`.
+
+```ts
+const imports = { api: egress({ pathPrefix: "/people", methods: ["GET"] }), version: s.string() };
+const directory = installedAdapter(Directory, { imports });
+
+// In the application, with implementation declared as an adapterRelease() parameter.
+const data = instantiate(directory, { implementation, api: lookup(account).access, version });
+
+// On the host, after deploying "app". The customer supplies a standalone
+// bundled adapter with the same contract and inputs.
+const plan =
+    yield *
+    host.plan("directory-extension", customerGraph, {
+        credential,
+        for: { deployment: "app", adapter: Directory.id },
+    });
+const { name, release, generation } = yield * host.deploy(plan, { credential });
+// Pass { name, release, generation } to the action as implementation.
+```
+
+A customer package needs an isolated executor. Its build runs separately
+from the host. The host takes a verified release graph and never evaluates
+customer build scripts. The authenticated application installer approves
+one adapter slot in one generation of the application. The package cannot
+bring other imports or destinations. The adapter receives `api` and `version`.
+The release coordinates stay with the host. Access requires a current
+installation, a readable reference and its underlying grants. Replacing the
+adapter invalidates existing references. A new application generation needs
+fresh approval. HTTP installers include the same `for` target at review and
+activation.
+
 For a remote schema that differs between accounts, supply a stable local ID
 to `adapter` and return the same `{ definition, backend }` pair used by a
 replica. Discovery runs on first open and fixes the schema for this activation.

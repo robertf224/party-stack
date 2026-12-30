@@ -33,6 +33,7 @@ export interface PlannedModule {
     readonly parameters?: ReleaseNode["parameters"];
     readonly adapter?:
         | { readonly name: string; readonly version: string }
+        | { readonly installed: true }
         | { readonly artifact: string; readonly export: string };
     readonly storage?: StorageLayout;
     readonly history?: OwnedHistory;
@@ -71,7 +72,9 @@ export function describePlan(
         if (impl.kind === "adapter")
             return "artifact" in impl
                 ? { artifact: impl.artifact, export: impl.export }
-                : { name: impl.name, version: deployment.adapters![impl.name]! };
+                : "installed" in impl
+                  ? { installed: true as const }
+                  : { name: impl.name, version: deployment.adapters![impl.name]! };
     };
     const targets = (node: ReleaseNode, deployment: Deployment) => node.egress && deployment.egress;
     const nodes: PlannedModule[] = [];

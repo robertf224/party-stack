@@ -9,7 +9,14 @@ import type { ModuleInterface, OntologyIR, OntologyReference } from "@party-stac
 
 type Values = Readonly<Record<string, unknown>>;
 type Identity = Pick<OntologyReference, "ontology" | "id">;
-export type InstanceParameters = ReadonlyMap<string, ModuleInterface>;
+export type InstanceParameters = ReadonlyMap<
+    string,
+    {
+        readonly inputs: ModuleInterface;
+        /** Validate on allocation, on open and when using a retained instance. */
+        readonly check?: (values: Values) => Effect.Effect<void, BackendError>;
+    }
+>;
 const invalid = () =>
     new BackendError({
         operation: "instantiate",
@@ -71,7 +78,12 @@ export function instanceInputs(
     const bindings = Table.make<{ version: string; inputs: Values }>({
         name: JSON.stringify(["backend", namespace, "instances"]),
     });
-    const schemas = new Map(Array.from(parameters ?? [], ([name, value]) => [name, compile(value)]));
+    const schemas = new Map(
+        Array.from(parameters ?? [], ([name, value]) => [
+            name,
+            { ...compile(value.inputs), check: value.check },
+        ])
+    );
     const key = (ref: Identity) => JSON.stringify([ref.ontology, ref.id]);
     const create = (tx: OwnedReadTransaction) =>
         Effect.fnUntraced(function* (ref: Identity, input: unknown) {
@@ -81,6 +93,7 @@ export function instanceInputs(
                 return;
             }
             const { values, handles } = yield* Effect.try({ try: () => schema.parse(input), catch: invalid });
+            if (schema.check) yield* schema.check(values);
             for (const { ref: handle } of handles) {
                 const { objectType, property, primaryKey } = handle.source;
                 const target = ir.objectTypes
@@ -109,7 +122,8 @@ export function instanceInputs(
         if (!schema) return;
         const record = yield* tables.get(bindings, key(ref)).pipe(Effect.mapError(storage));
         if (!record || record.version !== schema.version) return yield* unavailable();
-        return yield* Effect.try({ try: () => schema.parse(record.inputs), catch: unavailable });
+        const inputs = yield* Effect.try({ try: () => schema.parse(record.inputs), catch: unavailable });
+        return { ...inputs, check: schema.check?.(inputs.values) };
     });
     return { create, read };
 }
