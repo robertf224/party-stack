@@ -278,10 +278,92 @@ test("bundleDeployment compiles workflows, inline actions and pinned provider im
         const actions = first.manifest.implementation.actionTypes!;
         expect(actions.process!.kind).toBe("program");
         expect(actions.notify).toEqual({ kind: "external", external: "messages", version: "v2" });
-        if (actions.assign?.kind || !actions.assign) throw new Error("Missing bundled action.");
+        if (actions.assign?.kind !== "javascript" || actions.assign.mode !== "edits")
+            throw new Error("Missing bundled action.");
         expect(actions.assign.export).toBe("default");
         expect(Object.values(first.artifacts)).toHaveLength(3);
         expect(first.artifacts[actions.assign.artifact]).not.toContain("process:");
+    } finally {
+        await rm(directory, { recursive: true, force: true });
+    }
+});
+
+test("bundleDeployment isolates action phases, replays receipts and leaves no write on rejection", async () => {
+    const directory = await mkdtemp(resolve(import.meta.dirname, "../.test-actions-"));
+    try {
+        const path = resolve(directory, "actions.ts");
+        await writeFile(
+            path,
+            [
+                'import {implementation,egress,ActionImplementationError} from "@party-stack/ontology/module";',
+                'import * as s from "@party-stack/ontology/schema";',
+                "const args = {parameters:{ticket:s.string()},returnType:s.string()};",
+                'const app = s.ontology({id:"support",objectTypes:{Ticket:s.objectType({primaryKey:"id",properties:{id:s.string()}})},actionTypes:{save:s.actionType(args),send:s.actionType(args)}});',
+                'const receiver=egress("https://alerts.example",{methods:["POST"]});',
+                'const prefix="/cleanup/";',
+                'const after = async(data,{env})=>{await env.sink.fetch(prefix+data,{method:"POST"})};',
+                "export default implementation(app,{actionTypes:{",
+                'save:{mode:"atomic",imports:{sink:receiver},run:async({ticket},ctx)=>{',
+                'if(Object.keys(ctx.env).length)throw Error("unexpected grant during a transaction");',
+                'await ctx.transaction(tx=>tx.put("Ticket",{id:ticket}));ctx.afterCommit(ticket);',
+                'if(ticket==="blocked")throw new ActionImplementationError("InvalidRequest");return ticket;},afterCommit:after},',
+                'send:{mode:"effect",imports:{api:receiver},run: async({ticket},ctx)=>{',
+                'if(ctx.env.sink)throw Error("another handler granted egress");',
+                'const saved=await ctx.transaction(tx=>tx.get("Ticket",ticket));',
+                'if(!saved)return "no ticket";',
+                'return (await ctx.env.api.fetch("/alert/"+saved.id,{method:"POST"})).text()}}}});',
+            ].join("\n")
+        );
+        const graph = await Effect.runPromise(bundleDeployment(path));
+        if (!("releases" in graph)) throw new Error("Expected an assembled application");
+        const { manifest, artifacts } = Object.values(graph.releases)[0]!;
+        const { save, send } = manifest.implementation.actionTypes!;
+        expect(save).toMatchObject({
+            kind: "javascript",
+            mode: "atomic",
+            afterCommit: "afterCommit",
+            egress: ["sink"],
+        });
+        expect(send).toMatchObject({ kind: "javascript", mode: "effect", egress: ["api"] });
+        if (send?.kind !== "javascript" || save?.kind !== "javascript")
+            throw new Error("Missing action declarations.");
+        expect(artifacts[send.artifact]).not.toContain("/cleanup/");
+        expect(artifacts[save.artifact]).not.toContain("/alert/");
+        const calls: string[] = [];
+        await Effect.runPromise(
+            Effect.scoped(
+                Effect.gen(function* () {
+                    const host = yield* makeHost({ loadJavaScript: loadTrustedJavaScript });
+                    yield* host.deploy("support", graph);
+                    const { backend } = yield* (yield* host.bind("support", manifest.ontology)).get({});
+                    const apply = (name: string, ticket: string) =>
+                        backend.applyAction({ name, id: name + "/" + ticket, parameters: { ticket } });
+                    expect((yield* Effect.flip(apply("save", "blocked"))).kind).toBe("InvalidRequest");
+                    expect((yield* apply("send", "blocked")).result).toBe("no ticket");
+                    expect(calls).toEqual([]);
+                    const result = yield* apply("save", "one");
+                    expect(result.result).toBe("one");
+                    expect(yield* apply("save", "one")).toEqual(result);
+                    expect(calls).toEqual(["/cleanup/one"]);
+                    expect((yield* apply("send", "one")).result).toBe("delivered");
+                    expect(calls).toEqual(["/cleanup/one", "/alert/one"]);
+                })
+            ).pipe(
+                Effect.provide(
+                    Platform.layer(MemoryRuntime.layer, {
+                        egress: {
+                            version: "one",
+                            allow: ["https://alerts.example"],
+                            fetch: (request) =>
+                                Effect.sync(() => {
+                                    calls.push(new URL(request.url).pathname);
+                                    return new Response("delivered");
+                                }),
+                        },
+                    })
+                )
+            )
+        );
     } finally {
         await rm(directory, { recursive: true, force: true });
     }

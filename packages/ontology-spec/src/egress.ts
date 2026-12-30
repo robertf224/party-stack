@@ -22,12 +22,12 @@ export function declaredEgress(functions: Readonly<Record<string, { readonly egr
 }
 
 /** Fixed access for nontransactional action implementations. */
-export function operationEgress(actions: object | undefined): FunctionEgress {
+export function actionEgress(actions: object | undefined): FunctionEgress {
     return Object.fromEntries(
         (Object.entries(actions ?? {}) as [string, unknown][]).flatMap(([name, handler]) =>
             handler &&
             typeof handler === "object" &&
-            ("mode" in handler || ("kind" in handler && handler.kind === "operation")) &&
+            "mode" in handler &&
             "egress" in handler &&
             Array.isArray(handler.egress) &&
             handler.egress.length
@@ -39,7 +39,7 @@ export function operationEgress(actions: object | undefined): FunctionEgress {
 export function fixedEgress(uses: FunctionEgress | undefined, actions?: object) {
     const fixed = new Set<string>();
     for (const grants of Object.values(uses ?? {})) for (const name of grants) fixed.add(name);
-    for (const grants of Object.values(operationEgress(actions))) for (const name of grants) fixed.add(name);
+    for (const grants of Object.values(actionEgress(actions))) for (const name of grants) fixed.add(name);
     return fixed;
 }
 

@@ -1,3 +1,4 @@
+import { usesActionState } from "@party-stack/ontology-spec";
 import { immutableDefinition, type ModuleRelease } from "@party-stack/ontology-spec";
 import { compileEffectSchemas } from "@party-stack/ontology-spec/effect";
 import { patchAtPath, userObjectName } from "@party-stack/ontology-spec/utils";
@@ -1827,12 +1828,12 @@ const ownedBinding = Effect.fnUntraced(function* (request: OwnedBackendOptions |
             Object.hasOwn(options.mutators ?? {}, name) ||
             (module &&
                 module.implementation?.actionTypes?.[name]?.kind !== "external" &&
-                module.implementation?.actionTypes?.[name]?.kind !== "operation")
+                !usesActionState(module.implementation?.actionTypes?.[name]))
         )
             return yield* fault("module", "InvalidConfiguration", "Unexpected external action " + name + ".");
     }
     for (const [name, binding] of Object.entries(module?.implementation?.actionTypes ?? {})) {
-        const bound = binding.kind === "external" || binding.kind === "operation";
+        const bound = binding.kind === "external" || usesActionState(binding);
         const handlers = bound ? options.externalActions : options.mutators;
         if (!handlers || !Object.hasOwn(handlers, name) || (!bound && typeof handlers[name] !== "function"))
             return yield* fault("module", "InvalidConfiguration", "Unresolved action binding " + name + ".");

@@ -1,7 +1,11 @@
-import { egressMethods, type OperationBinding, type ReleaseManifest } from "@party-stack/ontology-spec";
+import { egressMethods, type ActionBinding, type ReleaseManifest } from "@party-stack/ontology-spec";
 import { handleTypes, userObjectName } from "@party-stack/ontology-spec/utils";
 import { QuerySchema } from "@party-stack/ontology-storage";
-import { moduleFingerprint, operationOwner, type OperationInput } from "@party-stack/ontology-storage/module";
+import {
+    moduleFingerprint,
+    actionOwner,
+    type ActionExecutionInput,
+} from "@party-stack/ontology-storage/module";
 import { Table } from "@party-stack/ontology-storage/tables";
 import { Clock, Effect, Option, Queue, Schema, Scope, Semaphore } from "effect";
 import { EncryptedValueSchema } from "./encrypted.js";
@@ -67,7 +71,7 @@ const output = Schema.Union([
         outcome: Schema.optional(Schema.Literals(["unknown", "not-committed"])),
     }),
 ]);
-const wire = Table.make<unknown>({ name: "operation" });
+const wire = Table.make<unknown>({ name: "actionType" });
 const failure = (
     kind: BackendError["kind"] = "InvalidResponse",
     actionOutcome: "unknown" | "not-committed" = "unknown"
@@ -77,7 +81,7 @@ const failure = (
         kind,
         actionOutcome,
         retryable: false,
-        message: "Module operation failed.",
+        message: "Action implementation failed.",
     });
 const denied = () => failure("Forbidden");
 const conflict = () => failure("Conflict");
@@ -98,14 +102,16 @@ const knownFields = (current: Fields, visible: Fields) =>
 /** This is an ordinary action implementation. Authorization of the public
  * invocation happens in the owner. The actor entering the transaction here
  * also needs a fresh grant. A service account never inherits caller claims. */
-export function operationAction(
+type ActionEntry = (body: string, send: (body: string) => Promise<string | Response>) => unknown;
+export function statefulAction(
     manifest: ReleaseManifest,
     name: string,
-    binding: OperationBinding,
-    run: (body: string, send: (body: string) => Promise<string | Response>) => unknown
+    binding: Extract<ActionBinding, { mode: "atomic" | "effect" }>,
+    run: ActionEntry,
+    afterCommit?: ActionEntry
 ): ExternalAction {
     const ir = manifest.ontology;
-    const owner = operationOwner(manifest, { actionType: name });
+    const owner = actionOwner(manifest, { actionType: name });
     const inputs = actionInputs(manifest, name, owner.id);
     const objects = new Map(owner.objectTypes.map((o) => [o.name, o]));
     const named = new Map(ir.types.map((t) => [t.name, t.type]));
@@ -121,10 +127,10 @@ export function operationAction(
         ])
     );
     const account = userObjectName(ir);
-    const invoke = Effect.fn("Operation.invoke")(function* (
+    const invoke = Effect.fn("Action.invoke")(function* (
         storage: OwnedStorageService | OwnedStorageTransaction,
         request: ActionRequest,
-        phase: OperationInput["phase"]
+        phase: ActionExecutionInput["phase"]
     ) {
         const atomic = !("read" in storage);
         const caller = yield* CurrentUser;
@@ -359,7 +365,7 @@ export function operationAction(
             parameters: request.parameters,
             imports: issued,
             phase,
-        } satisfies OperationInput);
+        } satisfies ActionExecutionInput);
         const execute = Effect.runPromiseWith(yield* Effect.context<never>());
         const gate = Semaphore.makeUnsafe(1);
         const controller = new AbortController();
@@ -381,7 +387,9 @@ export function operationAction(
                 { signal: controller.signal }
             );
         const result = yield* Effect.gen(function* () {
-            const reply = yield* Effect.try({ try: () => run(payload, send), catch: () => failure() });
+            const entry = phase === "cleanup" ? afterCommit : run;
+            if (!entry) return yield* failure();
+            const reply = yield* Effect.try({ try: () => entry(payload, send), catch: () => failure() });
             if (Effect.isEffect(reply))
                 return yield* (reply as Effect.Effect<unknown, unknown>).pipe(
                     Effect.mapError(() => failure())
@@ -394,11 +402,11 @@ export function operationAction(
             return yield* new BackendError({
                 operation: "applyAction",
                 kind: answer.error,
-                message: "Module operation failed.",
+                message: "Action implementation failed.",
                 retryable: answer.retryable,
                 actionOutcome: atomic ? "not-committed" : (answer.outcome ?? "unknown"),
             });
-        if (!atomic && answer.cleanup !== undefined) return yield* failure();
+        if ((!atomic || !afterCommit) && answer.cleanup !== undefined) return yield* failure();
         return answer;
     });
     if (binding.mode === "effect")

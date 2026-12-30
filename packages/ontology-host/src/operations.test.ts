@@ -1,6 +1,6 @@
 import { it } from "@effect/vitest";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
-import { operation, implementation, schema as s, egress } from "@party-stack/ontology-spec";
+import { type StateActionContext, implementation, schema as s, egress } from "@party-stack/ontology-spec";
 import { deleteObject } from "@party-stack/ontology-spec/program";
 import {
     eq,
@@ -13,13 +13,7 @@ import {
     and,
     exists,
 } from "@party-stack/ontology-spec/query/ir";
-import {
-    build,
-    encodeGraph,
-    decodeGraph,
-    operationHandler,
-    type OperationContext,
-} from "@party-stack/ontology-storage/module";
+import { build, encodeGraph, decodeGraph, guestAction } from "@party-stack/ontology-storage/module";
 import { MemoryRuntime, Platform } from "@party-stack/runtime";
 import { Deferred, Effect, Fiber } from "effect";
 import { TestClock } from "effect/testing";
@@ -81,15 +75,15 @@ const graph = decodeGraph(
         build(
             implementation(ir, {
                 actionTypes: {
-                    save: operation({ javascript: "code", mode: "atomic", runAs: svc }),
-                    relay: operation({
+                    save: { javascript: "code", mode: "atomic", runAs: svc },
+                    relay: {
                         javascript: "code",
                         mode: "effect",
                         imports: { out: imp },
                         runAs: svc,
-                    }),
-                    fake: operation({ javascript: "code", mode: "effect", runAs: svc }),
-                    wait: operation({ javascript: "code", mode: "effect", runAs: svc }),
+                    },
+                    fake: { javascript: "code", mode: "effect", runAs: svc },
+                    wait: { javascript: "code", mode: "effect", runAs: svc },
                 },
             })
         )
@@ -110,11 +104,11 @@ const launch = Effect.fnUntraced(function* () {
     };
     let calls = 0;
     let forged: Encrypted<string> | undefined;
-    let stale: OperationContext | undefined;
+    let stale: StateActionContext | undefined;
     const host = yield* authenticatedHost({
         loadJavaScript: () =>
             Effect.succeed({
-                save: operationHandler(async ({ id, value }, ctx) => {
+                save: guestAction(async ({ id, value }, ctx) => {
                     if (id === "park") await ctx.waitFor(async () => true, { timeoutMs: 10 });
                     calls++;
                     const data = await ctx.encrypted.encrypt(value as string);
@@ -123,7 +117,7 @@ const launch = Effect.fnUntraced(function* () {
                     await ctx.transaction((tx) => tx.put("Entry", { id, data, owner: ctx.caller }));
                     return ctx.user;
                 }),
-                relay: operationHandler(async ({ id }, ctx) => {
+                relay: guestAction(async ({ id }, ctx) => {
                     if (ctx.user !== svc) throw new Error("Expected the relay service user.");
                     const row = await ctx.transaction((tx) => tx.get("Entry", id as string));
                     const text = await ctx.encrypted.decrypt(row!.data as Encrypted<string>);
@@ -133,7 +127,7 @@ const launch = Effect.fnUntraced(function* () {
                     }
                     return (await ctx.env.out!.fetch("/messages", { method: "POST", body: text })).text();
                 }),
-                wait: operationHandler(({ id }, ctx) =>
+                wait: guestAction(({ id }, ctx) =>
                     ctx.waitFor(
                         async (state) => {
                             const row = await state.get("Entry", "entry");
@@ -148,7 +142,7 @@ const launch = Effect.fnUntraced(function* () {
                         { timeoutMs: 100 }
                     )
                 ),
-                fake: operationHandler(async (_, ctx) => ctx.encrypted.decrypt(forged!)),
+                fake: guestAction(async (_, ctx) => ctx.encrypted.decrypt(forged!)),
             }),
     }).pipe(Effect.updateService(Platform, (p) => ({ ...p, egress: network })));
     return { host, traffic, loaded, resume, calls: () => calls, stale: () => stale! };
@@ -182,9 +176,13 @@ it.effect(
     ({ expect }) =>
         Effect.gen(function* () {
             const { alice, bob, service, plan, traffic, stale, calls } = yield* install;
-            expect(plan.nodes[0]!.operations).toContainEqual(
-                expect.objectContaining({ actionType: "relay", runAs: svc, egress: ["out"] })
-            );
+            expect(plan.nodes[0]!.actionTypes?.relay).toMatchObject({
+                kind: "javascript",
+                mode: "effect",
+                runAs: svc,
+                egress: ["out"],
+                owner: ir.id,
+            });
             expect(yield* Effect.isFailure(bob.applyAction(save))).toBe(true);
             const result = yield* alice.applyAction(save);
             expect(result.result).toBe(svc);

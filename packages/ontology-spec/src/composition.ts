@@ -7,7 +7,12 @@ import {
     type EgressRequirement,
 } from "./egress.js";
 import { linkTypeId, validate, type OntologyIR, type TypeDef, type FieldDef } from "./ir/index.js";
-import { immutableDefinition, type OntologyImplementation, type ModuleRelease } from "./module.js";
+import {
+    immutableDefinition,
+    type OntologyImplementation,
+    type InlineActionSource,
+    type ModuleRelease,
+} from "./module.js";
 import { aliasSurface, type ContractAliases } from "./utils/aliases.js";
 import { publicUserType, projectLifecycle } from "./utils/context.js";
 import { referenceTargets, egressTargets } from "./utils/handleTypes.js";
@@ -523,7 +528,9 @@ export type ModuleNode = (
           readonly actionTypes?: Readonly<
               Record<
                   string,
-                  NonNullable<OntologyImplementation["actionTypes"]>[string] | ((...args: never[]) => unknown)
+                  | NonNullable<OntologyImplementation["actionTypes"]>[string]
+                  | InlineActionSource
+                  | ((...args: never[]) => unknown)
               >
           >;
           readonly functions?: Readonly<

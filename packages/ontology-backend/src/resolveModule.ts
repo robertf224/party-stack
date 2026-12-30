@@ -1,3 +1,4 @@
+import { usesActionState } from "@party-stack/ontology-spec";
 import { verifyRelease } from "@party-stack/ontology-storage/module";
 import { Effect, Redacted, Stream } from "effect";
 import { BackendError } from "./errors.js";
@@ -8,9 +9,9 @@ import {
     withFixedEgress,
 } from "./invocation.js";
 import { moduleAction } from "./moduleAction.js";
-import { operationAction } from "./operation.js";
+import { statefulAction } from "./operation.js";
 import type { OwnedModuleOptions } from "./owned.js";
-import type { ModuleRelease } from "@party-stack/ontology-spec";
+import type { ModuleRelease, ActionMode } from "@party-stack/ontology-spec";
 
 type Handler = NonNullable<OwnedModuleOptions["functions"]>[string];
 type Operation = NonNullable<OwnedModuleOptions["externalActions"]>[string];
@@ -24,7 +25,10 @@ export interface FunctionResolvers {
     /** Explicitly opt in to the host's JavaScript execution policy. Receives
      * only verified sources, once per distinct artifact in the bundle. */
     readonly loadJavaScript?: (artifact: {
-        readonly kind: "function" | "adapter" | "operation";
+        readonly kind: "function" | "adapter" | "actionType";
+        /** Stateful action types use the guestAction bridge for the two-way
+         * transaction protocol. Edits use the same read view as a function. */
+        readonly mode?: ActionMode;
         readonly stream?: true;
         readonly id: string;
         readonly source: string;
@@ -98,15 +102,16 @@ export const resolveRelease = Effect.fn("Module.resolve")(function* (
         name: string,
         ref: { artifact: string; export: string },
         streaming: boolean,
-        kind: "operation" | "function" = "function"
+        mode?: ActionMode
     ) {
         if (!bindings.loadJavaScript)
             return yield* invalid("No JavaScript loader was supplied for " + name + ".");
-        const key = (streaming ? "stream" : kind) + ":" + ref.artifact;
+        const key = (streaming ? "stream" : (mode ?? "function")) + ":" + ref.artifact;
         let exports = loaded.get(key);
         if (!exports) {
             exports = yield* bindings.loadJavaScript({
-                kind,
+                kind: mode ? "actionType" : "function",
+                ...(mode && { mode }),
                 ...(streaming && { stream: true as const }),
                 id: ref.artifact,
                 source: artifacts[ref.artifact]!,
@@ -120,15 +125,28 @@ export const resolveRelease = Effect.fn("Module.resolve")(function* (
     const actions = new Map<string, ReturnType<typeof moduleAction>>();
     for (const [name, ref] of Object.entries(manifest.implementation.actionTypes ?? {})) {
         if (ref.kind === "program" || ref.kind === "external") continue;
-        if (ref.kind === "operation") {
+        if (usesActionState(ref)) {
             externalActions.set(
                 name,
-                operationAction(manifest, name, ref, yield* load(name, ref, false, "operation"))
+                statefulAction(
+                    manifest,
+                    name,
+                    ref,
+                    yield* load(name, ref, false, ref.mode),
+                    ref.afterCommit
+                        ? yield* load(
+                              name,
+                              { artifact: ref.artifact, export: ref.afterCommit },
+                              false,
+                              ref.mode
+                          )
+                        : undefined
+                )
             );
             continue;
         }
         const action = manifest.ontology.actionTypes.find((a) => a.name === name)!;
-        actions.set(name, moduleAction(manifest, action, yield* load(name, ref, false)));
+        actions.set(name, moduleAction(manifest, action, yield* load(name, ref, false, ref.mode)));
     }
     for (const [name, ref] of Object.entries(manifest.implementation.functions)) {
         if (ref.artifact === undefined) continue;

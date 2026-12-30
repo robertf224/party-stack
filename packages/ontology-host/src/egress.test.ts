@@ -22,7 +22,7 @@ import { user, eq, field, literal, selectField, sub } from "@party-stack/ontolog
 import {
     build,
     buildModule,
-    operationHandler,
+    guestAction,
     decodeGraph,
     encodeGraph,
     lockfile,
@@ -703,9 +703,9 @@ it.live(
             const calls: string[] = [];
             const host = yield* authenticatedHost({
                 loadJavaScript: ({ kind }) =>
-                    kind === "operation"
+                    kind === "actionType"
                         ? Effect.succeed({
-                              sign: operationHandler(async ({ key }, ctx) => {
+                              sign: guestAction(async ({ key }, ctx) => {
                                   const row = await ctx.transaction((tx) =>
                                       tx.get("Connection", String(key))
                                   );

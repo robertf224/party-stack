@@ -204,8 +204,8 @@ const { result } = await app.actions.process({ ticket: "123" });
 
 The module compiles the callback into portable delivery requests. Its own
 actions maintain a private activity log. A release pins the activity projection and
-the requested deliveries separately. The host lists the actions in
-`plan.nodes[i].deferredActions`. Normal policy checks control who may
+the requested deliveries separately. Look for `kind: "program"` in
+`plan.nodes[i].actionTypes`. Normal policy checks control who may
 start one. Each step uses the submitter’s current authority. A service account
 can start a run by authenticating and invoking the action itself.
 The receipt and run are written in one transaction. A retry with the same
@@ -370,43 +370,53 @@ actions. It grants no access to replica administration. See the
 
 ## Module action implementations
 
-Use a declarative action program for ordinary edits. For JavaScript that needs encrypted values or a network request, declare an `operation` and export an `operationHandler` from its artifact.
+Use `actionTypes` for every action implementation. A bare JavaScript handler reads an authorized snapshot and returns `{ edits, result }`. The owner validates the edits and commits them with the receipt. For code that needs transaction or encryption access, declare the execution mode alongside `run`.
 
 ```ts
-// release authoring
-const saveImplementation = operation({
-    mode: "atomic",
-    javascript: bundledSource,
-    export: "save",
-    runAs: "vault",
-});
+import { implementation, egress } from "@party-stack/ontology/module";
 
-// artifact source
-import { operationHandler } from "@party-stack/ontology-storage/module";
-
-export const save = operationHandler(async ({ id, secret }, ctx) => {
-    const plaintext = await ctx.encrypted.decrypt(secret);
-    const data = await ctx.encrypted.encrypt(plaintext);
-    await ctx.transaction((tx) => tx.put("Entry", { id, owner: ctx.caller, data }));
+export default implementation(vault, {
+    actionTypes: {
+        save: {
+            mode: "atomic",
+            runAs: "vault",
+            run: async ({ id, secret }, ctx) => {
+                const plaintext = await ctx.encrypted.decrypt(secret);
+                const data = await ctx.encrypted.encrypt(plaintext);
+                await ctx.transaction((tx) => tx.put("Entry", { id, data }));
+            },
+        },
+        notify: {
+            mode: "effect",
+            imports: { alerts: egress("https://alerts.example", { methods: ["POST"] }) },
+            run: async ({ id }, ctx) => {
+                const response = await ctx.env.alerts.fetch("/notify", { method: "POST", body: id });
+                return response.ok;
+            },
+        },
+    },
 });
 ```
 
-Pass the first value under `actions` in `implementation`. The example assumes a top-level encrypted `secret` parameter. [Seal it](../ontology/encrypted-values.md) before enqueueing the call. Use the platform executor for isolation. A trusted Node loader runs in process and provides no sandbox.
+Bundle the source with `bundleDeployment`. The build extracts each handler and its lexical dependencies. An already bundled implementation can provide `javascript` and `export` instead of `run`. The artifact exports a normal function of `(parameters, ctx)`. The runtime handles serialization. Use the platform executor for isolation. A trusted Node loader runs in process and provides no sandbox.
 
-By default an operation uses its caller's identity. To run as a service account, the authenticated installer must be that account. The deployment plan identifies each such operation. The caller must be allowed to submit the action and the service user must independently satisfy the action policy. `ctx.caller` remains the original user. `ctx.user` is the account running the operation. The handler sees the owning component's types only. Give additional read access within the action policy when the normal view hides private properties. Reading a ciphertext elsewhere does not authorize decryption inside a handler.
+The example assumes an encrypted `secret` parameter. [Seal it](../ontology/encrypted-values.md) before enqueueing. By default an action runs as the caller. For `runAs`, the installer authenticates as that account. The plan identifies the account, imports and owner in `plan.nodes[i].actionTypes.save`. The caller and the service user must both satisfy policy. `ctx.caller` stays the original user. `ctx.user` is the account running the action. The handler sees its own implementation's types. The owner checks access before it decrypts a submitted parameter or a value read by this action.
 
-`mode: "atomic"` joins the caller's write and receipt. It cannot issue network requests inside that transaction. Its optional `afterCommit` cleanup runs in memory and may be lost on a crash. Use durable delivery for required follow-up work. `mode: "effect"` can use its declared `imports` through `ctx.env`. It holds no transaction while waiting for I/O. A `ctx.transaction` reads its inputs before staging edits and rechecks the observed records and query results at commit. A conflict aborts the edits without replaying arbitrary code. Direct effect calls have no durable receipt. Choose a workflow when you need recovery of a multi-step operation.
+- `atomic` joins the caller's write and receipt. It cannot issue network requests inside that transaction. Calling `ctx.afterCommit(data)` passes that data to the handler's optional `afterCommit` function once the write commits. Cleanup can use declared imports and read state. It may be lost on a crash. Use durable delivery for required follow-up work.
+- `effect` can use declared `imports` through `ctx.env`. It holds no transaction while waiting for I/O. A `ctx.transaction` reads its inputs before staging edits and rechecks observed records and query results at commit. A conflict aborts the edits without replaying arbitrary code. Direct effects have no durable receipt. Use a workflow to recover multi-step work.
+- `ctx.waitFor` in an effect action observes the records and queries read by a predicate. It may run repeatedly. Keep the predicate free of side effects and recheck before a protected operation.
 
-An effect operation can wait briefly for another caller to finish. For example, two requests may need the same resource. \`ctx.waitFor\` observes the authorized records and queries read by its predicate. The predicate can run repeatedly, so keep it free of side effects. The result is a snapshot. Check again before a protected operation.
+```ts
+const ready = await ctx.waitFor(
+    async (tx) => {
+        const job = await tx.get("Export", id);
+        return job?.status === "ready";
+    },
+    { timeoutMs: 5000 }
+);
+```
 
-\`\`\`ts
-const ready = await ctx.waitFor(async (tx) => {
-const job = await tx.get("Export", id);
-return job?.status === "ready";
-}, { timeoutMs: 5000 });
-\`\`\`
-
-Registration precedes the comparison so an intervening write wakes the caller. The wait returns false on timeout and releases its observation when the call ends. Atomic actions cannot wait. For a wait that must survive process loss, use a workflow's durable \`waitFor\`.
+Registration precedes the comparison so an intervening write wakes the caller. The wait returns false on timeout and releases its observation when the call ends. Use a workflow's `waitFor` for a wait that must survive process loss.
 
 ## Egress in a trusted function
 

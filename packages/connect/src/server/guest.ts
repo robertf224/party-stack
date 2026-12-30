@@ -1,9 +1,5 @@
-import {
-    moduleFingerprint,
-    operationHandler,
-    OperationError,
-    type OperationContext,
-} from "@party-stack/ontology-storage/module";
+import { ActionImplementationError, type StateActionContext } from "@party-stack/ontology-spec";
+import { moduleFingerprint } from "@party-stack/ontology-storage/module";
 import { Effect, Redacted, Result, Schema } from "effect";
 import { atomicActions } from "../core/actions.js";
 import { credentialIdentity } from "../core/credential.js";
@@ -138,7 +134,7 @@ const authorize = Effect.fnUntraced(function* (
 function failure(name: string, error: ConnectError) {
     const kind = error.kind;
     const safeRenewal = name === "renewCredential" && kind === "Provider" && error.retryable;
-    return new OperationError(
+    return new ActionImplementationError(
         kind === "Configuration"
             ? "InvalidConfiguration"
             : kind === "NeedsAuthentication"
@@ -157,7 +153,7 @@ function failure(name: string, error: ConnectError) {
     );
 }
 
-async function execute(parameters: Record<string, unknown>, ctx: OperationContext, cleanup?: unknown) {
+async function execute(parameters: Record<string, unknown>, ctx: StateActionContext, cleanup?: unknown) {
     const task = Effect.gen(function* () {
         const { name, caller } = ctx;
         const runtime = state(ctx);
@@ -220,4 +216,5 @@ async function execute(parameters: Record<string, unknown>, ctx: OperationContex
     if (Result.isFailure(result)) throw failure(ctx.name, result.failure);
     return result.success;
 }
-export const run = operationHandler(execute, (data, ctx) => execute({}, ctx, data));
+export const run = (parameters: Record<string, unknown>, ctx: StateActionContext) => execute(parameters, ctx);
+export const cleanup = (data: unknown, ctx: StateActionContext) => execute({}, ctx, data);

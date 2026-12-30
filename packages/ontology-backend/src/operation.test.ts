@@ -1,7 +1,7 @@
 import { it } from "@effect/vitest";
-import { implementation, operation, schema as s } from "@party-stack/ontology-spec";
+import { implementation, schema as s } from "@party-stack/ontology-spec";
 import { eq, literal, user } from "@party-stack/ontology-spec/query/ir";
-import { build, operationHandler } from "@party-stack/ontology-storage/module";
+import { build, guestAction } from "@party-stack/ontology-storage/module";
 import { Runtime } from "@party-stack/runtime";
 import { makeTestRuntime, memoryRuntimeFixture } from "@party-stack/runtime/testing";
 import { Effect } from "effect";
@@ -26,11 +26,11 @@ it.effect(
             const graph = build(
                 implementation(ir, {
                     actionTypes: {
-                        deliver: operation({
+                        deliver: {
                             javascript: "entry",
                             mode: "effect",
                             runAs: actor,
-                        }),
+                        },
                     },
                 })
             );
@@ -39,7 +39,7 @@ it.effect(
             const installation = yield* deploy(Object.values(graph.releases)[0]!, {
                 loadJavaScript: () =>
                     Effect.succeed({
-                        deliver: operationHandler(async () => {
+                        deliver: guestAction(async () => {
                             executions++;
                         }),
                     }),

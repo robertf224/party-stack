@@ -315,7 +315,7 @@ function workerEntry(executor: Executor, code: Executable) {
 /** Only the host decides to grant code execution. A guest cannot enable a
  * fallback loader or get a caller's private principal or physical partition. */
 export const isolatedJavaScript = (executor: Executor): NonNullable<FunctionResolvers["loadJavaScript"]> =>
-    Effect.fnUntraced(function* ({ kind, source, stream }) {
+    Effect.fnUntraced(function* ({ kind, mode, source, stream }) {
         const names = yield* executor
             .inspect({ kind: "javascript", source })
             .pipe(
@@ -323,22 +323,9 @@ export const isolatedJavaScript = (executor: Executor): NonNullable<FunctionReso
                     failure("InvalidConfiguration", "Expected a valid isolated JavaScript artifact.")
                 )
             );
-        if (kind === "operation") {
-            const code: Executable = { kind: "javascript", source };
-            return Object.fromEntries(
-                names.map((name) => [
-                    name,
-                    (input: string, send: (body: string) => Promise<string | Response>) =>
-                        executor
-                            .invoke(code, name, input, (body) =>
-                                Effect.tryPromise({ try: () => send(body), catch: denied })
-                            )
-                            .pipe(Effect.mapError(executionFailure)),
-                ])
-            );
-        }
         const { guestSource } = yield* Effect.promise(() => import("./guestSource.js"));
-        const bridge = kind === "adapter" ? "guestAdapter" : "guestFunction";
+        const stateful = kind === "actionType" && mode !== "edits";
+        const bridge = stateful ? "guestAction" : kind === "adapter" ? "guestAdapter" : "guestFunction";
         const streamed = kind === "adapter" ? "guestAdapterStream" : "guestStream";
         return Object.fromEntries(
             names.map((name) => {
@@ -348,10 +335,25 @@ export const isolatedJavaScript = (executor: Executor): NonNullable<FunctionReso
                     source: `import * as mod from "./implementation.js";
                     import { ${bridge},${streamed} } from "./guest.js";
                     const run=mod[${JSON.stringify(name)}];
-                    export const partyStream=${streamed}(run);
+                    ${stateful ? "" : "export const partyStream=" + streamed + "(run);"}
                     export const partyInvoke=${bridge}(run);`,
                 };
-                return [name, workerEntry(executor, code)[stream ? "stream" : kind]];
+                if (stateful)
+                    return [
+                        name,
+                        (input: string, send: (body: string) => Promise<string | Response>) =>
+                            executor
+                                .invoke(code, "partyInvoke", input, (body) =>
+                                    Effect.tryPromise({ try: () => send(body), catch: denied })
+                                )
+                                .pipe(Effect.mapError(executionFailure)),
+                    ];
+                return [
+                    name,
+                    workerEntry(executor, code)[
+                        stream ? "stream" : kind === "adapter" ? "adapter" : "function"
+                    ],
+                ];
             })
         );
     });

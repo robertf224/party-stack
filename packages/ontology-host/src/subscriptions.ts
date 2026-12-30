@@ -13,6 +13,7 @@ import {
     CurrentUser,
     CurrentQueryAuthorization,
 } from "@party-stack/ontology-backend/policy";
+import { usesActionState } from "@party-stack/ontology-spec";
 import { resolveType, userId, type UserId } from "@party-stack/ontology-spec/utils";
 import { contractId, moduleObjects } from "@party-stack/ontology-storage/module";
 import {
@@ -41,14 +42,14 @@ export const checkInstallation = Effect.fnUntraced(function* (
 ) {
     if (installedBy !== undefined) yield* attempt(() => userId(installedBy), "Invalid installer.");
     for (const entry of Object.values(manifest.implementation?.actionTypes ?? {})) {
-        if (entry.kind !== "operation" || entry.runAs === undefined) continue;
+        if (!usesActionState(entry) || entry.runAs === undefined) continue;
         if (!manifest.ontology.policy || !manifest.ontology.user)
             return yield* failure(
                 "InvalidConfiguration",
                 "Running as a service account requires a user and policy."
             );
         if (entry.runAs !== installedBy)
-            return yield* failure("Forbidden", "Install as the account that runs these operations.");
+            return yield* failure("Forbidden", "Install as the account that runs these actions.");
     }
     const objects = moduleObjects(manifest);
     if (objects.some((object) => object.target))
@@ -245,7 +246,7 @@ const activateSubscriptions = Effect.fn("Host.subscriptions")(function* (
     };
     const sign: SignRequest = (actionType, params) => {
         const handler = manifest.implementation?.actionTypes?.[actionType];
-        if (handler?.kind !== "operation" || handler.mode !== "effect" || handler.runAs === undefined)
+        if (!usesActionState(handler) || handler.mode !== "effect" || handler.runAs === undefined)
             return Effect.fail(failure("Forbidden", "Invalid credential action."));
         return outsideSession(
             sourceFor(handler.runAs).backend.applyAction({

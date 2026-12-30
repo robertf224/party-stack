@@ -2,7 +2,7 @@ import { egressRequest, egressResponse, egressUrl } from "@party-stack/ontology-
 import { egress, egressMethods, permitsEgress } from "@party-stack/ontology-spec";
 import { SourcedEgressReference } from "@party-stack/ontology-spec/effect";
 import { handleTypes } from "@party-stack/ontology-spec/utils";
-import { operationOwner, nodeOntology } from "@party-stack/ontology-storage/module";
+import { actionOwner, nodeOntology } from "@party-stack/ontology-storage/module";
 import { Effect, Schema, Scope } from "effect";
 import { failure, identity } from "./deployments.js";
 import { closeNativeSocket, guardSocket, socketChannel } from "./egressSocket.js";
@@ -77,8 +77,8 @@ export function approveEgress(graph: ReleaseGraph, network: Transport) {
                 if (impl.kind !== "owned") throw new TypeError("Signing requires an owned action.");
                 const { manifest } = graph.releases[impl.release]!;
                 if (
-                    operationOwner(manifest, signer).id !==
-                    operationOwner(manifest, { objectType: signer.objectType }).id
+                    actionOwner(manifest, signer).id !==
+                    actionOwner(manifest, { objectType: signer.objectType }).id
                 )
                     throw new TypeError("The signing action must belong to the source implementation.");
             }

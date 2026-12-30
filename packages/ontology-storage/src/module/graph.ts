@@ -1,4 +1,7 @@
 import {
+    usesActionState,
+    type InlineActionSource,
+    type ActionSource,
     fixedEgress,
     declaredEgress,
     egressMethods,
@@ -310,7 +313,7 @@ export function verifyGraph(input: unknown, expectedId?: string): ReleaseGraph {
                 const handler = manifest?.implementation.actionTypes?.[binding.authorization.actionType];
                 if (
                     !byRow ||
-                    handler?.kind !== "operation" ||
+                    !usesActionState(handler) ||
                     handler.mode !== "effect" ||
                     handler.runAs === undefined
                 )
@@ -561,11 +564,14 @@ export function build(
             const { functions, actionTypes, ...data } = source;
             const packaged = <A>(
                 kind: string,
-                record: Readonly<Record<string, A | ((...args: never[]) => unknown)>>
+                record: Readonly<Record<string, A | InlineActionSource | ((...args: never[]) => unknown)>>
             ) =>
                 Object.fromEntries(
                     Object.entries(record).map(([name, value]) => {
-                        if (typeof value === "function")
+                        if (
+                            typeof value === "function" ||
+                            (value && typeof value === "object" && "run" in value)
+                        )
                             throw new TypeError(
                                 "Bundle inline " + kind + " " + name + " before building a release."
                             );
@@ -575,7 +581,7 @@ export function build(
             bundle = buildModule({
                 ...data,
                 ...(functions && { functions: packaged("function", functions) }),
-                ...(actionTypes && { actionTypes: packaged("action", actionTypes) }),
+                ...(actionTypes && { actionTypes: packaged<ActionSource>("action", actionTypes) }),
                 ...(version !== undefined && { version }),
                 ...(imports && { imports }),
             });

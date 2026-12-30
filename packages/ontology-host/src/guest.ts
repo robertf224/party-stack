@@ -1,6 +1,7 @@
 /** Runs inside a fresh isolate. Host-side checks must still validate every
  * message. The guest can replace this entire module. */
 import { compileQuery, isTypedQuery } from "@party-stack/ontology-spec/query";
+export { guestAction } from "@party-stack/ontology-storage/module";
 import { Table } from "@party-stack/ontology-storage/tables";
 import { Effect, Scope, Stream, Schema } from "effect";
 import { frame, encodeFrame, decodeFrame } from "./socketFrame.js";

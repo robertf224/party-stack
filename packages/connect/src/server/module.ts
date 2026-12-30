@@ -1,7 +1,6 @@
 import {
     implementation,
     router,
-    operation,
     egress as route,
     onSchedule,
     projected,
@@ -502,11 +501,12 @@ export function connectModule<const Options extends ConnectModuleOptions>(option
         [...connectionActions, "configureOAuthSecret", ...(entries.length ? ["authorizeEgress"] : [])].map(
             (name) => [
                 name,
-                operation({
+                {
                     mode: atomicActions.has(name) || name === "configureOAuthSecret" ? "atomic" : "effect",
                     runAs: serviceUser,
                     javascript,
                     export: "run",
+                    ...(atomicActions.has(name) && { afterCommit: "cleanup" }),
                     ...(endpoints.length &&
                         ![
                             "expireCredentials",
@@ -515,7 +515,7 @@ export function connectModule<const Options extends ConnectModuleOptions>(option
                             "forgetApiKey",
                             "beginAuthorization",
                         ].includes(name) && { imports }),
-                }),
+                },
             ]
         )
     );

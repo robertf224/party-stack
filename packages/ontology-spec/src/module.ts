@@ -8,6 +8,7 @@ import {
     type DeclareObject,
     type CheckObjectGroups,
 } from "./subscriptions.js";
+import type { ActionTransaction, StateActionContext } from "./action.js";
 import type { TypedOntology } from "./author.js";
 import type { FunctionContext, OntologyClient, EffectOntologyClient } from "./client.js";
 import type { ModuleComposition, ModuleImports, PackagedModule } from "./composition.js";
@@ -111,44 +112,40 @@ export type FunctionSource =
           readonly export?: never;
       };
 
-/** A host import pins the operation and version. The resolved provider
- * determines whether it uses an owned transaction or its own commit boundary. */
-export interface OperationSource {
-    /** Atomic handlers commit with the caller's receipt. Effects can contact
-     * a granted service between short transactions. */
+/** JavaScript may return edits from a read-only snapshot, share the action's
+ * transaction, or perform external effects between short transactions. Only
+ * the last two modes can open state owned by their implementation. */
+export type ActionMode = "edits" | "atomic" | "effect";
+type StateAccess = {
     readonly mode: "atomic" | "effect";
-    /** Authenticate installation as this account. Its policy is evaluated
-     * independently from that of the caller who submits the action. */
+    /** Requires installation by this account. The caller and run-as
+     * account are independently authorized for the action. */
     readonly runAs?: string | number;
-    readonly javascript: string;
-    readonly export?: string;
     readonly egress?: readonly string[];
-}
-export type ActionSource = FunctionSource | ProgramSource | OperationSource;
-export type OperationBinding = {
-    readonly kind: "operation";
-    readonly mode: OperationSource["mode"];
-    readonly runAs?: string | number;
-    readonly artifact: string;
-    readonly export: string;
-    readonly egress?: readonly string[];
+    /** Named post-commit export for best-effort cleanup by an atomic action. */
+    readonly afterCommit?: string;
 };
-type OperationInput = Omit<OperationSource, "egress"> & { readonly imports?: Grants };
-/** The caller sees an ordinary action. The operation only owns the object
- * types of the implementation declaring that action. */
-export function operation<const O extends OperationInput>(handler: O): O {
-    return immutableDefinition(handler);
-}
+export type JavaScriptActionSource = StateAccess & { readonly javascript: string; readonly export?: string };
+export type ActionSource = FunctionSource | ProgramSource | JavaScriptActionSource;
 export type ActionBinding =
-    | OperationBinding
+    | ({ readonly kind: "javascript"; readonly artifact: string; readonly export: string } & (
+          | { readonly mode: "edits" }
+          | StateAccess
+      ))
     | { readonly kind: "external"; readonly external: string; readonly version: string }
-    | { readonly artifact: string; readonly export: string; readonly kind?: never }
     | {
           readonly artifact: string;
           readonly kind: "program";
           readonly activity: string;
           readonly export?: never;
       };
+
+export function usesActionState(
+    binding: ActionBinding | undefined
+): binding is Extract<ActionBinding, StateAccess> {
+    return binding?.kind === "javascript" && binding.mode !== "edits";
+}
+type ActionArtifact = Omit<JavaScriptActionSource, "egress"> & { readonly imports?: Grants };
 
 export interface OntologyImplementation<IR extends OntologyIR = OntologyIR> {
     readonly imports?: ModuleImports;
@@ -280,14 +277,56 @@ type Actions<IR extends OntologyIR> =
     IR extends TypedOntology<infer O extends OntologyDefinition>
         ? ActionTypes<O>
         : Readonly<Record<string, ActionSource>>;
-type ActionTypes<O extends OntologyDefinition> = {
+/** Use a bare function for snapshot reads and edits. Use an explicit mode
+ * when the handler needs a transaction or must contact another system. */
+type ActionTypes<O extends OntologyDefinition, G extends FunctionImports = {}> = {
     readonly [K in keyof O["actionTypes"]]?:
-        | ActionSource
-        | OperationInput
+        | FunctionSource
+        | ProgramSource
+        | ActionArtifact
+        | InlineAction<O, K, K extends keyof G ? G[K] : {}>
         | ActionHandlers<O>[K]
         | ProgramImplementation<O, O["actionTypes"][K]["parameters"], O["actionTypes"][K]["returnType"]>;
 };
+type InlineAction<O extends OntologyDefinition, K extends keyof O["actionTypes"], G> = {
+    readonly runAs?: string | number;
+} & (
+    | {
+          readonly mode: "effect";
+          readonly imports?: G & Grants;
+          readonly run: (
+              parameters: O["actionTypes"][K]["parameters"],
+              ctx: Omit<StateActionContext<O, keyof G & string>, "afterCommit">
+          ) => FunctionResult<O["actionTypes"][K]["returnType"]>;
+          readonly afterCommit?: never;
+      }
+    | {
+          readonly mode: "atomic";
+          readonly imports?: G & Grants;
+          readonly run: (
+              parameters: O["actionTypes"][K]["parameters"],
+              ctx: Omit<StateActionContext<O>, "env" | "waitFor">
+          ) => FunctionResult<O["actionTypes"][K]["returnType"]>;
+          /** Receives the value passed to ctx.afterCommit only after a successful commit. */
+          readonly afterCommit?: (
+              data: unknown,
+              ctx: Omit<
+                  StateActionContext<O, keyof G & string>,
+                  "afterCommit" | "waitFor" | "transaction"
+              > & {
+                  readonly transaction: <T>(
+                      read: (state: Pick<ActionTransaction<O>, "get" | "query">) => Promise<T>
+                  ) => Promise<T>;
+              }
+          ) => FunctionResult<void>;
+      }
+);
 
+/** Inline code is bundled into a JavaScript action before a release can be built. */
+export type InlineActionSource = Omit<StateAccess, "afterCommit"> & {
+    readonly run: (...args: never[]) => unknown;
+    readonly afterCommit?: (...args: never[]) => unknown;
+};
 type Grants = Readonly<Record<string, EgressBinding>>;
 type FunctionImports = Readonly<Record<string, unknown>>;
 type GrantNames<G extends FunctionImports> = { [K in keyof G]: readonly (keyof G[K] & string)[] };
@@ -331,17 +370,17 @@ type ImportsOf<M> = M extends { functions: infer F }
               : never;
       }
     : {};
-type OperationInputs<M> = M extends { actionTypes: infer A }
+type ActionImports<M> = M extends { actionTypes: infer A }
     ? {
           [K in keyof A]: A[K] extends { mode: string; imports: infer G extends Grants }
               ? keyof G & string
               : never;
       }[keyof A]
     : never;
-type DefinedModule<M> = ([OperationInputs<M>] extends [never]
+type DefinedModule<M> = ([ActionImports<M>] extends [never]
     ? {}
     : {
-          readonly bindings: Readonly<Record<OperationInputs<M>, EgressBinding>>;
+          readonly bindings: Readonly<Record<ActionImports<M>, EgressBinding>>;
       }) &
     (keyof ImportsOf<M> extends never
         ? {}
@@ -365,9 +404,11 @@ type DefinedModule<M> = ([OperationInputs<M>] extends [never]
                   ? {
                         [A in keyof M[K]]: M[K][A] extends { body: unknown }
                             ? ProgramSource
-                            : M[K][A] extends { mode: string; imports: Grants }
-                              ? OperationSource
-                              : M[K][A];
+                            : M[K][A] extends { run: CallableFunction; mode: string }
+                              ? Omit<M[K][A], "imports"> & { readonly egress?: readonly string[] }
+                              : M[K][A] extends { mode: string; imports: Grants }
+                                ? JavaScriptActionSource
+                                : M[K][A];
                     }
                   : M[K];
     };
@@ -399,8 +440,9 @@ export function implementation<
     const IR extends OntologyIR & { readonly Type?: OntologyDefinition },
     const I extends ModuleImports = {},
     const G extends FunctionImports = {},
+    const A extends FunctionImports = {},
     const M extends Omit<SourceModule<NoInfer<IR>, NoInfer<I>, NoInfer<G>>, "ontology" | "actionTypes"> & {
-        readonly actionTypes?: ActionTypes<NonNullable<IR["Type"]>>;
+        readonly actionTypes?: ActionTypes<NonNullable<IR["Type"]>, NoInfer<A>>;
     } = {},
 >(
     ontology: IR,
@@ -417,8 +459,14 @@ export function implementation<
                 | FunctionSource
                 | CallableFunction;
         };
-        readonly actionTypes?: ActionTypes<NonNullable<IR["Type"]>> &
-            Record<Exclude<keyof NonNullable<M["actionTypes"]>, keyof Actions<IR>>, never>;
+        readonly actionTypes?: ActionTypes<NonNullable<IR["Type"]>, NoInfer<A>> & {
+            [K in keyof A]:
+                | { readonly imports?: A[K] }
+                | FunctionSource
+                | ProgramSource
+                | CallableFunction
+                | { readonly body: unknown };
+        } & Record<Exclude<keyof NonNullable<M["actionTypes"]>, keyof Actions<IR>>, never>;
     } & M &
         Record<Exclude<keyof M, keyof SourceModule<IR>>, never>
 ): NoInfer<DefinedModule<M>> & { readonly ontology: IR };
@@ -455,9 +503,18 @@ export function implementation<IR extends OntologyIR>(
         actionTypes &&
         Object.fromEntries(
             Object.entries(actionTypes).map(([name, handler]) => {
-                if (handler && typeof handler === "object" && "mode" in handler && "imports" in handler) {
-                    const { imports, ...source } = handler;
-                    return [name, { ...source, egress: bind(imports as Grants) }];
+                if (handler && typeof handler === "object" && "mode" in handler) {
+                    if ("egress" in handler)
+                        throw new TypeError("Declare imports on the action that uses them.");
+                    if ("run" in handler && ("javascript" in handler || typeof handler.run !== "function"))
+                        throw new TypeError("Expected one JavaScript action implementation.");
+                    if (handler.afterCommit && handler.mode !== "atomic")
+                        throw new TypeError("Only atomic actions can schedule cleanup.");
+                    if ("imports" in handler) {
+                        const { imports, ...source } = handler;
+                        return [name, { ...source, egress: bind(imports as Grants) }];
+                    }
+                    return [name, handler];
                 }
                 if (!handler || typeof handler !== "object" || !("body" in handler)) return [name, handler];
                 const type = module.ontology.actionTypes.find((a) => a.name === name);

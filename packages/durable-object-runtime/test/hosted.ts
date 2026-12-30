@@ -1,6 +1,6 @@
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { providerEnvironment } from "@party-stack/ontology-host/projection";
-import { operationHandler } from "@party-stack/ontology-storage/module";
+import { guestAction } from "@party-stack/ontology-storage/module";
 import { workflowOntology } from "@party-stack/workflows";
 import { DurableObject } from "cloudflare:workers";
 import { Effect, Scope } from "effect";
@@ -87,7 +87,7 @@ export class HostedEgress extends DurableObject<unknown> {
                             loadJavaScript: () =>
                                 Effect.succeed({
                                     ...handler.functions,
-                                    record: operationHandler(async (_, ctx) => {
+                                    record: guestAction(async (_, ctx) => {
                                         if (ctx.env.directory) throw new Error("Unexpected function grant.");
                                         const response = await ctx.env.audit!.fetch("/audit", {
                                             method: "POST",

@@ -5,7 +5,13 @@ import { Effect } from "effect";
 import { build } from "esbuild";
 import { createJiti } from "jiti";
 import { Node, Project, SyntaxKind, VariableDeclarationKind } from "ts-morph";
-import type { ActionSource, FunctionSource, ModuleNode, ModuleBinding } from "@party-stack/ontology-spec";
+import type {
+    ActionSource,
+    FunctionSource,
+    ModuleNode,
+    ModuleBinding,
+    InlineActionSource,
+} from "@party-stack/ontology-spec";
 import type { SourceFile } from "ts-morph";
 
 // Resolve the literal backing a named/default module. Do not stringify runtime closures:
@@ -155,16 +161,34 @@ function entries(path: string, route: readonly string[]) {
         }
     };
     for (const record of [module, functions, actionTypes]) if (record) validateRecord(record);
-    const render = (name?: string, kind: "functions" | "actionTypes" = "functions") => {
+    const render = (
+        name?: string,
+        kind: "functions" | "actionTypes" = "functions",
+        action?: InlineActionSource
+    ) => {
         const property = (kind === "functions" ? functions : actionTypes)?.getProperties().find((p) => {
             if (!Node.isPropertyAssignment(p) && !Node.isShorthandPropertyAssignment(p)) return false;
             const key = p.getNameNode();
             return (Node.isStringLiteral(key) ? key.getLiteralText() : key.getText()) === name;
         });
         let root = name === undefined ? adapter : initializer(property);
-        if (kind === "functions" && root && Node.isObjectLiteralExpression(root)) {
-            validateRecord(root);
-            root = initializer(root.getProperty("run"));
+        let cleanup: Node | undefined;
+        if (action || (kind === "functions" && root && Node.isObjectLiteralExpression(root))) {
+            const declaration = literal(source, root);
+            validateRecord(declaration);
+            root = initializer(declaration.getProperty("run"));
+            if (action?.afterCommit) {
+                cleanup = initializer(declaration.getProperty("afterCommit"));
+                if (
+                    !cleanup ||
+                    !(
+                        Node.isIdentifier(cleanup) ||
+                        Node.isArrowFunction(cleanup) ||
+                        Node.isFunctionExpression(cleanup)
+                    )
+                )
+                    throw new Error("Use an inline arrow or a named handler for afterCommit.");
+            }
         }
         if (
             !root ||
@@ -242,10 +266,19 @@ function entries(path: string, route: readonly string[]) {
             node.forEachDescendant(visit);
         };
         inspect(root);
+        let extra = "";
+        if (cleanup) {
+            inspect(cleanup);
+            // Do not shadow any lexical import referenced by either handler.
+            let alias = "__partyCleanup";
+            while (source.getFullText().includes(alias)) alias += "_";
+            extra =
+                "const " + alias + "=(" + cleanup.getText() + "); export { " + alias + " as afterCommit };";
+        }
         return [...captures]
             .sort(([a], [b]) => a - b)
             .map(([, code]) => code)
-            .concat("export default (" + root.getText() + ");")
+            .concat("export default (" + root.getText() + ");", extra)
             .join("\n");
     };
     return { path, render };
@@ -300,7 +333,7 @@ const packageNode = Effect.fnUntraced(function* (
         input = { ...input, bindings };
     }
     let select: ReturnType<typeof entries> | undefined;
-    const bundle = (name?: string, kind?: "functions" | "actionTypes") =>
+    const bundle = (name?: string, kind?: "functions" | "actionTypes", action?: InlineActionSource) =>
         Effect.tryPromise({
             catch: buildError,
             try: async () => {
@@ -308,7 +341,7 @@ const packageNode = Effect.fnUntraced(function* (
                 const { path } = select;
                 const result = await build({
                     stdin: {
-                        contents: select.render(name, kind),
+                        contents: select.render(name, kind, action),
                         sourcefile: basename(path),
                         loader: "ts",
                         resolveDir: dirname(path),
@@ -342,10 +375,17 @@ const packageNode = Effect.fnUntraced(function* (
         if (!entries) continue;
         const sources: Record<string, FunctionSource | ActionSource> = Object.create(null);
         for (const [name, value] of Object.entries(entries)) {
-            sources[name] =
-                typeof value === "function"
-                    ? { javascript: yield* bundle(name, kind), export: "default" }
-                    : value;
+            if (typeof value === "function")
+                sources[name] = { javascript: yield* bundle(name, kind), export: "default" };
+            else if ("run" in value) {
+                const { run: _, afterCommit, ...settings } = value;
+                sources[name] = {
+                    ...settings,
+                    javascript: yield* bundle(name, kind, value),
+                    export: "default",
+                    ...(afterCommit && { afterCommit: "afterCommit" }),
+                };
+            } else sources[name] = value;
         }
         compiled[kind] = sources;
     }

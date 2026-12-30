@@ -1,3 +1,4 @@
+import { usesActionState } from "@party-stack/ontology-spec";
 import {
     SubscriptionDefinitionSchema,
     compileEffectStruct,
@@ -168,7 +169,7 @@ export function planObjectAction(
                 !declared ||
                 implementation?.kind === "program" ||
                 implementation?.kind === "external" ||
-                implementation?.kind === "operation"
+                usesActionState(implementation)
             )
                 continue;
             // An opaque implementation explicitly opted into the lifecycle.

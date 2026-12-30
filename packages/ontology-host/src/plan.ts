@@ -1,7 +1,13 @@
-import { immutableDefinition, declaredEgress, type FunctionEgress } from "@party-stack/ontology-spec";
+import {
+    immutableDefinition,
+    declaredEgress,
+    type FunctionEgress,
+    type ActionBinding,
+    usesActionState,
+} from "@party-stack/ontology-spec";
 import {
     moduleSubscriptions,
-    operationOwner,
+    actionOwner,
     nodeOntology,
     type ReleaseGraph,
     type ReleaseNode,
@@ -30,15 +36,8 @@ export interface PlannedModule {
     readonly history?: OwnedHistory;
     readonly egress?: ReleaseNode["egress"];
     readonly functionEgress?: FunctionEgress;
-    readonly operations?: readonly {
-        readonly actionType: string;
-        readonly mode: "atomic" | "effect";
-        readonly artifact: string;
-        readonly export: string;
-        readonly owner: string;
-        readonly runAs?: string | number;
-        readonly egress: readonly string[];
-    }[];
+    /** The same binding as the release, plus the resolved private state owner. */
+    readonly actionTypes?: Readonly<Record<string, ActionBinding & { readonly owner?: string }>>;
     readonly revision?: string;
     readonly subscriptions?: readonly {
         readonly objectType: string;
@@ -46,7 +45,6 @@ export interface PlannedModule {
         readonly property: string;
         readonly kind: "onEnter" | "onChange" | "onExit" | "onSchedule";
     }[];
-    readonly deferredActions?: readonly string[];
     readonly imports: Readonly<
         Record<string, { readonly node: string; readonly via: "reference" | "import" | "lexical" }>
     >;
@@ -94,27 +92,20 @@ export function describePlan(
         const manifest = impl.kind === "owned" ? source.releases[impl.release]!.manifest : undefined;
         const permissions = manifest ? declaredEgress(manifest.implementation.functions) : {};
         const rules = manifest ? moduleSubscriptions(manifest) : [];
-        const operations = manifest
-            ? Object.entries(manifest.implementation.actionTypes ?? {}).flatMap(([actionType, binding]) => {
-                  if (binding.kind !== "operation") return [];
-                  const { kind: _, ...spec } = binding;
-                  return [
-                      {
-                          actionType,
-                          ...spec,
-                          egress: binding.egress ?? [],
-                          owner: operationOwner(manifest, { actionType }).id,
-                      },
-                  ];
-              })
-            : [];
-        const deferredActions = Object.entries(manifest?.implementation.actionTypes ?? {})
-            .filter(([, action]) => action.kind === "program")
-            .map(([name]) => name)
-            .sort();
+        const actions = manifest?.implementation.actionTypes;
+        const actionTypes =
+            manifest &&
+            actions &&
+            Object.fromEntries(
+                Object.entries(actions).map(([actionType, binding]) => [
+                    actionType,
+                    usesActionState(binding)
+                        ? { ...binding, owner: actionOwner(manifest, { actionType }).id }
+                        : binding,
+                ])
+            );
         nodes.push({
-            ...(operations.length && { operations }),
-            ...(deferredActions.length > 0 && { deferredActions }),
+            ...(actionTypes && { actionTypes }),
             ...(rules.length && {
                 subscriptions: rules.map(({ definition, ...slot }) => ({ ...slot, kind: definition.kind })),
             }),

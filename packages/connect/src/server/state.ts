@@ -2,16 +2,16 @@ import { Context, Effect, Exit, Schema } from "effect";
 import { connectError, type ConnectError } from "../core/errors.js";
 import type { ConnectCredentialValues } from "../core/oauthAuthority.js";
 import type { ConnectStore, Records } from "../core/store.js";
+import type { StateActionContext, ActionTransaction } from "@party-stack/ontology-spec";
 import type { Encrypted } from "@party-stack/ontology-spec/values";
-import type { OperationState, OperationContext } from "@party-stack/ontology-storage/module";
 
 const storage = () => connectError("Storage", "Credential storage is unavailable.", true);
-const Current = Context.Reference<OperationState | undefined>("@party-stack/connect/decision", {
+const Current = Context.Reference<ActionTransaction | undefined>("@party-stack/connect/decision", {
     defaultValue: () => undefined,
 });
 /** Nested decisions join their caller. Complete the guest Effect before
  * committing its edits. A rejected or interrupted body must discard them. */
-function storeFor(ctx: OperationContext): ConnectStore {
+function storeFor(ctx: StateActionContext): ConnectStore {
     const transaction = <A, E, R>(body: Effect.Effect<A, E, R>): Effect.Effect<A, E | ConnectError, R> =>
         Effect.gen(function* () {
             if (yield* Current) return yield* body;
@@ -33,7 +33,7 @@ function storeFor(ctx: OperationContext): ConnectStore {
             if (Exit.isFailure(result)) return yield* Effect.failCause(result.cause);
             return result.value;
         });
-    const use = <A>(run: (tx: OperationState) => Promise<A>) =>
+    const use = <A>(run: (tx: ActionTransaction) => Promise<A>) =>
         transaction(
             Effect.gen(function* () {
                 const tx = yield* Current;
@@ -51,7 +51,7 @@ function storeFor(ctx: OperationContext): ConnectStore {
         delete: (name, id) => use((tx) => tx.delete(name, id)),
     };
 }
-export function state(ctx: OperationContext) {
+export function state(ctx: StateActionContext) {
     const values: ConnectCredentialValues = {
         encrypt: <A, I>(schema: Schema.Codec<A, I>, value: A) =>
             Schema.encodeEffect(schema)(value).pipe(

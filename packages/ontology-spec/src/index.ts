@@ -3,6 +3,7 @@ export * from "./definition.js";
 export * from "./lenses.js";
 export * from "./records.js";
 export * from "./module.js";
+export * from "./action.js";
 export * from "./router.js";
 export * from "./deliveryProgram.js";
 export * from "./delivery.js";
@@ -28,7 +29,7 @@ export { componentSchema } from "./combine.js";
 export {
     egress,
     egressMethods,
-    operationEgress,
+    actionEgress,
     declaredEgress,
     fixedEgress,
     restrictEgress,

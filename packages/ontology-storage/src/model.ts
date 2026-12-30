@@ -1,21 +1,20 @@
 import { decodeValue, encodeValue } from "./storage/values.js";
-import type { Expression } from "@party-stack/ontology-spec";
+import type {
+    Expression,
+    RowKey,
+    RowField,
+    RowScalar,
+    RowCursor,
+    RowOrder,
+    RowQuery,
+} from "@party-stack/ontology-spec";
 
-export type Key = string | number;
-export type Scalar =
-    | string
-    | number
-    | bigint
-    | boolean
-    | Date
-    | null
-    | undefined
-    | { readonly [Symbol.toStringTag]: "Temporal.Instant" | "Temporal.PlainDate"; toString(): string };
-/** Explicit reference; scalar literals never become field names based on position. */
-export interface Field {
-    readonly _tag: "Field";
-    readonly path: readonly string[];
-}
+export type Key = RowKey;
+export type Field = RowField;
+export type Scalar = RowScalar;
+export type Cursor = RowCursor;
+export type Order = RowOrder;
+export type Query = RowQuery;
 export interface Row<A> {
     readonly key: Key;
     readonly value: A;
@@ -45,24 +44,6 @@ export const rowBinding = "row";
 export type Filter = Expression;
 /** A builder operand: a field reference, a scalar literal or a filter expression. */
 export type Operand = Field | Scalar | Expression;
-export interface Order {
-    readonly field: Field;
-    readonly direction?: "asc" | "desc";
-    /** Explicit nullish placement groups null and undefined as equal ordering values. */
-    readonly nulls?: "first" | "last";
-}
-export interface Cursor {
-    readonly values: readonly Scalar[];
-    readonly key: Key;
-}
-export interface Query {
-    readonly where?: Filter;
-    readonly orderBy?: readonly Order[];
-    readonly limit?: number;
-    readonly offset?: number;
-    /** Exclusive keyset cursor in the query's complete sort order. */
-    readonly after?: Cursor;
-}
 /** One object type's rows, filtered, grouped and reduced. Expressions read the storage row
  * binding; other operands are literals. Each measure is an aggregate expression (count, sum,
  * avg, min, max or percentile) whose arguments read the row. */

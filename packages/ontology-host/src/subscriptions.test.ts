@@ -380,7 +380,7 @@ it.effect("a manual submission is authorized and deduplicated before work starts
         const host = yield* authenticatedHost();
         const plan = yield* host.plan("manual", input, installer);
         expect(plan.nodes[0]?.subscriptions).toBeUndefined();
-        expect(plan.nodes[0]?.deferredActions).toEqual(["schedule"]);
+        expect(plan.nodes[0]?.actionTypes?.schedule?.kind).toBe("program");
         yield* host.deploy(plan, installer);
         const binding = yield* host.bind("manual", ontology);
         const { backend } = yield* binding.get({ user: "editor" });

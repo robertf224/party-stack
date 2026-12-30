@@ -3,7 +3,9 @@ import {
     analyzeDelivery,
     validateActivityReceiver,
     declaredEgress,
-    operationEgress,
+    actionEgress,
+    usesActionState,
+    type JavaScriptActionSource,
     exportedOntology,
     functionId,
     immutableDefinition,
@@ -25,7 +27,7 @@ import { fingerprint, frozenData } from "./identity.js";
 import { moduleIdentity } from "./layout.js";
 import { revisionOf } from "./migration.js";
 import { canonicalObjects } from "./objects.js";
-import { operationOwner } from "./operation.js";
+import { actionOwner } from "./operation.js";
 import { compileUpgradePlan } from "./plan.js";
 import type {
     ModuleContract,
@@ -68,19 +70,39 @@ const external = Schema.Struct({ external: text, version: text });
 const uses = Schema.Array(text);
 const egress = Schema.optional(uses);
 const runAs = Schema.optional(Schema.Union([text, Schema.Int]));
-const mode = Schema.Literals(["atomic", "effect"]);
+const stateAccess = {
+    mode: Schema.Literals(["atomic", "effect"]),
+    runAs,
+    egress,
+    afterCommit: Schema.optional(text),
+};
 const source = Schema.Struct({ javascript: text, export: Schema.optional(text) });
+function checkStateAccess(
+    manifest: Parameters<typeof actionOwner>[0],
+    actionType: string,
+    action: Pick<JavaScriptActionSource, "mode" | "afterCommit" | "egress">
+) {
+    actionOwner(manifest, { actionType });
+    if (action.mode === "effect" && action.afterCommit)
+        throw new TypeError("Only atomic actions can schedule cleanup.");
+    if (action.mode === "atomic" && !action.afterCommit && action.egress?.length)
+        throw new TypeError("An atomic action can only import egress for post-commit cleanup.");
+}
+
 const actions = Schema.Record(
     Schema.String,
     Schema.Union([
-        Schema.Struct({ artifact: text, export: text }),
+        Schema.Struct({
+            kind: Schema.Literal("javascript"),
+            mode: Schema.Literal("edits"),
+            artifact: text,
+            export: text,
+        }),
         Schema.Struct({
             artifact: text,
             export: text,
-            kind: Schema.Literal("operation"),
-            mode,
-            runAs,
-            egress,
+            kind: Schema.Literal("javascript"),
+            ...stateAccess,
         }),
         Schema.Struct({ artifact: text, activity: text, kind: Schema.Literal("program") }),
         Schema.Struct({ ...external.fields, kind: Schema.Literal("external") }),
@@ -270,7 +292,7 @@ const moduleSchema = Schema.Struct({
             Schema.Union([
                 source,
                 external,
-                Schema.Struct({ ...source.fields, mode, runAs, egress }),
+                Schema.Struct({ ...source.fields, ...stateAccess }),
                 Schema.Struct({ activity, ...entry.fields }),
             ])
         )
@@ -449,7 +471,7 @@ export function buildModule<IR extends OntologyIR>(input: OntologyImplementation
     const objects = canonicalObjects(module);
     const sources = module.functions ?? {};
     validateEgress(ontology, module.imports, module.egress ?? {});
-    validateEgress(ontology, module.imports, operationEgress(module.actionTypes), true);
+    validateEgress(ontology, module.imports, actionEgress(module.actionTypes), true);
     requireKeys(named(ontology.functions, "functions").names, Object.keys(sources), "function");
     const bindings = new Map<string, FunctionBinding>();
     const artifacts = new Map<string, string>();
@@ -506,12 +528,13 @@ export function buildModule<IR extends OntologyIR>(input: OntologyImplementation
                 ];
             const artifact = addSource(handler.javascript);
             if ("mode" in handler) {
-                operationOwner({ ontology, components: module.components }, { actionType: name });
+                checkStateAccess({ ontology, components: module.components }, name, handler);
                 return [
                     name,
                     {
-                        kind: "operation" as const,
+                        kind: "javascript" as const,
                         mode: handler.mode,
+                        ...(handler.afterCommit && { afterCommit: handler.afterCommit }),
                         ...(handler.runAs !== undefined && { runAs: handler.runAs }),
                         artifact,
                         export: handler.export ?? name,
@@ -519,7 +542,15 @@ export function buildModule<IR extends OntologyIR>(input: OntologyImplementation
                     },
                 ];
             }
-            return [name, { artifact, export: handler.export ?? name }];
+            return [
+                name,
+                {
+                    kind: "javascript" as const,
+                    mode: "edits" as const,
+                    artifact,
+                    export: handler.export ?? name,
+                },
+            ];
         })
     );
     checkEntries(ontology, entries);
@@ -596,11 +627,11 @@ export function verifyRelease(value: unknown, expectedId?: string): ModuleReleas
             throw new TypeError("Function version mismatch for " + fn.name + ".");
     }
     const actions = manifest.implementation.actionTypes;
-    validateEgress(manifest.ontology, manifest.imports, operationEgress(actions), true);
+    validateEgress(manifest.ontology, manifest.imports, actionEgress(actions), true);
     const entries = new Map<string, ProgramSource>();
     for (const [name, binding] of Object.entries(actions ?? {})) {
         if ("external" in binding) continue;
-        if ("kind" in binding && binding.kind === "operation") operationOwner(manifest, { actionType: name });
+        if (usesActionState(binding)) checkStateAccess(manifest, name, binding);
         if (
             !Object.hasOwn(artifacts, binding.artifact) ||
             (!referenced.has(binding.artifact) &&
