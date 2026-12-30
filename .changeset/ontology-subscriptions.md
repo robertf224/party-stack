@@ -12,6 +12,7 @@
 "@party-stack/ontology-replica": minor
 "@party-stack/connect": minor
 "@party-stack/salesforce-ontology": minor
+"@party-stack/salesforce-client": minor
 "@party-stack/build-config": patch
 "@party-stack/sql-ontology-storage": patch
 "@party-stack/runtime": minor
@@ -46,10 +47,16 @@ Declare implementations with `implementation(ontology, { functions, actionTypes 
 
 Export portable HTTP routes with `router`. Mount authenticated views through `@party-stack/ontology-server/http`. Hosted Connect exports `http` for its OAuth callback. Use `installations(host)` to review and install published releases under the authenticated request.
 
-Set `outbox.concurrency` on a replica to overlap independent actions. The default stays serial. Use `objectAccess: [{ objectType, parameter }]` on an idempotent action binding to describe every object it can read or write. Omit the parameter to reserve the entire type. Owned backends infer this for direct object programs. Replicas share six request slots per backend for finite reads and writes. Set `requestBudget: requestBudget(4)` on the backend to change this, or reuse one budget across bindings. Local caches and replica servers use their own slots while waiting for an upstream read. A write forwarded through a cache still waits for the origin slot before its timeout starts. An already admitted action can commit even if a sibling fails. Replicas persist individual receipts, reconcile their predictions together and refresh stale committed delivery frames after a read-back.
+Set `outbox.maxConcurrentActions` on a replica to overlap independent actions. The default stays serial. Idempotent action bindings can declare `access: { reads, writes }`. Each entry has an `objectType` and an optional `key` expression over the input parameters. Omitting the key covers the whole type. Owned backends infer these accesses for supported programs. The outbox adds local prediction dependencies. Reads can overlap, and writes wait for earlier readers and writers of the same key. Set `maxConcurrentRequests` on the backend to limit finite requests across callers. The default on `makeOntologyBackend` is six. Use one `requestBudget` to share a transport across multiple backends.
 
 Owned views and workflow waits can share incremental state across equivalent read grants. Each delivery retains its own user, approval and progress.
 
 Use schema types in module imports and exports. An installer can read `module(...).ir`, check field values with `checkModuleInputs`, and inspect a packaged implementation with `releaseInterface`. `egress("https://example.com/api")` grants GET under that path on an approved platform. Durable Object endpoints now accept grants used only by action types.
 
-Open one `makeFoundryAdapter` per connection and authorization scope. Use a structured `makeInstancePool` address with the verified user, sourced grant and target ontology. Its dynamic definition and backend factory share a request budget and demand-driven WebSocket. A hosted Connect service can sign WebSocket subprotocols. Use `workerWebSocket()` on Workers. Isolated functions and adapters can use the same scoped message channel as trusted code. Each consumed stream item renews the callback budget. Pending calls, response bodies and open handles remain bounded.
+Open one `makeFoundryAdapter` per connection and authorization scope. Hosted parameterized adapters share activations within that scope. Its dynamic definition and backend factory share a request budget and demand-driven WebSocket. A hosted Connect service can sign WebSocket subprotocols. Use `workerWebSocket()` on Workers. Isolated functions and adapters can use the same scoped message channel as trusted code. Each consumed stream item renews the callback budget. Pending calls, response bodies and open handles remain bounded.
+
+Use `instantiate(adapter, inputs)` in an action to issue an ontology reference with checked runtime inputs. The host rechecks the stored reference and its grants, and can discover an account-specific schema on first open. Use `http` to forward requests and approve WebSocket upgrades from an action implementation. Connect owns signing and renewal. Inbound routes map request fields to ordinary action or function parameters.
+
+Use `once` for a single scheduled or query-triggered delivery. Durable action programs can branch with `when` and commit local edits and a continuation together with `atomic`. Programs and single deliveries use the same durable execution graph.
+
+Use `makeSalesforceAdapter` from `@party-stack/salesforce-ontology/connect` to share one connection across metadata discovery and data access. Discovery reuses each sObject describe within a read. The Salesforce client reports failed or incomplete Composite batches. Missing or hidden actions can still be absent.

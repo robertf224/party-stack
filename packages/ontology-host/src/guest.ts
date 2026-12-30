@@ -1,5 +1,7 @@
 /** Runs inside a fresh isolate. Host-side checks must still validate every
  * message. The guest can replace this entire module. */
+import { objectDocument } from "@party-stack/ontology-backend/query";
+import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { compileQuery, isTypedQuery } from "@party-stack/ontology-spec/query";
 export { guestAction } from "@party-stack/ontology-storage/module";
 import { Table } from "@party-stack/ontology-storage/tables";
@@ -53,8 +55,7 @@ function bridge(body: string, dispatch: Callback) {
         ontology: OntologyIR;
         parameters: Values;
         operation:
-            | { kind: "discover" }
-            | { kind: "watches"; documents: QueryDocument[] }
+            | { kind: "open"; dynamic: boolean }
             | { kind: "watch" }
             | { kind: "query"; document: QueryDocument; options?: Values }
             | { kind: "action"; invocation: Parameters<OntologyBackendService["applyAction"]>[0] }
@@ -183,15 +184,23 @@ export function guestAdapter(handler: Run) {
             Effect.scoped(
                 Effect.gen(function* () {
                     const source = yield* create(adapter);
-                    if (operation.kind === "discover")
-                        return wire.encode(yield* discover(source, adapter.ontology.id!));
+                    if (operation.kind === "open") {
+                        // Discover and probe once in the same guest activation.
+                        // Opening a watch remains a separate scoped operation.
+                        const ir = operation.dynamic
+                            ? yield* discover(source, adapter.ontology.id!)
+                            : adapter.ontology;
+                        const backend = yield* backendFor(source, ir);
+                        return wire.encode({
+                            ...(operation.dynamic && { definition: ir }),
+                            maxConcurrentRequests: backend.requestBudget?.concurrency,
+                            watches: ir.objectTypes.map(
+                                ({ name }) => !!backend.watch?.(objectDocument(objectSubset(name)))
+                            ),
+                        });
+                    }
                     const backend = yield* backendFor(source, adapter.ontology);
                     switch (operation.kind) {
-                        case "watches":
-                            // Probe only. Acquiring the registration is a separate scoped effect.
-                            return wire.encode(
-                                operation.documents.map((doc) => backend.watch?.(doc) !== undefined)
-                            );
                         case "query":
                             return wire.encode(yield* backend.query(operation.document, operation.options));
                         case "action":

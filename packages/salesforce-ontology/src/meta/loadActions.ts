@@ -8,6 +8,7 @@ import {
     convertSalesforceMetaStandardActionType,
 } from "./convertMetaActionType.js";
 import { matchesMetaNameQuery } from "./convertMetaLoadSubsetOptions.js";
+import { describeActions } from "./loadEntities.js";
 import { synthesizeSalesforceCrudActionTypes } from "./synthesizeCrudActionTypes.js";
 import type { SalesforceCrudActionTypeSelection } from "../crud.js";
 import type { MetaNameQuery } from "./convertMetaLoadSubsetOptions.js";
@@ -26,54 +27,6 @@ export interface ActionTypeLoadOptions {
     standardActionTypeNames?: string[];
     crudActionTypes?: readonly SalesforceCrudActionTypeSelection[];
 }
-
-type Describes = ReadonlyArray<SalesforceInvocableActionDescribe | undefined>;
-
-/** Describe actions one at a time, skipping ones this user can't see, such as flows that aren't autolaunched. */
-const describeEach = (
-    client: SalesforceClientService,
-    kind: "flow" | "standard",
-    names: readonly string[]
-): Effect.Effect<Describes> =>
-    Effect.forEach(
-        names,
-        (name) =>
-            (kind === "flow" ? client.describeFlowAction(name) : client.describeStandardAction(name)).pipe(
-                Effect.orElseSucceed(() => undefined)
-            ),
-        { concurrency: "unbounded" }
-    );
-
-/** Describe flows and standard actions in Composite Batch requests, or one at a time where Composite isn't available. */
-const loadSelectedActionDescribes = (
-    client: SalesforceClientService,
-    flowNames: readonly string[],
-    standardNames: readonly string[]
-): Effect.Effect<readonly [Describes, Describes]> =>
-    flowNames.length === 0 && standardNames.length === 0
-        ? Effect.succeed([[], []] as const)
-        : client
-              .describeInvocableActions([
-                  ...flowNames.map((apiName) => ({ kind: "flow" as const, apiName })),
-                  ...standardNames.map((apiName) => ({ kind: "standard" as const, apiName })),
-              ])
-              .pipe(
-                  Effect.map(
-                      (combined) =>
-                          [combined.slice(0, flowNames.length), combined.slice(flowNames.length)] as const
-                  ),
-                  Effect.catch(() =>
-                      Effect.all(
-                          [
-                              describeEach(client, "flow", flowNames),
-                              describeEach(client, "standard", standardNames),
-                          ],
-                          {
-                              concurrency: "unbounded",
-                          }
-                      )
-                  )
-              );
 
 export const loadSalesforceActionTypes = Effect.fnUntraced(function* (
     opts: ActionTypeLoadOptions,
@@ -146,11 +99,12 @@ export const loadSalesforceActionTypes = Effect.fnUntraced(function* (
     const standardNames = selectedCandidates
         .filter((candidate) => candidate.kind === "standard")
         .map((candidate) => candidate.name);
-    const [describes, rawStandardDescribes] = yield* loadSelectedActionDescribes(
-        opts.client,
-        names,
-        standardNames
-    );
+    const combined = yield* describeActions(opts.client, [
+        ...names.map((apiName) => ({ kind: "flow" as const, apiName })),
+        ...standardNames.map((apiName) => ({ kind: "standard" as const, apiName })),
+    ]);
+    const describes = combined.slice(0, names.length);
+    const rawStandardDescribes = combined.slice(names.length);
     const standardDescribes = rawStandardDescribes.filter(
         (describe): describe is SalesforceInvocableActionDescribe =>
             Boolean(describe) &&

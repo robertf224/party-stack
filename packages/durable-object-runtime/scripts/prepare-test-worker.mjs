@@ -11,9 +11,6 @@ import { Effect } from "effect";
 
 const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 await mkdir(resolve(packageRoot, "temp"), { recursive: true });
-const connection = await Effect.runPromise(bundleDeployment(resolve(packageRoot, "test/isolatedFoundry.ts")));
-if (!("nodes" in connection)) throw new Error("Expected a connection graph.");
-await writeFile(resolve(packageRoot, "temp/upstream.graph"), encodeGraph(connection));
 const builtins = new Set(builtinModules);
 // Alchemy's normal runtime compiler removes its deployment-only dependency graph.
 // Vitest's unbundled module runner otherwise tries to execute that graph in workerd.
@@ -48,6 +45,8 @@ for (const [entry, name] of [
     ["isolatedFixture", "isolated"],
     ["isolatedDirectory", "directory"],
     ["isolatedCatalog", "catalog"],
+    ["isolatedFoundry", "upstream"],
+    ["isolatedSalesforce", "salesforce"],
 ]) {
     const graph = await Effect.runPromise(bundleDeployment(resolve(packageRoot, "test/" + entry + ".ts")));
     if (!("nodes" in graph)) throw new Error("Expected a deployment graph.");

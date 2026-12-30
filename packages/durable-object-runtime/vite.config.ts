@@ -37,7 +37,12 @@ export default defineLibraryConfig(
         // comparing both recursive config types can exceed TypeScript's depth limit.
         plugins: [
             cloudflareTest({
-                miniflare: { textBlobBindings: { CONNECTION_GRAPH: "./temp/upstream.graph" } },
+                miniflare: {
+                    textBlobBindings: {
+                        CONNECTION_GRAPH: "./temp/upstream.graph",
+                        SALESFORCE_GRAPH: "./temp/salesforce.graph",
+                    },
+                },
                 wrangler: {
                     configPath: "./wrangler.jsonc",
                 },

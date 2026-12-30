@@ -52,6 +52,7 @@
         "@party-stack/foundry-ontology": "workspace:*",
         "@party-stack/ontology": "workspace:*",
         "@party-stack/ontology-replica": "workspace:*",
+        "@party-stack/salesforce-ontology": "workspace:*",
         "@party-stack/workflows": "workspace:*",
         "alchemy": "^2.0.0-beta.87",
         "esbuild": "^0.28.1",

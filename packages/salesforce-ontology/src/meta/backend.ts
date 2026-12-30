@@ -1,8 +1,8 @@
-import { makeOntologyBackend } from "@party-stack/ontology-backend";
+import { makeOntologyBackend, queryHandler } from "@party-stack/ontology-backend";
 import { BackendError, type OntologyBackendService } from "@party-stack/ontology-backend";
 import { compileObjectSubset, objectSubset } from "@party-stack/ontology-backend/subset";
 import metaOntology from "@party-stack/ontology-spec/meta";
-import { Effect, Redacted, Schema } from "effect";
+import { Cache, Context, Effect, Redacted, Schema } from "effect";
 import { toBackendError } from "../salesforceErrors.js";
 import { convertSalesforceMetaLinkTypes } from "./convertMetaLinkType.js";
 import { convertStorageMetaNameQuery } from "./convertMetaLoadSubsetOptions.js";
@@ -31,8 +31,31 @@ export interface SalesforceMetadataBackendOptions {
 
 import type { ObjectSubset } from "@party-stack/ontology-spec/query/ir";
 
+// A metadata document can read one describe through several projections
+// (object fields, links and synthesized actions). Share their result only
+// within this read. A later query must observe changed data or permissions.
+const describing = Context.Reference<SalesforceClientService | undefined>(
+    "@party-stack/salesforce-ontology/Describing",
+    { defaultValue: () => undefined }
+);
+const withDescribes = <A>(client: SalesforceClientService, run: Effect.Effect<A, BackendError>) =>
+    Effect.gen(function* () {
+        const objects = yield* Cache.make({
+            capacity: Infinity,
+            lookup: (name: string) => client.describeSObject(name),
+        });
+        const describeGlobal = yield* Effect.cached(client.describeGlobal);
+        return yield* Effect.provideService(run, describing, {
+            ...client,
+            describeGlobal,
+            describeSObject: (name) => Cache.get(objects, name),
+        });
+    });
+
 export function makeSalesforceMetadataBackend(
-    options: SalesforceMetadataBackendOptions
+    options: SalesforceMetadataBackendOptions & {
+        requestBudget?: import("@party-stack/ontology-backend").RequestBudget;
+    }
 ): OntologyBackendService {
     const unsupported = (operation: string) =>
         Effect.fail(
@@ -43,8 +66,9 @@ export function makeSalesforceMetadataBackend(
                 retryable: false,
             })
         );
-    return makeOntologyBackend({
+    const backend = makeOntologyBackend({
         ir: metaOntology,
+        requestBudget: options.requestBudget,
         name: "salesforce-metadata",
         sourceId: `salesforce-metadata:${options.client.instanceUrl}`,
         supportsIdempotency: false,
@@ -67,13 +91,14 @@ export function makeSalesforceMetadataBackend(
                     fulfilledSubset: objectSubset("Ontology"),
                 };
             const values: ReadonlyArray<unknown> = yield* Effect.gen(function* () {
-                const client = options.client;
+                const client = (yield* describing) ?? options.client;
                 const query = convertStorageMetaNameQuery(subset.query);
                 if (subset.objectType === "ValueType") return [];
                 // Windowing belongs after full predicate evaluation, never before residual filtering.
                 if (subset.objectType === "ActionType")
-                    return yield* loadSalesforceActionTypes(options, query);
-                if (subset.objectType === "Function") return yield* loadSalesforceFunctions(options, query);
+                    return yield* loadSalesforceActionTypes({ ...options, client }, query);
+                if (subset.objectType === "Function")
+                    return yield* loadSalesforceFunctions({ ...options, client }, query);
                 const allowlist = options.objectTypeNames ? new Set(options.objectTypeNames) : undefined;
                 const names =
                     subset.objectType === "ObjectType" && query.type === "getBatch"
@@ -123,4 +148,12 @@ export function makeSalesforceMetadataBackend(
             };
         }),
     });
+    return {
+        ...backend,
+        query: queryHandler(
+            (doc, opts) => withDescribes(options.client, backend.query(doc, opts)),
+            (subset, opts) =>
+                backend.query(subset, opts).pipe(Effect.provideService(describing, options.client))
+        ),
+    };
 }

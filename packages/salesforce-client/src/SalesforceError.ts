@@ -48,3 +48,16 @@ export class SalesforceError extends Schema.TaggedError<SalesforceError>()("Sale
         return `${this.operation}: ${this.reason.message}`;
     }
 }
+
+/** A describe request can race a deletion or loss of access to one
+ * resource. A general permission or authentication failure is different. */
+export function isMissingDescription({ reason }: SalesforceError) {
+    return (
+        reason._tag === "ApiError" &&
+        (reason.status === 404 ||
+            (reason.status === 400 && reason.errorCode === "INVALID_TYPE") ||
+            (reason.status === 403 &&
+                (reason.errorCode === "INSUFFICIENT_ACCESS" ||
+                    reason.errorCode === "INSUFFICIENT_ACCESS_OR_READONLY")))
+    );
+}

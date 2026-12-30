@@ -16,6 +16,7 @@ const KeySchema = Schema.Union([Schema.String, Schema.Finite]);
 /** Native protocol binding. It never acquires private TanStack collections. */
 export function makeSalesforceBackend(options: {
     readonly client: SalesforceClientService;
+    readonly requestBudget?: import("@party-stack/ontology-backend").RequestBudget;
     readonly ir: OntologyIR;
     readonly context?: Record<string, unknown>;
     readonly decodeObject: (objectType: string, object: Record<string, unknown>) => Record<string, unknown>;
@@ -30,6 +31,7 @@ export function makeSalesforceBackend(options: {
 }): OntologyBackendService {
     return makeOntologyBackend({
         ir: options.ir,
+        requestBudget: options.requestBudget,
         context: options.context,
         name: "salesforce",
         sourceId: `salesforce:${options.client.instanceUrl}`,

@@ -3,6 +3,7 @@ import {
     BackendSnapshotSchema,
     ActionReceiptSchema,
     queryHandler,
+    requestBudget,
     watchObjects,
 } from "@party-stack/ontology-backend";
 import { objectDocument } from "@party-stack/ontology-backend/query";
@@ -59,6 +60,11 @@ interface Context {
 const wire = Table.make<unknown>({ name: "ontology-worker" });
 const fields = Schema.Record(Schema.String, Schema.Unknown);
 const port = Schema.Int;
+const activation = Schema.Struct({
+    definition: Schema.optional(Schema.Unknown),
+    maxConcurrentRequests: Schema.optional(Schema.Int.check(Schema.isGreaterThan(0))),
+    watches: Schema.Array(Schema.Boolean),
+});
 const message = Schema.Union([
     Schema.Struct({ kind: Schema.Literal("nextWatch") }),
     Schema.Struct({ kind: Schema.Literal("check"), handle: port }),
@@ -264,24 +270,27 @@ function workerEntry(executor: Executor, code: Executable) {
         );
     const adapter: BackendAdapter["open"] = (request: AdapterRequest) => {
         return Effect.gen(function* () {
+            const opened = yield* invoke(adapt(request), request, {
+                ontology: request.ontology,
+                operation: { kind: "open", dynamic: !!request.dynamic },
+            }).pipe(
+                Effect.flatMap(Schema.decodeUnknownEffect(activation)),
+                Effect.catchTag("SchemaError", () => Effect.fail(invalid()))
+            );
             const ontology = request.dynamic
-                ? yield* invoke(adapt(request), request, {
-                      ontology: request.ontology,
-                      operation: { kind: "discover" },
-                  }).pipe(Effect.flatMap((ir) => checkedDefinition(ir, request.ontology.id!)))
+                ? yield* checkedDefinition(opened.definition, request.ontology.id!)
                 : request.ontology;
-            const run = (operation: Values) => invoke(adapt(request), request, { ontology, operation });
+            // Finite invocations can run in different workers. Their permits
+            // belong to the active instance, including through a replica.
+            const requests = requestBudget(opened.maxConcurrentRequests);
+            const run = (operation: Values) =>
+                requests.run(invoke(adapt(request), request, { ontology, operation }));
             const types = ontology.objectTypes;
-            const documents = types.map((type) => objectDocument(objectSubset(type.name)));
-            const supported = documents.length
-                ? yield* run({ kind: "watches", documents }).pipe(
-                      Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(Schema.Boolean))),
-                      Effect.catchTag("SchemaError", () => Effect.fail(invalid()))
-                  )
-                : [];
-            if (supported.length !== types.length) return yield* invalid();
+            if (opened.watches.length !== types.length) return yield* invalid();
             const observed = new Map(
-                types.flatMap(({ name }, i) => (supported[i] ? [[name, documents[i]!] as const] : []))
+                types.flatMap(({ name }, i) =>
+                    opened.watches[i] ? [[name, objectDocument(objectSubset(name))] as const] : []
+                )
             );
             const start = observed.size
                 ? yield* watchGroup((next) =>
@@ -289,6 +298,7 @@ function workerEntry(executor: Executor, code: Executable) {
                   )
                 : undefined;
             const backend = {
+                requestBudget: requests,
                 watch: start
                     ? watchObjects((selection) => {
                           const document = observed.get(selection.from.source.objectType);

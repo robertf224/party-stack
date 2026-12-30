@@ -2,6 +2,56 @@
 
 Salesforce service integration, metadata, and ontology backends.
 
+## Hosted forms
+
+An installed module can expose each Salesforce account as an ontology. Give
+the adapter an approved HTTP handle from Connect. It discovers the selected
+objects and actions when the account is opened.
+
+```ts
+import { adapter, egress } from "@party-stack/ontology/module";
+import { makeSalesforceAdapter } from "@party-stack/salesforce-ontology/connect";
+import { Effect } from "effect";
+
+const crm = adapter(
+    "crm",
+    ({ env, egress, context }) =>
+        Effect.gen(function* () {
+            return yield* makeSalesforceAdapter({
+                instanceUrl: "https://org.example.my.salesforce.com",
+                apiVersion: "65.0",
+                egress: yield* egress.open(env.api),
+                context,
+                select: {
+                    objectTypeNames: ["Lead"],
+                    actionTypeNames: ["createLead"],
+                    functionNames: [],
+                },
+                crudActionTypes: [{ objectType: "Lead", operations: ["create"] }],
+                maxConcurrentRequests: 4,
+            });
+        }),
+    { imports: { api: egress({ pathPrefix: "/services/data/v65.0", methods: ["GET", "POST"] }) } }
+);
+```
+
+Use `provide(app, { crm })` before bundling the deployment. In an owned
+action, `instantiate(crm, { api })` takes the handle from an authorized
+`OAuthConnection.access` property. Save the result in an
+`s.ontologyReference("crm")` field. The form can open the saved reference
+to query `Lead` or apply `createLead`. It never receives an OAuth token.
+
+The [worker integration test](../durable-object-runtime/test/isolatedSalesforce.ts)
+installs two forms. A personal form looks up the target belonging to the
+current user. A shared form selects the service account's target. Connect
+authorizes each grant separately, and each caller has a separate local
+view. An absent personal account requires login. There is no implicit
+switch to a service account.
+
+For a direct replica, `makeSalesforceAdapter` returns the same dynamic
+`definition` and `backend` factory. They share request slots. The connection
+also bounds concurrent HTTP requests when a single read needs many describes.
+
 ## Saved connections and native backends
 
 ```ts
@@ -110,10 +160,12 @@ See `apps/salesforce-task-manager` for a real-org example.
 from the `connect` export acquires metadata directly. The lower-level adapter
 constructors remain available for callers supplying their own Salesforce client.
 
-Unscoped object/action queries load Salesforce catalog summaries only.
-Queries using `eq` or `inArray` on `name` push down to the direct describe
-endpoints and hydrate just those definitions. This avoids one describe request
-per object or action when browsing a large org.
+Unscoped discovery can describe the entire catalog. Use a selection for
+a form that needs only a few objects. Exact name filters narrow the describe
+requests. A metadata document shares each sObject describe across fields,
+links and CRUD actions. The next read sees updated definitions and permissions.
+An authentication error, throttled request or failed service cannot establish
+empty coverage.
 
 ## Scope
 
