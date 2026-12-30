@@ -607,7 +607,7 @@ alone. On upgrade, existing inputs are matched to their live owners once.
 
 A package can supply an implementation after the application ships. Use
 `module` without a build function to describe the imports that package can
-receive and the ontology it must export. Supply the signature to `provide`
+receive and the ontologies it must export. Supply the signature to `provide`
 directly or as the upstream of a proxy or replica. It stays on the import
 in the release graph. The host resolves that import when a caller opens
 an instance.
@@ -621,14 +621,17 @@ const app = provide(implementation(App), { directory });
 const connector = { id: s.string(), provider: s.moduleReference(directory) };
 
 // In an action program, take the provider from a readable Connector.
-const data = createOntology(lookup(connectorRef).provider, { api: lookup(account).access, version });
+const { ontology: data } = instantiate(lookup(connectorRef).provider, {
+    api: lookup(account).access,
+    version,
+});
 
 // On the host, after deploying "app". The customer supplies a standalone
 // bundled adapter with the same contract and inputs.
 const approveConnector = Effect.gen(function* () {
     const plan = yield* host.plan("directory-extension", customerGraph, {
         credential,
-        for: { deployment: "app", ontology: Directory.id },
+        for: { deployment: "app" },
     });
     const { name, release, generation } = yield* host.deploy(plan, { credential });
     return { name, release, generation };
@@ -638,7 +641,7 @@ const approveConnector = Effect.gen(function* () {
 A customer package needs an isolated executor. Its build runs separately
 from the host. The host takes a verified release graph and never evaluates
 customer build scripts. The authenticated application installer approves
-one ontology slot in one generation of the application. The package cannot
+one matching module signature in one generation of the application. The package cannot
 bring other imports or destinations. The adapter receives `api` and `version`.
 The release coordinates stay with the host. Access requires a current
 installation, a readable reference and its underlying grants. Replacing the
@@ -649,10 +652,35 @@ activation.
 The same import can accept a separately installed owned ontology. For example,
 `module({ exports: { ontology: Notes } })` accepts either `build(implementation(Notes))` or
 a packaged `adapter(Notes, ...)` with no additional inputs. Each call to
-`createOntology(lookup(bookRef).provider)` creates a distinct instance. The
+`instantiate(lookup(bookRef).provider).ontology` creates a distinct instance. The
 selected package must be self-contained. Owned packages cannot bring
 external handlers, background work, installer actions, named storage or
 service identities. Only packaged adapters can discover a dynamic schema.
+
+A module reference selects an approved release by name, digest and
+generation. Call `instantiate` from the program builder to create an instance
+and select its named outputs. The host verifies the entire signature as a unit.
+For example, if `Customers` and `Orders` have IDs `"customers"` and `"orders"`,
+
+```ts
+const crm = module({ exports: { customers: Customers, orders: Orders } });
+const office = provide(implementation(Office), crm.exports);
+const customerGraph = build({
+    exports: { customers: implementation(Customers), orders: implementation(Orders) },
+});
+
+// In an Office action with a provider parameter of type s.moduleReference(crm)
+const { customers, orders } = instantiate(provider);
+return [createObject("Account", { id, customers, orders })];
+```
+
+Both references share an ID and the inputs evaluated by that call. Each has
+its own ontology, storage, access check and lifetime. A second call gets a new
+ID. The action only issues the references it uses. Updating the installed
+package invalidates every output of its previous generation. A runtime
+package currently exports ontologies with distinct IDs and identical input
+contracts. Every output must have a matching binding in one owning ontology.
+Use `createOntology` directly for a fixed ontology or adapter.
 
 A function or action can take its HTTP grant from the creating instance
 in exactly the same way as an adapter. A concrete `egress(url)` supplies
@@ -667,7 +695,7 @@ const imports = { api: s.egressReference({ methods: ["GET"], pathPrefix: "/users
 const profile = module({ imports, exports: { ontology: Profile } });
 const parameters = { provider: s.moduleReference(profile) };
 // In the action program
-const ref = createOntology(provider, { api: lookup(account).access });
+const { ontology: ref } = instantiate(provider, { api: lookup(account).access });
 
 // In the independently built package
 const service = implementation(Profile, {
@@ -733,13 +761,13 @@ const saved = egress(origin + "/api", {
     methods: ["GET", "POST"],
     requestHeaders: ["x-api-key"],
     handler: {
-        actionType: "forwardRequest",
+        actionType: "handleEgress",
         source: { objectType: "Connection", property: "access" },
     },
 });
 ```
 
-Declare `forwardRequest` as a parameterless, void effect action. It receives
+Declare `handleEgress` as a parameterless, void effect action. It receives
 an invocation-scoped `ctx.http`. A normal action submission cannot supply it.
 For a fetch, read `ctx.http.source`, then await `ctx.http.forward({ headers })`
 with the approved headers. The handler sees the status and public response
@@ -748,7 +776,11 @@ Only bodyless GET and HEAD requests can be sent again. A WebSocket handler
 uses `ctx.http.upgrade` and can supply opaque state to request a fresh
 `check` on each use. Each rewrite still has to match the approved destination.
 [Hosted Connect](../connect/README.md#hosted-connect) implements credential
-renewal and socket invalidation this way. To let a fixed token-exchange
+renewal and socket invalidation this way. The action name is local to the
+issuer. A [custom handler](src/egress.test.ts) can rewrite the path, attach
+headers and select private subprotocols without using Connect. The platform
+owns the socket. The adapter gets a scoped channel and can multiplex its
+watches, send messages and interpret responses. To let a fixed token-exchange
 import send an authorization header, set `requestHeaders: ["authorization"]`
 on that specific destination.
 

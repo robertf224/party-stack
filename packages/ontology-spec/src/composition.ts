@@ -189,12 +189,22 @@ export const adapter = makeAdapterBuilder();
 
 export type RuntimeInputs = Readonly<Record<string, EgressRequirement | Value>>;
 
-/** A module with an ontology export and instance inputs. A signature is a
- * requirement on an import edge, never an ontology implementation. */
-export interface ModuleSignature<I extends RuntimeInputs = RuntimeInputs, O extends OntologyIR = OntologyIR> {
+/** Each output is one importable ontology. Keep the module's complete
+ * contract on the projection so a caller can review the package as a unit. */
+export type ModuleTargets = Readonly<Record<string, OntologyIR>>;
+export interface ModuleOutput<I extends RuntimeInputs = RuntimeInputs, O extends OntologyIR = OntologyIR> {
     readonly signature: ModuleInterface;
-    readonly target: O;
     readonly parameters: I;
+    readonly target: O;
+    readonly output: string;
+}
+export interface ModuleSignature<
+    I extends RuntimeInputs = RuntimeInputs,
+    E extends ModuleTargets = ModuleTargets,
+> {
+    readonly signature: ModuleInterface;
+    readonly parameters: I;
+    readonly exports: { readonly [K in keyof E]: ModuleOutput<I, E[K]> & { readonly output: K } };
 }
 
 declare const interfaceOf: unique symbol;
@@ -340,14 +350,14 @@ declare const expectedOntology: unique symbol;
 /** Build-time resource slots bind a provider. Ordinary fields contain their
  * decoded values. A stored handle is never itself an installation grant. */
 export type ModuleRequirements = Readonly<
-    Record<string, ModuleContract | EgressRequirement | Value | ModuleSignature>
+    Record<string, ModuleContract | EgressRequirement | Value | ModuleOutput>
 >;
 type Resource<T> = T extends ModuleContract
     ? ContractIR<T>
     : T extends { target: infer U extends OntologyIR }
       ? U
       : never;
-type Argument<T> = T extends ModuleSignature
+type Argument<T> = T extends ModuleOutput
     ? ModuleProvider
     : T extends { ir: { kind: "egressReference" } }
       ? EgressBinding
@@ -367,10 +377,10 @@ export type ModuleArguments<I extends ModuleRequirements> = {
 // A parameterized import either remains open or has a concrete
 // implementation with the exact instance arguments checked at assembly.
 type CheckedInput<T> =
-    T extends ModuleSignature<infer Args, infer O>
+    T extends ModuleOutput<infer Args, infer O>
         ? | T
           | (keyof Args extends never
-                ? Exclude<ModuleProvider, ModuleSignature>
+                ? Exclude<ModuleProvider, ModuleOutput>
                 : ModuleNode & { readonly ontology: O; readonly parameters: Args })
         : [Resource<T>] extends [never]
           ? Argument<T>
@@ -386,6 +396,8 @@ export interface ModuleField extends FieldDef {
     readonly limits?: EgressLimits;
     /** Interface of a provider chosen by the supplying module. */
     readonly module?: ModuleInterface;
+    /** Named export of the required module, independent of the local binding name. */
+    readonly output?: string;
 }
 /** Data for a registry or installation UI. It contains no build code, bound
  * services or credentials. Exports are open only for build-time helpers. */
@@ -642,7 +654,7 @@ export type ModuleNode = (
         readonly locals?: Readonly<Record<string, ModuleNode | ModuleRelease>>;
     };
 export type ModuleBinding = ModuleProvider | EgressBinding;
-export type ModuleProvider = ModuleNode | ModuleRelease | ModuleSelf | ModuleSignature;
+export type ModuleProvider = ModuleNode | ModuleRelease | ModuleSelf | ModuleOutput;
 type ReferenceIds<T, Kind extends "ontology" | "egress", Depth extends 1[] = []> =
     T extends OntologyReference<infer Id>
         ? Kind extends "ontology"

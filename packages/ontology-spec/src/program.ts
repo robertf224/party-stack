@@ -8,6 +8,7 @@ import {
     declarationOf,
     exprIr,
     lower,
+    numberInstances,
     projectRecord,
     subscribe,
     type Expr,
@@ -18,11 +19,11 @@ export { caseArgs };
 import type { ObjectSchema, Shape } from "./author.js";
 import type { AtomicProgram } from "./ir/generated/types.js";
 
-export { createOntology, subscribe, user } from "./query/typed.js";
+export { createOntology, instantiate, subscribe, user } from "./query/typed.js";
 
 /** Compile one shared instruction. Atomic edits never initiate external I/O. */
 export function atomicProgram(edits: readonly ObjectEdit[]): AtomicProgram {
-    return { kind: "atomic", edits: [...edits] };
+    return { kind: "atomic", edits: numberInstances([...edits]) };
 }
 
 /** Build both branches once. At execution the same boolean expression as

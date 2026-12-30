@@ -1,5 +1,5 @@
 import { schema as s } from "@party-stack/ontology-spec";
-import { createOntology, lookup, deleteObject } from "@party-stack/ontology-spec/program";
+import { instantiate, lookup, deleteObject } from "@party-stack/ontology-spec/program";
 import { moduleReference, module, egress, implementation, provide } from "@party-stack/ontology/module";
 
 // The app ships before the adapter. Only its requirements are fixed here.
@@ -33,7 +33,7 @@ const app = s.ontology({
             program: ({ account, version, deployment }) => [
                 createObject("Source", {
                     id: version,
-                    data: createOntology(deployment, { api: lookup(account).api, version }),
+                    data: instantiate(deployment, { api: lookup(account).api, version }).ontology,
                 }),
             ],
         }),

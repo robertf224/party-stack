@@ -4,6 +4,7 @@ export {
     subscribe,
     continueDelivery,
     createOntology,
+    instantiate,
     updateObject,
     deleteObject,
     type ObjectParameter,

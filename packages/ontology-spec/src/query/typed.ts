@@ -359,47 +359,92 @@ export function createOntology<
         P["ontology"] extends { readonly Type: infer O extends OntologyDefinition } ? O : OntologyDefinition
     >
 >;
-export function createOntology<const M extends ModuleSignature, const A extends InstanceArguments<M>>(
+export function createOntology(
+    target: string | OntologyIR | { readonly ontology: OntologyIR },
+    inputs?: Readonly<Record<string, unknown>>
+): Expr<OntologyReference> {
+    if (typeof target === "object" && ("signature" in target || exprIr in target))
+        throw new TypeError("Select a module with instantiate().");
+    const provider = typeof target === "object" && "ontology" in target;
+    if (inputs && !provider) throw new TypeError("Instance inputs require an ontology provider.");
+    return allocate(referenceTarget(provider ? target.ontology : target), inputs);
+}
+function allocate(
+    ontology: string,
+    inputs?: Readonly<Record<string, unknown>>,
+    group?: object
+): Expr<OntologyReference> {
+    const instruction = IRExpression.createOntology({
+        ontology,
+        ...(inputs && {
+            inputs: IRExpression.struct({
+                fields: Object.entries(inputs).map(([name, value]) => ({ name, value: lower(value) })),
+            }),
+        }),
+    });
+    if (group) allocations.set(instruction, group);
+    return expr(instruction, ...Object.values(inputs ?? {}));
+}
+
+type OutputReference<O extends OntologyIR> = Expr<
+    OntologyReference<
+        O["id"] & string,
+        O extends { readonly Type: infer D extends OntologyDefinition } ? D : OntologyDefinition
+    >
+>;
+type Instance<M extends ModuleSignature> = {
+    readonly [K in keyof M["exports"]]: OutputReference<M["exports"][K]["target"]>;
+};
+
+/** A pin chooses a release. One invocation creates an instance whose named
+ * outputs are ordinary ontology references. Only used outputs are allocated. */
+export function instantiate<const M extends ModuleSignature, const A extends InstanceArguments<M>>(
     provider: Expr<ModuleReference<M>, "row">,
     ...args: keyof InstanceArguments<M> extends never
         ? []
         : [inputs: A & Record<Exclude<keyof A, keyof InstanceArguments<M>>, never>]
-): Expr<
-    OntologyReference<
-        M["target"]["id"] & string,
-        M["target"] extends { readonly Type: infer O extends OntologyDefinition } ? O : OntologyDefinition
-    >
->;
-export function createOntology(
-    target: string | OntologyIR | { readonly ontology: OntologyIR } | Expr<ModuleReference, "row">,
-    inputs?: Readonly<Record<string, unknown>>
-): Expr<OntologyReference> {
-    let ontology: string;
-    if (typeof target === "object" && exprIr in target) {
-        const signature = declarationOf(target)?.module;
-        if (!signature) throw new TypeError("Expected a module reference field.");
-        ontology = referenceTarget(signature.target);
-        const name = moduleInput(ontology);
-        if (Object.hasOwn(inputs ?? {}, name)) throw new TypeError("Conflicting module input.");
-        inputs = { ...inputs, [name]: target };
-    } else {
-        if (typeof target === "object" && "signature" in target)
-            throw new TypeError("Select an implementation with a module reference.");
-        const provider = typeof target === "object" && "ontology" in target;
-        if (inputs && !provider) throw new TypeError("Instance inputs require an ontology provider.");
-        ontology = referenceTarget(provider ? target.ontology : target);
+): Instance<M> {
+    const signature = declarationOf(provider)?.module;
+    if (!signature) throw new TypeError("Expected a module reference field.");
+    const inputs = args[0] ?? {};
+    const group = {};
+    return Object.fromEntries(
+        Object.entries(signature.exports).map(([name, output]) => {
+            const id = referenceTarget(output.target);
+            const key = moduleInput(id);
+            if (Object.hasOwn(inputs, key)) throw new TypeError("Conflicting module input.");
+            return [name, allocate(id, { ...inputs, [key]: provider }, group)];
+        })
+    ) as Instance<M>;
+}
+
+// Authoring identity must survive serialization, while compiling the same
+// program twice must yield identical release bytes. Number only allocations
+// actually used, in first-use order within the enclosing atomic program.
+const allocations = new WeakMap<object, object>();
+export function numberInstances<T>(tree: T): T {
+    const instances = new Map<object, number>();
+    function visit(node: unknown): unknown {
+        if (!node || typeof node !== "object" || ("kind" in node && node.kind === "literal")) return node;
+        const group = allocations.get(node);
+        if (group) {
+            if (!instances.has(group)) instances.set(group, instances.size);
+            const { value } = node as Extract<Expression, { kind: "createOntology" }>;
+            return IRExpression.createOntology({
+                ...(visit(value) as typeof value),
+                instance: instances.get(group)!,
+            });
+        }
+        let result = node;
+        for (const [name, child] of Object.entries(node)) {
+            const next = visit(child);
+            if (next === child) continue;
+            if (result === node) result = Array.isArray(node) ? [...node] : { ...node };
+            Reflect.set(result, name, next);
+        }
+        return result;
     }
-    return expr(
-        IRExpression.createOntology({
-            ontology,
-            ...(inputs && {
-                inputs: IRExpression.struct({
-                    fields: Object.entries(inputs).map(([name, value]) => ({ name, value: lower(value) })),
-                }),
-            }),
-        }),
-        ...Object.values(inputs ?? {})
-    );
+    return visit(tree) as T;
 }
 /** The expression describes an allocation. Only the committing action issues the handle. */
 export const subscribe = (

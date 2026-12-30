@@ -1,6 +1,6 @@
 import { connectModule } from "@party-stack/connect/server";
 import { compose, implementation, owned, provide, router, schema as s } from "@party-stack/ontology-spec";
-import { createOntology, lookup } from "@party-stack/ontology-spec/program";
+import { instantiate, lookup } from "@party-stack/ontology-spec/program";
 import { eq, input, field, literal, or, selectField, sub, user } from "@party-stack/ontology-spec/query/ir";
 import { moduleReference, module } from "@party-stack/ontology/module";
 
@@ -92,7 +92,7 @@ const forms = s.ontology({
             program: ({ owner, api, connector }) => [
                 actions.createObject("Target", {
                     owner,
-                    data: createOntology(lookup(connector).deployment, { api }),
+                    data: instantiate(lookup(connector).deployment, { api }).ontology,
                 }),
             ],
             prediction: () => [],

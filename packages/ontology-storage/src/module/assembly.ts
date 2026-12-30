@@ -4,7 +4,8 @@ import {
     restrictEgress,
     schema as s,
 } from "@party-stack/ontology-spec";
-import { describeModule, moduleFields, matchesModuleInputs } from "./interface.js";
+import { fingerprint } from "./identity.js";
+import { describeModule, moduleFields, matchesModuleInputs, moduleOutputs } from "./interface.js";
 import { contractId, satisfiesModuleVersion } from "./release.js";
 import type {
     Module,
@@ -13,6 +14,7 @@ import type {
     ModuleArguments,
     ModuleInterface,
     ModuleSignature,
+    ModuleTargets,
     RuntimeInputs,
     OntologyIR,
     ModuleProvider,
@@ -77,14 +79,13 @@ function checker(ir: ModuleInterface, side: "imports" | "exports") {
                         "parameters" in provider && provider.parameters
                             ? describeModule(provider.parameters)
                             : undefined;
-                    const dynamic =
+                    const sameOutput =
                         "signature" in provider
-                            ? provider.signature.exports?.[0]?.contract === undefined
-                            : "dynamic" in provider && !!provider.dynamic;
-                    if (
-                        dynamic !== (field.contract === undefined) ||
-                        !matchesModuleInputs(field.module, actual)
-                    )
+                            ? field.output === provider.output &&
+                              fingerprint(field.module) === fingerprint(provider.signature)
+                            : ("dynamic" in provider && !!provider.dynamic) ===
+                              (field.contract === undefined);
+                    if (!sameOutput || !matchesModuleInputs(field.module, actual))
                         throw new TypeError("Incompatible module inputs for " + slot);
                 }
                 const version =
@@ -118,16 +119,31 @@ export function checkModuleInputs(ir: ModuleInterface, inputs: Exports) {
     return checker(ir, "imports")(inputs);
 }
 
-type Signature<I extends RuntimeInputs, O extends OntologyIR | string> = {
+type Declarations = Readonly<Record<string, OntologyIR | string>>;
+type Signature<I extends RuntimeInputs, E extends Declarations> = {
     readonly imports?: I;
-    readonly exports: { readonly ontology: O };
+    readonly exports: E;
     readonly build?: never;
 };
-// Omit build to declare the interface of a module supplied by the caller.
-// Only one export is selected when creating an ontology instance.
-export function module<const I extends RuntimeInputs = {}, const O extends OntologyIR | string = OntologyIR>(
-    definition: Signature<I, O>
-): ModuleSignature<I, O extends string ? OntologyIR & { readonly id: O } : O & OntologyIR>;
+type Targets<E extends Declarations> = {
+    readonly [K in keyof E]: E[K] extends string
+        ? OntologyIR & { readonly id: E[K] }
+        : E[K] extends OntologyIR
+          ? E[K] & { readonly id: NonNullable<E[K]["id"]> }
+          : never;
+};
+type SingleName<E> = string extends keyof E
+    ? never
+    : {
+          [K in keyof E]: Exclude<keyof E, K> extends never ? K : never;
+      }[keyof E];
+type DeclaredModule<I extends RuntimeInputs, E extends ModuleTargets> = ModuleSignature<I, E> &
+    ([SingleName<E>] extends [never] ? unknown : ModuleSignature<I, E>["exports"][SingleName<E>]);
+// A signature without a build function describes the required package.
+// A module with just one export can also stand in for that projection.
+export function module<const I extends RuntimeInputs = {}, const E extends Declarations = Declarations>(
+    definition: Signature<I, E>
+): DeclaredModule<I, Targets<E>>;
 /** A call constructs one lexical instance. Reusing an export shares that instance. */
 export function module<
     const I extends ModuleRequirements = {},
@@ -138,19 +154,34 @@ export function module<
     I extends ModuleRequirements,
     E extends ModuleRequirements | undefined,
     Out extends Exports,
->(definition: Factory<I, E, Out> | Signature<RuntimeInputs, OntologyIR | string>): unknown {
+>(definition: Factory<I, E, Out> | Signature<RuntimeInputs, Declarations>): unknown {
     if (!definition.build) {
-        const output = definition.exports.ontology;
         const parameters = definition.imports ?? {};
-        const ontology = typeof output === "string" ? s.ontology({ id: output }) : output;
-        if (Object.keys(definition.exports).length !== 1)
-            throw new TypeError("A module used to create an ontology must declare one ontology export.");
-        const signature = describeModule(parameters, {
-            ontology: typeof output === "string" ? s.ontologyReference(output) : output,
+        const entries = Object.keys(definition.exports)
+            .sort()
+            .map((name) => [name, definition.exports[name]!] as const);
+        const signature = describeModule(
+            parameters,
+            Object.fromEntries(
+                entries.map(([name, target]) => [
+                    name,
+                    typeof target === "string" ? s.ontologyReference(target) : target,
+                ])
+            )
+        );
+        moduleOutputs(signature);
+        const outputs = entries.map(([output, target]) => ({
+            output,
+            signature,
+            parameters,
+            target: typeof target === "string" ? s.ontology({ id: target }) : target,
+        }));
+        return immutableDefinition({
+            signature,
+            parameters,
+            exports: Object.fromEntries(outputs.map((entry) => [entry.output, entry])),
+            ...(outputs.length === 1 && outputs[0]),
         });
-        moduleFields(signature, "imports");
-        moduleFields(signature, "exports");
-        return immutableDefinition({ target: ontology, signature, parameters });
     }
     const imports = immutableDefinition(definition.imports ?? {});
     const ir = describeModule(imports, definition.exports);

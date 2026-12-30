@@ -1,12 +1,19 @@
 import { it } from "@effect/vitest";
-import { adapter, schema as s, type OntologyReference } from "@party-stack/ontology-spec";
-import { createOntology } from "@party-stack/ontology-spec/program";
+import {
+    adapter,
+    cloneDefinition,
+    schema as s,
+    Expression,
+    type OntologyReference,
+} from "@party-stack/ontology-spec";
+import { createOntology, instantiate } from "@party-stack/ontology-spec/program";
+import { uuid } from "@party-stack/ontology-spec/query";
+import { moduleInput, moduleReferenceType } from "@party-stack/ontology-spec/utils";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
-import { moduleFingerprint } from "@party-stack/ontology-storage/module";
+import { module, moduleFingerprint } from "@party-stack/ontology-storage/module";
 import { Table, type TablesService } from "@party-stack/ontology-storage/tables";
 import { Effect } from "effect";
 import { Temporal } from "temporal-polyfill";
-import { expect } from "vite-plus/test";
 import { ownedFixture } from "./testing.js";
 
 const namespace = "inputs";
@@ -63,7 +70,7 @@ const add = Effect.fnUntraced(function* (backend: Effect.Success<ReturnType<type
 
 it.effect(
     "only final durable roots retain inputs through copies, moves, replacement, rollback and expiry",
-    () =>
+    ({ expect }) =>
         Effect.gen(function* () {
             const tables = yield* Memory.make();
             const backend = yield* start(tables);
@@ -120,7 +127,7 @@ it.effect(
 );
 it.effect(
     "upgrade counts every page of legacy owners once and sweeps abandoned inputs without scanning again on reopen",
-    () =>
+    ({ expect }) =>
         Effect.gen(function* () {
             const tables = yield* Memory.make();
             const old = { ontology: "directory", id: "kept" };
@@ -158,6 +165,110 @@ it.effect(
                     limit: 300,
                 })
             );
+            expect(yield* tables.keys(table)).toEqual([]);
+        }).pipe(Effect.scoped)
+);
+
+const suite = module({
+    imports: { serial: s.string() },
+    exports: { notes: "notes", archive: "archive" },
+});
+const app = s.ontology({
+    id: "suite",
+    objectTypes: {
+        Desk: s.objectType({
+            primaryKey: "id",
+            properties: {
+                id: s.string(),
+                notes: s.ontologyReference("notes"),
+                copy: s.ontologyReference("notes"),
+                other: s.ontologyReference("notes"),
+            },
+        }),
+        Vault: s.objectType({
+            primaryKey: "id",
+            properties: { id: s.string(), archive: s.ontologyReference("archive") },
+        }),
+    },
+    actionTypes: ({ createObject }) => ({
+        install: s.actionType({
+            parameters: { id: s.string(), provider: s.moduleReference(suite) },
+            program: ({ id, provider }) => {
+                const first = instantiate(provider, { serial: uuid() });
+                const second = instantiate(provider, { serial: uuid() });
+                return [
+                    createObject("Desk", { id, notes: first.notes, copy: first.notes, other: second.notes }),
+                    createObject("Vault", { id, archive: first.archive }),
+                ];
+            },
+        }),
+    }),
+});
+const slots = new Map(
+    ["notes", "archive"].map((ontology) => [
+        ontology,
+        {
+            inputs: {
+                ...suite.signature,
+                imports: [
+                    ...suite.signature.imports,
+                    { name: moduleInput(ontology), displayName: ontology, type: moduleReferenceType() },
+                ],
+            },
+        },
+    ])
+);
+const provider = { name: "writer", release: "first", generation: 1 };
+const install = { id: "first", name: "install", parameters: { id: "one", provider } };
+
+it.effect("module exports share one allocation, but retain their own pins and lifetimes", ({ expect }) =>
+    Effect.gen(function* () {
+        const tables = yield* Memory.make();
+        const backend = yield* ownedFixture({ tables, namespace, ir: app, instanceParameters: slots });
+        yield* backend.applyAction(install);
+        const original = yield* tables.keys(table);
+        expect(original).toHaveLength(3);
+        yield* backend.applyAction(install);
+        expect(yield* tables.keys(table)).toEqual(original);
+        const { notes, copy, other } = (yield* backend.storage.read((tx) =>
+            tx.get("Desk", "one")
+        ))! as Record<"notes" | "copy" | "other", OntologyReference>;
+        const archive = (yield* backend.storage.read((tx) => tx.get("Vault", "one")))!
+            .archive as OntologyReference;
+        expect(notes).toEqual(copy);
+        expect(notes).toEqual({ ontology: "notes", id: archive.id });
+        expect(archive.ontology).toBe("archive");
+        expect(other.id).not.toBe(archive.id);
+        const record = (ref: OntologyReference) =>
+            backend.instanceInputs!(ref).pipe(Effect.map((input) => input!.values));
+        const first = yield* record(notes);
+        expect(first).toEqual({ serial: expect.any(String), [moduleInput("notes")]: provider });
+        expect(yield* record(archive)).toEqual({ serial: first.serial, [moduleInput("archive")]: provider });
+        expect((yield* record(other)).serial).not.toEqual(first.serial);
+        yield* backend.storage.transaction((tx) => tx.delete("Vault", "one"));
+        expect(yield* Effect.isFailure(record(archive))).toBe(true);
+        expect(yield* record(notes)).toEqual(first);
+        yield* backend.storage.transaction((tx) => tx.delete("Desk", "one"));
+        expect(yield* tables.keys(table)).toEqual([]);
+    }).pipe(Effect.scoped)
+);
+it.effect(
+    "an inconsistent exported input rolls back earlier projections and their stored inputs",
+    ({ expect }) =>
+        Effect.gen(function* () {
+            const tables = yield* Memory.make();
+            const ir = cloneDefinition(app);
+            const edit = ir.actionTypes[0]!.program!.edits[1]!;
+            if (edit.kind !== "createObject") throw new Error("Missing Vault creation.");
+            const reference = edit.value.values.find((v) => v.property[0] === "archive")!.value;
+            if (reference.kind !== "createOntology" || reference.value.inputs?.kind !== "struct")
+                throw new Error("Missing allocation.");
+            reference.value.inputs.value.fields.find((f) => f.name === "serial")!.value = Expression.literal({
+                value: "wrong",
+            });
+            const backend = yield* ownedFixture({ tables, namespace, ir, instanceParameters: slots });
+            expect(yield* Effect.isFailure(backend.applyAction(install))).toBe(true);
+            expect(yield* backend.storage.read((tx) => tx.get("Desk", "one"))).toBeUndefined();
             expect(yield* tables.keys(table)).toEqual([]);
         }).pipe(Effect.scoped)
 );

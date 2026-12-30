@@ -294,6 +294,11 @@ export function analyzeQueryDocument(
                     issue("Only action assignments can allocate ontology references.", path);
                 if (!e.value.ontology || e.value.ontology.trim() !== e.value.ontology)
                     issue("Expected a stable target ontology ID.", path);
+                if (
+                    e.value.instance !== undefined &&
+                    (!Number.isSafeInteger(e.value.instance) || e.value.instance < 0 || !e.value.inputs)
+                )
+                    issue("Expected a module instance number and its inputs.", path);
                 if (e.value.inputs) {
                     if (e.value.inputs.kind !== "struct") issue("Expected named instance inputs.", path);
                     child(e.value.inputs, "inputs");

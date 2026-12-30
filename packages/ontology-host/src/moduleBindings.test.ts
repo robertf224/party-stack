@@ -13,7 +13,7 @@ import {
     schema as s,
     type OntologyReference,
 } from "@party-stack/ontology-spec";
-import { createOntology, lookup } from "@party-stack/ontology-spec/program";
+import { instantiate, lookup } from "@party-stack/ontology-spec/program";
 import { field, sub, selectField } from "@party-stack/ontology-spec/query/ir";
 import { build, decodeGraph, encodeGraph, module } from "@party-stack/ontology-storage/module";
 import { Platform, MemoryRuntime } from "@party-stack/runtime";
@@ -59,7 +59,7 @@ const app = s.ontology({
             program: ({ account, version, deployment }) => [
                 createObject("Source", {
                     id: version,
-                    data: createOntology(deployment, { api: lookup(account).api, version }),
+                    data: instantiate(deployment, { api: lookup(account).api, version }).ontology,
                 }),
             ],
         }),
@@ -79,7 +79,7 @@ const catalog = (version = "1.0.0") =>
 const code = { javascript: "export default () => {}" };
 const vendor = build(adapter(directory, code, { imports: inputs }));
 const installer = session("admin");
-const target = { ...installer, for: { deployment: "directory-app", ontology: "directory" } };
+const target = { ...installer, for: { deployment: "directory-app" } };
 const platform = Platform.layer(MemoryRuntime.layer, {
     executor: {
         inspect: () => Effect.succeed(["default"]),
@@ -213,7 +213,7 @@ it.effect(
                     create: s.actionType({
                         parameters: { id: s.string(), deployment: moduleReference(provider) },
                         program: ({ id, deployment }) => [
-                            createObject("Book", { id, notes: createOntology(deployment) }),
+                            createObject("Book", { id, notes: instantiate(deployment).ontology }),
                         ],
                     }),
                 }),
@@ -234,7 +234,7 @@ it.effect(
             const host = yield* Scope.provide(start, session);
             const application = build(provide(implementation(notebooks), { notes: provider }));
             yield* host.deploy("library", application, installer);
-            const approval = { ...installer, for: { deployment: "library", ontology: "notes" } };
+            const approval = { ...installer, for: { deployment: "library" } };
             const unapproved = build(
                 implementation(notes, { actionTypes: { add: { external: "administrator", version: "1" } } })
             );
@@ -278,5 +278,143 @@ it.effect(
             yield* recovered.deploy("local", build(implementation(notes, { version: "1.0.1" })), approval);
             expect((yield* Effect.flip(saved.backend.query(all))).kind).toBe("NotFound");
             expect(yield* Effect.isFailure(shelf.open(first!.notes))).toBe(true);
+        }).pipe(Effect.scoped, Effect.provide(platform))
+);
+
+it.effect(
+    "a reviewed package supplies all named exports together, with independent storage and joint revocation",
+    ({ expect }) =>
+        Effect.gen(function* () {
+            const data = <const Id extends string>(id: Id) =>
+                s.ontology({
+                    id,
+                    objectTypes: {
+                        Item: s.objectType({ primaryKey: "id", properties: { id: s.string() } }),
+                    },
+                    actionTypes: ({ createObject }) => ({
+                        add: s.actionType({
+                            parameters: { id: s.string() },
+                            program: (args) => [createObject("Item", args)],
+                        }),
+                    }),
+                });
+            const customers = data("people");
+            const orders = data("sales");
+            const crm = module({ exports: { customers, orders } });
+            const office = s.ontology({
+                id: "office",
+                user: s.string(),
+                objectTypes: {
+                    Account: s.objectType({
+                        primaryKey: "id",
+                        properties: {
+                            id: s.string(),
+                            customers: s.ontologyReference(customers),
+                            orders: s.ontologyReference(orders),
+                            other: s.ontologyReference(orders),
+                        },
+                    }),
+                },
+                actionTypes: ({ createObject }) => ({
+                    install: s.actionType({
+                        parameters: { id: s.string(), provider: moduleReference(crm) },
+                        program: ({ id, provider }) => {
+                            const first = instantiate(provider);
+                            return [
+                                createObject("Account", {
+                                    id,
+                                    ...first,
+                                    other: instantiate(provider).orders,
+                                }),
+                            ];
+                        },
+                    }),
+                }),
+            });
+            const graph = build(
+                provide(implementation(office), { people: crm.exports.customers, sales: crm.exports.orders })
+            );
+            const bundle = (version = "1.0.0") =>
+                decodeGraph(
+                    encodeGraph(
+                        build({
+                            exports: {
+                                customers: implementation(customers),
+                                orders: implementation(orders, { version }),
+                            },
+                        })
+                    )
+                );
+            const host = yield* authenticatedHost();
+            yield* host.deploy("office", graph, installer);
+            const settings = { ...installer, for: { deployment: "office" } };
+            expect((yield* Effect.flip(host.plan("crm", bundle(), installer))).kind).toBe(
+                "InvalidConfiguration"
+            );
+            for (const invalid of [
+                build({ exports: { customers: implementation(customers) } }),
+                build({ exports: { orders: implementation(customers), customers: implementation(orders) } }),
+                build({
+                    exports: { customers: implementation(customers), orders: implementation(data("other")) },
+                }),
+            ])
+                expect((yield* Effect.flip(host.plan("crm", invalid, settings))).kind).toBe(
+                    "InvalidConfiguration"
+                );
+            // Each selected contract alone fits, but the host must not combine
+            // grants taken from two different module declarations.
+            const unrelated = module({ exports: { people: customers, orders } });
+            const mixed = build(
+                provide(implementation(office), {
+                    people: crm.exports.customers,
+                    sales: unrelated.exports.orders,
+                })
+            );
+            yield* host.deploy("mixed", mixed, installer);
+            expect(
+                (yield* Effect.flip(
+                    host.plan("crm", bundle(), {
+                        ...installer,
+                        for: { deployment: "mixed" },
+                    })
+                )).kind
+            ).toBe("InvalidConfiguration");
+            const plan = yield* host.plan("crm", bundle(), settings);
+            expect(Object.keys(plan.for!.bindings).sort()).toEqual(["customers", "orders"]);
+            const { name, release, generation } = yield* host.deploy(plan, installer);
+            const view = yield* (yield* host.bind("office", office)).get({ user: "alice" });
+            yield* view.backend.applyAction({
+                id: "install",
+                name: "install",
+                parameters: { id: "first", provider: { name, release, generation } },
+            });
+            const { rows } = yield* view.backend.query({
+                select: [
+                    sub("rows", {
+                        from: { source: { objectType: "Account" }, binding: "a" },
+                        select: ["customers", "orders", "other"].map((key) =>
+                            selectField(key, field("a", key))
+                        ),
+                    }),
+                ],
+            });
+            const [account] = rows as {
+                customers: OntologyReference;
+                orders: OntologyReference;
+                other: OntologyReference;
+            }[];
+            expect(account!.orders.id).toBe(account!.customers.id);
+            expect(account!.orders.id).not.toBe(account!.other.id);
+            const people = yield* view.open(account!.customers);
+            const sales = yield* view.open(account!.orders);
+            const other = yield* view.open(account!.other);
+            yield* sales.backend.applyAction({ id: "add", name: "add", parameters: { id: "order" } });
+            const items = objectSubset("Item");
+            expect((yield* sales.backend.query(items)).rows).toHaveLength(1);
+            expect((yield* people.backend.query(items)).rows).toHaveLength(0);
+            expect((yield* other.backend.query(items)).rows).toHaveLength(0);
+            yield* host.deploy("crm", bundle("1.0.1"), settings);
+            for (const child of [people, sales, other])
+                expect((yield* Effect.flip(child.backend.query(items))).kind).toBe("NotFound");
         }).pipe(Effect.scoped, Effect.provide(platform))
 );

@@ -1062,10 +1062,16 @@ export default {
         },
         {
             name: "CreateOntologyExpression",
-            description: "Allocate a reference and bind the instance's declared inputs in this transaction.",
+            description:
+                "Allocate a reference and bind its inputs. Projections of the same module instance share an action-local allocation number.",
             type: IRType.struct({
                 fields: [
                     { name: "ontology", displayName: "Ontology", type: IRType.string({}) },
+                    {
+                        name: "instance",
+                        displayName: "Module instance",
+                        type: IRType.optional({ type: IRType.integer({}) }),
+                    },
                     {
                         name: "inputs",
                         displayName: "Inputs",

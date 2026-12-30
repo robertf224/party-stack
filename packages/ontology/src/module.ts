@@ -33,6 +33,8 @@ export {
     moduleReference,
     type ModuleReference,
     type ModuleSignature,
+    type ModuleTargets,
+    type ModuleOutput,
     type FunctionEgress,
     type ActionEdit,
     type ActionContext,

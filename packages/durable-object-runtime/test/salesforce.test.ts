@@ -184,7 +184,7 @@ it("a separately installed Salesforce adapter uses personal and shared Connect g
             const { name, release, generation } = yield* host.deploy(
                 "lead-connector",
                 decodeGraph(bundles.SALESFORCE_ADAPTER),
-                { credential: "install", for: { deployment: "intake", ontology: "crm" } }
+                { credential: "install", for: { deployment: "intake" } }
             );
             const registration = { id: "sales", deployment: { name, release, generation } };
             expect(yield* Effect.isFailure(apply(alice, "register", registration))).toBe(true);

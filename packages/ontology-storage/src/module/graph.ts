@@ -30,7 +30,7 @@ import {
     type ReferenceOrigin,
 } from "./composition.js";
 import { fingerprint } from "./identity.js";
-import { describeModule, moduleFields, moduleInterfaceSchema } from "./interface.js";
+import { describeModule, moduleFields, moduleInterfaceSchema, moduleOutputs } from "./interface.js";
 import {
     buildModule,
     verifyRelease,
@@ -170,12 +170,14 @@ const instance = Schema.Struct({
             // A module supplied at instance creation occupies an import
             // edge. It contributes no implementation node to this release.
             module: Schema.optionalKey(moduleInterfaceSchema),
+            output: Schema.optionalKey(text),
         })
     ),
 });
 const graphSchema = Schema.Struct({
     id: text,
     root: text,
+    outputs: Schema.optionalKey(Schema.Record(text, text)),
     nodes: Schema.Record(text, instance),
     releases: Schema.Record(text, Schema.Unknown),
     artifacts: Schema.optionalKey(Schema.Record(text, artifactSchema)),
@@ -185,6 +187,8 @@ export type ReleaseNode = typeof instance.Type;
 export interface ReleaseGraph {
     readonly id: string;
     readonly root: string;
+    /** Named package entries are independent roots. Only their importer can open them. */
+    readonly outputs?: Readonly<Record<string, string>>;
     readonly nodes: Readonly<Record<string, ReleaseNode>>;
     readonly releases: Readonly<Record<string, ModuleRelease>>;
     readonly artifacts?: ModuleRelease["artifacts"];
@@ -197,6 +201,12 @@ export function compositionPlan(node: ReleaseNode): CompositionPlan {
 }
 
 const root = JSON.stringify(["root"]);
+const outputPath = (name: string) => ["exports", name];
+function packageEntries(names: readonly string[]) {
+    if (!names.length || names.some((name) => !name || name.trim() !== name))
+        throw new TypeError("A package must export at least one named ontology.");
+    return [...names].sort();
+}
 export function nodeOntology(graph: ReleaseGraph, node: ReleaseNode): OntologyIR {
     const impl = node.implementation;
     if (impl.kind !== "owned") return impl.ontology;
@@ -232,6 +242,7 @@ const referencePath = (parent: NodePath, id: string): NodePath => [...parent, nu
 const idOf = (graph: Omit<ReleaseGraph, "id">) =>
     fingerprint({
         root: graph.root,
+        ...(graph.outputs && { outputs: graph.outputs }),
         nodes: graph.nodes,
         releases: Object.keys(graph.releases).sort(),
     });
@@ -245,7 +256,14 @@ export function verifyGraph(input: unknown, expectedId?: string): ReleaseGraph {
         return graph;
     }
     const decoded = decode(input);
-    if (decoded.root !== root || (expectedId !== undefined && expectedId !== decoded.id))
+    const roots = decoded.outputs
+        ? packageEntries(Object.keys(decoded.outputs)).map((name) => {
+              const id = JSON.stringify(outputPath(name));
+              if (decoded.outputs?.[name] !== id) throw new TypeError("Invalid module export path.");
+              return id;
+          })
+        : [root];
+    if (decoded.root !== roots[0] || (expectedId !== undefined && expectedId !== decoded.id))
         throw new TypeError("Unexpected graph root or identity.");
     const releases = Object.fromEntries(
         Object.entries(decoded.releases).map(([id, bundle]) => [id, verifyRelease(bundle, id)])
@@ -309,13 +327,17 @@ export function verifyGraph(input: unknown, expectedId?: string): ReleaseGraph {
         // Standalone packages consume only the arguments of a
         // reference. They cannot add a static grant, dependency or export.
         const standalone =
-            id === graph.root &&
+            (!!graph.outputs || id === graph.root) &&
             (impl.kind === "owned" || (impl.kind === "adapter" && "artifact" in impl)) &&
             !node.exports &&
             !node.router &&
             !Object.keys(node.imports).length &&
             !Object.keys(node.locals ?? {}).length &&
             !Object.keys(node.egress ?? {}).length;
+        if (graph.outputs && !standalone)
+            throw new TypeError(
+                "A named package must contain only self-contained owned ontologies or packaged adapters."
+            );
         if (node.parameters) {
             if (
                 (impl.kind !== "owned" && impl.kind !== "adapter") ||
@@ -448,6 +470,8 @@ export function verifyGraph(input: unknown, expectedId?: string): ReleaseGraph {
             )
                 throw new TypeError("Import does not match its release at " + slot);
             requirements.delete(slot);
+            if ((edge.output !== undefined) !== (edge.module !== undefined))
+                throw new TypeError("A module import must select a named export.");
             if (edge.module) {
                 // Caller inputs exist only after crossing an authorized reference.
                 // Proxies and replicas can forward those inputs to their upstream.
@@ -463,21 +487,14 @@ export function verifyGraph(input: unknown, expectedId?: string): ReleaseGraph {
                     edge.target !== JSON.stringify(ref ? referencePath(path, slot) : [...path, slot])
                 )
                     throw new TypeError("Expected a module import below a reference.");
-                const { fields } = moduleFields(edge.module, "exports");
-                const output = fields[0];
+                const output = moduleOutputs(edge.module).get(edge.output!);
                 if (
-                    fields.length !== 1 ||
-                    output?.name !== "ontology" ||
-                    output.type.kind !== "ontologyReference" ||
+                    !output ||
                     output.type.value.ontology !== target ||
-                    output.range ||
-                    output.module ||
                     (output.contract ?? contractId(s.ontology({ id: target }))) !== edge.contract ||
                     (requirement?.type && requirement.type.value.ontology !== target)
                 )
                     throw new TypeError("Incompatible module export for " + slot + " at " + id);
-                if (moduleFields(edge.module, "imports").fields.some((f) => f.module))
-                    throw new TypeError("A runtime input must be a value or handle.");
                 continue;
             }
             if (edge.scope !== undefined) {
@@ -532,7 +549,15 @@ export function verifyGraph(input: unknown, expectedId?: string): ReleaseGraph {
         done.set(id, contract);
         return contract.id;
     }
-    verify(root);
+    const exported = new Set<string>();
+    for (const id of roots) {
+        verify(id);
+        if (!graph.outputs) continue;
+        const target = done.get(id)!.ontology.id;
+        if (!target || exported.has(target))
+            throw new TypeError("A package needs distinct ontology IDs for its exports.");
+        exported.add(target);
+    }
     for (const node of Object.values(graph.nodes)) instanceParameters(graph, node);
     // A retained upstream can be a projection or composition over a fixed
     // sibling. Both have the same instance address. Reopen such dependencies
@@ -592,7 +617,10 @@ export function verifyGraph(input: unknown, expectedId?: string): ReleaseGraph {
 /** An ordinary binding owns its stable path. Lexical aliases point to that path.
  * Identical executable bundles are stored once regardless of the number of instances. */
 export function build(
-    module: ModuleNode | ModuleRelease,
+    module:
+        | ModuleNode
+        | ModuleRelease
+        | { readonly exports: Readonly<Record<string, ModuleNode | ModuleRelease>> },
     options?: { readonly lock: ModuleLock }
 ): ReleaseGraph {
     const nodes = new Map<string, ReleaseNode>();
@@ -760,6 +788,7 @@ export function build(
                         ? bundle.manifest.imports[slot]
                         : undefined;
                 if ("signature" in child) {
+                    if (!child.output) throw new TypeError("Select a named module export for " + slot + ".");
                     const contract = contractId(child.target);
                     if (declared && contractId(declared) !== contract)
                         throw new TypeError("Incompatible module signature for " + slot + ".");
@@ -770,6 +799,7 @@ export function build(
                             contract,
                             ...(ref && { reference: true as const }),
                             module: child.signature,
+                            output: child.output,
                         },
                     ] as const;
                 }
@@ -848,9 +878,21 @@ export function build(
         nodes.set(id, node);
         return id;
     }
-    visit(module, ["root"]);
+    if ("signature" in module) throw new TypeError("A module signature requires a provider.");
+    let entries: { root: string; outputs?: Readonly<Record<string, string>> };
+    if ("ontology" in module || "release" in module || "manifest" in module) {
+        entries = { root: visit(module, ["root"]) };
+    } else {
+        if (Object.keys(module).some((key) => key !== "exports"))
+            throw new TypeError("A named package accepts only its exported implementations.");
+        const names = packageEntries(Object.keys(module.exports));
+        const outputs = Object.fromEntries(
+            names.map((name) => [name, visit(module.exports[name]!, outputPath(name))])
+        );
+        entries = { root: outputs[names[0]!]!, outputs };
+    }
     const graph = {
-        root,
+        ...entries,
         nodes: Object.fromEntries(nodes),
         releases: Object.fromEntries(releases),
         ...(drivers.size && { artifacts: Object.fromEntries(drivers) }),
@@ -862,9 +904,11 @@ export function build(
 }
 
 /** A JSON lockfile pins every dependency, including private transitive
- * imports and shared instances. Root-only implementation edits keep it valid. */
+ * imports and shared instances. A package pins every named output. Only
+ * the local application root may be edited without updating its lock. */
 export interface ModuleLock {
     readonly format: 1;
+    readonly outputs?: ReleaseGraph["outputs"];
     readonly packages: Readonly<
         Record<
             string,
@@ -875,7 +919,9 @@ export interface ModuleLock {
                 readonly egress?: ReleaseNode["egress"];
                 readonly router?: ReleaseNode["router"];
                 readonly imports: Readonly<Record<string, string>>;
-                readonly modules?: Readonly<Record<string, ModuleInterface>>;
+                readonly modules?: Readonly<
+                    Record<string, { readonly output: string; readonly signature: ModuleInterface }>
+                >;
             }
         >
     >;
@@ -884,6 +930,7 @@ export function lockfile(input: ReleaseGraph): ModuleLock {
     const graph = verifyGraph(input);
     return immutableDefinition({
         format: 1,
+        ...(graph.outputs && { outputs: graph.outputs }),
         packages: Object.fromEntries(
             Object.keys(graph.nodes)
                 .sort()
@@ -891,13 +938,13 @@ export function lockfile(input: ReleaseGraph): ModuleLock {
                     const node = graph.nodes[id]!;
                     const ontology = nodeOntology(graph, node).id;
                     const modules = Object.entries(node.imports).flatMap(([slot, edge]) =>
-                        edge.module ? [[slot, edge.module] as const] : []
+                        edge.module ? [[slot, { output: edge.output!, signature: edge.module }] as const] : []
                     );
                     return [
                         id,
                         {
                             ...(ontology && { ontology }),
-                            ...(id !== graph.root && {
+                            ...((graph.outputs || id !== graph.root) && {
                                 ...(node.version && { version: node.version }),
                                 resolution: fingerprint(node),
                             }),
@@ -954,7 +1001,7 @@ export function instanceParameters(graph: ReleaseGraph, owner: ReleaseNode) {
         }
         function collect(edge: ReleaseNode["imports"][string]) {
             if (!edge.module) return visit(edge.target);
-            const output = edge.module.exports?.[0]?.type;
+            const output = edge.module.exports?.find((entry) => entry.name === edge.output)?.type;
             if (output?.kind !== "ontologyReference") throw new TypeError("Missing module export.");
             const id = output.value.ontology;
             const name = moduleInput(id);

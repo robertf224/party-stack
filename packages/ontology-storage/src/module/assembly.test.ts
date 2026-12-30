@@ -9,7 +9,8 @@ import {
     type EgressBinding,
     type ModuleInterface,
 } from "@party-stack/ontology-spec";
-import { createOntology, lookup } from "@party-stack/ontology-spec/program";
+import { createOntology, instantiate, lookup } from "@party-stack/ontology-spec/program";
+import { moduleInput } from "@party-stack/ontology-spec/utils";
 import { expect, expectTypeOf, test } from "vite-plus/test";
 import {
     module as mod,
@@ -19,6 +20,8 @@ import {
     decodeGraph,
     encodeGraph,
     lockfile,
+    instanceParameters,
+    verifyGraph,
     releaseInterface,
     decodeRelease,
     encodeRelease,
@@ -296,15 +299,15 @@ test("module imports can be filled by a package or deferred until an action choo
                             const chosen = lookup(connector).source;
                             const data =
                                 "signature" in directory
-                                    ? createOntology(chosen, { api, deployment: id })
+                                    ? instantiate(chosen, { api, deployment: id }).ontology
                                     : createOntology(directory, { api, deployment: id });
                             expectTypeOf(data).toEqualTypeOf(createOntology(accounts));
                             // @ts-expect-error The chosen module needs a deployment input of its own.
-                            createOntology(chosen, { api });
+                            instantiate(chosen, { api });
                             // @ts-expect-error Extra grants do not match the module's interface.
-                            createOntology(chosen, { api, deployment: id, other: api });
+                            instantiate(chosen, { api, deployment: id, other: api });
                             // @ts-expect-error A module can only receive capabilities, never a raw URL in their place.
-                            createOntology(chosen, { api: "https://example.org", deployment: id });
+                            instantiate(chosen, { api: "https://example.org", deployment: id });
                             return [createObject("Target", { id, data })];
                         },
                     }),
@@ -317,7 +320,10 @@ test("module imports can be filled by a package or deferred until an action choo
     const graph = decodeGraph(encodeGraph(build(catalog({ directory: source }).app)));
     expect(Object.keys(graph.nodes)).toEqual([graph.root]);
     expect(graph.nodes[graph.root]?.imports.directory?.module).toEqual(source.signature);
-    expect(lockfile(graph).packages[graph.root]?.modules?.directory).toEqual(source.signature);
+    expect(lockfile(graph).packages[graph.root]?.modules?.directory).toEqual({
+        output: "ontology",
+        signature: source.signature,
+    });
     const code = { javascript: "export default () => {}" };
     const packaged = adapter(accounts, code, { imports: args });
     const fixed = build(catalog({ directory: packaged }).app);
@@ -360,4 +366,90 @@ test("late module imports must be reached through an authorized reference and ca
     expect(() =>
         build(provide(app, { directory: { ...provider, signature: mismatched.signature } }))
     ).toThrow(/Incompatible/);
+});
+
+test("one signature supplies typed named outputs and retains their identities when wired under local IDs", () => {
+    const imports = { api: s.egressReference({ methods: ["GET"] }) };
+    const order = s.ontology({ id: "orders" });
+    const customer = s.ontology({ id: "customers" });
+    const crm = mod({ imports, exports: { orders: order, customers: customer } });
+    const reordered = mod({ imports, exports: { customers: customer, orders: order } });
+    expect(crm.signature).toEqual(reordered.signature);
+    expectTypeOf(crm.exports.customers.output).toEqualTypeOf<"customers">();
+    expectTypeOf(crm.exports.orders.target.id).toEqualTypeOf<"orders">();
+    const app = s.ontology({
+        id: "office",
+        objectTypes: {
+            Tenant: s.objectType({
+                primaryKey: "id",
+                properties: {
+                    id: s.string(),
+                    customers: s.ontologyReference(customer),
+                    orders: s.ontologyReference(order),
+                },
+            }),
+        },
+        actionTypes: ({ createObject }) => ({
+            install: s.actionType({
+                parameters: {
+                    id: s.string(),
+                    provider: s.moduleReference(crm),
+                    api: s.egressReference("api"),
+                },
+                program: ({ id, provider, api }) => {
+                    const refs = instantiate(provider, { api });
+                    expectTypeOf(refs.customers).toEqualTypeOf(createOntology(customer));
+                    expectTypeOf(refs.orders).toEqualTypeOf(createOntology(order));
+                    expectTypeOf<keyof typeof refs>().toEqualTypeOf<"customers" | "orders">();
+                    return [createObject("Tenant", { id, ...refs })];
+                },
+            }),
+        }),
+    });
+    const consumer = implementation(app);
+    const graph = build(provide(consumer, { ...crm.exports }));
+    expect(build(provide(consumer, reordered.exports), { lock: lockfile(graph) })).toEqual(graph);
+    const root = graph.nodes[graph.root]!;
+    const parameters = instanceParameters(graph, root);
+    for (const id of ["orders", "customers"]) {
+        const edge = root.imports[id]!;
+        expect(edge).toMatchObject({ module: crm.signature, output: id });
+        expect(parameters.get(id)?.modules).toEqual(new Map([[moduleInput(id), edge.target]]));
+    }
+    // @ts-expect-error A multi-export package does not pick an arbitrary default output.
+    expect(() => build(provide(consumer, { customers: crm, orders: crm.exports.orders }))).toThrow(
+        /Select a named module export/
+    );
+    const renamed = mod({ imports, exports: { history: order, people: customer } });
+    const library = mod({
+        imports: { purchases: renamed.exports.history, contacts: renamed.exports.people },
+        build: ({ purchases, contacts }) => ({
+            app: provide(consumer, { customers: contacts, orders: purchases }),
+        }),
+    });
+    const assembled = library({ purchases: renamed.exports.history, contacts: renamed.exports.people });
+    const linked = decodeGraph(encodeGraph(build(assembled.app)));
+    expect(linked.nodes[linked.root]?.imports.customers?.output).toBe("people");
+    expect(linked.nodes[linked.root]?.imports.orders?.output).toBe("history");
+    expect(() => library({ purchases: crm.exports.orders, contacts: renamed.exports.people })).toThrow(
+        /Incompatible/
+    );
+    expect(() => build(assembled.app, { lock: lockfile(graph) })).toThrow(/lockfile/);
+    const { output: selected, ...edge } = root.imports.customers!;
+    expect(selected).toBe("customers");
+    const alter = (output?: string) =>
+        verifyGraph({
+            ...graph,
+            nodes: {
+                [graph.root]: {
+                    ...root,
+                    imports: { ...root.imports, customers: { ...edge, ...(output && { output }) } },
+                },
+            },
+        });
+    expect(() => alter("orders")).toThrow(/Incompatible module export/);
+    expect(() => alter("unknown")).toThrow(/Incompatible module export/);
+    expect(() => alter()).toThrow(/select a named export/);
+    expect(() => mod({ exports: {} })).toThrow(/at least one/);
+    expect(() => mod({ exports: { left: order, right: "orders" } })).toThrow(/distinct/);
 });

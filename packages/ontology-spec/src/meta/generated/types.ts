@@ -663,9 +663,10 @@ export type MapExpression = {
 /** Generates a UUID value. */
 export type UuidExpression = Record<never, never>;
 
-/** Allocate a reference and bind the instance's declared inputs in this transaction. */
+/** Allocate a reference and bind its inputs. Projections of the same module instance share an action-local allocation number. */
 export type CreateOntologyExpression = {
     ontology: string;
+    instance?: v.integer;
     inputs?: Expression;
 };
 

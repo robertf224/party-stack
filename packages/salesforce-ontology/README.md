@@ -48,7 +48,7 @@ when connecting an account.
 
 ```ts
 import { schema as s } from "@party-stack/ontology-spec";
-import { createOntology, lookup } from "@party-stack/ontology-spec/program";
+import { instantiate, lookup } from "@party-stack/ontology-spec/program";
 import { module } from "@party-stack/ontology/module";
 
 const crm = module({
@@ -59,7 +59,7 @@ const connector = { id: s.string(), deployment: s.moduleReference(crm) };
 
 // Supply { crm } to provide. Inside the action's program,
 // connectorRef identifies an installer-approved Connector object.
-const data = createOntology(lookup(connectorRef).deployment, { api });
+const { ontology: data } = instantiate(lookup(connectorRef).deployment, { api });
 ```
 
 The [Worker integration test](../durable-object-runtime/test/salesforce.test.ts)

@@ -52,15 +52,10 @@ export function describeModule(inputs: ModuleRequirements, outputs?: ModuleRequi
         return Object.entries(ports).map(([name, field]): ModuleField => {
             const base = { name, displayName: name };
             if ("signature" in field) {
-                const output = field.signature.exports?.[0];
-                if (
-                    !output ||
-                    output.type.kind !== "ontologyReference" ||
-                    field.signature.exports?.length !== 1 ||
-                    output.type.value.ontology !== field.target.id
-                )
-                    throw new TypeError("Expected a module with one ontology export.");
-                return { ...output, ...base, module: field.signature };
+                const output = moduleOutputs(field.signature).get(field.output);
+                if (!output || output.type.value.ontology !== field.target.id)
+                    throw new TypeError("Expected a named module export.");
+                return { ...output, ...base, module: field.signature, output: field.output };
             }
             if ("ir" in field) {
                 if ("limits" in field) {
@@ -171,7 +166,11 @@ const signature = Schema.Struct({
     types: Schema.Array(named),
     objectKeys: Schema.Record(name, TypeDefSchema),
 });
-const fieldSchema = Schema.Struct({ ...port.fields, module: Schema.optionalKey(signature) });
+const fieldSchema = Schema.Struct({
+    ...port.fields,
+    module: Schema.optionalKey(signature),
+    output: Schema.optionalKey(name),
+});
 export const moduleInterfaceSchema = Schema.Struct({
     ...signature.fields,
     imports: Schema.Array(fieldSchema),
@@ -228,19 +227,16 @@ export function moduleFields(input: ModuleInterface, side: "imports" | "exports"
         if ((field.range !== undefined || field.contract !== undefined) && type.kind !== "ontologyReference")
             throw new TypeError("A module contract requires an ontology input.");
         if (field.module) {
-            const target = moduleFields(field.module, "exports").fields;
-            const output = target[0];
+            const output = field.output && moduleOutputs(field.module).get(field.output);
             if (
-                target.length !== 1 ||
-                output?.type.kind !== "ontologyReference" ||
+                !output ||
                 type.kind !== "ontologyReference" ||
                 output.type.value.ontology !== type.value.ontology ||
                 output.contract !== field.contract ||
                 output.range !== field.range
             )
                 throw new TypeError("Mismatched module interface.");
-            moduleFields(field.module, "imports");
-        }
+        } else if (field.output !== undefined) throw new TypeError("An output name requires a module.");
         if (type.kind === "ontologyReference" || type.kind === "egressReference") continue;
         if (
             [...handleTypes(type, types)].some(
@@ -257,6 +253,35 @@ export function moduleFields(input: ModuleInterface, side: "imports" | "exports"
         onExcessProperty: "error",
     });
     return { fields, names, values, verify };
+}
+
+/** Runtime modules have one typed input environment and one or more
+ * addressable ontology exports. A package cannot alias two names to the
+ * same ontology ID because stored references select their target by ID. */
+export function moduleOutputs(ir: ModuleInterface) {
+    const outputs = new Map<
+        string,
+        ModuleField & { type: Extract<TypeDef, { kind: "ontologyReference" }> }
+    >();
+    const ids = new Set<string>();
+    for (const field of moduleFields(ir, "exports").fields) {
+        if (
+            field.type.kind !== "ontologyReference" ||
+            !field.type.value.ontology.trim() ||
+            field.type.value.ontology.trim() !== field.type.value.ontology ||
+            field.name.trim() !== field.name ||
+            field.range ||
+            field.module ||
+            ids.has(field.type.value.ontology)
+        )
+            throw new TypeError("Expected named module exports with distinct ontology IDs.");
+        ids.add(field.type.value.ontology);
+        outputs.set(field.name, { ...field, type: field.type });
+    }
+    if (!outputs.size) throw new TypeError("A runtime module must export at least one ontology.");
+    if (moduleFields(ir, "imports").fields.some((f) => f.module))
+        throw new TypeError("A runtime input must be a value or handle.");
+    return outputs;
 }
 
 // Exact equality is intentional. A module cannot gain a larger egress

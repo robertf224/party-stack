@@ -20,6 +20,7 @@ import {
     contractId,
     module,
     lockfile,
+    moduleFingerprint,
     decodeGraph,
     encodeGraph,
     nodeContract,
@@ -527,4 +528,61 @@ test("a router travels with the deployment, is pinned by review, and sees only p
     expect(() => replaceRoutes({ "/audits": { function: "audit", callback: true } })).toThrow();
     expect(() => replaceRoutes({ "/audits": { function: "audit", method: "GET" } })).toThrow(/GET/);
     expect(() => replaceRoutes({ "/moved": { function: "audit" } })).toThrow(/digest/);
+});
+
+test("named packages pin every self-contained root, including the first, independent of export order", () => {
+    const profile = implementation(home, { version: "1.0.0" });
+    const code = { javascript: "export default () => {}" };
+    const crm = adapter("crm", code);
+    const graph = build({ exports: { profile, crm } });
+    const lock = lockfile(graph);
+    expect(graph.outputs).toEqual({
+        crm: JSON.stringify(["exports", "crm"]),
+        profile: JSON.stringify(["exports", "profile"]),
+    });
+    expect(lock.outputs).toEqual(graph.outputs);
+    const unbound = moduleFingerprint({
+        root: graph.root,
+        nodes: graph.nodes,
+        releases: Object.keys(graph.releases).sort(),
+    });
+    expect(() => verifyGraph({ ...graph, id: unbound })).toThrow(/digest/);
+    expect(graph.root).toEqual(graph.outputs!.crm);
+    expect(nodeContract(graph, graph.outputs!.profile).ontology).toEqual(exportedOntology(home));
+    expect(Object.keys(graph.nodes)).toHaveLength(2);
+    expect(build({ exports: { crm, profile } }, { lock })).toEqual(graph);
+    expect(decodeGraph(encodeGraph(graph), graph.id)).toEqual(graph);
+    const changed = adapter("crm", { javascript: "export default () => 1" });
+    expect(() => build({ exports: { crm: changed, profile } }, { lock })).toThrow(/lockfile/);
+    expect(() =>
+        build({ exports: { crm, profile: implementation(home, { version: "2.0.0" }) } }, { lock })
+    ).toThrow(/lockfile/);
+    expect(() => build({ exports: { crm, workspace: profile } }, { lock })).toThrow(/lockfile/);
+    const { outputs, ...ordinary } = graph;
+    const { crm: first, profile: second } = outputs!;
+    expect(() => verifyGraph({ ...graph, root: second })).toThrow(/root/);
+    expect(() => verifyGraph({ ...graph, outputs: { crm: second, profile: first } })).toThrow(/path/);
+    expect(() => verifyGraph({ ...graph, outputs: { crm: first } })).toThrow(/Unreachable/);
+    expect(() => verifyGraph({ ...graph, outputs: {} })).toThrow(/at least one/);
+    expect(() => verifyGraph(ordinary)).toThrow(/root/);
+    expect(() =>
+        verifyGraph({
+            ...graph,
+            nodes: { ...graph.nodes, [first!]: { ...graph.nodes[first!]!, version: "1.1.0" } },
+        })
+    ).toThrow(/digest/);
+    expect(() => build({ exports: { profile, duplicate: profile } })).toThrow(/distinct/);
+    expect(() => build({ exports: { crm: adapter("crm", "trusted") } })).toThrow(/self-contained/);
+    expect(() =>
+        build({
+            exports: {
+                profile,
+                crm: adapter("crm", code, { imports: { api: egress("https://crm.example") } }),
+            },
+        })
+    ).toThrow(/self-contained/);
+    expect(() => build({ exports: { profile, app: together } })).toThrow(/self-contained/);
+    expect(() => build({ exports: {} })).toThrow(/at least one/);
+    const ignoredGrant = { exports: { profile }, grants: { api: egress("https://crm.example") } };
+    expect(() => build(ignoredGrant)).toThrow(/only/);
 });

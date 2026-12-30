@@ -1,6 +1,14 @@
 import { it } from "@effect/vitest";
-import { Type, Expression as IRExpression, ObjectEdit, validate } from "@party-stack/ontology-spec";
+import {
+    Type,
+    Expression as IRExpression,
+    ObjectEdit,
+    recordExpression,
+    validate,
+    type OntologyReference,
+} from "@party-stack/ontology-spec";
 import * as q from "@party-stack/ontology-spec/query/ir";
+import { moduleInput } from "@party-stack/ontology-spec/utils";
 import { evaluateQuery } from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Arbitrary, Effect, Schema } from "effect";
@@ -66,7 +74,7 @@ test.each([
 it.effect.prop(
     "actions and planned and reference reads agree on dynamically indexed lists",
     [Schema.Array(Schema.String), Schema.Int.check(Schema.isBetween({ minimum: -2, maximum: 12 }))],
-    ([values, index]) =>
+    ([values, index], { expect }) =>
         Effect.gen(function* () {
             const ir = definition();
             const parameters = [p("values", Type.list(Type.string())), p("index", Type.integer())];
@@ -93,6 +101,126 @@ it.effect.prop(
             }
         }),
     { arbitrary: { runs: 50 } }
+);
+
+const pin = { name: "editor", release: "r1", generation: 1 };
+const exportRef = (
+    ontology: string,
+    instance = 0,
+    provider: Expression = q.literal(pin),
+    serial: Expression = IRExpression.uuid()
+) =>
+    IRExpression.createOntology({
+        ontology,
+        instance,
+        inputs: recordExpression({ serial, [moduleInput(ontology)]: provider }),
+    });
+
+it.effect(
+    "each map position evaluates inputs once across export projections, including nested maps",
+    ({ expect }) =>
+        Effect.gen(function* () {
+            let reads = 0;
+            const captures: { ref: OntologyReference; inputs: unknown }[] = [];
+            const ir = definition();
+            const request = { id: "first", name: "test", parameters: {} };
+            const start = (prediction: boolean) =>
+                actionExpressions({
+                    ir,
+                    request,
+                    prediction,
+                    resolveParameter: () => Effect.sync(() => String(++reads)),
+                    tx: {
+                        ...noIO,
+                        captureOntologyInputs: (ref, inputs) =>
+                            Effect.sync(() => {
+                                captures.push({ ref, inputs });
+                                return undefined;
+                            }),
+                    },
+                });
+            const from = (ontology: string, source: Expression = q.literal([["same", "same"], ["same"]])) =>
+                IRExpression.map({
+                    source,
+                    binding: "outer",
+                    body: IRExpression.map({
+                        source: q.local("outer"),
+                        binding: "inner",
+                        body: exportRef(
+                            ontology,
+                            0,
+                            q.literal(pin),
+                            q.concat(q.input("text"), q.local("inner"), IRExpression.uuid())
+                        ),
+                    }),
+                });
+            const rows = (a: ReturnType<typeof start>, ontology: string) =>
+                a
+                    .evaluate(from(ontology))
+                    .pipe(
+                        Effect.map((value) => (value as OntologyReference[][]).flat().map((ref) => ref.id))
+                    );
+            const evaluation = start(false);
+            const ids = yield* rows(evaluation, "notes");
+            expect(new Set(ids).size).toBe(3);
+            expect(yield* rows(evaluation, "archive")).toEqual(ids);
+            expect(yield* rows(evaluation, "notes")).toEqual(ids);
+            expect(captures).toHaveLength(6);
+            expect(reads).toBe(3);
+            for (const id of ids) {
+                const both = captures.filter(({ ref }) => ref.id === id);
+                const serial = (both[0]!.inputs as { serial: string }).serial;
+                expect(both.map((item) => item.inputs)).toEqual([
+                    { serial, [moduleInput("notes")]: pin },
+                    { serial, [moduleInput("archive")]: pin },
+                ]);
+            }
+            const predicted = start(true);
+            const optimistic = yield* rows(predicted, "notes");
+            expect(new Set(optimistic).size).toBe(3);
+            expect(optimistic.every((id) => id.startsWith("optimistic:") && !ids.includes(id))).toBe(true);
+            expect(yield* rows(predicted, "archive")).toEqual(optimistic);
+            expect(yield* rows(start(true), "archive")).toEqual(optimistic);
+            expect(captures).toHaveLength(6);
+            expect(
+                yield* Effect.isFailure(evaluation.evaluate(from("notes", q.literal([["different"]]))))
+            ).toBe(true);
+        })
+);
+
+it.effect(
+    "an instance grants only evaluated exports and rejects missing or substituted provider inputs",
+    ({ expect }) =>
+        Effect.gen(function* () {
+            const ir = definition();
+            ir.actionTypes[0]!.returnType = Type.ontologyReference("notes");
+            const evaluation = actionExpressions({
+                ir,
+                request: { id: "first", name: "test", parameters: {} },
+                tx: noIO,
+                prediction: true,
+            });
+            const notes = (yield* evaluation.evaluate(exportRef("notes"))) as OntologyReference;
+            const archive = { ontology: "archive", id: notes.id };
+            const type = Type.ontologyReference("archive");
+            expect(evaluation.grants!.canWrite(type, archive)).toBe(false);
+            for (const bad of [
+                exportRef("archive", 0, q.literal({ ...pin, generation: 2 })),
+                exportRef("notes", 0, q.literal({ ...pin, release: "other" })),
+                exportRef("archive", 1, q.literal(null)),
+                exportRef("archive", -1),
+                IRExpression.createOntology({
+                    ontology: "archive",
+                    instance: 1,
+                    inputs: recordExpression({}),
+                }),
+            ])
+                expect(yield* Effect.isFailure(evaluation.evaluate(bad))).toBe(true);
+            expect(evaluation.grants!.canWrite(type, archive)).toBe(false);
+            expect(yield* evaluation.evaluate(exportRef("archive"))).toEqual(archive);
+            expect(evaluation.grants!.canWrite(type, archive)).toBe(true);
+            expect(yield* evaluation.evaluate(exportRef("notes", 2))).not.toEqual(notes);
+        })
 );
 
 test("boolean/CASE/coalesce short circuit without evaluating failing branches", async () => {
@@ -206,7 +334,7 @@ it.live.prop(
             text: Schema.String.check(Schema.isMaxLength(8)),
         }),
     ],
-    ([tree, env]) =>
+    ([tree, env], { expect }) =>
         Effect.gen(function* () {
             const ir = definition();
             ir.actionTypes[0]!.parameters.push({

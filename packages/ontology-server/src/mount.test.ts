@@ -136,7 +136,7 @@ test("a remote install pins the reviewed consumer and slot, and never accepts a 
             const release = yield* host.publish(
                 build(adapter(provider, { javascript: "export default () => {}" }))
             );
-            const target = { name: "guest", release, for: { deployment: "first", ontology: "directory" } };
+            const target = { name: "guest", release, for: { deployment: "first" } };
             const http = serve(origin, { "/": installations(host) });
             const request = (path: string, input: unknown) => http(post(path, input, token));
             expect(

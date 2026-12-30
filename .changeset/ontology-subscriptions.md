@@ -63,9 +63,11 @@ Use `makeSalesforceAdapter` from `@party-stack/salesforce-ontology/connect` to s
 
 Regenerate definitions and client code for the updated action IR. Replace `logic` with `program: { kind: "atomic", edits }`. Ordinary actions and durable programs now share the same atomic block. Use `prediction` for distinct client edits, including actions implemented by an adapter. Owned backends never execute a prediction as the authoritative program.
 
+Connect’s egress action is now `handleEgress`. It handles HTTP forwarding, WebSocket upgrades and credential checks.
+
 The workflows package compiles control flow into private module actions. The subscription engine delivers one operation at a time and commits the selected receiver with its edits. Use `continueDelivery(delivery)` in a private lifecycle action to retain the subscription on its owner. Clearing it or deleting the owner retires the delivery. Drain old preview programs before updating and rebuild their releases. The previous graph format cannot resume.
 
-Declare an import with `module({ imports, exports: { ontology } })` to let the installer supply a separately packaged adapter or owned ontology. Use `moduleReference(signature)` on an object or action parameter and pass the selected reference to `createOntology`. The app fixes the contract and grants. A customer package runs in an isolated executor, with access checked against both installations on every use.
+Declare a runtime signature with `module({ imports, exports })`. Supply its named outputs to `provide` and deploy the matching `build({ exports })` package with `for: { deployment }`. Use `moduleReference(signature)` on an object or action parameter and `instantiate(provider, inputs)` in an action to get the named ontology references. Each call shares its inputs and instance ID across the selected outputs. Keep `createOntology` for fixed providers. The application fixes the contracts and grants. A customer package runs in an isolated executor, with access checked against both installations on every use.
 
 Retire private instance inputs transactionally when the last stored reference disappears. Copies, moves and rollback preserve live instances. On first open, existing records are matched against the current objects. The storage helper `beforeCommitBatch` groups work across writers in the same transaction.
 

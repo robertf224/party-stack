@@ -488,7 +488,6 @@ export const makeHost = Effect.fn("Host.make")(function* <C = never>(
             path = {
                 ...path,
                 ...linked,
-                node: linked.graph.root,
                 enclosing: undefined,
                 lock: yield* RcMap.get(locks, linked.deployment.name),
                 parentAccess: access,

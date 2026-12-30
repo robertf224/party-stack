@@ -4,6 +4,7 @@ import {
     matchesModuleInputs,
     nodeContract,
     moduleObjects,
+    moduleFingerprint,
     type ReleaseGraph,
     type ReleaseNode,
 } from "@party-stack/ontology-storage/module";
@@ -21,29 +22,39 @@ const denied = () => failure("NotFound", "Ontology installation unavailable.");
 const pin = Schema.Struct({ name: Schema.String, release: Schema.String, generation: Schema.Int });
 // Index unresolved imports by their verified path. Only the parent can
 // resolve these pins. The selected module receives its own inputs alone.
-const unresolved = new WeakMap<
-    ReleaseGraph,
-    Map<string, { ontology: string; edge: ReleaseNode["imports"][string] }>
->();
+interface Import {
+    readonly ontology: string;
+    readonly name: string;
+    readonly dynamic: boolean;
+    readonly contract: string;
+    readonly signature: NonNullable<ReleaseNode["imports"][string]["module"]>;
+}
+const unresolved = new WeakMap<ReleaseGraph, Map<string, Import>>();
 function imports(graph: ReleaseGraph) {
     const known = unresolved.get(graph);
     if (known) return known;
-    const slots = new Map<string, { ontology: string; edge: ReleaseNode["imports"][string] }>();
+    const slots = new Map<string, Import>();
     for (const node of Object.values(graph.nodes))
         for (const edge of Object.values(node.imports)) {
-            const output = edge.module?.exports?.[0]?.type;
-            if (output?.kind === "ontologyReference")
-                slots.set(edge.target, { ontology: output.value.ontology, edge });
+            if (!edge.module) continue;
+            const output = edge.module.exports?.find((entry) => entry.name === edge.output);
+            if (output?.type.kind !== "ontologyReference") throw new TypeError("Invalid module export.");
+            slots.set(edge.target, {
+                ontology: output.type.value.ontology,
+                name: output.name,
+                dynamic: output.contract === undefined,
+                contract: edge.contract,
+                signature: edge.module,
+            });
         }
     unresolved.set(graph, slots);
     return slots;
 }
 
-function packaged(graph: ReleaseGraph) {
-    const root = graph.nodes[graph.root]!;
+function packaged(graph: ReleaseGraph, id: string) {
+    const root = graph.nodes[id]!;
     const impl = root.implementation;
     if (
-        Object.keys(graph.nodes).length !== 1 ||
         root.exports ||
         root.router ||
         Object.keys(root.imports).length ||
@@ -68,6 +79,58 @@ function packaged(graph: ReleaseGraph) {
     throw new TypeError("Only self-contained ontology implementations can be installed.");
 }
 
+// An installation supplies a whole signature to a single owning ontology.
+// Grants on different owners must never be combined to satisfy a package.
+function matchExports(parent: ReleaseGraph, graph: ReleaseGraph) {
+    const slots = imports(parent);
+    const outputs = new Map(
+        Object.entries(graph.outputs ?? { ontology: graph.root }).map(([name, node]) => {
+            const output = packaged(graph, node);
+            return [
+                name,
+                {
+                    node,
+                    contract: nodeContract(graph, node),
+                    dynamic: output.implementation.kind === "adapter" && !!output.implementation.dynamic,
+                    parameters: output.parameters,
+                },
+            ] as const;
+        })
+    );
+    if (outputs.size !== Object.keys(graph.nodes).length)
+        throw new TypeError("Unexpected module implementation.");
+    type Binding = { slot: string; node: string };
+    const matches: Record<string, Binding>[] = [];
+    for (const owner of Object.values(parent.nodes)) {
+        if (owner.implementation.kind !== "owned") continue;
+        const groups = new Map<string, Map<string, Binding>>();
+        for (const { modules } of instanceParameters(parent, owner).values()) {
+            for (const slot of modules.values()) {
+                const entry = slots.get(slot)!;
+                const output = outputs.get(entry.name);
+                if (
+                    !output ||
+                    entry.signature.exports?.length !== outputs.size ||
+                    entry.contract !== output.contract.id ||
+                    entry.ontology !== output.contract.ontology.id ||
+                    entry.dynamic !== output.dynamic ||
+                    !matchesModuleInputs(entry.signature, output.parameters)
+                )
+                    continue;
+                const signature = moduleFingerprint(entry.signature);
+                const group = groups.get(signature) ?? new Map<string, Binding>();
+                if (group.has(entry.name)) throw new TypeError("Ambiguous module output.");
+                group.set(entry.name, { slot, node: output.node });
+                groups.set(signature, group);
+            }
+        }
+        for (const group of groups.values())
+            if (group.size === outputs.size) matches.push(Object.fromEntries(group));
+    }
+    if (matches.length !== 1) throw new TypeError("Expected one matching module.");
+    return matches[0]!;
+}
+
 export function moduleBindings(catalog: Deployments, isolated: boolean) {
     const approve = Effect.fnUntraced(function* (
         graph: ReleaseGraph,
@@ -76,10 +139,14 @@ export function moduleBindings(catalog: Deployments, isolated: boolean) {
     ) {
         const node = graph.nodes[graph.root]!;
         if (!target) {
-            if (node.parameters || (node.implementation.kind === "adapter" && node.implementation.dynamic))
+            if (
+                graph.outputs ||
+                node.parameters ||
+                (node.implementation.kind === "adapter" && node.implementation.dynamic)
+            )
                 return yield* failure(
                     "InvalidConfiguration",
-                    "Choose the consuming deployment and ontology for this installation."
+                    "Choose the consuming deployment for this installation."
                 );
             return;
         }
@@ -91,26 +158,14 @@ export function moduleBindings(catalog: Deployments, isolated: boolean) {
             return yield* failure("Forbidden", "Only the application installer can approve an ontology.");
         const parent = yield* catalog.resolve(consumer.release);
         return yield* attempt(() => {
-            const root = packaged(graph);
-            const slots = [...imports(parent).values()].filter((s) => s.ontology === target.ontology);
-            const edge = slots[0]?.edge;
-            const dynamic = root.implementation.kind === "adapter" && !!root.implementation.dynamic;
-            if (
-                slots.length !== 1 ||
-                !edge?.module ||
-                edge.contract !== nodeContract(graph).id ||
-                (edge.module.exports?.[0]?.contract === undefined) !== dynamic ||
-                !matchesModuleInputs(edge.module, root.parameters)
-            )
-                throw new TypeError("Mismatched ontology contract or permissions.");
+            const bindings = matchExports(parent, graph);
             return {
                 deployment: consumer.name,
                 release: consumer.release,
                 generation: consumer.generation,
-                ontology: target.ontology,
-                slot: edge.target,
+                bindings,
             };
-        }, "The installed ontology must match a unique slot, contract and set of permissions.");
+        }, "The installed module must match one application's exports, contracts and permissions.");
     });
     const resolve = Effect.fnUntraced(function* (parent: Deployment, node: string, selection: unknown) {
         const selected = yield* Schema.decodeUnknownEffect(pin, { onExcessProperty: "error" })(
@@ -118,6 +173,7 @@ export function moduleBindings(catalog: Deployments, isolated: boolean) {
         ).pipe(Effect.mapError(denied));
         const provider = yield* catalog.current(selected.name).pipe(Effect.mapError(denied));
         const approval = provider.for;
+        const binding = approval && Object.values(approval.bindings).find((entry) => entry.slot === node);
         if (
             !isolated ||
             !approval ||
@@ -128,10 +184,10 @@ export function moduleBindings(catalog: Deployments, isolated: boolean) {
             approval.deployment !== parent.name ||
             approval.release !== parent.release ||
             approval.generation !== parent.generation ||
-            approval.slot !== node
+            !binding
         )
             return yield* denied();
-        return provider;
+        return { deployment: provider, node: binding.node };
     });
     const parameters = (deployment: Deployment, graph: ReleaseGraph, node: ReleaseNode) =>
         new Map(
@@ -163,8 +219,8 @@ export function moduleBindings(catalog: Deployments, isolated: boolean) {
         const slot = imports(parent).get(node);
         if (!slot || !values) return yield* denied();
         const provider = yield* resolve(deployment, node, values[moduleInput(slot.ontology)]);
-        const graph = yield* catalog.resolve(provider.release);
-        return { graph, deployment: provider };
+        const graph = yield* catalog.resolve(provider.deployment.release);
+        return { graph, ...provider };
     });
     return { approve, parameters, load };
 }

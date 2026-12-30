@@ -1,6 +1,7 @@
-import { booleanValue, evaluateOperator } from "@party-stack/ontology-spec/query/ir";
+import { booleanValue, equalValues, evaluateOperator } from "@party-stack/ontology-spec/query/ir";
 import {
     getAtPath,
+    moduleInput,
     patchAtPath,
     resolveType,
     getActionTargetType,
@@ -24,6 +25,7 @@ import type { OwnedReadTransaction, OwnedTransaction } from "./owned.js";
 import type {
     Expression,
     OntologyIR,
+    OntologyReference,
     ObjectTypeDef,
     ObjectEdit,
     TypeDef,
@@ -83,6 +85,28 @@ class Loaded {
         readonly value: Record<string, unknown>
     ) {}
 }
+// A map introduces a lexical binding and an allocation coordinate. Use the
+// item index, not the value, since identical items still get separate instances.
+interface Local {
+    readonly parent?: Local;
+    readonly lookup: LookupScope;
+    readonly binding: string;
+    readonly source: Expression;
+    readonly item: unknown;
+    readonly index: number;
+}
+interface Allocation {
+    readonly id: string;
+    readonly inputs: Record<string, unknown>;
+    readonly provider: unknown;
+    readonly items: readonly unknown[];
+    readonly exports: Map<string, OntologyReference>;
+}
+interface InstanceSite {
+    readonly signature: unknown;
+    readonly allocations: Map<string, Allocation>;
+}
+const invalidInstance = () => failure("Inconsistent module instance inputs.", "InvalidConfiguration");
 /** Internal partial-default evaluation; never part of the backend error contract. */
 class UnresolvedInput extends Schema.TaggedError<UnresolvedInput>()("UnresolvedActionInput", {
     parameter: Schema.String,
@@ -114,8 +138,9 @@ export const actionExpressions = (options: {
     const parameters: Record<string, unknown> = { ...request.parameters };
     const resolving = new Set<string>();
     const grants = actionGrants(ir);
-    // Lookup types of MAP bindings, kept beside the value scope each MAP body creates.
-    const lookupScopes = new WeakMap<ReadonlyMap<string, unknown>, LookupScope>();
+    // Action-local only. Neither a replay seed nor another invocation can
+    // reopen a committed allocation by reusing the program's ordinal.
+    const instances = new Map<number, InstanceSite>();
     const object = (name: string) => {
         const type = ir.objectTypes.find((t) => t.name === name);
         return type
@@ -131,7 +156,7 @@ export const actionExpressions = (options: {
         if (resolving.has(name))
             return yield* failure(`Circular action parameter default for "${name}".`, "InvalidConfiguration");
         resolving.add(name);
-        return yield* raw(parameter.defaultValue, ["parameter", name], new Map()).pipe(
+        return yield* raw(parameter.defaultValue, ["parameter", name]).pipe(
             Effect.map(unwrapped),
             Effect.tap((value) =>
                 Effect.sync(() => {
@@ -141,10 +166,80 @@ export const actionExpressions = (options: {
             Effect.ensuring(Effect.sync(() => resolving.delete(name)))
         );
     });
+    const issue = Effect.fnUntraced(function* (ontology: string, id: string, inputs: unknown) {
+        const ref = { ontology, id };
+        if (!options.prediction) {
+            if (tx.captureOntologyInputs) yield* tx.captureOntologyInputs(ref, inputs);
+            else if (inputs !== undefined)
+                return yield* failure("Instance inputs require a hosted action.", "NotImplemented");
+        }
+        return grants?.create(ref) ?? ref;
+    });
+    const instantiate = Effect.fnUntraced(function* (
+        instance: number,
+        ontology: string,
+        inputs: Expression | undefined,
+        locals?: Local
+    ): Effect.fn.Return<OntologyReference, BackendError | UnresolvedInput> {
+        if (!Number.isSafeInteger(instance) || instance < 0 || inputs?.kind !== "struct")
+            return yield* invalidInstance();
+        const pin = moduleInput(ontology);
+        const { fields } = inputs.value;
+        const names = new Set(fields.map((f) => f.name));
+        if (names.size !== fields.length || !names.has(pin)) return yield* invalidInstance();
+
+        // Projections can be in different assignments or different maps.
+        // Only the pin's field name may vary. In particular, never substitute
+        // a different provider or implicitly zip two unrelated lists.
+        const maps = [];
+        const position = [];
+        const items = [];
+        for (let frame = locals; frame; frame = frame.parent) {
+            maps.push([frame.binding, frame.source]);
+            position.push(frame.index);
+            items.push(frame.item);
+        }
+        const signature = {
+            maps,
+            fields: fields.map((f) => (f.name === pin ? { name: null, value: f.value } : f)),
+        };
+        let site = instances.get(instance);
+        if (!site) {
+            site = { signature, allocations: new Map() };
+            instances.set(instance, site);
+        } else if (!equalValues(site.signature, signature)) return yield* invalidInstance();
+        const key = JSON.stringify(position);
+        let allocation = site.allocations.get(key);
+        if (!allocation) {
+            const path = ["instance", instance, ...position];
+            const result = unwrapped(yield* raw(inputs, path, locals)) as Record<string, unknown>;
+            const { [pin]: provider, ...values } = result;
+            if (provider == null) return yield* invalidInstance();
+            allocation = {
+                id: options.prediction
+                    ? "optimistic:" + JSON.stringify([request.id, path])
+                    : crypto.randomUUID(),
+                inputs: values,
+                provider,
+                items,
+                exports: new Map(),
+            };
+            site.allocations.set(key, allocation);
+        } else if (!equalValues(allocation.items, items)) return yield* invalidInstance();
+
+        const prior = allocation.exports.get(ontology);
+        if (prior) return prior;
+        const ref = yield* issue(ontology, allocation.id, {
+            ...allocation.inputs,
+            [pin]: allocation.provider,
+        });
+        allocation.exports.set(ontology, ref);
+        return ref;
+    });
     const raw = Effect.fnUntraced(function* (
         e: Expression,
         location: readonly (string | number)[],
-        locals: ReadonlyMap<string, unknown>
+        locals?: Local
     ): Effect.fn.Return<unknown, BackendError | UnresolvedInput> {
         const child = (node: Expression, segment: string) => raw(node, [...location, segment], locals);
         switch (e.kind) {
@@ -168,9 +263,9 @@ export const actionExpressions = (options: {
             case "contextReference":
                 return options.context?.[e.value.name];
             case "localReference":
-                if (!locals.has(e.value.name))
-                    return yield* failure(`Unknown expression binding "${e.value.name}".`);
-                return locals.get(e.value.name);
+                for (let frame = locals; frame; frame = frame.parent)
+                    if (frame.binding === e.value.name) return frame.item;
+                return yield* failure(`Unknown expression binding "${e.value.name}".`);
             case "getAt": {
                 const source = yield* child(e.value.source, "source");
                 if (source instanceof Reference)
@@ -184,7 +279,7 @@ export const actionExpressions = (options: {
                     ir,
                     e.value.reference,
                     action?.parameters,
-                    lookupScopes.get(locals)
+                    locals?.lookup
                 );
                 if (!reference)
                     return yield* failure(
@@ -257,17 +352,17 @@ export const actionExpressions = (options: {
                 const source = yield* child(e.value.source, "source");
                 if (source === undefined) return undefined;
                 if (!Array.isArray(source)) return yield* failure("Map source must resolve to a list.");
-                const lookupScope = bindLookupScope(
-                    ir,
-                    e.value,
-                    action?.parameters,
-                    lookupScopes.get(locals)
+                const lookupScope = bindLookupScope(ir, e.value, action?.parameters, locals?.lookup);
+                return yield* Effect.forEach(source, (item, index) =>
+                    raw(e.value.body, [...location, "item", index], {
+                        parent: locals,
+                        lookup: lookupScope,
+                        binding: e.value.binding,
+                        source: e.value.source,
+                        item,
+                        index,
+                    })
                 );
-                return yield* Effect.forEach(source, (item, index) => {
-                    const scope = new Map([...locals, [e.value.binding, item]]);
-                    lookupScopes.set(scope, lookupScope);
-                    return raw(e.value.body, [...location, "item", index], scope);
-                });
             }
             case "subscribe": {
                 const definition = unwrapped(yield* child(e.value.expression, "definition"));
@@ -278,20 +373,16 @@ export const actionExpressions = (options: {
                 return yield* tx.subscribe(definition);
             }
             case "createOntology": {
-                // A replay seed comes from the client. Reusing one must never
-                // grant access to a previous allocation. The receipt deduplicates
-                // accepted actions, just like any other committed write.
+                const { ontology, inputs, instance } = e.value;
+                if (instance !== undefined) return yield* instantiate(instance, ontology, inputs, locals);
                 const id = options.prediction
                     ? "optimistic:" + JSON.stringify([request.id, location])
                     : crypto.randomUUID();
-                const ref = { ontology: e.value.ontology, id };
-                const inputs = e.value.inputs ? unwrapped(yield* child(e.value.inputs, "inputs")) : undefined;
-                if (!options.prediction) {
-                    if (tx.captureOntologyInputs) yield* tx.captureOntologyInputs(ref, inputs);
-                    else if (inputs !== undefined)
-                        return yield* failure("Instance inputs require a hosted action.", "NotImplemented");
-                }
-                return grants?.create(ref) ?? ref;
+                return yield* issue(
+                    ontology,
+                    id,
+                    inputs ? unwrapped(yield* child(inputs, "inputs")) : undefined
+                );
             }
             case "uuid": {
                 if (!request.replay) return crypto.randomUUID();
@@ -366,7 +457,7 @@ export const actionExpressions = (options: {
         }
     });
     const evaluate = (expression: Expression, location: readonly (string | number)[] = []) =>
-        raw(expression, location, new Map()).pipe(
+        raw(expression, location).pipe(
             Effect.map(unwrapped),
             Effect.catchTag("UnresolvedActionInput", (error) =>
                 Effect.fail(failure(`Missing action parameter "${error.parameter}".`))

@@ -11,7 +11,7 @@ import {
     schema as s,
     type OntologyReference,
 } from "@party-stack/ontology-spec";
-import { createOntology, deleteObject, lookup } from "@party-stack/ontology-spec/program";
+import { instantiate, deleteObject, lookup } from "@party-stack/ontology-spec/program";
 import { field, sub, selectField } from "@party-stack/ontology-spec/query/ir";
 import { nodeContract, decodeGraph, build, module } from "@party-stack/ontology-storage/module";
 import { MemoryRuntime, Platform } from "@party-stack/runtime";
@@ -298,7 +298,7 @@ it("a separately installed connector discovers a definition through a scoped gra
                 },
             });
             const owner = { credential: "ok" };
-            const options = { ...owner, for: { deployment: "catalog", ontology: "directory" } };
+            const options = { ...owner, for: { deployment: "catalog" } };
             const plan = yield* host.plan("catalog", graph, owner);
             const slot = plan.nodes[0]!.imports.directory!;
             expect(plan.nodes).toHaveLength(1);
@@ -338,7 +338,7 @@ it("a separately installed connector discovers a definition through a scoped gra
                 ...options.for,
                 release: plan.release,
                 generation: plan.generation,
-                slot: slot.node,
+                bindings: { ontology: { slot: slot.node, node: provider.root } },
             });
             expect(
                 yield* Effect.isFailure(host.deploy("extension", digest, { ...options, credential: "other" }))
@@ -449,7 +449,7 @@ it("an installed owned function borrows an account like an adapter and loses it 
                 program: ({ account, deployment }) => [
                     createObject("User", {
                         id: "one",
-                        profile: createOntology(deployment, { api: lookup(account).api }),
+                        profile: instantiate(deployment, { api: lookup(account).api }).ontology,
                     }),
                 ],
             }),
@@ -472,7 +472,7 @@ it("an installed owned function borrows an account like an adapter and loses it 
             yield* host.deploy("settings", graph, installer);
             const { name, release, generation } = yield* host.deploy("vendor", customer, {
                 ...installer,
-                for: { deployment: "settings", ontology: "profile" },
+                for: { deployment: "settings" },
             });
             const parent = yield* (yield* host.bind("settings", app)).get({ user: "alice" });
             yield* parent.backend.applyAction({

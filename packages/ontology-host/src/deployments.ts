@@ -39,12 +39,11 @@ export const protect = <A, E, R>(work: Effect.Effect<A, E, R>) =>
  * A new release or generation cannot inherit its predecessor's grants. */
 export interface InstallationTarget {
     readonly deployment: string;
-    readonly ontology: string;
 }
 export interface InstallationApproval extends InstallationTarget {
     readonly release: string;
     readonly generation: number;
-    readonly slot: string;
+    readonly bindings: Readonly<Record<string, { readonly slot: string; readonly node: string }>>;
 }
 export interface Deployment {
     readonly for?: InstallationApproval;
@@ -189,7 +188,7 @@ export function makeDeployments(tables: TablesService) {
                     if (
                         previous &&
                         (previous.for?.deployment !== approval?.deployment ||
-                            previous.for?.ontology !== approval?.ontology)
+                            identity(previous.for?.bindings ?? {}) !== identity(approval?.bindings ?? {}))
                     )
                         return yield* failure("Conflict", "A deployment cannot change installation targets.");
                     if (expected !== undefined && expected !== (previous?.generation ?? null))
