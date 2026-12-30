@@ -46,6 +46,7 @@ export function egressCatalog(input: Readonly<Record<string, EgressProvider>> = 
             const url = new URL(origin);
             if (
                 !name.trim() ||
+                (name.includes("://") && name !== origin) ||
                 !version.trim() ||
                 url.protocol !== "https:" ||
                 url.origin !== origin ||

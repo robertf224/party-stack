@@ -49,6 +49,7 @@ const { connections, activity: runHistory } = connectModule({
             title: "Demo",
             service: "demo",
             instanceUrl: "https://crm.example.test",
+            destination: "crm",
             oauth: { token: "/token", authentication: "client_secret_post" },
         },
     ],

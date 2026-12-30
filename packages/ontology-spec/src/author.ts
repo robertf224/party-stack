@@ -73,16 +73,20 @@ export const image = <const M extends ImageMediaType>(mediaTypes: readonly [M, .
     );
 
 /** Reference an instance by its target's logical ID. A module supplies the matching implementation. */
-export const ontologyReference = <
-    const Id extends string,
-    Model extends OntologyDefinition = OntologyDefinition,
->(
-    target: Id | (OntologyIR & { readonly id?: Id; readonly Type?: Model })
-) => value<v.OntologyReference<Id, Model>>(IRType.ontologyReference(referenceTarget(target)));
+// When the caller supplied a contract the module linker can check it. Only
+// the logical ID enters a property or parameter in the ontology itself.
+export function ontologyReference<const T extends string | OntologyIR>(target: T) {
+    type Id = T extends string ? T : T extends { readonly id?: infer N extends string } ? N : string;
+    type Model = T extends TypedOntology<infer O extends OntologyDefinition> ? O : OntologyDefinition;
+    const ref = value<v.OntologyReference<Id, Model>>(IRType.ontologyReference(referenceTarget(target)));
+    return { ...ref, target };
+}
 
 /** The property itself declares a record-scoped egress requirement. */
-export const egressReference = <const N extends string = "egress">(name?: N) =>
-    value<v.EgressReference<N>>(IRType.egressReference({ egress: name ?? "egress" }));
+export const egressReference = <const N extends string = "egress">(name?: N) => {
+    const ir = IRType.egressReference({ egress: name ?? "egress" });
+    return { ...value<v.EgressReference<N>>(ir), ir };
+};
 /** Keep the target in the type so a declared account can be looked up in a program. */
 type Target<N extends string> = {
     readonly ir: { readonly kind: "objectReference"; readonly value: { readonly objectType: N } };

@@ -56,7 +56,7 @@ const run = Effect.gen(function* () {
         },
         loadJavaScript: loadTrustedJavaScript,
         providers: [
-            egressProvider("api", {
+            egressProvider("https://service.test", {
                 version: "1",
                 origin: "https://service.test",
                 fetch: (request) =>

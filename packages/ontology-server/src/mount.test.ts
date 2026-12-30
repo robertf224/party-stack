@@ -182,7 +182,7 @@ test("a mounted OAuth callback uses the signed-in owner's ordinary Connect actio
                 installation,
                 loadJavaScript: loadTrustedJavaScript,
                 providers: [
-                    egressProvider("crm", {
+                    egressProvider("https://crm.example", {
                         origin: "https://crm.example",
                         version: "1",
                         fetch: (request) =>

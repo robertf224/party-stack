@@ -9,14 +9,14 @@ import { env } from "cloudflare:workers";
 import { Effect } from "effect";
 import { expect, it } from "vite-plus/test";
 import { durableObjectProvider } from "../src/hosting.js";
-import { api, imports, inventory, release, vault } from "./egressFixture.js";
+import { api, imports, inventory, release, vault, audit } from "./egressFixture.js";
 import type { HostedEgress } from "./hosted.js";
 
 const namespace = (env as unknown as { HOSTED_EGRESS: DurableObjectNamespace<HostedEgress> }).HOSTED_EGRESS;
 const saved = egress("saved", { pathPrefix: "/api", webSocket: true });
 const module = provide(
     adapter(makeImplementation(api, { imports }), "reader", {
-        imports: { directory: egress("directory", { pathPrefix: "/api", methods: ["POST"] }) },
+        imports: { audit, directory: egress("directory", { pathPrefix: "/api", methods: ["POST"] }) },
     }),
     {
         saved,
@@ -127,6 +127,14 @@ it("a hosted function uses private and projected grants without trusting the obj
                 id: "new",
                 parameters: { ...account, id: "local" },
             });
+            const record = { name: "record", id: "record", parameters: {} };
+            const receipt = yield* alice.backend.applyAction(record);
+            expect(receipt.result).toBe("alice fixed POST https://profiles.example/audit recorded");
+            expect(
+                alice.backend.actionCapabilities?.find((entry) => entry.name === record.name)
+                    ?.supportsIdempotency ?? alice.backend.supportsIdempotency
+            ).toBe(false);
+            expect(requests.splice(0)).toEqual([receipt.result]);
             const request = (mode: string, path = "/api/profile", user = alice) =>
                 user.backend.executeFunction("request", { mode, path });
             expect(yield* request("fixed")).toBe(

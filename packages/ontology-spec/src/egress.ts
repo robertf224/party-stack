@@ -46,8 +46,8 @@ export function fixedEgress(uses: FunctionEgress | undefined, actions?: object) 
 export const egressMethods = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"] as const;
 export type EgressMethod = (typeof egressMethods)[number];
 
-/** Serializable restrictions at the binding site. The named provider owns
- * the HTTPS origin, identity and transport. No credentials enter the graph. */
+/** Serializable restrictions at the binding site. The platform approves
+ * the origin and supplies transport. No credentials enter the graph. */
 interface Credentials {
     /** A signed request can only be sent to the exact HTTPS origin reviewed
      * with the release. Caller-supplied Authorization is off by default. */
@@ -77,8 +77,9 @@ export interface EgressRequirement {
     readonly limits: EgressOptions;
 }
 
-/** The no-name form is a requirement, just as an ontology definition is.
- * The host supplies a destination. Modules may only narrow that grant. */
+/** A canonical HTTPS URL names an origin and, optionally, a path grant.
+ * A logical name selects an explicitly registered driver. A declaration
+ * without a destination only specifies limits on what the installer grants. */
 export function egress(limits?: EgressOptions): EgressRequirement;
 export function egress(destination: string, options?: EgressOptions): EgressBinding;
 export function egress(
@@ -102,7 +103,21 @@ export function egress(
         };
         return Object.freeze({ kind: "egress", limits: Object.freeze(limits) });
     }
-    const { origin, authorization } = options;
+    const { authorization, methods = ["GET"] } = options;
+    let { origin, pathPrefix = "/" } = options;
+    if (destination.includes("://") || /^https?:/i.test(destination)) {
+        const url = new URL(destination);
+        if (
+            url.protocol !== "https:" ||
+            (destination !== url.origin && destination !== url.origin + url.pathname) ||
+            (origin !== undefined && origin !== url.origin)
+        )
+            throw new TypeError("Expected a canonical HTTPS destination.");
+        if (options.pathPrefix === undefined) pathPrefix = url.pathname;
+        else if (!withinPrefix(url.pathname, pathPrefix))
+            throw new TypeError("The path exceeds the destination grant.");
+        origin = destination = url.origin;
+    }
     if (origin !== undefined) {
         const url = new URL(origin);
         if (url.protocol !== "https:" || url.origin !== origin)
@@ -117,7 +132,6 @@ export function egress(
                     !authorization.actionType?.trim())))
     )
         throw new TypeError("An authorized request needs a pinned origin and a complete signer.");
-    const { methods = ["GET"], pathPrefix = "/" } = options;
     if (!destination || destination !== destination.trim())
         throw new TypeError("Expected an egress binding name.");
     if (
@@ -151,6 +165,10 @@ export function egress(
     });
 }
 
+function withinPrefix(prefix: string, path: string) {
+    return path === prefix || path.startsWith(prefix.endsWith("/") ? prefix : prefix + "/");
+}
+
 /** Narrow by whole path segments. A provider granting /a/b cannot discharge
  * a requirement for /a or /a/beta. Do not widen unspecified permissions. */
 export function restrictEgress(input: EgressBinding, limits: EgressOptions) {
@@ -168,8 +186,7 @@ export function restrictEgress(input: EgressBinding, limits: EgressOptions) {
         JSON.stringify(bound.authorization) !== JSON.stringify(grant.authorization) ||
         bound.methods.some((m) => !grant.methods.includes(m)) ||
         (bound.webSocket && !grant.webSocket) ||
-        (bound.pathPrefix !== prefix &&
-            !bound.pathPrefix.startsWith(prefix.endsWith("/") ? prefix : prefix + "/"))
+        !withinPrefix(prefix, bound.pathPrefix)
     )
         throw new TypeError("Required egress exceeds the supplied grant.");
     return bound;

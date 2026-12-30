@@ -438,7 +438,7 @@ export function connectModule<const Options extends ConnectModuleOptions>(option
             const url = new URL(instance.instanceUrl);
             return [
                 slot,
-                route(instance.destination ?? instance.id, {
+                route(instance.destination ?? url.origin, {
                     origin: url.origin,
                     pathPrefix: url.pathname,
                     authorization: "provided",
@@ -470,7 +470,7 @@ export function connectModule<const Options extends ConnectModuleOptions>(option
                 throw new TypeError("Egress path is outside the approved service.");
             return [
                 name,
-                route(instance.destination ?? instance.id, {
+                route(instance.destination ?? url.origin, {
                     ...grant,
                     origin: url.origin,
                     pathPrefix,

@@ -1,8 +1,8 @@
 import { it } from "@effect/vitest";
-import { materializeQuery } from "@party-stack/ontology-backend/query";
+import { materializeQuery, liveQuery, objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { makeReplica } from "@party-stack/ontology-replica";
-import { compose, implementation, egress, schema as s } from "@party-stack/ontology-spec";
+import { compose, implementation, schema as s } from "@party-stack/ontology-spec";
 import { user, compileQuery, queryBuilder, count, eq as equals } from "@party-stack/ontology-spec/query";
 import {
     user as principal,
@@ -16,8 +16,7 @@ import {
 import { build, decodeGraph, encodeGraph, module } from "@party-stack/ontology-storage/module";
 import { MemoryRuntime, Platform, RuntimePartition } from "@party-stack/runtime";
 import { workflow, workflowActivity, workflowOntology, workflowRun } from "@party-stack/workflows";
-import { Effect, Stream } from "effect";
-import { TestClock } from "effect/testing";
+import { Effect, Stream, Queue } from "effect";
 import { egressProvider } from "./index.js";
 import { makeHost } from "./index.js";
 
@@ -58,7 +57,8 @@ const chat = s.ontology({
     },
 });
 const agent = module({
-    imports: { model: egress({ methods: ["POST"] }) },
+    imports: { model: s.egressReference() },
+    exports: { messages: s.ontologyReference(chat), activity: s.ontologyReference(workflowOntology) },
     build({ model }) {
         const messages = implementation(chat, {
             functions: { respond: { imports: { model }, run: { javascript: "respond" } } },
@@ -112,7 +112,7 @@ const launch = Effect.gen(function* () {
     const bob = yield* binding.get({ user: "bob" });
     return { alice, bob, calls, graph };
 });
-it.effect(
+it.live(
     "chat and activity compose into a single app while runs stay private to the submitting user",
     ({ expect }) =>
         Effect.gen(function* () {
@@ -128,11 +128,17 @@ it.effect(
             const receipt = yield* alice.backend.applyAction(action);
             expect(yield* alice.backend.applyAction(action)).toEqual(receipt);
             const runs = objectSubset("WorkflowRun");
-            for (let tries = 0; tries < 100; tries++) {
-                if ((yield* alice.backend.query(runs)).rows[0]?.value.status === "completed") break;
-                yield* TestClock.adjust(0);
-            }
-            const history = (yield* alice.backend.query(runs)).rows;
+            const frames = yield* Stream.toPull(
+                materializeQuery(liveQuery(alice.backend, alice.ir, objectDocument(runs)))
+            );
+            // No polling. The first snapshot can already be terminal.
+            let history;
+            do {
+                const batch = yield* frames;
+                history = batch[batch.length - 1]!.rows as { value: { status: string } }[];
+            } while (
+                !history.some((row) => row.value.status === "completed" || row.value.status === "failed")
+            );
             expect(history).toMatchObject([{ value: { action: "ask", status: "completed" } }]);
             expect(JSON.stringify(history)).not.toMatch(/private question|continuation|program|input|wake"/);
             expect((yield* alice.backend.query(objectSubset("Reply"))).rows).toMatchObject([
@@ -144,7 +150,7 @@ it.effect(
         }).pipe(Effect.scoped, Effect.provide(Platform.layer(MemoryRuntime.layer)))
 );
 
-it.effect(
+it.live(
     "a composed dashboard streams each requester's totals without downloading workflow rows",
     ({ expect }) =>
         Effect.gen(function* () {
@@ -168,22 +174,25 @@ it.effect(
                     Effect.provideService(RuntimePartition, { owner: user, namespace: "dashboard" })
                 );
                 const received: unknown[] = [];
-                const failure: unknown[] = [];
-                yield* materializeQuery(
+                // The model responds on the host's event loop. Advancing a virtual
+                // clock is not evidence that an async HTTP response was consumed.
+                const snapshots = yield* materializeQuery(
                     device.liveQuery(doc, { waitFor: "complete", checkpoint: true })
                 ).pipe(
-                    Stream.runForEach((value) => Effect.sync(() => received.push(value))),
-                    Effect.catch((error) => Effect.sync(() => failure.push(error))),
-                    Effect.forkScoped
+                    Stream.changesWith(equalValues),
+                    Stream.tap((value) =>
+                        Effect.sync(() => {
+                            received.push(value);
+                        })
+                    ),
+                    Stream.toQueue({ capacity: "unbounded" })
                 );
+                let completed: number | undefined;
                 const settle = (total: number) =>
                     Effect.gen(function* () {
                         const expected = { summary: total ? [{ action: "ask", total }] : [] };
-                        for (let i = 0; i < 100 && !failure.length; i++) {
-                            if (equalValues(received.at(-1), expected)) break;
-                            yield* TestClock.adjust(0);
-                        }
-                        expect(failure).toEqual([]);
+                        if (completed !== total) expect(yield* Queue.take(snapshots)).toEqual(expected);
+                        completed = total;
                         expect(received.at(-1)).toEqual(expected);
                         expect(yield* view.backend.query(doc)).toEqual(expected);
                         expect(yield* device.query(all, { readFrom: "local" })).toEqual({ runs: [] });

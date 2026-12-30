@@ -1,4 +1,5 @@
 import {
+    Type,
     analyzeDelivery,
     validateActivityReceiver,
     declaredEgress,
@@ -284,6 +285,12 @@ const releaseSchema = Schema.Struct({
                 text,
                 Schema.Struct({
                     contract: text,
+                    type: Schema.optional(
+                        Schema.Struct({
+                            kind: Schema.Literal("ontologyReference"),
+                            value: Schema.Struct({ ontology: text }),
+                        })
+                    ),
                     object: Schema.optional(
                         Schema.Struct({ id: text, name: text, properties: Schema.Array(text) })
                     ),
@@ -522,14 +529,18 @@ export function buildModule<IR extends OntologyIR>(input: OntologyImplementation
         ...(module.imports &&
             Object.keys(module.imports).length && {
                 imports: Object.fromEntries(
-                    Object.entries(module.imports).map(([name, contract]) => [
-                        name,
-                        {
-                            contract: contractId(contract),
-                            ...objectSelection(contract),
-                            ...("ontology" in contract && { version: contract.range }),
-                        },
-                    ])
+                    Object.entries(module.imports).map(([name, contract]) => {
+                        const ir = "ontology" in contract ? contract.ontology : contract;
+                        return [
+                            name,
+                            {
+                                ...(ir.id && { type: Type.ontologyReference(ir.id) }),
+                                contract: contractId(contract),
+                                ...objectSelection(contract),
+                                ...("ontology" in contract && { version: contract.range }),
+                            },
+                        ];
+                    })
                 ),
             }),
         ...(migrations?.length && { migrations }),

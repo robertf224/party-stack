@@ -6,12 +6,12 @@ import {
     type EgressBinding,
     type EgressRequirement,
 } from "./egress.js";
-import { linkTypeId, validate, type OntologyIR, type TypeDef } from "./ir/index.js";
+import { linkTypeId, validate, type OntologyIR, type TypeDef, type FieldDef } from "./ir/index.js";
 import { immutableDefinition, type OntologyImplementation, type ModuleRelease } from "./module.js";
 import { aliasSurface, type ContractAliases } from "./utils/aliases.js";
 import { publicUserType, projectLifecycle } from "./utils/context.js";
 import { referenceTargets, egressTargets } from "./utils/handleTypes.js";
-import type { TypedOntology, LinkModel } from "./author.js";
+import type { TypedOntology, LinkModel, Value } from "./author.js";
 import type { ModuleEnvironment } from "./client.js";
 import type { OntologyDefinition } from "./model.js";
 import type { OntologyReference, EgressReference } from "./utils/values.js";
@@ -263,17 +263,53 @@ export function alias<
 /** One assembly can return several independent entry points. Only the resource
  * chosen at deployment and its reachable dependencies enter a release. */
 declare const expectedOntology: unique symbol;
-/** Type witness for a contract checked by the module assembler. */
-export type ModuleRequirements = Readonly<Record<string, ModuleContract | EgressRequirement>>;
+/** Build-time resource slots bind a provider. Ordinary fields contain their
+ * decoded values. A stored handle is never itself an installation grant. */
+export type ModuleRequirements = Readonly<Record<string, ModuleContract | EgressRequirement | Value>>;
+type Resource<T> = T extends ModuleContract
+    ? ContractIR<T>
+    : T extends { target: infer U extends OntologyIR }
+      ? U
+      : never;
+type Argument<T> = T extends EgressRequirement | { ir: { kind: "egressReference" } }
+    ? EgressBinding
+    : T extends ModuleContract | { target: string | OntologyIR }
+      ? ModuleProvider
+      : T extends Value
+        ? T["Type"]
+        : never;
+type OptionalKeys<I extends ModuleRequirements> = {
+    [K in keyof I]: undefined extends Argument<I[K]> ? (unknown extends Argument<I[K]> ? never : K) : never;
+}[keyof I];
 export type ModuleArguments<I extends ModuleRequirements> = {
-    readonly [K in keyof I]: I[K] extends EgressRequirement ? EgressBinding : ModuleProvider;
+    readonly [K in Exclude<keyof I, OptionalKeys<I>>]: Argument<I[K]>;
+} & {
+    readonly [K in OptionalKeys<I>]?: Argument<I[K]>;
 };
 export type ModuleInputs<I extends ModuleRequirements> = {
-    readonly [K in keyof I]: I[K] extends ModuleContract
-        ? ModuleProvider & { readonly [expectedOntology]: ContractIR<I[K]> }
-        : EgressBinding;
+    readonly [K in keyof I]: [Resource<I[K]>] extends [never]
+        ? Argument<I[K]>
+        : ModuleProvider & { readonly [expectedOntology]: Resource<I[K]> };
 };
-export type Module<I extends ModuleRequirements, Out> = { readonly imports: I } & (keyof I extends never
+export interface ModuleField extends FieldDef {
+    /** An ontology name alone matches a dynamic contract. A full declaration pins its shape too. */
+    readonly contract?: string;
+    readonly range?: string;
+    /** An omitted restriction passes on the installer's original grant. */
+    readonly limits?: EgressRequirement["limits"];
+}
+/** Data for a registry or installation UI. It contains no build code, bound
+ * services or credentials. Exports are open only for build-time helpers. */
+export interface ModuleInterface {
+    readonly imports: readonly ModuleField[];
+    readonly exports?: readonly ModuleField[];
+    readonly types: readonly import("./ir/index.js").NamedTypeDef[];
+    readonly objectKeys: Readonly<Record<string, TypeDef>>;
+}
+export type Module<I extends ModuleRequirements, Out> = {
+    readonly imports: I;
+    readonly ir: ModuleInterface;
+} & (keyof I extends never
     ? () => Out
     : <const B extends ModuleArguments<I>>(inputs: B & Record<Exclude<keyof B, keyof I>, never>) => Out);
 

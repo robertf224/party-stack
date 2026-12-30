@@ -171,7 +171,11 @@ test("packages dependency ranges and locks the complete selection without freezi
     const accounts = s.ontology({ id: "accounts" });
     const importSpec = { team: { ontology: accounts, range: "^2.1.0" } };
     const middle = buildModule({ ontology: home, version: "1.0.0", imports: importSpec });
-    expect(middle.manifest.imports?.team).toEqual({ version: "^2.1.0", contract: contractId(accounts) });
+    expect(middle.manifest.imports?.team).toEqual({
+        type: s.ontologyReference(accounts).ir,
+        version: "^2.1.0",
+        contract: contractId(accounts),
+    });
     const make = (version: string, rev = "stable", childRev = "stable") =>
         provide(
             implementation(s.ontology({ id: "root" }), {

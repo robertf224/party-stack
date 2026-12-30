@@ -323,6 +323,8 @@ export function verifyGraph(input: unknown, expectedId?: string): ReleaseGraph {
                 expected.has(slot) ||
                 byRow !== !!binding.reference ||
                 (!byRow && !!manifest && !destinations.delete(slot)) ||
+                checked.destination !== binding.destination ||
+                checked.origin !== binding.origin ||
                 checked.methods.some((method, i) => method !== binding.methods[i])
             )
                 throw new TypeError("Invalid egress binding " + slot + ".");
@@ -377,6 +379,11 @@ export function verifyGraph(input: unknown, expectedId?: string): ReleaseGraph {
                 if (ref && done.get(edge.target)!.ontology.id !== slot)
                     throw new TypeError("Unexpected reference target " + slot);
             }
+            if (
+                requirement?.type &&
+                nodeContract(graph, edge.target).ontology.id !== requirement.type.value.ontology
+            )
+                throw new TypeError("Mismatched ontology ID for " + slot + " at " + id);
             const version = graph.nodes[edge.target]!.version;
             if (!satisfiesModuleVersion(version, edge.version))
                 throw new TypeError("Unsatisfied version " + edge.version + " for " + slot + " at " + id);

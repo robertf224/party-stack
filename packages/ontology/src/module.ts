@@ -54,6 +54,8 @@ export {
     type ModuleRequirements,
     type ModuleArguments,
     type ModuleInputs,
+    type ModuleInterface,
+    type ModuleField,
     type ModuleNode,
     type ModuleContract,
     type ModuleProvider,
@@ -76,6 +78,8 @@ export {
 } from "@party-stack/ontology-spec";
 export {
     module,
+    checkModuleInputs,
+    releaseInterface,
     generateMigration,
     revisionOf,
     compileUpgradePlan,

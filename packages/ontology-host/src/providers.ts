@@ -1,7 +1,10 @@
 import { egress } from "@party-stack/ontology-spec";
+import { Effect } from "effect";
+import { failure } from "./deployments.js";
 import { egressCatalog, type EgressProvider } from "./egress.js";
 import type { BackendAdapter } from "./binding.js";
 import type { FunctionResolvers } from "@party-stack/ontology-backend/owned";
+import type { PlatformEgress } from "@party-stack/runtime";
 
 type Action = NonNullable<FunctionResolvers["externalActions"]>[string];
 type Handler = NonNullable<FunctionResolvers["externalFunctions"]>[string];
@@ -24,12 +27,30 @@ export type HostProvider = ReturnType<
     typeof adapterProvider | typeof actionProvider | typeof functionProvider | typeof egressProvider
 >;
 
-export function indexProviders(providers: readonly HostProvider[] = []) {
+export function indexProviders(providers: readonly HostProvider[] = [], network?: PlatformEgress) {
     const adapters = new Map<string, BackendAdapter>();
     const outbound: Record<string, Outbound> = Object.create(null);
     const externalActions: Record<string, Action> = Object.create(null);
     const externalFunctions: Record<string, Handler> = Object.create(null);
     const seen = new Set<string>();
+    if (network) {
+        if (network.fetch !== undefined && (typeof network.fetch !== "function" || !network.version?.trim()))
+            throw new TypeError("A custom network transport requires a version.");
+        const send = network.fetch ?? ((request: Request) => globalThis.fetch(request));
+        for (const origin of network.origins) {
+            if (seen.has("egress:" + origin)) throw new TypeError("Duplicate HTTPS origin.");
+            seen.add("egress:" + origin);
+            outbound[origin] = {
+                origin,
+                version: network.version ?? "https/1",
+                fetch: (request) =>
+                    Effect.tryPromise({
+                        try: () => send(request),
+                        catch: () => failure("Unavailable", "Egress request failed."),
+                    }),
+            };
+        }
+    }
     for (const provider of providers) {
         const { kind, name, driver } = provider;
         const key = kind + ":" + name;

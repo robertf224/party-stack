@@ -9,13 +9,12 @@ import { makeOntologyServer } from "@party-stack/ontology-server";
 import { makeOntologyHttpHandler } from "@party-stack/ontology-server/rpc/http";
 import {
     immutableDefinition,
-    declaredEgress,
-    fixedEgress,
+    moduleSlots,
     type OntologyIR,
     type ModuleRelease,
     type ParentObject,
 } from "@party-stack/ontology-spec";
-import { referenceTargets, egressTargets, userId } from "@party-stack/ontology-spec/utils";
+import { egressTargets, userId } from "@party-stack/ontology-spec/utils";
 import { exclusiveOwnerLiveness } from "@party-stack/ontology-storage/blobs";
 import { contractId, satisfiesModuleVersion } from "@party-stack/ontology-storage/module";
 import { Table } from "@party-stack/ontology-storage/tables";
@@ -116,10 +115,10 @@ export const makeDurableObjectEndpoint = Effect.fn("DurableObject.endpoint")(fun
     const ir = release.manifest.ontology;
     if (!ir.id || !objectId) return yield* mismatch();
     const contract = yield* Effect.try({ try: () => contractId(ir), catch: mismatch });
-    const sourced = referenceTargets(ir);
+    const { targets: sourced, egress, properties } = moduleSlots({ release });
     const declared = new Map(Object.entries(release.manifest.imports ?? {}));
-    const fixed = [...fixedEgress(declaredEgress(release.manifest.implementation.functions))];
-    const requiresEgress = fixed.length > 0 || egressTargets(ir).size > 0;
+    const fixed = [...egress].filter((slot) => !properties.has(slot));
+    const requiresEgress = egress.size > 0;
     const expected = [...new Set([...sourced, ...declared.keys()])];
     const runtime = yield* makeDurableObjectRuntime({
         ...options,

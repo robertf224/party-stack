@@ -107,7 +107,7 @@ const testHost = (providers: HostOptions["providers"]) =>
     });
 const tick = Temporal.Instant.fromEpochMilliseconds;
 const network = (fetch: Parameters<typeof egressProvider>[1]["fetch"]) => [
-    egressProvider(service.id, { origin: service.instanceUrl, version: "1", fetch }),
+    egressProvider(service.instanceUrl, { origin: service.instanceUrl, version: "1", fetch }),
 ];
 const tokenReply = (token: string, rotate = false) =>
     Response.json({

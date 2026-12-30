@@ -1,10 +1,10 @@
 import { connectModule } from "@party-stack/connect/server";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
-import { egressProvider, makeHost } from "@party-stack/ontology-host";
+import { makeHost } from "@party-stack/ontology-host";
 import { loadTrustedJavaScript } from "@party-stack/ontology-host/node";
-import { Type, type EgressReference, type OntologyIR } from "@party-stack/ontology-spec";
+import { Type, schema as s, type EgressReference, type OntologyIR } from "@party-stack/ontology-spec";
 import { eq, literal, user, sub, selectField, field } from "@party-stack/ontology-spec/query/ir";
-import { build } from "@party-stack/ontology-storage/module";
+import { build, module } from "@party-stack/ontology-storage/module";
 import { MemoryRuntime, Platform } from "@party-stack/runtime";
 import { Effect, Fiber } from "effect";
 import { expect, test } from "vite-plus/test";
@@ -43,31 +43,52 @@ const data = "/services/data/v65.0";
 const credential = Symbol();
 const lead = { LastName: "Example", Company: "Demo" };
 const form = { name: "createLead", id: "submit-1", parameters: lead };
-const { connections } = connectModule({
-    serviceUser,
-    manage: eq(user(), literal("owner")),
-    useShared: eq(user(), literal("forms")),
-    instances: [
-        {
-            id: "org",
-            service: "salesforce",
-            title: "Salesforce",
-            instanceUrl,
-            oauth: { token: tokenPath, authentication: "client_secret_post" },
-        },
-    ],
-    applications: [
-        { id: "intake", title: "Lead intake", flow: "client-credentials", serviceInstance: "org", clientId },
-    ],
-    egress: {
-        submit: {
-            objectType: "OAuthConnection",
-            serviceInstance: "org",
-            pathPrefix: data,
-            methods: ["GET", "POST"],
-        },
+// The installer chooses public settings and principals. A secret is never
+// an input to the graph. The publisher fixes the endpoints and grant.
+const intake = module({
+    imports: {
+        serviceUser: s.string(),
+        admin: s.objectReference("User"),
+        instanceUrl: s.string(),
+        clientId: s.string(),
+    },
+    exports: { connections: s.ontologyReference("party-stack.connect") },
+    build({ serviceUser, admin, instanceUrl, clientId }) {
+        const { connections } = connectModule({
+            serviceUser,
+            manage: eq(user(), literal(admin)),
+            useShared: eq(user(), literal("forms")),
+            instances: [
+                {
+                    id: "org",
+                    service: "salesforce",
+                    title: "Salesforce",
+                    instanceUrl,
+                    oauth: { token: tokenPath, authentication: "client_secret_post" },
+                },
+            ],
+            applications: [
+                {
+                    id: "intake",
+                    title: "Lead intake",
+                    flow: "client-credentials",
+                    serviceInstance: "org",
+                    clientId,
+                },
+            ],
+            egress: {
+                submit: {
+                    objectType: "OAuthConnection",
+                    serviceInstance: "org",
+                    pathPrefix: data,
+                    methods: ["GET", "POST"],
+                },
+            },
+        });
+        return { connections };
     },
 });
+const { connections } = intake({ serviceUser, admin: "owner", instanceUrl, clientId });
 
 test("a shared external client app signs actual Salesforce adapter queries and submissions without exposing its token", async () => {
     const requests: { path: string; auth: string | null; body: string }[] = [];
@@ -92,60 +113,53 @@ test("a shared external client app signs actual Salesforce adapter queries and s
     const continueRenewal = barrier();
     let expireRead = true,
         expireWrite = false;
-    const network = egressProvider("org", {
-        origin: instanceUrl,
+    const network = {
+        origins: [instanceUrl],
         version: "test",
-        fetch: (request) =>
-            Effect.promise(async () => {
-                const { pathname: path } = new URL(request.url);
-                const body = new TextDecoder().decode(await request.arrayBuffer());
-                if (path === tokenPath) {
-                    const fields = new URLSearchParams(body);
-                    grants.push(fields);
-                    if (grants.length === 5) {
-                        await refreshing.arrive();
-                        await continueRenewal.done;
-                    }
-                    if (fields.has("scope"))
-                        return Response.json({ error: "invalid_scope" }, { status: 400 });
-                    // No refresh token or expires_in in a typical response.
-                    return Response.json({
-                        access_token: "token-" + grants.length,
-                        token_type: "Bearer",
-                        scope: "api",
-                        instance_url: instanceUrl,
-                        issued_at: "1700000000000",
-                    });
+        fetch: async (request: Request) => {
+            expect(new URL(request.url).origin).toBe(instanceUrl);
+            expect(request.credentials).toBe("omit");
+            expect(request.redirect).toBe("manual");
+            const { pathname: path } = new URL(request.url);
+            const body = new TextDecoder().decode(await request.arrayBuffer());
+            if (path === tokenPath) {
+                const fields = new URLSearchParams(body);
+                grants.push(fields);
+                if (grants.length === 5) {
+                    await refreshing.arrive();
+                    await continueRenewal.done;
                 }
-                requests.push({ path, auth: request.headers.get("Authorization"), body });
-                if (
-                    path === data + "/query" &&
-                    reject &&
-                    request.headers.get("Authorization") === reject.auth
-                ) {
-                    await reject.together.arrive();
-                    return Response.json([{ message: "expired", errorCode: "INVALID_SESSION_ID" }], {
-                        status: 401,
-                    });
-                }
-                if (path === data + "/query" && !expireRead)
-                    return Response.json({ done: true, records: [], totalSize: 0 });
-                if (path === data + "/sobjects/Lead" && !expireWrite)
-                    return Response.json(
-                        { success: true, errors: [], id: "00Q000000000001" },
-                        { status: 201 }
-                    );
-                expireRead = false;
+                if (fields.has("scope")) return Response.json({ error: "invalid_scope" }, { status: 400 });
+                // No refresh token or expires_in in a typical response.
+                return Response.json({
+                    access_token: "token-" + grants.length,
+                    token_type: "Bearer",
+                    scope: "api",
+                    instance_url: instanceUrl,
+                    issued_at: "1700000000000",
+                });
+            }
+            requests.push({ path, auth: request.headers.get("Authorization"), body });
+            if (path === data + "/query" && reject && request.headers.get("Authorization") === reject.auth) {
+                await reject.together.arrive();
                 return Response.json([{ message: "expired", errorCode: "INVALID_SESSION_ID" }], {
                     status: 401,
                 });
-            }),
-    });
+            }
+            if (path === data + "/query" && !expireRead)
+                return Response.json({ done: true, records: [], totalSize: 0 });
+            if (path === data + "/sobjects/Lead" && !expireWrite)
+                return Response.json({ success: true, errors: [], id: "00Q000000000001" }, { status: 201 });
+            expireRead = false;
+            return Response.json([{ message: "expired", errorCode: "INVALID_SESSION_ID" }], {
+                status: 401,
+            });
+        },
+    };
     await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
                 const host = yield* makeHost({
-                    providers: [network],
                     loadJavaScript: loadTrustedJavaScript,
                     installation: {
                         authenticate: (s: symbol) =>
@@ -263,6 +277,6 @@ test("a shared external client app signs actual Salesforce adapter queries and s
                 expect(requests).toHaveLength(6 + burst * 2);
                 expect(grants).toHaveLength(5);
             })
-        ).pipe(Effect.provide(Platform.layer(MemoryRuntime.layer)))
+        ).pipe(Effect.provide(Platform.layer(MemoryRuntime.layer, { egress: network })))
     );
 }, 15_000);

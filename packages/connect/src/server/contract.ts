@@ -19,7 +19,7 @@ const service = Schema.Struct({
     title: text,
     service: text,
     instanceUrl: text,
-    /** Defaults to the instance ID. */
+    /** Optional name of a specialized driver. By default use the approved HTTPS origin. */
     destination: Schema.optional(text),
     oauth: Schema.optional(
         Schema.Struct({
@@ -74,7 +74,7 @@ export function endpoint(input: ConnectInstance, i: number): Endpoint {
         externalSession?.identity.path,
         externalSession?.logout,
     ]) {
-        if (route) egress(instance.id, { pathPrefix: route });
+        if (route) egress(url.origin, { pathPrefix: route });
     }
     return { slot: "service" + i, instance };
 }

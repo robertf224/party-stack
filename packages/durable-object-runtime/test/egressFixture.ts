@@ -27,6 +27,7 @@ export const vault = s.ontology({
 const localProperties = { ...properties, vault: s.ontologyReference(vault) };
 const local = { ...all, select: Object.keys(localProperties).map((k) => selectField(k, field("c", k))) };
 export const imports = { inventory };
+export const audit = egress("directory", { methods: ["POST"], pathPrefix: "/audit" });
 const outbound = { directory: egress("directory", { pathPrefix: "/api", methods: ["POST"] }) };
 const signature = s.functionSignature({
     parameters: { path: s.string(), mode: s.string() },
@@ -41,6 +42,7 @@ const operations = {
 export const reader = s.ontology({
     ...operations,
     actionTypes: ({ createObject }) => ({
+        record: s.actionType({ parameters: {}, returnType: s.string() }),
         add: s.actionType({
             parameters: properties,
             program: (args) => [createObject("Account", { ...args, vault: createOntology(vault) })],
@@ -48,7 +50,10 @@ export const reader = s.ontology({
     }),
     policy: {
         objects: { select: [sub("accounts", { ...local, where: eq(field("c", "owner"), user()) })] },
-        actions: [{ actionType: "add", check: literal(true) }],
+        actions: [
+            { actionType: "add", check: literal(true) },
+            { actionType: "record", check: literal(true) },
+        ],
         functions: [
             { function: "request", check: literal(true), additionalObjects: { select: [sub("all", local)] } },
         ],
@@ -115,5 +120,6 @@ export const release = buildModule({
     ontology: reader,
     imports,
     egress: handler.egress,
+    actionTypes: { record: { mode: "effect", javascript: "record", egress: ["audit"] } },
     functions: { request: { javascript: "request" } },
 });

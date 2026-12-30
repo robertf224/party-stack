@@ -13,6 +13,19 @@ export type RuntimeLayer = Layer.Layer<Runtime, RuntimeAcquisitionError, Runtime
 /** Platform capabilities plus lazy partition acquisition; creating this Layer opens no storage. */
 export type PlatformLayer = Layer.Layer<Platform, RuntimeAcquisitionError>;
 
+/**
+ * HTTPS destinations the operator has approved for hosted code. Listing
+ * a destination in a package never grants access. Custom transports must
+ * honor the Request's target, redirect policy, credentials and cancellation.
+ * Bump the version when changing transport or credential behavior.
+ */
+export type PlatformEgress = {
+    readonly origins: readonly string[];
+} & (
+    | { readonly fetch?: never; readonly version?: never }
+    | { readonly fetch: (request: Request) => Promise<Response>; readonly version: string }
+);
+
 type Acquire = (
     partition: RuntimePartition["Service"]
 ) => Effect.Effect<RuntimeService, RuntimeAcquisitionError, Scope.Scope>;
@@ -24,6 +37,7 @@ export class Platform extends Context.Service<
         readonly browserAuthentication?: BrowserAuthentication;
         readonly geolocation?: Geolocation;
         readonly executor?: Executor;
+        readonly egress?: PlatformEgress;
         readonly acquire: Acquire;
         /** Optional stores explicitly granted by deployment configuration. */
         readonly stores?: ReadonlyMap<string, Acquire>;
@@ -54,6 +68,7 @@ export class Platform extends Context.Service<
             readonly browserAuthentication?: BrowserAuthentication;
             readonly geolocation?: Geolocation;
             readonly executor?: Executor;
+            readonly egress?: PlatformEgress;
         } = {}
     ) =>
         Layer.effect(
@@ -69,6 +84,12 @@ export class Platform extends Context.Service<
                     browserAuthentication: options.browserAuthentication,
                     geolocation: options.geolocation,
                     executor: options.executor,
+                    egress:
+                        options.egress &&
+                        Object.freeze({
+                            ...options.egress,
+                            origins: Object.freeze([...options.egress.origins]),
+                        }),
                     acquire: Effect.fnUntraced(function* (partition) {
                         const context = yield* partitions.contextEffect(encode(partition));
                         return Context.get(context, Runtime);

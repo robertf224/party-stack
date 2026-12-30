@@ -245,7 +245,7 @@ export const makeHost = Effect.fn("Host.make")(function* <C = never>(
         })
     );
     const { adapters, registry, externalFunctions, externalActions } = yield* attempt(
-        () => indexProviders(options.providers),
+        () => indexProviders(options.providers, platform.egress),
         "Invalid host providers."
     );
     if (platform.executor && options.loadJavaScript)

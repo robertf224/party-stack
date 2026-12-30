@@ -410,25 +410,21 @@ Registration precedes the comparison so an intervening write wakes the caller. T
 
 ## Egress in a trusted function
 
-The target supplies a versioned HTTPS driver. Its binding describes public
-limits. Only pass the binding into the module. The driver and credentials
-stay on the host. In this example the host allows GET under `/api` and
-the module narrows that to `/api/status`.
+A package can name a URL. The platform independently approves the exact
+HTTPS origin. The default grant permits GET at that path and below.
+An absolute request path must stay under that prefix. The platform follows
+no redirects. With no approved origins, ordinary URL grants fail at planning.
 
 ```ts
-import { makeHost, egressProvider } from "@party-stack/ontology-host";
+import { schema as s } from "@party-stack/ontology-spec";
 import { egress, module, implementation } from "@party-stack/ontology/module";
+import { Platform } from "@party-stack/runtime";
 
-const directory = egressProvider("directory", {
-    version: "1",
-    origin: "https://directory.example",
-    limits: { methods: ["GET"], pathPrefix: "/api" },
-    fetch: sendDirectoryRequest,
-});
-const host = yield * makeHost({ providers: [directory] });
-
+const origin = "https://directory.example";
+const platform = Platform.layer(runtimeLayer, { executor, egress: { origins: [origin] } });
 const reader = module({
-    imports: { service: egress({ methods: ["GET"], pathPrefix: "/api/status" }) },
+    imports: { service: s.egressReference() },
+    exports: { reader: s.ontologyReference(statusContract) },
     build({ service }) {
         return {
             reader: implementation(statusContract, {
@@ -445,7 +441,7 @@ const reader = module({
         };
     },
 });
-const app = reader({ service: directory.binding });
+const app = reader({ service: egress(origin + "/api/status") });
 ```
 
 A module is a build-time function. Call it once with the imports it
@@ -454,15 +450,21 @@ Use `provide` for its remaining reference targets or ontology bindings.
 A fixed grant can also go directly into a function's `imports` if the
 target is already known. No separate egress list is needed.
 
-Bundle the handler before deployment. Give the target a compatible code
-loader or isolated executor. Only `status` receives `env.service`. A
-trusted HTTP driver must preserve destination, cancellation and redirect
-policy. Review `plan.nodes[i].functionEgress` and the target pins before
-granting installation. For a fixed release, `egress("directory", limits)`
-binds the driver by name without parameterizing the module.
+Bundle the handler and keep `platform` alive for the whole serving scope.
+Only `status` receives `env.service`. To require a narrower grant at the
+module boundary, use `egress({ methods: ["GET"], pathPrefix: "/api/status" })`
+as the import type. Exceeding the supplied grant fails assembly.
+
+Review `plan.nodes[i].functionEgress` and the target pins before installation.
+Each approved origin allows packages to request any path or HTTP method
+on that origin. For tighter platform limits, custom signing, or WebSockets,
+use a named driver instead of granting the origin. For example, pass
+`egressProvider("directory", { version: "1", origin, limits: { methods: ["GET"], pathPrefix: "/api" }, fetch: sendDirectoryRequest })`
+in the host's `providers` and supply `egress("directory", { pathPrefix: "/api/status" })`.
+A trusted transport must preserve the destination, cancellation and redirect policy.
 
 An adapter can consume the same binding through
-`adapter(books, "catalog", { imports: { service: directory.binding } })`.
+`adapter(books, "catalog", { imports: { service: egress(origin + "/api/status") } })`.
 A trusted adapter uses `yield* providerEnvironment(driver)` inside an invocation.
 
 A property such as `egress: s.egressReference("saved")` declares a row-selected
@@ -579,9 +581,35 @@ Calling the module checks the contract before calling the builder. An import can
 require a package version using `{ ontology: tasks, range: "^1.0.0" }`.
 Building the preview includes its dependency but exposes only the projected
 fields. Deploying two graphs separately creates separate installations.
-Use `imports: { source: tasks, http: egress() }` to require a network
+Use `imports: { source: s.ontologyReference(tasks), http: s.egressReference() }` to require a network
 destination too. Supply the concrete `egress(...)` once at assembly and
 pass it to the specific implementations or adapters that use it.
+
+For installer forms, `module({ imports, exports, build }).ir` is plain data.
+Both sides take schema types. A named ontology declaration also pins its
+contract. An ID alone lets the installer choose a definition with that ID.
+Object reference fields validate the key type. Authorization and object
+existence are checked by the receiving ontology when the key is used.
+
+```ts
+const configured = module({
+    imports: { source: s.ontologyReference(tasks), reviewer: s.objectReference("User"), limit: s.integer() },
+    exports: { source: tasks, reviewer: s.objectReference("User"), limit: s.integer() },
+    build: ({ source, reviewer, limit }) => ({ source, reviewer, limit }),
+});
+const form = JSON.parse(JSON.stringify(configured.ir));
+checkModuleInputs(form, { source: implementation(tasks), reviewer: "pat", limit: 20 });
+```
+
+The same validation runs on assembly. Only top-level resource slots can
+receive authority. A stored reference by itself cannot supply a provider.
+Source packages may omit `exports` to return authoring helpers. A factory's
+code stays on the build machine. For a packaged implementation,
+`releaseInterface(release)` describes the unresolved resources and the
+exported ontology without running the code. Values have already been
+compiled into this release. Bind the remaining providers with `provide`.
+Use named ontology contracts for publishing and keep credentials out of
+ordinary configuration fields.
 
 A managed declaration can refer to previously declared objects by key.
 

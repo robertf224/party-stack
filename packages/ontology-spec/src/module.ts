@@ -11,7 +11,7 @@ import {
 import type { TypedOntology } from "./author.js";
 import type { FunctionContext, OntologyClient, EffectOntologyClient } from "./client.js";
 import type { ModuleComposition, ModuleImports, PackagedModule } from "./composition.js";
-import type { OntologyIR, Expression } from "./ir/index.js";
+import type { OntologyIR, Expression, TypeDef } from "./ir/index.js";
 import type { OntologyDefinition, ObjectOf, PrimaryKeyOf } from "./model.js";
 import type { ProgramSource, ProgramImplementation } from "./programAction.js";
 import type { RecordExpression } from "./records.js";
@@ -192,6 +192,9 @@ export interface ReleaseManifest extends OntologyRevision {
         Record<
             string,
             {
+                /** The public identity lets an installer display and match a packaged import.
+                 * Older releases and local anonymous contracts only have the fingerprint. */
+                readonly type?: Extract<TypeDef, { kind: "ontologyReference" }>;
                 readonly contract: string;
                 readonly version?: string;
                 /** A closed read contract can be derived from a parent after packaging.

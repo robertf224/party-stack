@@ -27,9 +27,10 @@ Suppose a form accepts a new lead. The visitor submits the form to your applicat
 
 ```ts
 import { connectModule } from "@party-stack/connect/server";
-import { egressProvider, makeHost } from "@party-stack/ontology-host";
+import { makeHost } from "@party-stack/ontology-host";
 import { eq, literal, user } from "@party-stack/ontology-spec/query/ir";
 import { build } from "@party-stack/ontology-storage/module";
+import { Platform } from "@party-stack/runtime";
 import { Effect } from "effect";
 
 const origin = "https://example.my.salesforce.com";
@@ -69,19 +70,17 @@ const { connections, http, activity } = connectModule({
     },
 });
 
+const platform = Platform.layer(runtimeLayer, { executor, egress: { origins: [origin] } });
 const install = Effect.gen(function* () {
-    const host = yield* makeHost({
-        installation,
-        providers: [egressProvider("org", { origin, version: "1", fetch: transport })],
-    });
+    const host = yield* makeHost({ installation });
     yield* host.deploy("crm", build(connections), { credential: installRequest });
     return yield* host.bind("crm", connections.ontology);
 });
 ```
 
-Run the example in an Effect scope with the platform supplied. For a trusted, locally built release on Node without an isolated executor, pass `loadJavaScript: loadTrustedJavaScript` from `@party-stack/ontology-host/node`. That loader executes code in the host process. Never use it for untrusted modules.
+Provide `platform` around the entire serving scope, including calls through the binding. The runtime supplies encrypted storage and `executor` supplies isolated code execution. For a trusted, locally built release on Node without an isolated executor, pass `loadJavaScript: loadTrustedJavaScript` from `@party-stack/ontology-host/node`. That loader executes code in the host process. Never use it for untrusted modules.
 
-The [installation policy](../ontology-host/README.md) must authenticate `installRequest` as `connect` and permit this deployment. Use authenticated application identities when calling `get` on the returned binding. The service user is an ordinary ID. A composed directory can additionally require an active account. `transport` forwards the host-created Request, including its abort signal and redirect policy. Never log the authorization header or token endpoint body.
+The [installation policy](../ontology-host/README.md) must authenticate `installRequest` as `connect` and permit this deployment. Use authenticated application identities when calling `get` on the returned binding. The service user is an ordinary ID. A composed directory can additionally require an active account. The platform must approve the exact HTTPS origin. For a specialized driver set `destination` on the service instance to the name of its registered `egressProvider`. Preserve the host-created Request including its abort signal and redirect policy. Never log the authorization header or token endpoint body.
 
 Configure the [Salesforce External Client App](https://help.salesforce.com/s/articleView?id=sf.meta_configure_client_credentials_flow_for_external_client_apps.htm&language=en_US) with a limited integration user. Use the org's [My Domain token endpoint](https://help.salesforce.com/s/articleView?id=sf.remoteaccess_oauth_client_credentials_flow.htm&language=en_US&type=5) and configure scopes on the app. Leave `scopes` out of the machine registration. The sample grants one method under one path. Choose an API version supported by the org.
 

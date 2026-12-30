@@ -29,7 +29,7 @@ import {
     verifyGraph,
 } from "@party-stack/ontology-storage/module";
 import { MemoryRuntime, Platform } from "@party-stack/runtime";
-import { Effect, Scope } from "effect";
+import { Effect, Scope, Layer } from "effect";
 import { expect } from "vite-plus/test";
 import { authenticatedHost, session } from "./installation.fixture.js";
 import { adapterProvider, egressProvider, functionProvider } from "./index.js";
@@ -802,4 +802,110 @@ it.live(
                 "east/Bearer one",
             ]);
         }).pipe(Effect.scoped, Effect.provide(environment))
+);
+
+it("pins canonical HTTPS destinations and never widens a path grant", () => {
+    const fixed = destination("https://time.example/now", { methods: ["POST"] });
+    expect(fixed).toEqual({
+        origin: "https://time.example",
+        destination: "https://time.example",
+        pathPrefix: "/now",
+        methods: ["POST"],
+    });
+    for (const url of [
+        "http://time.example",
+        "https://time.example/now/../private",
+        "https://time.example/now#private",
+        "https://time.example/?credential=test",
+        "https://time.example/now%2Fprivate",
+        "https://user@time.example",
+        "https://TIME.example/",
+        "https://time.example:443",
+        "https://time.example/./now",
+        "file://test",
+        "https://time.example//admin",
+    ])
+        expect(() => destination(url)).toThrow();
+    expect(() => destination("https://time.example/now", { pathPrefix: "/nowhere" })).toThrow(/exceeds/);
+    expect(() => destination("https://time.example/now", { origin: "https://elsewhere.example" })).toThrow(
+        /canonical/
+    );
+    expect(destination("https://time.example/now", { pathPrefix: "/now/today" }).pathPrefix).toBe(
+        "/now/today"
+    );
+});
+
+it.live("a packaged URL requires platform approval and exposes only the approved path and verb", () =>
+    Effect.gen(function* () {
+        const f = fixture();
+        const endpoint = "https://time.example";
+        const approved = [endpoint];
+        const sent: Request[] = [];
+        const { bindings: _bindings, ...library } = module;
+        const fromPackage = makeImplementation({ release: buildModule(library) });
+        const release = (url: string, method: "GET" | "POST" = "GET") =>
+            decodeGraph(
+                encodeGraph(
+                    build(
+                        provide(fromPackage, {
+                            api: destination(url, { methods: [method] }),
+                            ...provideEgress,
+                        })
+                    )
+                )
+            );
+        const graph = release(endpoint + "/now");
+        const options = { ...f.options, providers: [egressProvider("crm", f.egress.crm)] };
+        const disabled = yield* makeHost(options);
+        expect(yield* Effect.isFailure(disabled.plan("demo", graph))).toBe(true);
+        const platform = Platform.layer(MemoryRuntime.layer, {
+            egress: {
+                origins: approved,
+                version: "tested-transport",
+                fetch: async (request) => {
+                    sent.push(request);
+                    return new Response("fixed");
+                },
+            },
+        });
+        const host = yield* makeHost(options).pipe(Effect.provide(yield* Layer.build(platform)));
+        approved.push("https://elsewhere.example");
+        expect(yield* Effect.isFailure(host.plan("demo", release("https://elsewhere.example/now")))).toBe(
+            true
+        );
+        const plan = yield* host.plan("demo", graph);
+        expect(plan.egress?.[endpoint]).toEqual({ origin: endpoint, version: "tested-transport" });
+        expect(sent).toHaveLength(0);
+        yield* host.deploy(plan);
+        const alice = yield* (yield* host.bind("demo", app)).get({ user: "alice" });
+        expect(yield* alice.backend.executeFunction("direct", {})).toBe("fixed");
+        expect(sent.map((r) => [r.url, r.method, r.redirect, r.credentials])).toEqual([
+            [endpoint + "/now", "GET", "manual", "omit"],
+        ]);
+        expect(f.calls).toHaveLength(0);
+        yield* host.deploy("narrow", release(endpoint + "/now/detail"));
+        const narrow = yield* (yield* host.bind("narrow", app)).get({ user: "alice" });
+        expect(yield* Effect.isFailure(narrow.backend.executeFunction("direct", {}))).toBe(true);
+        yield* host.deploy("verb", release(endpoint + "/now", "POST"));
+        const verb = yield* (yield* host.bind("verb", app)).get({ user: "alice" });
+        expect(yield* Effect.isFailure(verb.backend.executeFunction("direct", {}))).toBe(true);
+        expect(sent).toHaveLength(1);
+        const duplicate = egressProvider(endpoint, f.egress.clock);
+        expect(
+            yield* Effect.isFailure(makeHost({ providers: [duplicate] }).pipe(Effect.provide(platform)))
+        ).toBe(true);
+        for (const origin of [
+            "http://time.example",
+            "https://time.example/now",
+            "https://user@time.example",
+        ]) {
+            expect(
+                yield* Effect.isFailure(
+                    makeHost().pipe(
+                        Effect.provide(Platform.layer(MemoryRuntime.layer, { egress: { origins: [origin] } }))
+                    )
+                )
+            ).toBe(true);
+        }
+    }).pipe(Effect.scoped, Effect.provide(environment))
 );
