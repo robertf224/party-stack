@@ -14,8 +14,9 @@ export interface FoundryDeployment {
     /** Pin an ordinary TypeScript v2 build from this repository for its
      * platform runtime and installed dependencies. Never reuse its source. */
     readonly runtime: { readonly functionRid: string; readonly version: string };
-    /** Destination names from the assembled module, independent of how each
-     * handler names the corresponding import in its own environment. */
+    /** Bind each release import to a Foundry Data Connection. Several sources
+     * may use the same origin with different credentials. A fixed binding
+     * in an assembled graph must agree with the source's HTTPS origin. */
     readonly sources?: Readonly<Record<string, FoundrySource>>;
 }
 
@@ -122,15 +123,20 @@ export function plan(input: ModuleRelease | ReleaseGraph, ontologyRid: string, t
             throw new TypeError("Foundry deployment requires bundled JavaScript for " + fn.name + ".");
         const grants: Record<string, Grant> = Object.fromEntries(
             (source.egress ?? []).map((slot) => {
-                const edge = root ? root.egress?.[slot] : egress(slot);
-                if (!edge || edge.webSocket || ("reference" in edge && edge.reference))
-                    throw new TypeError("Expected a fixed HTTPS binding for " + slot + ".");
                 const binding =
-                    target.sources && Object.hasOwn(target.sources, edge.destination)
-                        ? target.sources[edge.destination]
-                        : undefined;
-                if (!binding)
-                    throw new TypeError("Missing Foundry source for destination " + edge.destination + ".");
+                    target.sources && Object.hasOwn(target.sources, slot) ? target.sources[slot] : undefined;
+                if (!binding) throw new TypeError("Missing Foundry source for import " + slot + ".");
+                const edge = root ? root.egress?.[slot] : egress(binding.origin);
+                if (
+                    !edge ||
+                    edge.webSocket ||
+                    ("reference" in edge && edge.reference) ||
+                    edge.authorization ||
+                    edge.origin !== binding.origin
+                )
+                    throw new TypeError(
+                        "Expected a fixed HTTPS binding matching the Foundry source for " + slot + "."
+                    );
                 const { origin, rid } = binding;
                 const url = new URL(origin);
                 if (url.protocol !== "https:" || url.origin !== origin)

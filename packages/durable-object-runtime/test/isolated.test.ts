@@ -1,6 +1,6 @@
+import { CurrentUser } from "@party-stack/ontology-backend/policy";
 import { objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
-import { egressProvider } from "@party-stack/ontology-host";
 import { makeHost } from "@party-stack/ontology-host";
 import { nodeContract, decodeGraph } from "@party-stack/ontology-storage/module";
 import { MemoryRuntime, Platform } from "@party-stack/runtime";
@@ -20,12 +20,13 @@ it("a packaged function can query a packaged adapter with a separate worker for 
         Effect.scoped(
             Effect.gen(function* () {
                 const graph = decodeGraph(source);
-                const host = yield* makeHost({
-                    providers: [
-                        egressProvider("directory", {
-                            origin: "https://directory.example",
+                const host = yield* makeHost({}).pipe(
+                    Effect.updateService(Platform, (p) => ({
+                        ...p,
+                        egress: {
+                            allow: ["https://directory.example"],
                             version: "1",
-                            fetch: (request, grant) =>
+                            fetch: (request: Request) =>
                                 Effect.sync(() => {
                                     if (request.url === "https://directory.example/api/stream") {
                                         streaming++;
@@ -40,14 +41,17 @@ it("a packaged function can query a packaged adapter with a separate worker for 
                                             })
                                         );
                                     }
-                                    expect(request.url).toBe("https://directory.example/api/me");
-                                    const name = String(grant.principal.user);
+                                    const url = new URL(request.url);
+                                    expect(url.origin + url.pathname).toBe(
+                                        "https://directory.example/api/me"
+                                    );
+                                    const name = url.searchParams.get("user")!;
                                     seen.push(name);
                                     return new Response("profile-" + name);
                                 }),
-                        }),
-                    ],
-                });
+                        },
+                    }))
+                );
                 yield* host.deploy("team", graph);
                 const binding = yield* host.bind("team", nodeContract(graph).ontology);
                 for (const user of ["alice", "ben", "alice"]) {
@@ -97,19 +101,20 @@ it("isolated adapters scope registration, invalidate without exposing raw events
         Effect.scoped(
             Effect.gen(function* () {
                 const graph = decodeGraph(directory);
-                const host = yield* makeHost({
-                    providers: [
-                        egressProvider("api", {
+                const host = yield* makeHost({}).pipe(
+                    Effect.updateService(Platform, (p) => ({
+                        ...p,
+                        egress: {
                             version: "1",
-                            origin: "https://external.example",
-                            fetch: (request) =>
+                            allow: ["https://external.example"],
+                            fetch: (request: Request) =>
                                 Effect.sync(() => {
                                     requests.push(new URL(request.url).pathname);
                                     return new Response("ok");
                                 }),
-                        }),
-                    ],
-                });
+                        },
+                    }))
+                );
                 yield* host.deploy("external", graph);
                 const binding = yield* host.bind("external", nodeContract(graph).ontology);
                 const view = yield* binding.get({ user: "alice" });
@@ -147,16 +152,18 @@ it("Connect logs in and signs requests in an isolated worker with only the insta
                             Effect.succeed(credential === "test-only" ? "issuer" : undefined),
                         authorize: () => Effect.succeed(true),
                     },
-                    providers: [
-                        egressProvider("login", {
+                }).pipe(
+                    Effect.updateService(Platform, (p) => ({
+                        ...p,
+                        egress: {
                             version: "1",
-                            origin: "https://id.example",
-                            fetch: (req, grant) =>
+                            allow: ["https://id.example"],
+                            fetch: (req: Request) =>
                                 Effect.gen(function* () {
                                     const { pathname } = new URL(req.url);
                                     calls.push(pathname);
                                     if (pathname === "/token") {
-                                        expect(grant.principal.user).toBe("issuer");
+                                        expect(yield* CurrentUser).toBe("issuer");
                                         const body = new URLSearchParams(
                                             new TextDecoder().decode(
                                                 yield* Effect.promise(() => req.arrayBuffer())
@@ -171,12 +178,11 @@ it("Connect logs in and signs requests in an isolated worker with only the insta
                                     }
                                     expect(req.headers.get("authorization")).toBe("Bearer hidden");
                                     if (pathname === "/me") return Response.json({ sub: "external" });
-                                    expect(grant.principal.user).toBe("alice");
                                     return new Response("signed");
                                 }),
-                        }),
-                    ],
-                });
+                        },
+                    }))
+                );
                 yield* host.deploy("app", graph, { credential: "test-only" });
                 const binding = yield* host.bind("app", nodeContract(graph).ontology);
                 const alice = yield* binding.get({ user: "alice" });

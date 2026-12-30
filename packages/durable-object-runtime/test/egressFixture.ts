@@ -27,8 +27,8 @@ export const vault = s.ontology({
 const localProperties = { ...properties, vault: s.ontologyReference(vault) };
 const local = { ...all, select: Object.keys(localProperties).map((k) => selectField(k, field("c", k))) };
 export const imports = { inventory };
-export const audit = egress("directory", { methods: ["POST"], pathPrefix: "/audit" });
-const outbound = { directory: egress("directory", { pathPrefix: "/api", methods: ["POST"] }) };
+export const audit = egress("https://profiles.example", { methods: ["POST"], pathPrefix: "/audit" });
+const outbound = { directory: egress("https://profiles.example", { pathPrefix: "/api", methods: ["POST"] }) };
 const signature = s.functionSignature({
     parameters: { path: s.string(), mode: s.string() },
     returnType: s.string(),
@@ -81,12 +81,17 @@ export const handler = implementation(reader, {
                     const client = await ontology.egress.open({ ...env.directory });
                     return (await client.fetch(path)).text();
                 }
-                if (mode === "import" || mode === "child") {
+                if (mode === "import" || mode === "child" || mode === "watch") {
                     const ref = mode === "child" ? (await ontology.query(query))[0]!.vault : env.inventory;
                     const view = await ontology.open(ref);
                     const [account] = await view.query(external);
                     if (!account) return "missing";
                     const client = await view.egress.open(account.egress);
+                    if (mode === "watch") {
+                        const socket = await client.webSocket(path);
+                        await socket.send("sensitive");
+                        return String(await socket.receive());
+                    }
                     return (await client.fetch(path)).text();
                 }
                 const [account] = await ontology.query(query);

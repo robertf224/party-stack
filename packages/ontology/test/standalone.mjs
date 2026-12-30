@@ -12,7 +12,7 @@ registerHooks({
     },
 });
 const { loadTrustedJavaScript } = await import("@party-stack/ontology-host/node");
-const { makeHost, egressProvider } = await import("@party-stack/ontology-host");
+const { makeHost } = await import("@party-stack/ontology-host");
 const { objectSubset } = await import("@party-stack/ontology-backend/subset");
 const { decodeGraph, nodeContract } = await import("@party-stack/ontology-storage/module");
 const { MemoryRuntime, Platform } = await import("@party-stack/runtime");
@@ -55,10 +55,12 @@ const run = Effect.gen(function* () {
             authorize: () => Effect.succeed(true),
         },
         loadJavaScript: loadTrustedJavaScript,
-        providers: [
-            egressProvider("https://service.test", {
+    }).pipe(
+        Effect.updateService(Platform, (p) => ({
+            ...p,
+            egress: {
                 version: "1",
-                origin: "https://service.test",
+                allow: ["https://service.test"],
                 fetch: (request) =>
                     Effect.sync(() => {
                         network.push(request.url);
@@ -68,9 +70,9 @@ const run = Effect.gen(function* () {
                         }
                         return new Response("OK");
                     }),
-            }),
-        ],
-    });
+            },
+        }))
+    );
     yield* otherHost.deploy("services", service, { credential: "one-time-test" });
     const sessions = yield* otherHost.bind("services", nodeContract(service).ontology);
     const operator = (yield* sessions.get({ user: "alice" })).backend;

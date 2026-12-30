@@ -73,8 +73,7 @@ export function describePlan(
                 ? { artifact: impl.artifact, export: impl.export }
                 : { name: impl.name, version: deployment.adapters![impl.name]! };
     };
-    const targets = (node: ReleaseNode, deployment: Deployment) =>
-        Object.values(node.egress ?? {}).map((edge) => deployment.egress?.[edge.destination]);
+    const targets = (node: ReleaseNode, deployment: Deployment) => node.egress && deployment.egress;
     const nodes: PlannedModule[] = [];
     const ids = new Set([...Object.keys(graph.nodes), ...Object.keys(old?.nodes ?? {})]);
     for (const id of [...ids].sort()) {

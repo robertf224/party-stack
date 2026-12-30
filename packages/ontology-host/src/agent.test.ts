@@ -2,7 +2,7 @@ import { it } from "@effect/vitest";
 import { materializeQuery, liveQuery, objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { makeReplica } from "@party-stack/ontology-replica";
-import { compose, implementation, schema as s } from "@party-stack/ontology-spec";
+import { egress, compose, implementation, schema as s } from "@party-stack/ontology-spec";
 import { user, compileQuery, queryBuilder, count, eq as equals } from "@party-stack/ontology-spec/query";
 import {
     user as principal,
@@ -17,7 +17,6 @@ import { build, decodeGraph, encodeGraph, module } from "@party-stack/ontology-s
 import { MemoryRuntime, Platform, RuntimePartition } from "@party-stack/runtime";
 import { workflow, workflowActivity, workflowOntology, workflowRun } from "@party-stack/workflows";
 import { Effect, Stream, Queue } from "effect";
-import { egressProvider } from "./index.js";
 import { makeHost } from "./index.js";
 
 const chat = s.ontology({
@@ -89,23 +88,22 @@ const modelHandler = (model: import("@party-stack/ontology-spec").EgressBinding)
 
 const launch = Effect.gen(function* () {
     const calls: unknown[] = [];
-    const model = egressProvider("inference", {
+    const model = egress("https://model.example/reply", { methods: ["POST"] });
+    const network = {
         version: "one",
-        limits: { methods: ["POST"], pathPrefix: "/reply" },
-        origin: "https://model.example",
-        fetch: (request, grant) =>
+        allow: [model],
+        fetch: (request: Request) =>
             Effect.gen(function* () {
-                calls.push([request.url, grant.principal, yield* Effect.promise(() => request.text())]);
+                calls.push([request.url, yield* Effect.promise(() => request.text())]);
                 return new Response("Hello");
             }),
-    });
-    const bindings = agent({ model: model.binding });
+    };
+    const bindings = agent({ model: model });
     const app = compose({ id: "assistant", imports: bindings });
     const graph = decodeGraph(encodeGraph(build(app)));
     const host = yield* makeHost({
-        loadJavaScript: () => Effect.succeed(modelHandler(model.binding).functions),
-        providers: [model],
-    });
+        loadJavaScript: () => Effect.succeed(modelHandler(model).functions),
+    }).pipe(Effect.updateService(Platform, (p) => ({ ...p, egress: network })));
     yield* host.deploy("agent", graph);
     const binding = yield* host.bind("agent", app.ontology);
     const alice = yield* binding.get({ user: "alice" });
@@ -146,7 +144,7 @@ it.live(
             ]);
             expect((yield* bob.backend.query(runs)).rows).toEqual([]);
             expect((yield* bob.backend.query(objectSubset("Reply"))).rows).toEqual([]);
-            expect(calls).toEqual([["https://model.example/reply", { user: "alice" }, "private question"]]);
+            expect(calls).toEqual([["https://model.example/reply", "private question"]]);
         }).pipe(Effect.scoped, Effect.provide(Platform.layer(MemoryRuntime.layer)))
 );
 

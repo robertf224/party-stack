@@ -1,89 +1,64 @@
 import { it } from "@effect/vitest";
-import { makeConnectManager } from "@party-stack/connect";
-import { connectEgress } from "@party-stack/connect/server";
-import { connectSchema } from "@party-stack/connect/spec";
-import { BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
-import { adapterProvider, egressProvider } from "@party-stack/ontology-host";
-import { makeHost } from "@party-stack/ontology-host";
+import { connectModule } from "@party-stack/connect/server";
+import { makeOntologyBackend } from "@party-stack/ontology-backend";
+import { makeHost, type BoundOntology } from "@party-stack/ontology-host";
+import { loadTrustedJavaScript } from "@party-stack/ontology-host/node";
 import { schema as s } from "@party-stack/ontology-spec";
 import { SourcedEgressReference } from "@party-stack/ontology-spec/effect";
 import { compileQuery, queryBuilder } from "@party-stack/ontology-spec/query";
-import {
-    user as currentUser,
-    eq,
-    field,
-    literal,
-    selectField,
-    sub,
-} from "@party-stack/ontology-spec/query/ir";
-import { MemoryBlobBytesStore, MemoryRuntime, Runtime, Platform } from "@party-stack/runtime";
-import { makeTestRuntime } from "@party-stack/runtime/testing";
-import { Clock, Effect, Schema } from "effect";
+import { eq, user, literal } from "@party-stack/ontology-spec/query/ir";
+import { MemoryRuntime, Platform, type PlatformEgress } from "@party-stack/runtime";
+import { Effect, Schema, Fiber } from "effect";
 import { TestClock } from "effect/testing";
-import { Temporal } from "temporal-polyfill";
 import { expect } from "vite-plus/test";
-import {
-    adapter,
-    build,
-    cachedProxy,
-    compose,
-    implementation,
-    projected,
-    provide,
-    proxy,
-    egress,
-} from "./module.js";
+import { adapter, build, cachedProxy, compose, implementation, projected, provide, proxy } from "./module.js";
 
-const source = { objectType: "ExternalSessionConnection", property: "egress" } as const;
-const instance = { id: "workspace", service: "directory", instanceUrl: "https://directory.example" };
-
-const inventory = s.ontology({
-    ...connectSchema,
-    id: "inventory",
-    user: s.string(),
-    objectTypes: {
-        ...connectSchema.objectTypes,
-        ExternalSessionConnection: s.objectType({
-            primaryKey: "id",
-            properties: {
-                ...connectSchema.objectTypes.ExternalSessionConnection.fields,
-                owner: s.string(),
-                egress: s.egressReference("saved"),
-            },
-        }),
-    },
-    policy: {
-        objects: {
-            select: [
-                sub("mine", {
-                    from: { source: { objectType: source.objectType }, binding: "c" },
-                    select: ["id", "egress"].map((p) => selectField(p, field("c", p))),
-                    where: eq(field("c", "owner"), currentUser()),
-                }),
-            ],
+const origin = "https://directory.example";
+const { connections } = connectModule({
+    serviceUser: "issuer",
+    instances: [
+        {
+            id: "org",
+            service: "directory",
+            title: "Directory",
+            instanceUrl: origin,
+            apiKey: { identity: { path: "/identity", expiresAt: "expires" } },
+        },
+    ],
+    manage: eq(user(), literal("admin")),
+    use: literal(true),
+    egress: {
+        saved: {
+            objectType: "ApiKeyConnection",
+            serviceInstance: "org",
+            pathPrefix: "/api",
+            webSocket: true,
         },
     },
 });
+const inventory = connections.ontology;
+const fields = { objectTypes: { ApiKeyConnection: ["id", "access"] } } as const;
+const metadata = { objectTypes: { ApiKeyConnection: ["id"] } } as const;
+const contract = projected(inventory, fields);
 const app = s.ontology({
     id: "app",
-    user: s.string(),
+    user: s.optional(s.string()),
     functions: { lookup: s.functionSignature({ parameters: {}, returnType: s.string() }) },
     policy: { objects: { select: [] }, functions: [{ function: "lookup", check: literal(true) }] },
 });
 const rows = queryBuilder<typeof inventory.Type>()
-    .from({ c: "ExternalSessionConnection" })
-    .select(({ c }) => ({ id: c.id, egress: c.egress }));
-const imports = { connect: inventory };
+    .from({ c: "ApiKeyConnection" })
+    .select(({ c }) => ({ id: c.id, access: c.access }));
+const imports = { connect: contract };
 const handlers = implementation(app, {
     imports,
     functions: {
         lookup: async (_, { ontology, env }) => {
             const connect = await ontology.open(env.connect);
-            const inventory =
-                "mirror" in env ? await ontology.open(env.mirror as typeof env.connect) : connect;
-            const [account] = await inventory.query(rows);
-            if (!account) return "no access";
-            const directory = await connect.egress.open(account.egress).catch((error: unknown) => {
+            const visible = "mirror" in env ? await ontology.open(env.mirror as typeof env.connect) : connect;
+            const [account] = await visible.query(rows);
+            if (!account?.access?.saved) return "no access";
+            const directory = await connect.egress.open(account.access.saved).catch((error: unknown) => {
                 if ("mirror" in env) return undefined;
                 throw error;
             });
@@ -92,8 +67,6 @@ const handlers = implementation(app, {
         },
     },
 });
-// An adapter can import Connect just like an application. The row grants
-// access, and each call rechecks its owner before obtaining the credential.
 const driver = adapter({ ontology: app, imports }, ({ ontology, env, open }) =>
     Effect.succeed(
         makeOntologyBackend({
@@ -108,95 +81,80 @@ const driver = adapter({ ontology: app, imports }, ({ ontology, env, open }) =>
                         const connect = yield* open(env.connect);
                         const query = compileQuery(rows, { ir: connect.ir });
                         const [account] = Schema.decodeUnknownSync(
-                            Schema.Array(Schema.Struct({ egress: SourcedEgressReference }))
+                            Schema.Array(
+                                Schema.Struct({
+                                    access: Schema.optional(
+                                        Schema.Struct({ saved: Schema.optional(SourcedEgressReference) })
+                                    ),
+                                })
+                            )
                         )(query.unwrap(yield* connect.backend.query(query.document)));
-                        if (!account) return "no access";
-                        const api = yield* connect.egress!.open(account.egress);
-                        const response = yield* api.fetch("/api/me");
-                        return yield* Effect.promise(() => response.text());
+                        if (!account?.access?.saved) return "no access";
+                        const api = yield* connect.egress!.open(account.access.saved);
+                        const result = yield* api.fetch("/api/me");
+                        return yield* Effect.promise(() => result.text());
                     })
                 ),
         })
     )
 );
-const application = implementation(app, {
-    imports,
-    functions: { lookup: { javascript: "lookup" } },
-});
-const direct = provide(adapter(inventory, "inventory"), {
-    saved: egress("directory", { pathPrefix: "/api", webSocket: true }),
-});
-const through = provide(proxy(inventory), { upstream: direct });
-const cache = provide(cachedProxy(inventory), { upstream: through });
-const combined = provide(compose({ ontology: { ...inventory, policy: undefined }, imports: { inventory } }), {
-    inventory: cache,
-});
-
-const current = {
-    id: "same-id",
-    title: "Directory",
-    owner: "alice",
-    userId: "service-account",
-    status: "active",
-    serviceInstance: instance.id,
-    egress: { egress: "saved" },
-} as const;
-class Socket extends EventTarget {
-    readyState = 1;
-    bufferedAmount = 0;
-    send(data: unknown) {
-        this.dispatchEvent(new MessageEvent("message", { data }));
-    }
-    close() {
-        this.readyState = 3;
-    }
-}
-const fixture = Effect.fnUntraced(function* (tenant: string, sent: string[], socket?: Socket) {
-    const runtime = yield* makeTestRuntime({
-        owner: tenant,
-        namespace: "connect",
-        blobBytes: new MemoryBlobBytesStore(),
-        encryptionKeyring: Effect.promise(async () => {
-            const key = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, [
-                "encrypt",
-                "decrypt",
-            ]);
-            return { active: Effect.succeed({ id: "key", key }), get: () => Effect.succeed(key) };
-        }),
+const application = implementation(app, { imports, functions: { lookup: { javascript: "lookup" } } });
+const direct = projected(connections, fields);
+const through = provide(proxy(contract), { upstream: direct });
+const cache = provide(cachedProxy(contract), { upstream: through });
+const combined = compose({ ontology: { ...contract, policy: undefined }, imports: { inventory: cache } });
+const installer = { credential: Symbol() };
+const hostWith = (network: PlatformEgress) =>
+    makeHost({
+        installation: {
+            authenticate: (credential: symbol) =>
+                Effect.succeed(credential === installer.credential ? "issuer" : undefined),
+            authorize: () => Effect.succeed(true),
+        },
+        loadJavaScript: (item) =>
+            item.source === "lookup"
+                ? Effect.succeed(handlers.functions)
+                : item.source === "directory"
+                  ? Effect.succeed({ default: driver.adapter })
+                  : loadTrustedJavaScript(item),
+    }).pipe(Effect.updateService(Platform, (p) => ({ ...p, egress: network })));
+const enroll = Effect.fnUntraced(function* (alice: BoundOntology, admin: BoundOntology, token: string) {
+    const apiKey = yield* alice.backend.encrypted!.encrypt!({
+        actionType: "connectApiKey",
+        parameter: "apiKey",
+        value: token,
     });
-    const manager = yield* makeConnectManager({
-        ir: { ...inventory, policy: undefined, context: undefined },
-        services: [
-            {
-                connector: {
-                    service: instance.service,
-                    acquire: ({ credential }) =>
-                        Effect.succeed({
-                            createWebSocket: (url: string | URL) =>
-                                Effect.gen(function* () {
-                                    if (!socket) return yield* Effect.die("unexpected WebSocket");
-                                    sent.push(String(url), yield* credential);
-                                    return socket as unknown as WebSocket;
-                                }),
-                            fetch: Effect.fnUntraced(function* (request: Request) {
-                                expect(request.url).toBe(instance.instanceUrl + "/api/me");
-                                expect(request.redirect).toBe("manual");
-                                expect(request.headers.has("authorization")).toBe(false);
-                                sent.push(yield* credential);
-                                return new Response("profile-" + tenant);
-                            }),
-                        }),
-                },
-                instances: [instance],
-            },
-        ],
-        startMaintenance: false,
-    }).pipe(Effect.provideService(Runtime, runtime));
-    const record = { ...current, sessionId: "session-" + tenant };
-    yield* manager.store.put(source.objectType, record);
-    return { ...manager, record };
+    const receipt = yield* alice.backend.applyAction({
+        id: crypto.randomUUID(),
+        name: "connectApiKey",
+        parameters: { serviceInstanceId: "org", apiKey },
+    });
+    const { connectionId } = receipt.result as { connectionId: string };
+    const approval = (id: string, allow: string[]) =>
+        admin.backend.applyAction({
+            id,
+            name: "setApiKeyAccess",
+            parameters: { connection: connectionId, allow },
+        });
+    yield* approval(crypto.randomUUID(), ["saved"]);
+    const handle = {
+        egress: "saved",
+        source: { objectType: "ApiKeyConnection", property: "access", primaryKey: connectionId },
+    };
+    return {
+        connectionId,
+        handle,
+        revoke: approval("revoke", []),
+        disconnect: alice.backend.applyAction({
+            name: "disconnectApiKey",
+            id: "end",
+            parameters: { connectionId },
+        }),
+    };
 });
-
+const allow = [{ origin, methods: ["GET", "POST"], pathPrefix: "/", webSocket: true }];
+const run = <A, E>(task: Effect.Effect<A, E, Platform | import("effect").Scope.Scope>) =>
+    task.pipe(Effect.scoped, Effect.provide(Platform.layer(MemoryRuntime.layer)));
 for (const kind of ["function", "adapter"] as const)
     for (const [name, connect] of [
         ["direct", direct],
@@ -207,179 +165,169 @@ for (const kind of ["function", "adapter"] as const)
                 name +
                 " from " +
                 kind +
-                " uses the authorized tenant's current Connect credential",
+                " signs with the authorized tenant's current Connect credential",
             () =>
-                Effect.gen(function* () {
-                    const sent: string[] = [];
-                    const a = yield* fixture("a", sent);
-                    const b = yield* fixture("b", sent);
-                    const resolve = ({ deployment }: { deployment: string }) =>
-                        deployment === "a" || deployment === "projected-a"
-                            ? Effect.succeed(a)
-                            : deployment === "b"
-                              ? Effect.succeed(b)
-                              : Effect.fail(
-                                    new BackendError({
-                                        operation: "scope",
-                                        kind: "NotFound",
-                                        message: "Unavailable",
-                                        retryable: false,
-                                    })
-                                );
-                    const host = yield* makeHost({
-                        providers: [
-                            adapterProvider("inventory", {
-                                version: "1",
-                                open: ({ deployment }) =>
-                                    Effect.map(resolve({ deployment: deployment.name }), (m) => m.backend),
-                            }),
-                            egressProvider(
-                                "directory",
-                                connectEgress({ version: "1", source, instance, resolve })
-                            ),
-                        ],
-
-                        loadJavaScript: (artifact) =>
-                            Effect.succeed(
-                                artifact.kind === "adapter" ? { default: driver.adapter } : handlers.functions
-                            ),
-                    });
-                    const graph =
-                        kind === "adapter"
-                            ? build(
-                                  provide(adapter({ ontology: app, imports }, { javascript: "directory" }), {
-                                      connect,
-                                  })
-                              )
-                            : build(provide(application, { connect }));
-                    for (const name of ["a", "b"]) yield* host.deploy(name, graph);
-                    expect(sent).toEqual([]);
-                    expect(JSON.stringify(graph)).not.toContain("session-a");
-                    const read = Effect.fnUntraced(function* (name: string, user: string) {
-                        const bound = yield* host.bind(name, app);
-                        const view = yield* bound.get({ user });
-                        return yield* view.backend.executeFunction("lookup", {});
-                    });
-                    // Bind a metadata-only view alongside a complete one. Access to
-                    // the complete sibling must not widen the projected view.
-                    const fields = { objectTypes: { ExternalSessionConnection: ["id"] } } as const;
-                    const other = implementation(app, {
-                        imports: { connect: projected(inventory, fields), mirror: inventory },
-                        functions: application.functions,
-                    });
-                    yield* host.deploy(
-                        "projected-a",
-                        build(provide(other, { connect: projected(connect, fields), mirror: connect }))
-                    );
-                    expect(yield* read("projected-a", "alice")).toBe("projection denied");
-                    expect(sent).toEqual([]);
-                    expect(yield* read("a", "guest")).toBe("no access");
-                    expect(yield* read("a", "alice")).toBe("profile-a");
-                    expect(yield* read("b", "alice")).toBe("profile-b");
-                    yield* a.store.put(source.objectType, { ...a.record, sessionId: "rotated" });
-                    expect(yield* read("a", "alice")).toBe("profile-a");
-                    yield* a.store.put("ServiceInstance", {
-                        ...instance,
-                        title: "Changed",
-                        instanceUrl: "https://other.example",
-                    });
-                    expect(yield* Effect.isFailure(read("a", "alice"))).toBe(true);
-                    yield* a.store.put("ServiceInstance", { ...instance, title: "Directory" });
-                    yield* a.store.put(source.objectType, { ...a.record, status: "inactive" });
-                    expect(yield* Effect.isFailure(read("a", "alice"))).toBe(true);
-                    const transferred = { ...a.record, owner: "guest" };
-                    yield* a.store.put(source.objectType, transferred);
-                    expect(yield* read("a", "alice")).toBe("no access");
-                    expect(sent).toEqual(["session-a", "session-b", "rotated"]);
-                    expect(yield* read("a", "guest")).toBe("profile-a");
-                    expect(sent).toEqual(["session-a", "session-b", "rotated", "session-a"]);
-                }).pipe(Effect.scoped, Effect.provide(Platform.layer(MemoryRuntime.layer)))
+                run(
+                    Effect.gen(function* () {
+                        const sent: string[] = [];
+                        const host = yield* hostWith({
+                            version: "1",
+                            allow,
+                            fetch: (request) =>
+                                Effect.sync(() => {
+                                    const token = request.headers.get("authorization")!.slice(7);
+                                    if (request.url === origin + "/identity")
+                                        return Response.json({ sub: "same-id" });
+                                    expect(request.url).toBe(origin + "/api/me");
+                                    sent.push(token);
+                                    return new Response("profile-" + token);
+                                }),
+                            createWebSocket: () => Effect.die("Unexpected WebSocket"),
+                        });
+                        const launch = Effect.fnUntraced(function* (name: string, restricted = false) {
+                            const lookup = restricted
+                                ? provide(
+                                      implementation(app, {
+                                          imports: {
+                                              connect: projected(contract, metadata),
+                                              mirror: contract,
+                                          },
+                                          functions: application.functions,
+                                      }),
+                                      { connect: projected(connect, metadata), mirror: connect }
+                                  )
+                                : kind === "adapter"
+                                  ? provide(
+                                        adapter({ ontology: app, imports }, { javascript: "directory" }),
+                                        { connect }
+                                    )
+                                  : provide(application, { connect });
+                            const assembly = compose({ id: "installed", imports: { connections, lookup } });
+                            const graph = build(assembly);
+                            expect(JSON.stringify(graph)).not.toContain("session-a");
+                            yield* host.deploy(name, graph, installer);
+                            const binding = yield* host.bind(name, assembly.ontology);
+                            const alice = yield* binding.get({ user: "alice" });
+                            const admin = yield* binding.get({ user: "admin" });
+                            const login = (key: string) => enroll(alice, admin, key);
+                            const account = yield* login("session-" + name);
+                            const read = Effect.fnUntraced(function* (user = "alice") {
+                                const view = yield* binding.get({ user });
+                                return yield* view.backend.executeFunction("lookup", {});
+                            });
+                            return { account, read, login };
+                        });
+                        const a = yield* launch("a");
+                        const b = yield* launch("b");
+                        expect(a.account.connectionId).toBe(b.account.connectionId);
+                        const limited = yield* launch("limited", true);
+                        expect(yield* limited.read()).toBe("projection denied");
+                        expect(yield* a.read("guest")).toBe("no access");
+                        expect(sent).toEqual([]);
+                        expect(yield* a.read()).toBe("profile-session-a");
+                        expect(yield* b.read()).toBe("profile-session-b");
+                        const renewed = yield* a.login("rotated");
+                        expect(yield* a.read()).toBe("profile-rotated");
+                        yield* renewed.disconnect;
+                        expect(
+                            yield* Effect.match(a.read(), {
+                                onSuccess: (x) => x,
+                                onFailure: () => "no access",
+                            })
+                        ).toBe("no access");
+                        expect(sent).toEqual(["session-a", "session-b", "rotated"]);
+                    })
+                )
         );
-
+class Socket extends EventTarget {
+    readyState = 1;
+    bufferedAmount = 0;
+    send(data: unknown) {
+        this.dispatchEvent(new MessageEvent("message", { data }));
+    }
+    close() {
+        this.readyState = 3;
+    }
+}
 for (const change of [
     "disconnect",
     "rotate",
+    "revoke",
     "rotate during handshake",
     "renew before authentication",
     "expire",
-])
-    it.effect("a socket checks the current Connect credential before dispatch on " + change, () =>
-        Effect.gen(function* () {
-            const sent: string[] = [];
-            const peer = new Socket();
-            const tenant = yield* fixture("live", sent, peer);
-            if (change === "expire")
-                yield* tenant.store.put(source.objectType, {
-                    ...tenant.record,
-                    expiresAt: Temporal.Instant.fromEpochMilliseconds(
-                        (yield* Clock.currentTimeMillis) + 1000
-                    ),
-                });
-            const ref = { objectType: source.objectType, id: tenant.record.id };
-            const lease = yield* tenant.connections.acquire(ref);
-            const rotate = tenant.store
-                .put(source.objectType, { ...tenant.record, sessionId: "new" })
-                .pipe(Effect.orDie);
-            // The store has committed the new session. Its watch hasn't delivered it yet.
-            const delayed = {
-                ...lease,
-                authentication: { ...lease.authentication },
-                egress: {
-                    ...lease.egress,
-                    createWebSocket: (address: string | URL) =>
-                        Effect.gen(function* () {
-                            if (change === "renew before authentication") yield* rotate;
-                            const socket = yield* lease.egress.createWebSocket(address);
-                            if (change === "rotate during handshake") yield* rotate;
-                            return socket;
+    "buffered",
+    "idle",
+] as const)
+    it.effect("a socket checks the current Connect credential on " + change, () =>
+        run(
+            Effect.gen(function* () {
+                const opened: unknown[] = [];
+                const peer = new Socket();
+                let changeDuringHandshake: Effect.Effect<unknown, unknown> = Effect.void;
+                const host = yield* hostWith({
+                    version: "1",
+                    allow,
+                    fetch: (request) =>
+                        Effect.sync(() => {
+                            expect(request.url).toBe(origin + "/identity");
+                            return Response.json({
+                                sub: "same-id",
+                                ...(change === "expire" && { expires: "1970-01-01T00:00:01Z" }),
+                            });
                         }),
-                },
-            };
-            const host = yield* makeHost({
-                providers: [
-                    adapterProvider("inventory", {
-                        version: "1",
-                        open: () => Effect.succeed(tenant.backend),
-                    }),
-                    egressProvider(
-                        "directory",
-                        connectEgress({
-                            version: "1",
-                            source,
-                            instance,
-                            resolve: () =>
-                                Effect.succeed({
-                                    store: tenant.store,
-                                    connections: { acquire: () => Effect.succeed(delayed) },
-                                }),
-                        })
-                    ),
-                ],
-            });
-            yield* host.deploy("live", build(combined));
-            const view = yield* (yield* host.bind("live", inventory)).get({ user: "alice" });
-            const handle = { egress: "saved", source: { ...source, primaryKey: current.id } };
-            const remote = yield* view.egress!.open(handle);
-            expect(yield* Effect.isFailure(remote.webSocket("//other.example/"))).toBe(true);
-            expect(yield* Effect.isFailure(remote.webSocket("/api-private"))).toBe(true);
-            expect(sent).toEqual([]);
-            const connect = remote.webSocket("/api/changes");
-            if (change === "rotate during handshake") {
-                expect((yield* Effect.flip(connect)).kind).toBe("Unauthenticated");
+                    createWebSocket: (url, handshake) =>
+                        Effect.gen(function* () {
+                            opened.push([url, handshake.authorization]);
+                            yield* changeDuringHandshake;
+                            return peer as unknown as WebSocket;
+                        }),
+                });
+                yield* host.deploy("live", build(connections), installer);
+                const binding = yield* host.bind("live", inventory);
+                const alice = yield* binding.get({ user: "alice" }),
+                    admin = yield* binding.get({ user: "admin" });
+                const { handle, disconnect, revoke } = yield* enroll(alice, admin, "first");
+                const remote = yield* alice.egress!.open(handle);
+                expect(yield* Effect.isFailure(remote.webSocket("//other.example/"))).toBe(true);
+                expect(yield* Effect.isFailure(remote.webSocket("/api-private"))).toBe(true);
+                expect(opened).toEqual([]);
+                const rotate = enroll(alice, admin, "new");
+                if (change === "rotate during handshake") changeDuringHandshake = rotate;
+                if (change === "renew before authentication") yield* rotate;
+                const connect = remote.webSocket("/api/changes");
+                if (change === "rotate during handshake") {
+                    expect((yield* Effect.flip(connect)).kind).toBe("Unauthenticated");
+                    expect(peer.readyState).toBe(3);
+                    return;
+                }
+                const channel = yield* connect;
+                expect(opened).toEqual([
+                    [
+                        "wss://directory.example/api/changes",
+                        change === "renew before authentication" ? "Bearer new" : "Bearer first",
+                    ],
+                ]);
+                yield* channel.send("hello");
+                expect(yield* channel.receive()).toBe("hello");
+                if (change === "buffered" || change === "idle") {
+                    if (change === "buffered") peer.send("queued");
+                    const pending =
+                        change === "idle" ? yield* channel.receive().pipe(Effect.forkChild) : undefined;
+                    if (change === "idle") yield* Effect.yieldNow;
+                    yield* revoke;
+                    if (change === "idle") peer.send("never visible");
+                    expect(yield* Effect.isFailure(pending ? Fiber.join(pending) : channel.receive())).toBe(
+                        true
+                    );
+                } else {
+                    if (change === "rotate") yield* rotate;
+                    else if (change === "expire") yield* TestClock.adjust(1000);
+                    else if (change === "revoke") yield* revoke;
+                    else yield* disconnect;
+                    expect(yield* Effect.isFailure(channel.send("discard"))).toBe(true);
+                }
                 expect(peer.readyState).toBe(3);
-                return;
-            }
-            const channel = yield* connect;
-            expect(sent).toEqual([
-                "wss://directory.example/api/changes",
-                change === "renew before authentication" ? "new" : "session-live",
-            ]);
-            yield* channel.send("hello");
-            expect(yield* channel.receive()).toBe("hello");
-            if (change === "rotate") yield* rotate;
-            else if (change === "expire") yield* TestClock.adjust(1000);
-            else yield* tenant.store.put(source.objectType, { ...tenant.record, status: "inactive" });
-            expect((yield* Effect.flip(channel.send("discard"))).kind).toBe("Unauthenticated");
-            expect(peer.readyState).toBe(3);
-        }).pipe(Effect.scoped, Effect.provide(Platform.layer(MemoryRuntime.layer)))
+            })
+        )
     );

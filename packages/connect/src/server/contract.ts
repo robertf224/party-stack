@@ -19,8 +19,6 @@ const service = Schema.Struct({
     title: text,
     service: text,
     instanceUrl: text,
-    /** Optional name of a specialized driver. By default use the approved HTTPS origin. */
-    destination: Schema.optional(text),
     oauth: Schema.optional(
         Schema.Struct({
             authorize: Schema.optional(path),

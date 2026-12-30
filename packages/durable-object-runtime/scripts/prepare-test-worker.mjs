@@ -55,7 +55,6 @@ const account = connectModule({
             service: "login",
             title: "Directory",
             instanceUrl: "https://id.example",
-            destination: "login",
             oauth: { authorize: "/authorize", token: "/token", identity: { path: "/me" } },
         },
     ],

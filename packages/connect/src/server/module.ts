@@ -63,7 +63,7 @@ type Destinations = Readonly<
         string,
         {
             readonly objectType: Account;
-            /** ID of a ServiceInstance declared by this module. Its URL and driver are pinned by the host. */
+            /** ID of a ServiceInstance declared by this module. Its approved URL is pinned by the release. */
             readonly serviceInstance: string;
         } & Omit<NonNullable<Parameters<typeof route>[1]>, "origin" | "authorization">
     >
@@ -435,12 +435,9 @@ export function connectModule<const Options extends ConnectModuleOptions>(option
     const entries = Object.entries(options.egress ?? {});
     const imports = Object.fromEntries(
         endpoints.map(({ slot, instance }) => {
-            const url = new URL(instance.instanceUrl);
             return [
                 slot,
-                route(instance.destination ?? url.origin, {
-                    origin: url.origin,
-                    pathPrefix: url.pathname,
+                route(instance.instanceUrl, {
                     authorization: "provided",
                     methods: ["GET", "POST"],
                 }),
@@ -460,20 +457,10 @@ export function connectModule<const Options extends ConnectModuleOptions>(option
                       : instance.externalSession)
             )
                 throw new TypeError("Missing protocol for egress " + name + ".");
-            const url = new URL(instance.instanceUrl);
-            const pathPrefix = grant.pathPrefix ?? url.pathname;
-            if (
-                url.pathname !== "/" &&
-                pathPrefix !== url.pathname &&
-                !pathPrefix.startsWith(url.pathname + "/")
-            )
-                throw new TypeError("Egress path is outside the approved service.");
             return [
                 name,
-                route(instance.destination ?? url.origin, {
+                route(instance.instanceUrl, {
                     ...grant,
-                    origin: url.origin,
-                    pathPrefix,
                     authorization: {
                         actionType: "authorizeEgress",
                         objectType: grant.objectType,

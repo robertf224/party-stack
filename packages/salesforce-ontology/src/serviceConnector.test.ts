@@ -1,5 +1,4 @@
 import { makeConnectManager, toWebEgress } from "@party-stack/connect";
-import { connectEgress } from "@party-stack/connect/server";
 import { makeEncryptedValues } from "@party-stack/ontology-storage/encrypted";
 import { MemoryBlobBytesStore, Runtime } from "@party-stack/runtime";
 import { makeTestRuntime } from "@party-stack/runtime/testing";
@@ -226,25 +225,14 @@ test("egress through a saved Salesforce connection renews a rejected service tok
                     clientSecret: yield* manager.values.encrypt(Schema.String, "sample-secret"),
                 });
                 const connection = yield* manager.connect.clientCredentials({ applicationId: "client" });
-                const source = { objectType: "OAuthConnection", property: "egress" } as const;
-                const egress = connectEgress({
-                    version: "1",
-                    source,
-                    instance: serviceInstance,
-                    resolve: () => Effect.succeed(manager),
+                const { egress } = yield* manager.connections.acquire({
+                    objectType: "OAuthConnection",
+                    id: connection.id,
                 });
-                const grant = {
-                    deployment: "site",
-                    node: "inventory",
-                    partition,
-                    principal: { user: "operator" },
-                    source: { ...source, primaryKey: connection.id },
-                };
                 const url =
                     serviceInstance.instanceUrl + "/services/data/v60.0/query?q=SELECT+Id+FROM+Contact";
                 const response = yield* egress.fetch(
-                    new Request(url, { credentials: "omit", redirect: "manual" }),
-                    grant
+                    new Request(url, { credentials: "omit", redirect: "manual" })
                 );
                 expect(yield* Effect.promise(() => response.json())).toEqual({ records: [] });
                 expect(tokens).toBe(2);

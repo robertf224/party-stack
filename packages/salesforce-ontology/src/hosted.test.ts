@@ -114,47 +114,56 @@ test("a shared external client app signs actual Salesforce adapter queries and s
     let expireRead = true,
         expireWrite = false;
     const network = {
-        origins: [instanceUrl],
+        allow: [instanceUrl],
         version: "test",
-        fetch: async (request: Request) => {
-            expect(new URL(request.url).origin).toBe(instanceUrl);
-            expect(request.credentials).toBe("omit");
-            expect(request.redirect).toBe("manual");
-            const { pathname: path } = new URL(request.url);
-            const body = new TextDecoder().decode(await request.arrayBuffer());
-            if (path === tokenPath) {
-                const fields = new URLSearchParams(body);
-                grants.push(fields);
-                if (grants.length === 5) {
-                    await refreshing.arrive();
-                    await continueRenewal.done;
+        fetch: (request: Request) =>
+            Effect.promise(async () => {
+                expect(new URL(request.url).origin).toBe(instanceUrl);
+                expect(request.credentials).toBe("omit");
+                expect(request.redirect).toBe("manual");
+                const { pathname: path } = new URL(request.url);
+                const body = new TextDecoder().decode(await request.arrayBuffer());
+                if (path === tokenPath) {
+                    const fields = new URLSearchParams(body);
+                    grants.push(fields);
+                    if (grants.length === 5) {
+                        await refreshing.arrive();
+                        await continueRenewal.done;
+                    }
+                    if (fields.has("scope"))
+                        return Response.json({ error: "invalid_scope" }, { status: 400 });
+                    // No refresh token or expires_in in a typical response.
+                    return Response.json({
+                        access_token: "token-" + grants.length,
+                        token_type: "Bearer",
+                        scope: "api",
+                        instance_url: instanceUrl,
+                        issued_at: "1700000000000",
+                    });
                 }
-                if (fields.has("scope")) return Response.json({ error: "invalid_scope" }, { status: 400 });
-                // No refresh token or expires_in in a typical response.
-                return Response.json({
-                    access_token: "token-" + grants.length,
-                    token_type: "Bearer",
-                    scope: "api",
-                    instance_url: instanceUrl,
-                    issued_at: "1700000000000",
-                });
-            }
-            requests.push({ path, auth: request.headers.get("Authorization"), body });
-            if (path === data + "/query" && reject && request.headers.get("Authorization") === reject.auth) {
-                await reject.together.arrive();
+                requests.push({ path, auth: request.headers.get("Authorization"), body });
+                if (
+                    path === data + "/query" &&
+                    reject &&
+                    request.headers.get("Authorization") === reject.auth
+                ) {
+                    await reject.together.arrive();
+                    return Response.json([{ message: "expired", errorCode: "INVALID_SESSION_ID" }], {
+                        status: 401,
+                    });
+                }
+                if (path === data + "/query" && !expireRead)
+                    return Response.json({ done: true, records: [], totalSize: 0 });
+                if (path === data + "/sobjects/Lead" && !expireWrite)
+                    return Response.json(
+                        { success: true, errors: [], id: "00Q000000000001" },
+                        { status: 201 }
+                    );
+                expireRead = false;
                 return Response.json([{ message: "expired", errorCode: "INVALID_SESSION_ID" }], {
                     status: 401,
                 });
-            }
-            if (path === data + "/query" && !expireRead)
-                return Response.json({ done: true, records: [], totalSize: 0 });
-            if (path === data + "/sobjects/Lead" && !expireWrite)
-                return Response.json({ success: true, errors: [], id: "00Q000000000001" }, { status: 201 });
-            expireRead = false;
-            return Response.json([{ message: "expired", errorCode: "INVALID_SESSION_ID" }], {
-                status: 401,
-            });
-        },
+            }),
     };
     await Effect.runPromise(
         Effect.scoped(

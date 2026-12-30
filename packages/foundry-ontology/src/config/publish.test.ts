@@ -17,7 +17,7 @@ const source = { origin: "https://weather.example", rid: "ri.source.test" };
 const destination: FoundryDeployment = {
     repositoryRid: "ri.stemma.test",
     runtime: { functionRid: "ri.runtime", version: "1.0.0" },
-    sources: { Weather: source },
+    sources: { api: source },
 };
 const origin = "https://foundry.example";
 const ir = s.ontology({
@@ -28,12 +28,12 @@ const ir = s.ontology({
         cities: s.functionSignature({ parameters: {}, returnType: s.list(s.string()) }),
     },
 });
-function example(version?: string, answer = "Clear") {
+function example(version?: string, answer = "Clear", target = destination) {
     const app = implementation(ir, {
         version,
         functions: {
             forecast: {
-                imports: { api: egress("Weather", { pathPrefix: "/v1" }) },
+                imports: { api: egress(source.origin, { pathPrefix: "/v1" }) },
                 run: {
                     javascript:
                         'export async function* forecast({city},{env,ontology}){ const client=await ontology.egress.open(env.api); yield city; yield await (await client.fetch("/v1/sky")).text(); }',
@@ -42,7 +42,7 @@ function example(version?: string, answer = "Clear") {
             cities: { javascript: "export async function cities(){return [" + JSON.stringify(answer) + "]}" },
         },
     });
-    return plan(build(app), "ri.ontology", destination);
+    return plan(build(app), "ri.ontology", target);
 }
 const hash = (value: string | Uint8Array) => "sha256:" + createHash("sha256").update(value).digest("hex");
 const api = (v: unknown) => Response.json(v);
@@ -308,14 +308,25 @@ test("resume a partially registered version and protect immutable versions", asy
     expect(f.state.writes).toBe(writes);
 });
 
+test("a Foundry source cannot redirect a fixed import in the release graph", () => {
+    expect(() =>
+        example(undefined, undefined, {
+            ...destination,
+            sources: { api: { ...source, origin: "https://other.example" } },
+        })
+    ).toThrow(/matching the Foundry source/);
+    expect(() => example(undefined, undefined, { ...destination, sources: { other: source } })).toThrow(
+        /Missing Foundry source/
+    );
+});
 test("plain releases require code, fixed destinations and portable function value types", () => {
     const base = { id: "Probe", objectTypes: [], types: [], actionTypes: [], linkTypes: [] };
     const fn = { name: "read", displayName: "Read", parameters: [], returnType: Type.string() };
     const ontology = { ...base, functions: [fn] };
     const functions = { read: { javascript: "export function read(){return 'ok'}" } };
-    const release = buildModule({ ontology, functions, egress: { read: ["Weather"] } });
+    const release = buildModule({ ontology, functions, egress: { read: ["api"] } });
     expect(plan(release, "ri.ontology", destination).functions[0]!.grants).toMatchObject({
-        Weather: { ...source, pathPrefix: "/", methods: ["GET"] },
+        api: { ...source, pathPrefix: "/", methods: ["GET"] },
     });
     expect(() => plan(release, "ri.ontology", { ...destination, sources: {} })).toThrow(
         "Missing Foundry source"

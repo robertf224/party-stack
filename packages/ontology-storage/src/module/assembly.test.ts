@@ -50,7 +50,7 @@ const definition = mod({
 });
 const inputs = {
     directory,
-    model: egress("operator", { methods: ["GET", "POST"] }),
+    model: egress("https://operator.example", { methods: ["GET", "POST"] }),
     enabled: false,
     retries: 0,
     administrator: { group: 0, role: "viewer" },
@@ -128,7 +128,7 @@ test("reject incompatible values, resources and forged installation descriptors"
             build: () => ({}),
         })
     ).toThrow(/Conflicting/);
-    expect(() => definition({ ...inputs, model: egress("restricted") })).toThrow(/grant/);
+    expect(() => definition({ ...inputs, model: egress("https://restricted.example") })).toThrow(/grant/);
     expect(() => checkModuleInputs({ ...copy, types: copy.types.concat(copy.types) }, inputs)).toThrow(
         /Duplicate/
     );
@@ -181,8 +181,19 @@ test("a registry can inspect and install a published implementation with no acce
     });
     const module = implementation(app, {
         imports: { directory: { ontology: accounts, range: "^1" } },
-        functions: { time: { imports: { clock: egress("deployment-only") }, run: { javascript: "time" } } },
-        actionTypes: { save: { mode: "effect", imports: { remote: egress("another") }, javascript: "save" } },
+        functions: {
+            time: {
+                imports: { clock: egress("https://deployment-only.example") },
+                run: { javascript: "time" },
+            },
+        },
+        actionTypes: {
+            save: {
+                mode: "effect",
+                imports: { remote: egress("https://another.example") },
+                javascript: "save",
+            },
+        },
     });
     const { bindings, ...code } = module;
     const release = decodeRelease(encodeRelease(buildModule(code)));
@@ -201,7 +212,7 @@ test("a registry can inspect and install a published implementation with no acce
         ...bindings,
         directory,
         room: implementation(s.ontology({ id: "room" })),
-        profile: egress("people"),
+        profile: egress("https://people.example"),
     };
     const plain = JSON.parse(JSON.stringify(shape)) as ModuleInterface;
     expect(checkModuleInputs(plain, providers).directory).toBe(directory);

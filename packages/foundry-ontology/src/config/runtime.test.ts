@@ -4,7 +4,7 @@ import { expect, test, vi } from "vite-plus/test";
 import { invoke, stream } from "./runtime.js";
 
 const src = { origin: "https://weather.example", rid: "ri.source" };
-const grants = { feed: { ...src, ...egress("weather", { pathPrefix: "/v1" }) } };
+const grants = { feed: { rid: src.rid, ...egress(src.origin, { pathPrefix: "/v1" }) } };
 function sources(url = src.origin) {
     const send = vi.fn<typeof globalThis.fetch>(
         async () =>

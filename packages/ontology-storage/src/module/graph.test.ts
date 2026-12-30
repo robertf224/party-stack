@@ -5,6 +5,7 @@ import {
     implementation,
     exportedOntology,
     provide,
+    proxy,
     cachedProxy,
     owned,
     compose,
@@ -108,6 +109,15 @@ test("a cache can reopen a fixed sibling but cannot retain a caller's lexical sc
     });
     expect(decodeGraph(encodeGraph(graph))).toEqual(graph);
 
+    const viaProjection = (writer: typeof directory) =>
+        provide(app, () => ({
+            primary: writer,
+            secondary: provide(cachedProxy(api), {
+                upstream: provide(proxy(api), { upstream: writer }),
+            }),
+        }));
+    const indirect = build(viaProjection(directory));
+    expect(decodeGraph(encodeGraph(indirect))).toEqual(indirect);
     const reader = implementation(home, { imports: { cache: home } });
     expect(() =>
         build(
@@ -117,6 +127,21 @@ test("a cache can reopen a fixed sibling but cannot retain a caller's lexical sc
         )
     ).toThrow(/lexical scope/);
     const dependent = implementation(directory.ontology, { ...directory, imports: { parent: home } });
+    // Reaching a session-dependent writer via a second fixed import must
+    // fail even if the writer was verified first as an ordinary child.
+    for (const reverse of [true, false]) {
+        expect(() =>
+            build(
+                provide(app, ({ self }) => {
+                    const primary = provide(dependent, { parent: self });
+                    const secondary = provide(cachedProxy(api), {
+                        upstream: provide(proxy(api), { upstream: primary }),
+                    });
+                    return reverse ? { secondary, primary } : { primary, secondary };
+                })
+            )
+        ).toThrow(/lexical scope/);
+    }
     expect(() =>
         build(
             provide(app, ({ self }) => {
@@ -397,7 +422,7 @@ test("assembly checks egress and ontology requirements before constructing expor
             };
         },
     });
-    const network = egress("service", { methods: ["POST"], pathPrefix: "/api" });
+    const network = egress("https://service.example", { methods: ["POST"], pathPrefix: "/api" });
     if (false) {
         // @ts-expect-error An ontology cannot discharge an egress requirement.
         importer({ network: directory, directory });
@@ -455,13 +480,23 @@ test("only a handler that imports an outbound grant receives it, bounded to its 
         },
     });
     const { config } = service({
-        lookup: egress("directory", { methods: ["GET", "POST"], pathPrefix: "/api", webSocket: true }),
+        lookup: egress("https://directory.example", {
+            methods: ["GET", "POST"],
+            pathPrefix: "/api",
+            webSocket: true,
+        }),
     });
     const g = decodeGraph(encodeGraph(build(config)));
-    expect(g.nodes[g.root]?.egress?.lookup).toEqual(egress("directory", { pathPrefix: "/api/search" }));
+    expect(g.nodes[g.root]?.egress?.lookup).toEqual(
+        egress("https://directory.example", { pathPrefix: "/api/search" })
+    );
     const release = Object.values(g.releases)[0]!.manifest;
     expect(release.implementation.functions.find?.egress).toEqual(["lookup"]);
     expect(release.implementation.functions.other?.egress).toBeUndefined();
-    expect(() => service({ lookup: egress("directory", { pathPrefix: "/api/s" }) })).toThrow(/exceeds/);
-    expect(() => service({ lookup: egress("directory", { methods: ["POST"] }) })).toThrow(/exceeds/);
+    expect(() => service({ lookup: egress("https://directory.example", { pathPrefix: "/api/s" }) })).toThrow(
+        /exceeds/
+    );
+    expect(() => service({ lookup: egress("https://directory.example", { methods: ["POST"] }) })).toThrow(
+        /exceeds/
+    );
 });

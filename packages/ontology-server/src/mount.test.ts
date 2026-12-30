@@ -1,7 +1,7 @@
 import { connectModule } from "@party-stack/connect/server";
 import { BackendError } from "@party-stack/ontology-backend";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
-import { egressProvider, functionProvider, makeHost } from "@party-stack/ontology-host";
+import { functionProvider, makeHost } from "@party-stack/ontology-host";
 import { loadTrustedJavaScript } from "@party-stack/ontology-host/node";
 import { implementation, router, schema as s } from "@party-stack/ontology-spec";
 import { eq, literal, user } from "@party-stack/ontology-spec/query/ir";
@@ -181,11 +181,13 @@ test("a mounted OAuth callback uses the signed-in owner's ordinary Connect actio
             const host = yield* makeHost({
                 installation,
                 loadJavaScript: loadTrustedJavaScript,
-                providers: [
-                    egressProvider("https://crm.example", {
-                        origin: "https://crm.example",
+            }).pipe(
+                Effect.updateService(Platform, (p) => ({
+                    ...p,
+                    egress: {
+                        allow: ["https://crm.example"],
                         version: "1",
-                        fetch: (request) =>
+                        fetch: (request: Request) =>
                             Effect.gen(function* () {
                                 if (request.url === "https://crm.example/me") {
                                     expect(request.headers.get("authorization")).toBe(
@@ -203,9 +205,9 @@ test("a mounted OAuth callback uses the signed-in owner's ordinary Connect actio
                                     access_token: "provider-secret",
                                 });
                             }),
-                    }),
-                ],
-            });
+                    },
+                }))
+            );
             yield* host.deploy("account", build(app.connections), {
                 credential: post("/", {}, login("admin")),
             });

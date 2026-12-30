@@ -27,8 +27,8 @@ import { Effect, Stream } from "effect";
 import { TestClock } from "effect/testing";
 import { Temporal } from "temporal-polyfill";
 import { authenticatedHost, session } from "./installation.fixture.js";
-import { functionProvider, egressProvider } from "./index.js";
-import { makeHost, type EgressGrant } from "./index.js";
+import { functionProvider } from "./index.js";
+import { makeHost } from "./index.js";
 
 const fields = { id: s.string(), owner: s.string(), at: s.timestamp(), sent: s.boolean() };
 const ontology = s.ontology({
@@ -745,7 +745,11 @@ const shipping = s.ontology({
         functions: [{ function: "deliver", check: literal(true) }],
     },
 });
-const shippingGraph = (target = "tracking", debug = "tracking", pathPrefix = "/") =>
+const shippingGraph = (
+    target = "https://delivery.example",
+    debug = "https://delivery.example",
+    pathPrefix = "/"
+) =>
     build(
         provide(
             implementation(shipping, {
@@ -763,14 +767,17 @@ const shippingGraph = (target = "tracking", debug = "tracking", pathPrefix = "/"
                     }),
                 },
             }),
-            { contacts: egress("contacts") }
+            { contacts: egress("https://contacts.example") }
         )
     );
 const shippingHandlers = implementation(shipping, {
     functions: {
-        inspect: { imports: { debug: egress("tracking") }, run: () => Effect.succeed("debug") },
+        inspect: {
+            imports: { debug: egress("https://delivery.example") },
+            run: () => Effect.succeed("debug"),
+        },
         deliver: {
-            imports: { api: egress("tracking") },
+            imports: { api: egress("https://delivery.example") },
             run: (_, { ontology, env }) =>
                 Effect.gen(function* () {
                     const api = yield* ontology.effect.egress.open(env.api);
@@ -791,26 +798,26 @@ it.effect.each(["granted", "revoked", "redeployed", "restricted", "unrelated"] a
     (mode, { expect }) =>
         Effect.gen(function* () {
             const calls: unknown[] = [];
-            const driver = {
-                version: "v1",
-                origin: "https://delivery.example",
-                fetch: (req: Request, grant: EgressGrant) =>
-                    Effect.sync(() => {
-                        calls.push([req.url, grant.principal, grant.source?.primaryKey]);
-                        return new Response("OK");
-                    }),
-            };
             const host = yield* makeHost({
-                providers: [
-                    egressProvider("tracking", driver),
-                    egressProvider("other", { ...driver, origin: "https://elsewhere.example" }),
-                    egressProvider("contacts", {
-                        ...driver,
-                        source: { objectType: "Source", property: "account" },
-                    }),
-                ],
                 loadJavaScript: () => Effect.succeed(shippingHandlers.functions),
-            });
+            }).pipe(
+                Effect.updateService(Platform, (p) => ({
+                    ...p,
+                    egress: {
+                        version: "v1",
+                        allow: [
+                            "https://delivery.example",
+                            "https://elsewhere.example",
+                            "https://contacts.example",
+                        ],
+                        fetch: (req: Request) =>
+                            Effect.gen(function* () {
+                                calls.push([req.url, yield* CurrentUser]);
+                                return new Response("OK");
+                            }),
+                    },
+                }))
+            );
             yield* host.deploy("shipping", shippingGraph());
             const binding = yield* host.bind("shipping", shipping);
             yield* binding.get({ user: "visitor", invitation: "private" });
@@ -836,10 +843,18 @@ it.effect.each(["granted", "revoked", "redeployed", "restricted", "unrelated"] a
                         });
                 })
             );
-            if (mode === "redeployed") yield* host.deploy("shipping", shippingGraph("other"));
+            if (mode === "redeployed")
+                yield* host.deploy("shipping", shippingGraph("https://elsewhere.example"));
             if (mode === "restricted")
-                yield* host.deploy("shipping", shippingGraph("tracking", "tracking", "/restricted/"));
-            if (mode === "unrelated") yield* host.deploy("shipping", shippingGraph("tracking", "other"));
+                yield* host.deploy(
+                    "shipping",
+                    shippingGraph("https://delivery.example", "https://delivery.example", "/restricted/")
+                );
+            if (mode === "unrelated")
+                yield* host.deploy(
+                    "shipping",
+                    shippingGraph("https://delivery.example", "https://elsewhere.example")
+                );
             yield* binding.get({ user: "bob", invitation: "new" });
             yield* TestClock.adjust(100);
             const runs = (yield* (yield* binding.get({ user: "alice" })).openExport(
@@ -854,10 +869,8 @@ it.effect.each(["granted", "revoked", "redeployed", "restricted", "unrelated"] a
             } else {
                 expect(state.rows[0]?.value).toMatchObject({ status: "completed" });
                 expect(calls).toEqual([
-                    ["https://delivery.example/check", { user: "alice" }, undefined],
-                    ...(mode !== "revoked"
-                        ? [["https://delivery.example/use", { user: "alice" }, "alice"]]
-                        : []),
+                    ["https://delivery.example/check", "alice"],
+                    ...(mode !== "revoked" ? [["https://contacts.example/use", "alice"]] : []),
                 ]);
             }
         }).pipe(Effect.scoped, Effect.provide(platform))

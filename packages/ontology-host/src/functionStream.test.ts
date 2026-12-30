@@ -8,7 +8,7 @@ import { build } from "@party-stack/ontology-storage/module";
 import { MemoryRuntime, Platform } from "@party-stack/runtime";
 import { Effect, Stream } from "effect";
 import { expect } from "vite-plus/test";
-import { egressProvider, functionProvider } from "./index.js";
+import { functionProvider } from "./index.js";
 import { makeHost } from "./index.js";
 
 const signature = s.functionSignature({ parameters: {}, returnType: s.stream(s.string()) });
@@ -37,7 +37,7 @@ const app = s.ontology({
     },
 });
 const query = queryBuilder<typeof app.Type>().from({ member: "Membership" });
-const imports = { model: egress("model") };
+const imports = { model: egress("https://model.example") };
 const graph = build(
     implementation(app, {
         functions: {
@@ -91,19 +91,21 @@ it.live(
                 },
             });
             const host = yield* makeHost({
-                providers: [
-                    egressProvider("model", {
+                loadJavaScript: () => Effect.succeed(handlers.functions),
+            }).pipe(
+                Effect.updateService(Platform, (p) => ({
+                    ...p,
+                    egress: {
                         version: "1",
-                        origin: "https://model.example",
-                        fetch: (req) =>
+                        allow: [imports.model],
+                        fetch: (req: Request) =>
                             Effect.sync(() => {
                                 calls.push(new URL(req.url).pathname);
                                 return new Response("token");
                             }),
-                    }),
-                ],
-                loadJavaScript: () => Effect.succeed(handlers.functions),
-            });
+                    },
+                }))
+            );
             yield* host.deploy("assistant", graph);
             const binding = yield* host.bind("assistant", app);
             const { backend } = yield* binding.get({ user: "sam" });

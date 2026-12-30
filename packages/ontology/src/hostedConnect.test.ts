@@ -7,12 +7,12 @@ import * as NodeRuntime from "@party-stack/node-runtime";
 import { CurrentUser } from "@party-stack/ontology-backend/policy";
 import { liveQuery, materializeQuery, objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
-import { egressProvider, makeHost, type HostOptions } from "@party-stack/ontology-host";
+import { makeHost } from "@party-stack/ontology-host";
 import { loadTrustedJavaScript } from "@party-stack/ontology-host/node";
 import { eq as equal, queryBuilder } from "@party-stack/ontology-spec/query";
 import { eq, literal, user } from "@party-stack/ontology-spec/query/ir";
 import { build } from "@party-stack/ontology-storage/module";
-import { makeMemoryEncryptionKeyring, Platform, Runtime } from "@party-stack/runtime";
+import { makeMemoryEncryptionKeyring, Platform, Runtime, type PlatformEgress } from "@party-stack/runtime";
 import { Clock, Deferred, Effect, Layer, Option, Stream } from "effect";
 import { TestClock } from "effect/testing";
 import { Temporal } from "temporal-polyfill";
@@ -20,16 +20,15 @@ import { makeOntologyReplica } from "./live/OntologyReplica.js";
 
 const installer = { user: "installer" };
 const session = { credential: Symbol() };
-const testHost = (providers: HostOptions["providers"]) =>
+const testHost = (egress: PlatformEgress) =>
     makeHost({
-        providers,
         loadJavaScript: loadTrustedJavaScript,
         installation: {
             authenticate: (credential: symbol) =>
                 Effect.succeed(credential === session.credential ? installer.user : undefined),
             authorize: () => Effect.succeed(true),
         },
-    });
+    }).pipe(Effect.updateService(Platform, (p) => ({ ...p, egress })));
 const { connections, activity: runHistory } = connectModule({
     serviceUser: installer.user,
     manage: eq(user(), literal("operator")),
@@ -49,7 +48,6 @@ const { connections, activity: runHistory } = connectModule({
             title: "Demo",
             service: "demo",
             instanceUrl: "https://crm.example.test",
-            destination: "crm",
             oauth: { token: "/token", authentication: "client_secret_post" },
         },
     ],
@@ -91,35 +89,31 @@ it.effect(
             const open = (at: number) =>
                 Effect.gen(function* () {
                     yield* TestClock.setTime(at);
-                    const host = yield* testHost([
-                        egressProvider("crm", {
-                            origin: "https://crm.example.test",
-                            version: "1",
-                            fetch: (request) =>
-                                Effect.gen(function* () {
-                                    if (request.url === "https://crm.example.test/lead") {
-                                        expect(request.method).toBe("POST");
-                                        leads.push(request.headers.get("authorization"));
-                                        return Response.json({ created: true });
-                                    }
-                                    expect(request.url).toBe("https://crm.example.test/token");
-                                    const body = yield* Effect.promise(() => request.arrayBuffer());
-                                    expect(
-                                        new URLSearchParams(new TextDecoder().decode(body)).get(
-                                            "client_secret"
-                                        )
-                                    ).toBe(secret);
-                                    const time = yield* Clock.currentTimeMillis;
-                                    calls.push([yield* CurrentUser, time]);
-                                    if (calls.length === 2) yield* Deferred.succeed(renewed, undefined);
-                                    return Response.json({
-                                        token_type: "Bearer",
-                                        expires_in: 10,
-                                        access_token: "private-" + time,
-                                    });
-                                }),
-                        }),
-                    ]);
+                    const host = yield* testHost({
+                        allow: ["https://crm.example.test"],
+                        version: "1",
+                        fetch: (request) =>
+                            Effect.gen(function* () {
+                                if (request.url === "https://crm.example.test/lead") {
+                                    expect(request.method).toBe("POST");
+                                    leads.push(request.headers.get("authorization"));
+                                    return Response.json({ created: true });
+                                }
+                                expect(request.url).toBe("https://crm.example.test/token");
+                                const body = yield* Effect.promise(() => request.arrayBuffer());
+                                expect(
+                                    new URLSearchParams(new TextDecoder().decode(body)).get("client_secret")
+                                ).toBe(secret);
+                                const time = yield* Clock.currentTimeMillis;
+                                calls.push([yield* CurrentUser, time]);
+                                if (calls.length === 2) yield* Deferred.succeed(renewed, undefined);
+                                return Response.json({
+                                    token_type: "Bearer",
+                                    expires_in: 10,
+                                    access_token: "private-" + time,
+                                });
+                            }),
+                    });
                     if (!at) yield* host.deploy("crm", build(connections), session);
                     const binding = yield* host.bind("crm", connections.ontology);
                     if (at) {

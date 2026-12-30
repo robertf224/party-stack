@@ -39,7 +39,7 @@ function localParts(composition: ModuleNode & ComposedModule) {
             input.locals ||
             input.scopes ||
             Object.entries(input.bindings ?? {}).some(
-                ([key, binding]) => !egress.has(key) || !("destination" in binding)
+                ([key, binding]) => !egress.has(key) || !("origin" in binding)
             )
         )
             throw new TypeError(

@@ -421,7 +421,7 @@ import { egress, module, implementation } from "@party-stack/ontology/module";
 import { Platform } from "@party-stack/runtime";
 
 const origin = "https://directory.example";
-const platform = Platform.layer(runtimeLayer, { executor, egress: { origins: [origin] } });
+const platform = Platform.layer(runtimeLayer, { executor, egress: { allow: [origin] } });
 const reader = module({
     imports: { service: s.egressReference() },
     exports: { reader: s.ontologyReference(statusContract) },
@@ -455,13 +455,13 @@ Only `status` receives `env.service`. To require a narrower grant at the
 module boundary, use `egress({ methods: ["GET"], pathPrefix: "/api/status" })`
 as the import type. Exceeding the supplied grant fails assembly.
 
-Review `plan.nodes[i].functionEgress` and the target pins before installation.
-Each approved origin allows packages to request any path or HTTP method
-on that origin. For tighter platform limits, custom signing, or WebSockets,
-use a named driver instead of granting the origin. For example, pass
-`egressProvider("directory", { version: "1", origin, limits: { methods: ["GET"], pathPrefix: "/api" }, fetch: sendDirectoryRequest })`
-in the host's `providers` and supply `egress("directory", { pathPrefix: "/api/status" })`.
-A trusted transport must preserve the destination, cancellation and redirect policy.
+Review `plan.nodes[i].functionEgress` and `plan.nodes[i].egress` before installation.
+A string in `allow` approves HTTPS requests on that exact origin. For a
+narrower boundary use `egress(origin + "/api", { methods: ["GET"] })`
+in `allow`. A package's complete request must fit inside one approval.
+A custom platform supplies one versioned transport for every approved origin.
+Its `fetch(request)` returns an Effect and must preserve the destination,
+cancellation signal, omitted ambient credentials and manual redirect mode.
 
 An adapter can consume the same binding through
 `adapter(books, "catalog", { imports: { service: egress(origin + "/api/status") } })`.
@@ -469,9 +469,15 @@ A trusted adapter uses `yield* providerEnvironment(driver)` inside an invocation
 
 A property such as `egress: s.egressReference("saved")` declares a row-selected
 slot. Bind it on the module that owns the property, for example
-`provide(inventory, { saved: egress("accounts", { pathPrefix: "/api" }) })`.
-A driver which manages credentials itself must declare the exact `source: { objectType, property }`.
-Alternatively a module can bind `authorization: { actionType, objectType, property }` on an egress import with a pinned HTTPS origin. The signing operation belongs to the same component, runs as its installer and checks the current credential. The transport only forwards the resulting request. [Hosted Connect](../connect/README.md#hosted-connect) uses this path and needs no credential-aware driver. For a fixed token-exchange endpoint, `authorization: "provided"` permits a handler-supplied authorization header on that pinned import only.
+`provide(inventory, { saved: egress(origin + "/api") })`.
+A module can attach `authorization: { actionType, objectType, property }` to
+a stored grant. The action belongs to the implementation owning the protected
+record. It checks the current credential as the installation's service user.
+[Hosted Connect](../connect/README.md#hosted-connect) uses this mechanism. Its
+transport receives an ordinary signed request. For a fixed token-exchange
+endpoint, `authorization: "provided"` permits a handler-supplied authorization
+header on that pinned import only.
+
 The issuing ontology attaches the row key when projecting the property.
 Control access with the inventory's policy. For example, let a user read an
 account's ID and expose the egress property only when an administrator has
@@ -480,8 +486,7 @@ property. Give a consumer a projection without the property when it only
 needs metadata. Extra objects granted for a function's reads do not authorize
 outbound requests.
 
-The consuming module imports the inventory. Only fixed destinations need
-entries in the function's `egress` list.
+The consuming module imports the inventory. A saved grant travels with the object.
 
 ```ts
 const definition = implementation(ontology, {
@@ -511,11 +516,13 @@ Connect checks the current account before each outbound request. A streamed
 function checks invocation access at entry and rechecks on protected operations.
 Already computed values may still arrive after a permission change.
 
-For sockets, opt in on the binding and supply a driver with `createWebSocket`.
-A socket-only binding is `egress("events", { methods: [], webSocket: true })`.
-The driver opens the corresponding WSS path and selects its authentication
-and subprotocols. It returns `{ socket }` and can add a `check` effect for
-account revocation. A handler sees only messages. One handler could read a single message.
+A socket-only binding is
+`egress("https://events.example", { methods: [], webSocket: true })`.
+The operator approves WebSockets explicitly and supplies
+`createWebSocket(url, handshake)` on the platform transport. It returns a scoped
+Effect yielding the socket. The transport must use that WSS endpoint and
+the supplied handshake without redirects or ambient credentials.
+The handler receives a message channel.
 
 ```ts
 const events = await ontology.egress.open(env.events);

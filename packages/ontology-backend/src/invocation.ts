@@ -13,7 +13,6 @@ import type {
     OntologyIR,
     ParentObject,
     EgressReference,
-    EgressBinding,
     EgressMessage,
     EgressClient,
     EffectEgressSocket,
@@ -23,51 +22,8 @@ import type {
     ReleaseManifest,
 } from "@party-stack/ontology-spec";
 import type { AnyTypedQuery } from "@party-stack/ontology-spec/query";
-import type { RuntimePartition } from "@party-stack/runtime";
 
 type Values = Record<string, unknown>;
-type Source = NonNullable<EgressReference["source"]>;
-export interface EgressTarget {
-    /** Bump when transport or credential selection changes. Never put secrets here. */
-    readonly version: string;
-    readonly origin: string;
-    readonly webSocket?: true;
-    /** The host can cap every release bound to this driver. A release can narrow these limits. */
-    readonly limits?: Pick<EgressBinding, "methods" | "pathPrefix">;
-    /** A row-bound driver must never be available through an ambient import. */
-    readonly source?: Pick<Source, "objectType" | "property">;
-}
-export interface EgressGrant {
-    readonly deployment: string;
-    readonly node: string;
-    readonly reference?: Pick<OntologyReference, "ontology" | "id">;
-    readonly partition: RuntimePartition["Service"];
-    readonly principal: Readonly<Record<string, unknown>>;
-    readonly source?: Source;
-}
-/** Only trusted deployment code supplies transport and credentials. Preserve
- * the destination, redirect policy and cancellation signal when authenticating. */
-export interface EgressProvider extends Omit<EgressTarget, "webSocket"> {
-    /** The driver chooses authentication and subprotocols for the pinned WSS
-     * endpoint. The host never hands the underlying socket to a handler. */
-    readonly createWebSocket?: (
-        url: string,
-        grant: EgressGrant,
-        authorization?: string
-    ) => Effect.Effect<
-        {
-            readonly socket: WebSocket;
-            readonly check?: Effect.Effect<void, BackendError>;
-        },
-        BackendError,
-        Scope.Scope
-    >;
-    readonly fetch: (
-        request: Request,
-        grant: EgressGrant
-    ) => Effect.Effect<Response, BackendError, Scope.Scope>;
-}
-
 export interface OpenedEgress {
     readonly webSocket: (
         path: string

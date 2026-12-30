@@ -130,9 +130,6 @@ export {
     type OntologyView,
     type ReferenceSnapshot,
     type InvocationImport,
-    type EgressTarget,
-    type EgressGrant,
-    type EgressProvider,
     type OpenedEgress,
     type OpenEgress,
 } from "./invocation.js";

@@ -291,7 +291,7 @@ const packageNode = Effect.fnUntraced(function* (
     if (input.bindings) {
         const bindings: Record<string, ModuleBinding> = Object.create(null);
         for (const [slot, provider] of Object.entries(input.bindings)) {
-            if ("destination" in provider || "lexical" in provider || "manifest" in provider) {
+            if ("origin" in provider || "lexical" in provider || "manifest" in provider) {
                 bindings[slot] = provider;
                 continue;
             }

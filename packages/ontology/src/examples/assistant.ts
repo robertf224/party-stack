@@ -101,7 +101,7 @@ export default implementation(chat, {
             return article?.text ?? "";
         },
         respond: {
-            imports: { model: egress("inference", { methods: ["POST"], pathPrefix: "/reply" }) },
+            imports: { model: egress("https://model.example", { methods: ["POST"], pathPrefix: "/reply" }) },
             run: async function* (args, { env, ontology }) {
                 // The model endpoint accepts a question and optional context
                 // as JSON, and streams UTF-8 text.

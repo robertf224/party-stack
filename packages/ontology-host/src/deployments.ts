@@ -15,7 +15,6 @@ import {
 } from "@party-stack/ontology-storage/module";
 import { Table, type TablesService } from "@party-stack/ontology-storage/tables";
 import { Effect, Redacted } from "effect";
-import type { EgressTarget } from "./egress.js";
 
 export function failure(kind: BackendError["kind"], message: string, cause?: unknown) {
     return new BackendError({
@@ -45,7 +44,8 @@ export interface Deployment {
     /** BackendAdapter versions belong to the installation and are pinned across host restarts. */
     readonly adapters?: Readonly<Record<string, string>>;
     /** Public target configuration only. Credentials stay on the host. */
-    readonly egress?: Readonly<Record<string, EgressTarget>>;
+    /** The release already pins all origins and grants. Also pin transport behavior. */
+    readonly egress?: string;
 }
 // A partition can sleep through any number of deployments. Every admitted owned
 // revision needs a path to the current one until an explicit retirement proves otherwise.

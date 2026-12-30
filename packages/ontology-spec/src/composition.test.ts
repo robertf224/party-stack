@@ -35,7 +35,7 @@ it("retains outstanding imports through nested and partial provision", () => {
         ["score", "editor"],
     ]);
     const editor = implementation(s.ontology({ id: "editor" }));
-    const directory = egress("public");
+    const directory = egress("https://public.example");
     // @ts-expect-error A stored egress grants HTTP, never an ontology.
     expect(() => provide(scoreboard, { directory: editor })).toThrow(/binding kind/);
     // @ts-expect-error A declared ontology cannot be provided with an egress.
@@ -110,7 +110,7 @@ it("only a function's own fixed egress names enter its typed environment", () =>
         imports: { home },
         functions: {
             clock: {
-                imports: { time: egress("clock") },
+                imports: { time: egress("https://clock.example") },
                 run: async (_, { env, ontology }) => {
                     expectTypeOf<keyof typeof env>().toEqualTypeOf<"time" | "home">();
                     const remote = await ontology.egress.open(env.time);
@@ -206,7 +206,7 @@ it("disambiguates imported names without changing the versioned provider contrac
 });
 
 it("adapters import concrete capabilities and never inherit an unfilled requirement", () => {
-    const service = egress("contacts", { methods: ["GET"], pathPrefix: "/customers" });
+    const service = egress("https://contacts.example", { methods: ["GET"], pathPrefix: "/customers" });
     const remote = adapter(home, "directory", { imports: { service } });
     expect(remote.bindings.service).toEqual(service);
     expect(requirements(remote)).toEqual([]);
@@ -215,5 +215,5 @@ it("adapters import concrete capabilities and never inherit an unfilled requirem
     // @ts-expect-error A list of names is not an import.
     expect(() => adapter(home, "directory", { egress: ["service"] })).toThrow(/imports/);
     // @ts-expect-error Supplying a second grant cannot replace the concrete import.
-    expect(() => provide(remote, { service: egress("other") })).toThrow();
+    expect(() => provide(remote, { service: egress("https://other.example") })).toThrow();
 });

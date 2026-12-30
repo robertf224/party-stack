@@ -1,7 +1,7 @@
 import { CurrentUser } from "@party-stack/ontology-backend/policy";
 import { liveQuery, materializeQuery, objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
-import { egressProvider, makeHost, type HostOptions, type BoundOntology } from "@party-stack/ontology-host";
+import { makeHost, type BoundOntology } from "@party-stack/ontology-host";
 import { loadTrustedJavaScript } from "@party-stack/ontology-host/node";
 import {
     type EgressReference,
@@ -14,7 +14,7 @@ import {
 import { deleteObject } from "@party-stack/ontology-spec/program";
 import { or, eq, field, selectField, sub, literal, user } from "@party-stack/ontology-spec/query/ir";
 import { build, encodeGraph, decodeGraph } from "@party-stack/ontology-storage/module";
-import { MemoryRuntime, Platform } from "@party-stack/runtime";
+import { MemoryRuntime, Platform, type PlatformEgress } from "@party-stack/runtime";
 import { workflowOntology } from "@party-stack/workflows";
 import { Deferred, Effect, Option, Stream } from "effect";
 import { TestClock } from "effect/testing";
@@ -95,20 +95,21 @@ test("only configured account types expose approval actions with their own slot 
 
 const caller = { user: "admin" };
 const install = { credential: Symbol() };
-const testHost = (providers: HostOptions["providers"]) =>
+const testHost = (egress: PlatformEgress) =>
     makeHost({
-        providers,
         loadJavaScript: loadTrustedJavaScript,
         installation: {
             authenticate: (credential: symbol) =>
                 Effect.succeed(credential === install.credential ? serviceUser : undefined),
             authorize: () => Effect.succeed(true),
         },
-    });
+    }).pipe(Effect.updateService(Platform, (platform) => ({ ...platform, egress })));
 const tick = Temporal.Instant.fromEpochMilliseconds;
-const network = (fetch: Parameters<typeof egressProvider>[1]["fetch"]) => [
-    egressProvider(service.instanceUrl, { origin: service.instanceUrl, version: "1", fetch }),
-];
+const network = (fetch: NonNullable<PlatformEgress["fetch"]>): PlatformEgress => ({
+    allow: [service.instanceUrl],
+    version: "1",
+    fetch,
+});
 const tokenReply = (token: string, rotate = false) =>
     Response.json({
         token_type: "Bearer",

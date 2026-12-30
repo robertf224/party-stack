@@ -9,10 +9,10 @@ const directory = s.ontology({
     user: s.string(),
     objectTypes: { Profile: s.objectType({ primaryKey: "id", properties: { id: s.string() } }) },
 });
-const directoryAccess = egress("directory", { pathPrefix: "/api" });
+const directoryAccess = egress("https://directory.example", { pathPrefix: "/api" });
 const driver = adapter(
     directory,
-    ({ ontology, env, egress }) =>
+    ({ ontology, env, egress, context }) =>
         Effect.succeed(
             makeOntologyBackend({
                 ir: ontology,
@@ -22,7 +22,9 @@ const driver = adapter(
                     Effect.scoped(
                         Effect.gen(function* () {
                             const remote = yield* egress.open(env.service);
-                            const response = yield* remote.fetch("/api/me");
+                            const response = yield* remote.fetch(
+                                "/api/me?user=" + encodeURIComponent(String(context.user))
+                            );
                             const id = yield* Effect.promise(() => response.text());
                             return { rows: [{ key: id, value: { id } }], complete: true };
                         })

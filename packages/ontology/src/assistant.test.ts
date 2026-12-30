@@ -1,7 +1,8 @@
 import { resolve } from "node:path";
 import { it } from "@effect/vitest";
+import { CurrentUser } from "@party-stack/ontology-backend/policy";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
-import { makeHost, egressProvider } from "@party-stack/ontology-host";
+import { makeHost } from "@party-stack/ontology-host";
 import { MemoryRuntime, Platform } from "@party-stack/runtime";
 import { Effect, Scope, Exit } from "effect";
 import { TestClock } from "effect/testing";
@@ -35,16 +36,15 @@ it.effect(
             let held: ReadableStreamDefaultController<Uint8Array> | undefined;
             let last: AbortSignal | undefined;
             const encoder = new TextEncoder();
-            const model = egressProvider("inference", {
+            const network = {
                 version: "one",
-                origin: "https://model.example",
-                limits: { methods: ["POST"], pathPrefix: "/reply" },
-                fetch: (request, grant) =>
+                allow: [{ origin: "https://model.example", methods: ["POST"], pathPrefix: "/reply" }],
+                fetch: (request: Request) =>
                     Effect.gen(function* () {
                         const payload = yield* Effect.promise(
                             () => request.json() as Promise<{ question: string }>
                         );
-                        calls.push([grant.principal, payload]);
+                        calls.push([{ user: yield* CurrentUser }, payload]);
                         if (payload.question === "continue") return new Response("quick");
                         return new Response(
                             new ReadableStream<Uint8Array>({
@@ -63,9 +63,10 @@ it.effect(
                             })
                         );
                     }),
-            });
+            };
             const session = yield* Scope.make();
-            const host = yield* makeHost({ loadJavaScript: loadTrustedJavaScript, providers: [model] }).pipe(
+            const host = yield* makeHost({ loadJavaScript: loadTrustedJavaScript }).pipe(
+                Effect.updateService(Platform, (p) => ({ ...p, egress: network })),
                 Scope.provide(session)
             );
             yield* host.deploy("demo", graph);

@@ -42,7 +42,7 @@ function checker(ir: ModuleInterface, side: "imports" | "exports") {
             }
             const input = bindings[slot];
             if (field.type.kind === "egressReference") {
-                if (!input || typeof input !== "object" || !("destination" in input))
+                if (!input || typeof input !== "object" || !("origin" in input))
                     throw new TypeError("Expected egress " + label + " " + slot);
                 checked[slot] = restrictEgress(input as EgressBinding, field.limits ?? {});
             } else if (field.type.kind === "ontologyReference") {

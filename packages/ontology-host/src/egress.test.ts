@@ -28,12 +28,12 @@ import {
     lockfile,
     verifyGraph,
 } from "@party-stack/ontology-storage/module";
-import { MemoryRuntime, Platform } from "@party-stack/runtime";
+import { MemoryRuntime, Platform, type PlatformEgress } from "@party-stack/runtime";
 import { Effect, Scope, Layer } from "effect";
 import { expect } from "vite-plus/test";
 import { authenticatedHost, session } from "./installation.fixture.js";
-import { adapterProvider, egressProvider, functionProvider } from "./index.js";
-import { makeHost, makeDeployments, type Host, type EgressProvider, type EgressGrant } from "./index.js";
+import { adapterProvider, functionProvider } from "./index.js";
+import { makeHost, makeDeployments, type Host, type HostOptions } from "./index.js";
 
 const properties = { id: s.string(), egress: s.egressReference("saved") };
 const all = {
@@ -64,7 +64,7 @@ const app = s.ontology({
 });
 const read = queryBuilder<typeof app.Type>().from({ c: "Connection" });
 const source = { objectType: "Connection", property: "egress" };
-const clockImport = { api: destination("clock") };
+const clockImport = { api: destination("https://time.example") };
 const grants = { direct: ["api"] } as const;
 const module = makeImplementation(app, {
     functions: {
@@ -73,7 +73,7 @@ const module = makeImplementation(app, {
     },
 });
 const bounds = { pathPrefix: "/api", methods: ["GET", "POST"] } as const;
-const provideEgress = { saved: destination("crm", bounds) };
+const provideEgress = { saved: destination("https://api.example", bounds) };
 const graph = build(provide(module, provideEgress));
 const deployment = decodeGraph(encodeGraph(graph));
 const create = { name: "add", id: "new", parameters: { id: "one", egress: { egress: "saved" } } };
@@ -109,8 +109,8 @@ it("stores requirements in releases, restricts each binding and locks the public
         )
     ).toThrow(/already declares/);
     for (const pathPrefix of ["//host", "/api/../private", "/api%2fprivate", "relative", "/api?key=example"])
-        expect(() => destination("clock", { pathPrefix })).toThrow();
-    expect(() => destination("clock", { methods: [] })).toThrow();
+        expect(() => destination("https://time.example", { pathPrefix })).toThrow();
+    expect(() => destination("https://time.example", { methods: [] })).toThrow();
     expect(() => buildModule({ ...portable, egress: { unknown: ["clock"] } })).toThrow(/unknown function/i);
     expect(() => buildModule({ ...portable, egress: { direct: ["api", "api"] } })).toThrow(/duplicate/i);
     const legacy = structuredClone(graph);
@@ -122,12 +122,14 @@ it("stores requirements in releases, restricts each binding and locks the public
         reference: "policy",
     });
     expect(() =>
-        build(provide(module, { ...provideEgress, saved: destination("crm") }), { lock: pinned })
+        build(provide(module, { ...provideEgress, saved: destination("https://api.example") }), {
+            lock: pinned,
+        })
     ).toThrow();
 });
 
 const fixture = () => {
-    const calls: { request: Request; grant: EgressGrant }[] = [];
+    const calls: { request: Request }[] = [];
     let leaked: EgressClient | undefined;
     let copied = false;
     const handlers = makeImplementation(app, {
@@ -162,38 +164,39 @@ const fixture = () => {
                 }),
         },
     });
-    const fetch: EgressProvider["fetch"] = (request, grant) =>
+    const fetch = (request: Request) =>
         Effect.sync(() => {
-            calls.push({ request, grant });
+            calls.push({ request });
             if (request.url.endsWith("/redirect")) return Response.redirect("https://different.example/");
             if (request.url.endsWith("/defect")) throw new Error("PRIVATE_TRANSPORT_DATA");
-            return new Response(grant.source ? "saved" : "fixed", {
+            return new Response(new URL(request.url).origin === "https://api.example" ? "saved" : "fixed", {
                 headers: { "set-cookie": "private", "content-type": "text/plain", "x-private": "test" },
             });
         });
-    const clock = { version: "1", origin: "https://time.example", fetch };
-    const crm = { version: "2", origin: "https://api.example", source, fetch };
-    const options = {
-        providers: [egressProvider("clock", clock), egressProvider("crm", crm)],
-        loadJavaScript: () => Effect.succeed(handlers.functions),
+    const network: PlatformEgress = {
+        allow: ["https://time.example", "https://api.example"],
+        version: "1",
+        fetch,
     };
-    return { calls, options, egress: { clock, crm }, leaked: () => leaked!, copied: () => copied };
+    const options = { loadJavaScript: () => Effect.succeed(handlers.functions) };
+    const host = (extra: HostOptions = {}, net: PlatformEgress = network) =>
+        makeHost({ ...options, ...extra }).pipe(
+            Effect.updateService(Platform, (p) => ({ ...p, egress: net }))
+        );
+    return { calls, options, network, host, leaked: () => leaked!, copied: () => copied };
 };
 
 it.live("fixed and row handles use one scoped function API. Extra read permission never grants HTTP", () =>
     Effect.gen(function* () {
         const f = fixture();
-        const host = yield* makeHost(f.options);
+        const host = yield* f.host();
         const plan = yield* host.plan("docs", deployment);
         expect(f.calls).toHaveLength(0);
         expect(plan.nodes[0]?.functionEgress).toEqual(grants);
-        expect(plan.egress).toEqual({
-            clock: { version: "1", origin: "https://time.example" },
-            crm: { version: "2", origin: "https://api.example", source },
-        });
+        expect(plan.egress).toBe("1");
         expect(plan.nodes[0]?.egress).toMatchObject({
-            api: { destination: "clock" },
-            saved: { destination: "crm", reference: "policy" },
+            api: { origin: "https://time.example" },
+            saved: { origin: "https://api.example", reference: "policy" },
         });
         yield* host.deploy(plan);
         const bound = yield* host.bind("docs", app);
@@ -210,11 +213,7 @@ it.live("fixed and row handles use one scoped function API. Extra read permissio
             "https://time.example/now",
             "https://api.example/api/info?name=Ann%20A",
         ]);
-        expect(f.calls[1]!.grant).toMatchObject({
-            deployment: "docs",
-            principal: { user: "alice" },
-            source: { ...source, primaryKey: "one" },
-        });
+        expect(f.calls[1]!.request.credentials).toBe("omit");
     }).pipe(Effect.scoped, Effect.provide(environment))
 );
 
@@ -264,7 +263,7 @@ it.live("a policy grants and revokes code access while the connection stays visi
         const manager = makeImplementation(authority, {
             functions: { viaRecord: module.functions.viaRecord },
         });
-        const host = yield* makeHost(f.options);
+        const host = yield* f.host();
         yield* host.deploy("accounts", build(provide(manager, { saved: provideEgress.saved })));
         const bound = yield* host.bind("accounts", authority);
         const admin = yield* bound.get({ user: "admin" });
@@ -303,11 +302,10 @@ it.live(
             const f = fixture();
             const directory = s.ontology({ id: "directory", functions: { time: fn } });
             const application = adapter(directory, "directory", {
-                imports: { service: destination("clock", { pathPrefix: "/clock" }) },
+                imports: { service: destination("https://time.example", { pathPrefix: "/clock" }) },
             });
-            const host = yield* makeHost({
+            const host = yield* f.host({
                 providers: [
-                    ...f.options.providers,
                     adapterProvider("directory", {
                         version: "1",
                         open: ({ ontology, partition, env, egress }) =>
@@ -348,7 +346,7 @@ const handle: EgressReference = { egress: "saved", source: { ...source, primaryK
 it.live("a row pointer is rechecked on use. Only allowed paths, methods and headers reach the driver", () =>
     Effect.gen(function* () {
         const f = fixture();
-        const host = yield* makeHost(f.options);
+        const host = yield* f.host();
         yield* host.deploy("docs", deployment);
         const bound = yield* host.bind("docs", app);
         const alice = yield* bound.get({ user: "alice" });
@@ -408,28 +406,22 @@ it.live("a row pointer is rechecked on use. Only allowed paths, methods and head
 
 it.live("declaring another route can narrow a driver grant but cannot widen it", () =>
     Effect.gen(function* () {
-        const { options, egress } = fixture();
-        const limits = { pathPrefix: "/api", methods: ["GET"] as const };
-        const host = yield* makeHost({
-            ...options,
-            providers: [
-                egressProvider("clock", egress.clock),
-                egressProvider("crm", { ...egress.crm, limits }),
-            ],
-        });
+        const f = fixture();
+        const limits = { origin: "https://api.example", pathPrefix: "/api", methods: ["GET"] as const };
+        const host = yield* f.host({}, { ...f.network, allow: ["https://time.example", limits] });
         limits.pathPrefix = "/";
         const plan = (saved: ReturnType<typeof destination>) =>
             host.plan("docs", build(provide(module, { ...provideEgress, saved })));
         for (const target of [
-            destination("crm", { pathPrefix: "/api2" }),
-            destination("crm", { pathPrefix: "/api-private" }),
-            destination("crm", { pathPrefix: "/api", methods: ["GET", "POST"] }),
-            destination("crm"),
+            destination("https://api.example", { pathPrefix: "/api2" }),
+            destination("https://api.example", { pathPrefix: "/api-private" }),
+            destination("https://api.example", { pathPrefix: "/api", methods: ["GET", "POST"] }),
+            destination("https://api.example"),
         ])
             expect(yield* Effect.isFailure(plan(target))).toBe(true);
         for (const pathPrefix of ["/api", "/api/contacts"]) {
-            const result = yield* plan(destination("crm", { pathPrefix }));
-            expect(result.egress?.crm?.limits).toEqual({ pathPrefix: "/api", methods: ["GET"] });
+            const result = yield* plan(destination("https://api.example", { pathPrefix }));
+            expect(result.nodes[0]?.egress?.saved).toEqual({ ...limits, pathPrefix, reference: "policy" });
         }
     }).pipe(Effect.scoped, Effect.provide(environment))
 );
@@ -441,28 +433,8 @@ it.live(
             const platform = yield* Platform;
             const store = yield* platform.acquire({ owner: "test", namespace: "egress-deployment" });
             const deployments = makeDeployments(store.tables);
-            const {
-                egress,
-                options: { loadJavaScript },
-            } = f;
-            for (const origin of [
-                "http://time.example",
-                "https://a:b@time.example",
-                "https://time.example/unsafe",
-                "https://time.example?token=secret",
-            ]) {
-                expect(
-                    yield* Effect.isFailure(
-                        makeHost({ providers: [egressProvider("clock", { ...egress.clock, origin })] })
-                    )
-                ).toBe(true);
-            }
-            for (const crm of [egress.clock, { ...egress.crm, source: { ...source, property: "id" } }]) {
-                const invalid = yield* makeHost({
-                    deployments,
-                    loadJavaScript,
-                    providers: [egressProvider("clock", egress.clock), egressProvider("crm", crm)],
-                });
+            for (const allow of [[], ["https://time.example"], ["https://api.example"]]) {
+                const invalid = yield* f.host({ deployments }, { ...f.network, allow });
                 expect(yield* Effect.isFailure(invalid.plan("docs", deployment))).toBe(true);
             }
             // A restart retires the previous scheduler and preserves only storage.
@@ -472,21 +444,24 @@ it.live(
                 host.bind("docs", app).pipe(Effect.flatMap((bound) => bound.get({ user: "alice" })));
             const restart = Effect.fnUntraced(
                 function* (change: { origin?: string; version?: string }) {
-                    const host = yield* makeHost({
-                        deployments,
-                        loadJavaScript,
-                        providers: [
-                            egressProvider("clock", egress.clock),
-                            egressProvider("crm", { ...egress.crm, ...change }),
-                        ],
-                    });
+                    const host = yield* f.host(
+                        { deployments },
+                        {
+                            ...f.network,
+                            allow: ["https://time.example", change.origin ?? "https://api.example"],
+                            version: change.version ?? f.network.version,
+                        }
+                    );
                     const view = yield* session(host);
                     expect((yield* Effect.flip(view.egress!.open(handle))).kind).toBe("InvalidConfiguration");
+                    if (change.origin) {
+                        expect(yield* Effect.isFailure(host.plan("docs", deployment))).toBe(true);
+                        return;
+                    }
                     const plan = yield* host.plan("docs", deployment);
                     expect(plan.nodes[0]?.change).toBe("update");
                     expect(plan.generation).toBe(2);
                     expect(f.calls).toHaveLength(0);
-                    if ("origin" in change) return;
                     yield* host.deploy(plan);
                     const after = yield* session(host);
                     const fresh = yield* after.egress!.open(handle);
@@ -494,7 +469,7 @@ it.live(
                     const changePolicy = build(
                         provide(module, {
                             ...provideEgress,
-                            saved: destination("crm", { pathPrefix: "/other" }),
+                            saved: destination("https://api.example", { pathPrefix: "/other" }),
                         })
                     );
                     yield* host.deploy("docs", changePolicy);
@@ -512,7 +487,7 @@ it.live(
                 Effect.provideService(Platform, retained)
             );
             yield* Effect.gen(function* () {
-                const first = yield* makeHost({ deployments, ...f.options });
+                const first = yield* f.host({ deployments });
                 yield* first.deploy("docs", deployment);
                 const before = yield* session(first);
                 yield* before.backend.applyAction(create);
@@ -589,22 +564,21 @@ it.live("a function follows the public reference path through a composition and 
                 ),
             }))
         );
-        const host = yield* makeHost({
-            ...f.options,
+        const host = yield* f.host({
             loadJavaScript: () => Effect.succeed(handlers.functions),
         });
         yield* host.deploy("portal", decodeGraph(encodeGraph(assembly)));
         const home = yield* (yield* host.bind("portal", portal)).get({});
         yield* home.backend.applyAction(create);
         expect(yield* home.backend.executeFunction("lookup", {})).toBe("saved");
-        expect(f.calls.map((c) => c.grant.source?.primaryKey)).toEqual(["one"]);
+        expect(f.calls).toHaveLength(1);
     }).pipe(Effect.scoped, Effect.provide(environment))
 );
 
 it.live("a projected parent row grants only its own egress property to the child", () =>
     Effect.gen(function* () {
         const f = fixture();
-        const host = yield* makeHost(f.options);
+        const host = yield* f.host();
         yield* host.deploy("library", build(libraryModule));
         const parent = yield* (yield* host.bind("library", library)).get({});
         for (const id of ["one", "two"])
@@ -627,17 +601,15 @@ it.live("a projected parent row grants only its own egress property to the child
                 child.egress!.open({ ...handle, source: { ...handle.source!, primaryKey: "two" } })
             )
         ).toBe(true);
-        expect(f.calls.map((c) => c.grant.source?.primaryKey)).toEqual(["one"]);
+        expect(f.calls).toHaveLength(1);
     }).pipe(Effect.scoped, Effect.provide(environment))
 );
 
 it.live("a provider evaluates an outer host policy in its current read transaction", () =>
     Effect.gen(function* () {
         const f = fixture();
-        const host = yield* makeHost({
-            ...f.options,
+        const host = yield* f.host({
             providers: [
-                ...f.options.providers,
                 functionProvider("probe", {
                     version: "1",
                     run: (tx) =>
@@ -681,7 +653,7 @@ it.live(
     "a signing action reads the right instance across eviction. Transport has no backend privileges",
     () =>
         Effect.gen(function* () {
-            const { options, egress } = fixture();
+            const { options, network } = fixture();
             const platform = yield* Platform;
             const disk = yield* Effect.scope;
             const retained = Platform.of({ acquire: (key) => Scope.provide(platform.acquire(key), disk) });
@@ -722,9 +694,8 @@ it.live(
                 actionTypes: { sign: { javascript: "ops", mode: "effect", runAs: "bot" } },
                 bindings: {
                     ...module.bindings,
-                    saved: destination("crm", {
+                    saved: destination("https://api.example", {
                         ...bounds,
-                        origin: "https://api.example",
                         authorization: { ...source, actionType: "sign" },
                     }),
                 },
@@ -743,22 +714,21 @@ it.live(
                               }),
                           })
                         : options.loadJavaScript(),
-                providers: [
-                    egressProvider("clock", egress.clock),
-                    egressProvider("crm", {
-                        version: "2",
-                        origin: "https://api.example",
-                        fetch: (request, grant) =>
+                idleRetentionMs: 0,
+            }).pipe(
+                Effect.provideService(Platform, {
+                    ...retained,
+                    egress: {
+                        ...network,
+                        fetch: (request, ...extra: unknown[]) =>
                             Effect.sync(() => {
-                                expect(grant).not.toHaveProperty("backend");
-                                expect(grant).not.toHaveProperty("storage");
-                                calls.push(grant.deployment + "/" + request.headers.get("authorization"));
+                                expect(extra).toEqual([]);
+                                calls.push(request.headers.get("authorization") ?? "");
                                 return new Response("ok");
                             }),
-                    }),
-                ],
-                idleRetentionMs: 0,
-            }).pipe(Effect.provideService(Platform, retained));
+                    },
+                })
+            );
             for (const name of ["west", "east"]) {
                 const plan = yield* host.plan(name, graph, service);
                 expect(plan.nodes[0]?.egress?.saved?.authorization).toMatchObject({
@@ -795,12 +765,7 @@ it.live(
             );
             const reopened = yield* east.get(who);
             expect(yield* reopened.backend.executeFunction("viaRecord", {})).toBe("ok");
-            expect(calls).toEqual([
-                "east/Bearer one",
-                "east/Bearer one",
-                "west/Bearer two",
-                "east/Bearer one",
-            ]);
+            expect(calls).toEqual(["Bearer one", "Bearer one", "Bearer two", "Bearer one"]);
         }).pipe(Effect.scoped, Effect.provide(environment))
 );
 
@@ -808,7 +773,6 @@ it("pins canonical HTTPS destinations and never widens a path grant", () => {
     const fixed = destination("https://time.example/now", { methods: ["POST"] });
     expect(fixed).toEqual({
         origin: "https://time.example",
-        destination: "https://time.example",
         pathPrefix: "/now",
         methods: ["POST"],
     });
@@ -824,9 +788,11 @@ it("pins canonical HTTPS destinations and never widens a path grant", () => {
         "https://time.example/./now",
         "file://test",
         "https://time.example//admin",
+        "clock",
     ])
         expect(() => destination(url)).toThrow();
     expect(() => destination("https://time.example/now", { pathPrefix: "/nowhere" })).toThrow(/exceeds/);
+    // @ts-expect-error An endpoint cannot be rebound by a second origin.
     expect(() => destination("https://time.example/now", { origin: "https://elsewhere.example" })).toThrow(
         /canonical/
     );
@@ -839,7 +805,7 @@ it.live("a packaged URL requires platform approval and exposes only the approved
     Effect.gen(function* () {
         const f = fixture();
         const endpoint = "https://time.example";
-        const approved = [endpoint];
+        const approved = [endpoint, "https://api.example"];
         const sent: Request[] = [];
         const { bindings: _bindings, ...library } = module;
         const fromPackage = makeImplementation({ release: buildModule(library) });
@@ -855,17 +821,18 @@ it.live("a packaged URL requires platform approval and exposes only the approved
                 )
             );
         const graph = release(endpoint + "/now");
-        const options = { ...f.options, providers: [egressProvider("crm", f.egress.crm)] };
+        const options = f.options;
         const disabled = yield* makeHost(options);
         expect(yield* Effect.isFailure(disabled.plan("demo", graph))).toBe(true);
         const platform = Platform.layer(MemoryRuntime.layer, {
             egress: {
-                origins: approved,
+                allow: approved,
                 version: "tested-transport",
-                fetch: async (request) => {
-                    sent.push(request);
-                    return new Response("fixed");
-                },
+                fetch: (request) =>
+                    Effect.sync(() => {
+                        sent.push(request);
+                        return new Response("fixed");
+                    }),
             },
         });
         const host = yield* makeHost(options).pipe(Effect.provide(yield* Layer.build(platform)));
@@ -874,7 +841,7 @@ it.live("a packaged URL requires platform approval and exposes only the approved
             true
         );
         const plan = yield* host.plan("demo", graph);
-        expect(plan.egress?.[endpoint]).toEqual({ origin: endpoint, version: "tested-transport" });
+        expect(plan.egress).toBe("tested-transport");
         expect(sent).toHaveLength(0);
         yield* host.deploy(plan);
         const alice = yield* (yield* host.bind("demo", app)).get({ user: "alice" });
@@ -890,10 +857,7 @@ it.live("a packaged URL requires platform approval and exposes only the approved
         const verb = yield* (yield* host.bind("verb", app)).get({ user: "alice" });
         expect(yield* Effect.isFailure(verb.backend.executeFunction("direct", {}))).toBe(true);
         expect(sent).toHaveLength(1);
-        const duplicate = egressProvider(endpoint, f.egress.clock);
-        expect(
-            yield* Effect.isFailure(makeHost({ providers: [duplicate] }).pipe(Effect.provide(platform)))
-        ).toBe(true);
+        expect(yield* Effect.isFailure(f.host({}, { allow: approved, fetch: f.network.fetch }))).toBe(true);
         for (const origin of [
             "http://time.example",
             "https://time.example/now",
@@ -902,7 +866,7 @@ it.live("a packaged URL requires platform approval and exposes only the approved
             expect(
                 yield* Effect.isFailure(
                     makeHost().pipe(
-                        Effect.provide(Platform.layer(MemoryRuntime.layer, { egress: { origins: [origin] } }))
+                        Effect.provide(Platform.layer(MemoryRuntime.layer, { egress: { allow: [origin] } }))
                     )
                 )
             ).toBe(true);

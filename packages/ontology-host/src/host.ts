@@ -40,7 +40,8 @@ import {
     bindEgress,
     backgroundEgress,
     functionDestinations,
-    egressPins,
+    approveEgress,
+    platformEgress,
     type SignRequest,
     type EgressCheck,
 } from "./egress.js";
@@ -130,6 +131,8 @@ interface Frame {
 type Edge = ReleaseNode["imports"][string];
 interface Path {
     readonly enclosing?: Frame;
+    /** Reopened independently of any caller, within one verified instance. */
+    readonly detached?: true;
     readonly graph: ReleaseGraph;
     readonly deployment: Deployment;
     readonly node: string;
@@ -244,8 +247,9 @@ export const makeHost = Effect.fn("Host.make")(function* <C = never>(
             running = false;
         })
     );
-    const { adapters, registry, externalFunctions, externalActions } = yield* attempt(
-        () => indexProviders(options.providers, platform.egress),
+    const network = yield* attempt(() => platformEgress(platform.egress), "Invalid platform egress policy.");
+    const { adapters, externalFunctions, externalActions } = yield* attempt(
+        () => indexProviders(options.providers),
         "Invalid host providers."
     );
     if (platform.executor && options.loadJavaScript)
@@ -302,7 +306,7 @@ export const makeHost = Effect.fn("Host.make")(function* <C = never>(
         }
         const pins = versions.size ? Object.freeze(Object.fromEntries(versions)) : undefined;
         const egress = yield* attempt(
-            () => egressPins(graph, registry),
+            () => approveEgress(graph, network),
             "An egress requirement is unsatisfied."
         );
         return { graph, pins, egress };
@@ -462,6 +466,7 @@ export const makeHost = Effect.fn("Host.make")(function* <C = never>(
             principal: actor,
             reference,
             enclosing: frame,
+            detached: path.detached,
             grant: path.grant,
             inherited: owner,
             storageOwner: partition.owner,
@@ -474,7 +479,12 @@ export const makeHost = Effect.fn("Host.make")(function* <C = never>(
             if (!edge.scope) return childPath(edge.target);
             let scope: Frame | undefined = frame;
             while (scope && scope.path.node !== edge.scope) scope = scope.path.enclosing;
-            if (!scope) throw new TypeError("Missing verified lexical scope.");
+            if (!scope) {
+                // Graph verification proved this fixed dependency belongs to
+                // the same instance. No request frame survives detachment.
+                if (path.detached && edge.scope !== edge.target) return childPath(edge.target);
+                throw new TypeError("Missing verified lexical scope.");
+            }
             const selected = edge.target === edge.scope ? scope.path : scope.child(edge.target);
             return { ...selected, parentAccess: access };
         };
@@ -515,8 +525,8 @@ export const makeHost = Effect.fn("Host.make")(function* <C = never>(
         let egressGrant: EgressCheck = () => Effect.fail(failure("NotFound", "Resource not found."));
         const egress = bindEgress(
             node,
-            request,
-            registry,
+            deployment,
+            network,
             () => sign,
             (effect) => lock.read(check.pipe(Effect.andThen(effect)), true),
             (ref, snapshot) => egressGrant(ref, snapshot),
@@ -623,12 +633,7 @@ export const makeHost = Effect.fn("Host.make")(function* <C = never>(
                                 check: active,
                                 run: admit,
                                 destinations: functionDestinations(node, bundle.manifest, deployment),
-                                egress: backgroundEgress(
-                                    node,
-                                    { deployment, partition, node: path.node, reference },
-                                    registry,
-                                    admit
-                                ),
+                                egress: backgroundEgress(node, deployment, network, admit),
                             },
                         });
                         return { ...installed, ir };
@@ -696,6 +701,7 @@ export const makeHost = Effect.fn("Host.make")(function* <C = never>(
                     } = yield* open({
                         graph,
                         lock: upstreamLock,
+                        detached: true,
                         deployment,
                         node: target,
                         principal: actor,

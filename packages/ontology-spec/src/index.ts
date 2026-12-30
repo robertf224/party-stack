@@ -32,6 +32,7 @@ export {
     declaredEgress,
     fixedEgress,
     restrictEgress,
+    permitsEgress,
     type FunctionEgress,
     type EgressBinding,
     type EgressRequirement,

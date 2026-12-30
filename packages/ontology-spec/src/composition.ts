@@ -665,7 +665,7 @@ type CheckedBindings<M, B> = B & { [K in keyof B]: K extends Unbound<M> ? Bindin
 function capture(module: ModuleNode, self: ModuleSelf, supplied: Readonly<Record<string, ModuleBinding>>) {
     const names = new Map<ModuleBinding, string>();
     const fixed = (value: ModuleBinding): value is ModuleNode | ModuleRelease =>
-        !("destination" in value || "lexical" in value);
+        !("origin" in value || "lexical" in value);
     const { targets } = moduleSlots(module);
     for (const name of Object.keys(supplied).sort()) {
         const value = supplied[name]!;
@@ -764,7 +764,7 @@ export function provide(
     const { slots, egress } = moduleSlots(module);
     for (const slot of Object.keys(bindings)) {
         if (!slots.has(slot)) throw new TypeError("Unknown import " + slot);
-        if (egress.has(slot) !== "destination" in bindings[slot]!)
+        if (egress.has(slot) !== "origin" in bindings[slot]!)
             throw new TypeError("Wrong binding kind for " + slot + ".");
         if (Object.hasOwn(module.bindings ?? {}, slot)) throw new TypeError("Already provided " + slot);
     }
@@ -893,7 +893,7 @@ export function requirements(module: ModuleProvider): readonly (readonly string[
         for (const slot of [...moduleSlots(node).slots].sort()) {
             const supplied = Object.hasOwn(node.bindings ?? {}, slot) && node.bindings?.[slot];
             if (!supplied) paths.push([...path, slot]);
-            else if (!("destination" in supplied)) visit(supplied, [...path, slot]);
+            else if (!("origin" in supplied)) visit(supplied, [...path, slot]);
         }
         active.delete(node);
     }

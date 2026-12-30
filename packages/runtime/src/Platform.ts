@@ -13,18 +13,33 @@ export type RuntimeLayer = Layer.Layer<Runtime, RuntimeAcquisitionError, Runtime
 /** Platform capabilities plus lazy partition acquisition; creating this Layer opens no storage. */
 export type PlatformLayer = Layer.Layer<Platform, RuntimeAcquisitionError>;
 
-/**
- * HTTPS destinations the operator has approved for hosted code. Listing
- * a destination in a package never grants access. Custom transports must
- * honor the Request's target, redirect policy, credentials and cancellation.
- * Bump the version when changing transport or credential behavior.
- */
-export type PlatformEgress = {
-    readonly origins: readonly string[];
-} & (
-    | { readonly fetch?: never; readonly version?: never }
-    | { readonly fetch: (request: Request) => Promise<Response>; readonly version: string }
-);
+/** A platform allows complete HTTPS origins or narrower grants from an
+ * operator. A package cannot approve its own access. The same transport
+ * handles all approved requests. It never selects accounts or reads data. */
+export interface PlatformEgress {
+    readonly allow: readonly (
+        | string
+        | {
+              readonly origin: string;
+              readonly methods: readonly string[];
+              readonly pathPrefix: string;
+              readonly webSocket?: boolean;
+          }
+    )[];
+    /** Required for custom transports. Change this when transport semantics change. */
+    readonly version?: string;
+    /** Preserve the target, redirect mode, credentials and cancellation signal. */
+    readonly fetch?: (request: Request) => Effect.Effect<Response, unknown, Scope.Scope>;
+    /** Open only the supplied WSS URL. Never follow redirects, send ambient
+     * credentials or expose the handshake to application code. */
+    readonly createWebSocket?: (
+        url: string,
+        handshake: {
+            readonly authorization?: string;
+            readonly protocols?: readonly string[];
+        }
+    ) => Effect.Effect<WebSocket, unknown, Scope.Scope>;
+}
 
 type Acquire = (
     partition: RuntimePartition["Service"]
@@ -88,7 +103,18 @@ export class Platform extends Context.Service<
                         options.egress &&
                         Object.freeze({
                             ...options.egress,
-                            origins: Object.freeze([...options.egress.origins]),
+                            allow: Object.freeze(
+                                options.egress.allow.map((permission) =>
+                                    typeof permission === "string"
+                                        ? permission
+                                        : Object.freeze({
+                                              origin: permission.origin,
+                                              methods: Object.freeze([...permission.methods]),
+                                              pathPrefix: permission.pathPrefix,
+                                              webSocket: permission.webSocket,
+                                          })
+                                )
+                            ),
                         }),
                     acquire: Effect.fnUntraced(function* (partition) {
                         const context = yield* partitions.contextEffect(encode(partition));

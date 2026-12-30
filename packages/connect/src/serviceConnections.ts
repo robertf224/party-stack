@@ -4,7 +4,7 @@ import * as q from "@party-stack/ontology-spec/query/ir";
 import { Clock, Context, Effect, Fiber, Queue, RcMap, Schema, Stream, Schedule, Semaphore } from "effect";
 import { accessTokenNeedsRefresh } from "./core/accessToken.js";
 import { connectBackendError } from "./core/backend.js";
-import { credentialIdentity, matchCredential, ObserveSocketCredential } from "./core/credential.js";
+import { credentialIdentity } from "./core/credential.js";
 import { connectError } from "./core/errors.js";
 import { createDefaultConnectionEgressHandlers } from "./createDefaultConnectionEgressHandlers.js";
 import { connectOntology } from "./spec/index.js";
@@ -190,7 +190,6 @@ export const makeServiceConnections = Effect.fn("Connect.connections")(function*
                 renewEarly = true
             ): Effect.fn.Return<string, BackendError> {
                 const current = yield* requireAuthentication();
-                (yield* ObserveSocketCredential)?.(matchCredential(current));
                 if (ref.objectType === "OAuthConnection") {
                     if (
                         renewEarly &&

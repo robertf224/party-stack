@@ -2,7 +2,6 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { makeOntologyBackend } from "@party-stack/ontology-backend";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
-import { egressProvider } from "@party-stack/ontology-host";
 import { makeHost } from "@party-stack/ontology-host";
 import { schema as s } from "@party-stack/ontology-spec";
 import { MemoryRuntime, Platform } from "@party-stack/runtime";
@@ -62,12 +61,12 @@ test("a graph verifies and pins a self-contained adapter, then opens it against 
                 "    scan:()=>Effect.scoped(Effect.gen(function*(){",
                 "      const api=yield* egress.open(env.service);",
                 '      if(!(yield* Effect.isFailure(egress.open({...env.service}))) || !(yield* Effect.isFailure(api.fetch("/private")))) throw new Error("unexpected grant");',
-                '      const response=yield* api.fetch("/api/me");',
+                '      const response=yield* api.fetch("/api/me?name="+encodeURIComponent(context.user));',
                 "      const id=format(yield* Effect.promise(()=>response.text()));",
                 "      if(id!==format(context.user))throw new Error('wrong caller');",
                 "      return {rows:[{key:id,value:{id}}],complete:true};})),",
                 '    applyAction:()=>Effect.die("read only"),executeFunction:()=>Effect.void});',
-                '}),{imports:{service:egress("clock",{pathPrefix:"/api"})}});',
+                '}),{imports:{service:egress("https://directory.example",{pathPrefix:"/api"})}});',
             ].join("\n")
         );
         const graph = await Effect.runPromise(bundleDeployment(entry));
@@ -99,26 +98,21 @@ test("a graph verifies and pins a self-contained adapter, then opens it against 
                         return loadTrustedJavaScript(item);
                     };
                     const callers: string[] = [];
-                    const destinations = {
-                        clock: {
-                            version: "1",
-                            origin: "https://directory.example",
-                            fetch: (
-                                request: Request,
-                                { principal }: { principal: Readonly<Record<string, unknown>> }
-                            ) =>
-                                Effect.sync(() => {
-                                    expect(request.url).toBe("https://directory.example/api/me");
-                                    const user = String(principal.user);
-                                    callers.push(user);
-                                    return new Response(user);
-                                }),
-                        },
+                    const network = {
+                        version: "1",
+                        allow: ["https://directory.example"],
+                        fetch: (request: Request) =>
+                            Effect.sync(() => {
+                                const url = new URL(request.url);
+                                expect(url.origin + url.pathname).toBe("https://directory.example/api/me");
+                                const user = url.searchParams.get("name")!;
+                                callers.push(user);
+                                return new Response(user);
+                            }),
                     };
                     const host = yield* makeHost({
                         loadJavaScript: load,
-                        providers: [egressProvider("clock", destinations.clock)],
-                    });
+                    }).pipe(Effect.updateService(Platform, (p) => ({ ...p, egress: network })));
                     const plan = yield* host.plan("directory", decodeGraph(serialized));
                     expect(loads).toEqual([]);
                     expect(plan.nodes.find((n) => n.adapter)?.adapter).toEqual({
@@ -144,8 +138,7 @@ test("a graph verifies and pins a self-contained adapter, then opens it against 
                     expect((yield* host.current("directory"))?.release).toBe(graph.id);
                     const restarted = yield* makeHost({
                         loadJavaScript: load,
-                        providers: [egressProvider("clock", destinations.clock)],
-                    });
+                    }).pipe(Effect.updateService(Platform, (p) => ({ ...p, egress: network })));
                     const reader = yield* (yield* restarted.bind("directory", directory)).get({
                         user: "lin",
                     });

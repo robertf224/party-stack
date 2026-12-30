@@ -141,10 +141,10 @@ version to pin the publication, or let the target increment the patch number whe
 the implementation changes. To adopt a matching existing function, explicitly
 set its function ID to its Foundry RID.
 
-For a fixed HTTPS destination, declare `egress: { greet: ["api"] }` on the module,
-supply `provide(app, { api: egress("directory", { pathPrefix: "/people" }) })`
-from `@party-stack/ontology/module`, and configure
-`deploy.sources.directory` with `{ rid, origin: "https://directory.example" }`.
+For a fixed HTTPS destination, declare
+`imports: { api: egress("https://directory.example/people") }` on the function
+and configure `deploy.sources.api` with `{ rid, origin: "https://directory.example" }`.
+The source must match the approved origin of the import.
 A handler opens `ontology.egress.open(env.api)` and calls `fetch("/people")`
 on the resulting client. Configure the corresponding REST source with exactly
 one HTTPS domain, [code imports, exports and network egress](https://www.palantir.com/docs/foundry/functions/api-calls).

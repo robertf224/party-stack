@@ -103,8 +103,7 @@ const instance = Schema.Struct({
         Schema.Record(
             text,
             Schema.Struct({
-                destination: text,
-                origin: Schema.optionalKey(text),
+                origin: text,
                 authorization: Schema.optionalKey(
                     Schema.Union([
                         Schema.Literal("provided"),
@@ -218,6 +217,7 @@ export function verifyGraph(input: unknown, expectedId?: string): ReleaseGraph {
     // gone. Verify each upstream without any outer grants, even when its
     // canonical binding is visited before the cache that borrows it.
     const detachedRoots = new Set<string>();
+    const owners = new Map<string, ReferenceOrigin | undefined>();
     const usedLocals = new Set<string>();
     for (const node of Object.values(graph.nodes)) {
         const impl = node.implementation;
@@ -230,6 +230,7 @@ export function verifyGraph(input: unknown, expectedId?: string): ReleaseGraph {
     }
     function verify(id: string, origin?: ReferenceOrigin, scopes: readonly string[] = []): string {
         if (active.has(id)) throw new TypeError("Cyclic module import " + id);
+        owners.set(id, origin);
         const checked = done.get(id);
         if (checked) return checked.id;
         active.add(id);
@@ -293,8 +294,7 @@ export function verifyGraph(input: unknown, expectedId?: string): ReleaseGraph {
         for (const [name, target] of Object.entries(node.locals ?? {})) {
             if (target !== JSON.stringify(localPath(path, name)))
                 throw new TypeError("Invalid private dependency path.");
-            const detached = detachedRoots.has(target);
-            verify(target, detached ? undefined : origin, detached ? [] : [...scopes, id]);
+            verify(target, origin, [...scopes, id]);
         }
         const requirements = new Map(Object.entries(manifest?.imports ?? {}));
         const egressProperties =
@@ -305,7 +305,7 @@ export function verifyGraph(input: unknown, expectedId?: string): ReleaseGraph {
         );
         for (const [slot, binding] of Object.entries(node.egress ?? {})) {
             const byRow = egressProperties.delete(slot);
-            const checked = egress(binding.destination, binding);
+            const checked = egress(binding.origin, binding);
             if (typeof binding.authorization === "object") {
                 const handler = manifest?.implementation.actionTypes?.[binding.authorization.actionType];
                 if (
@@ -323,7 +323,6 @@ export function verifyGraph(input: unknown, expectedId?: string): ReleaseGraph {
                 expected.has(slot) ||
                 byRow !== !!binding.reference ||
                 (!byRow && !!manifest && !destinations.delete(slot)) ||
-                checked.destination !== binding.destination ||
                 checked.origin !== binding.origin ||
                 checked.methods.some((method, i) => method !== binding.methods[i])
             )
@@ -368,13 +367,8 @@ export function verifyGraph(input: unknown, expectedId?: string): ReleaseGraph {
             } else {
                 if (edge.target !== JSON.stringify(ref ? referencePath(path, slot) : [...path, slot]))
                     throw new TypeError("Invalid module instance path for " + slot);
-                const detached = detachedRoots.has(edge.target);
-                const enclosing = ref
-                    ? { node: id, ontology: contract.ontology, target: slot }
-                    : detached
-                      ? undefined
-                      : origin;
-                if (verify(edge.target, enclosing, detached ? [] : [...scopes, id]) !== edge.contract)
+                const enclosing = ref ? { node: id, ontology: contract.ontology, target: slot } : origin;
+                if (verify(edge.target, enclosing, [...scopes, id]) !== edge.contract)
                     throw new TypeError("Incompatible module contract for " + slot + " at " + id);
                 if (ref && done.get(edge.target)!.ontology.id !== slot)
                     throw new TypeError("Unexpected reference target " + slot);
@@ -401,6 +395,32 @@ export function verifyGraph(input: unknown, expectedId?: string): ReleaseGraph {
         return contract.id;
     }
     verify(root);
+    // A retained upstream can be a projection or composition over a fixed
+    // sibling. Both have the same instance address. Reopen such dependencies
+    // from their own roots too, so a second hop cannot smuggle in self, a
+    // parent row or the authority of another reference. Set iteration visits
+    // each newly discovered root once, independently of declaration order.
+    for (const start of detachedRoots) {
+        const walk = (id: string) => {
+            const node = graph.nodes[id]!;
+            active.add(id);
+            for (const target of Object.values(node.locals ?? {})) walk(target);
+            for (const edge of Object.values(node.imports)) {
+                if (!edge.scope) walk(edge.target);
+                else if (!active.has(edge.scope)) {
+                    if (
+                        edge.scope === edge.target ||
+                        owners.get(id) !== owners.get(start) ||
+                        owners.get(edge.target) !== owners.get(start)
+                    )
+                        throw new TypeError("A cache cannot retain an external lexical scope.");
+                    detachedRoots.add(edge.target);
+                }
+            }
+            active.delete(id);
+        };
+        walk(start);
+    }
     for (const node of Object.values(graph.nodes))
         for (const target of Object.values(node.locals ?? {}))
             if (!usedLocals.has(target)) throw new TypeError("Unused private dependency.");
@@ -563,7 +583,7 @@ export function build(
         }
         const egressBindings = [...egress].sort().map((slot) => {
             const binding = Object.hasOwn(bindings ?? {}, slot) && bindings?.[slot];
-            if (!binding || !("destination" in binding))
+            if (!binding || !("origin" in binding))
                 throw new TypeError("Missing egress binding " + slot + ".");
             return [
                 slot,
@@ -575,7 +595,7 @@ export function build(
             .sort()
             .map((slot) => {
                 const child = Object.hasOwn(bindings ?? {}, slot) && bindings?.[slot];
-                if (!child || "destination" in child)
+                if (!child || "origin" in child)
                     throw new TypeError("Missing module import " + [...current, slot].join("."));
                 const ref = targets.has(slot);
                 const declared = imports && Object.hasOwn(imports, slot) ? imports[slot] : undefined;

@@ -172,7 +172,7 @@ const activateSubscriptions = Effect.fn("Host.subscriptions")(function* (
                 },
                 "owned"
             );
-            const outbound = guard?.egress?.(user, verifyEgress, sign);
+            const outbound = guard?.egress?.(verifyEgress, sign);
             if (outbound)
                 invocation = Object.freeze({
                     user,

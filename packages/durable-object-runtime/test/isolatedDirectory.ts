@@ -35,5 +35,5 @@ export default adapter(
                     }),
             })
         ),
-    { imports: { api: egress("api", { pathPrefix: "/watch" }) } }
+    { imports: { api: egress("https://external.example", { pathPrefix: "/watch" }) } }
 );

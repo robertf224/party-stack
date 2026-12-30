@@ -24,7 +24,6 @@ import { MemoryRuntime, Platform } from "@party-stack/runtime";
 import { Deferred, Effect, Fiber } from "effect";
 import { TestClock } from "effect/testing";
 import { authenticatedHost, session } from "./installation.fixture.js";
-import { egressProvider } from "./index.js";
 import type { Encrypted } from "@party-stack/ontology-spec/values";
 
 const runtime = Platform.layer(MemoryRuntime.layer);
@@ -76,7 +75,7 @@ const ir = s.ontology({
         ],
     },
 });
-const imp = egress("sink", { methods: ["POST"], pathPrefix: "/messages" });
+const imp = egress("https://messages.example", { methods: ["POST"], pathPrefix: "/messages" });
 const graph = decodeGraph(
     encodeGraph(
         build(
@@ -100,20 +99,19 @@ const launch = Effect.fnUntraced(function* () {
     const traffic: unknown[] = [];
     const loaded = yield* Deferred.make<void>();
     const resume = yield* Deferred.make<void>();
-    const sink = egressProvider("sink", {
-        origin: "https://messages.example",
+    const network = {
+        allow: [imp],
         version: "1",
-        fetch: (request, grant) =>
+        fetch: (request: Request) =>
             Effect.gen(function* () {
-                traffic.push([grant.principal.user, yield* Effect.promise(() => request.text())]);
+                traffic.push(yield* Effect.promise(() => request.text()));
                 return new Response("ok");
             }),
-    });
+    };
     let calls = 0;
     let forged: Encrypted<string> | undefined;
     let stale: OperationContext | undefined;
     const host = yield* authenticatedHost({
-        providers: [sink],
         loadJavaScript: () =>
             Effect.succeed({
                 save: operationHandler(async ({ id, value }, ctx) => {
@@ -126,6 +124,7 @@ const launch = Effect.fnUntraced(function* () {
                     return ctx.user;
                 }),
                 relay: operationHandler(async ({ id }, ctx) => {
+                    if (ctx.user !== svc) throw new Error("Expected the relay service user.");
                     const row = await ctx.transaction((tx) => tx.get("Entry", id as string));
                     const text = await ctx.encrypted.decrypt(row!.data as Encrypted<string>);
                     if (id === "paused") {
@@ -151,7 +150,7 @@ const launch = Effect.fnUntraced(function* () {
                 ),
                 fake: operationHandler(async (_, ctx) => ctx.encrypted.decrypt(forged!)),
             }),
-    });
+    }).pipe(Effect.updateService(Platform, (p) => ({ ...p, egress: network })));
     return { host, traffic, loaded, resume, calls: () => calls, stale: () => stale! };
 });
 const asRelay = session(svc);
@@ -199,7 +198,7 @@ it.effect(
             expect(yield* Effect.isFailure(Effect.tryPromise(() => stale().now()))).toBe(true);
             yield* service.applyAction({ name: "drop", id: "drop", parameters: { account: svc } });
             expect(yield* Effect.isFailure(alice.applyAction({ ...forward, id: "3" }))).toBe(true);
-            expect(traffic).toEqual([[svc, "private body"]]);
+            expect(traffic).toEqual(["private body"]);
         }).pipe(Effect.provide(runtime))
 );
 
