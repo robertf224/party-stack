@@ -138,17 +138,17 @@ the same actions for installation and ordinary writes. For example, the
 declares a `Job` with a ten-minute timer.
 
 ```ts
-const host =
-    yield *
-    makeHost({
+const install = Effect.gen(function* () {
+    const host = yield* makeHost({
         installation: {
             // Use the control plane's existing login, independent of the module.
             authenticate: (request: Request) => sessions.verify(request),
             authorize: (user, plan, operation) => catalog.canInstall(user, plan, operation),
         },
     });
-const plan = yield * host.plan("support", build(app), { credential: reviewRequest });
-yield * host.deploy(plan, { credential: approvalRequest });
+    const plan = yield* host.plan("support", build(app), { credential: reviewRequest });
+    return yield* host.deploy(plan, { credential: approvalRequest });
+});
 ```
 
 The verifier returns a durable user ID or undefined. The policy reviews the
@@ -280,13 +280,15 @@ A server that needs a separate activity endpoint can instead open the installed
 export on the original binding. A projected app cannot open it implicitly.
 
 ```ts
-const view = yield * binding.get({ user: "alice" });
-const activity = yield * view.openExport(workflowOntology);
-const runs = queryBuilder<typeof workflowOntology.Type>().from({ run: "WorkflowRun" });
-const byStatus = runs
-    .groupBy(({ run }) => ({ status: run.status }))
-    .select(({ status }) => ({ status, total: count() }));
-const totals = yield * activity.backend.query(compileQuery({ byStatus }).document);
+const summarize = Effect.gen(function* () {
+    const view = yield* binding.get({ user: "alice" });
+    const activity = yield* view.openExport(workflowOntology);
+    const runs = queryBuilder<typeof workflowOntology.Type>().from({ run: "WorkflowRun" });
+    const byStatus = runs
+        .groupBy(({ run }) => ({ status: run.status }))
+        .select(({ status }) => ({ status, total: count() }));
+    return yield* activity.backend.query(compileQuery({ byStatus }).document);
+});
 ```
 
 Ordinary replicas can follow that binding with a live query. `step` is the
@@ -570,14 +572,14 @@ const data = instantiate(directory, { implementation, api: lookup(account).acces
 
 // On the host, after deploying "app". The customer supplies a standalone
 // bundled adapter with the same contract and inputs.
-const plan =
-    yield *
-    host.plan("directory-extension", customerGraph, {
+const approveConnector = Effect.gen(function* () {
+    const plan = yield* host.plan("directory-extension", customerGraph, {
         credential,
         for: { deployment: "app", adapter: Directory.id },
     });
-const { name, release, generation } = yield * host.deploy(plan, { credential });
-// Pass { name, release, generation } to the action as implementation.
+    const { name, release, generation } = yield* host.deploy(plan, { credential });
+    return { name, release, generation };
+});
 ```
 
 A customer package needs an isolated executor. Its build runs separately

@@ -46,17 +46,21 @@ when building the form and supply a separate, reviewed adapter release
 when connecting an account.
 
 ```ts
+import { schema as s } from "@party-stack/ontology-spec";
 import { instantiate, lookup } from "@party-stack/ontology-spec/program";
-import { adapterRelease, installedAdapter } from "@party-stack/ontology/module";
+import { adapterRelease, egress, installedAdapter } from "@party-stack/ontology/module";
 
 const slot = installedAdapter("crm", {
     imports: { api: egress({ pathPrefix: "/services/data/v65.0", methods: ["GET", "POST"] }) },
 });
 const connector = { id: s.string(), implementation: adapterRelease() };
 
-// Supply { crm: slot } to provide. In the action, connectorRef points to
-// a Connector object that the installer registered with this deployment.
-const data = instantiate(slot, { api, implementation: lookup(connectorRef).implementation });
+// Supply { crm: slot } to provide. Inside the action's program,
+// connectorRef identifies an installer-approved Connector object.
+const data = instantiate(slot, {
+    api,
+    implementation: lookup(connectorRef).implementation,
+});
 ```
 
 The [Worker integration test](../durable-object-runtime/test/salesforce.test.ts)

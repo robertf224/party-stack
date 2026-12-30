@@ -407,7 +407,18 @@ export const deliveryStore = Effect.fn("Delivery.store")(function* (
                     writes: undefined,
                     started: prior.started ?? ms,
                 };
-                const lease = yield* persist(run);
+                // Claiming an unclaimed subscription is queue bookkeeping.
+                // Keep its handle and bump the version in this transaction.
+                // Publishing "running" is meaningful at dispatch, when there
+                // is an actual attempt. An expired lease must instead replace
+                // the handle, fencing the previous worker before any I/O.
+                const lease = prior.lease
+                    ? yield* persist(run)
+                    : (yield* wakes.arm(run.id, run, {
+                          claimed: true,
+                          checkpoint: checkpoint(run, ms),
+                          lease: delivery,
+                      })).subscriptionId;
                 // A new wait, interrupted claim or failed read re-establishes
                 // evidence. A timed wake of a clean wait has no data changes.
                 const claimed =

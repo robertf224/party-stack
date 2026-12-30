@@ -1277,7 +1277,11 @@ it.effect(
                     objectTypes: {
                         Letter: s.objectType({
                             primaryKey: "id",
-                            properties: { id: s.string(), ready: s.optional(s.subscription()) },
+                            properties: {
+                                id: s.string(),
+                                ready: s.optional(s.subscription()),
+                                status: s.string(),
+                            },
                         }),
                     },
                 });
@@ -1289,7 +1293,7 @@ it.effect(
                         scope,
                         (_, event) =>
                             backend.storage.inTransaction((tx) =>
-                                tx.put("Letter", { id: event.id, ready: event.next })
+                                tx.put("Letter", { id: event.id, ready: event.next, status: event.status })
                             ),
                         undefined,
                         { backend, objectType: "Letter", property: "ready" }
@@ -1300,7 +1304,7 @@ it.effect(
                 yield* Effect.scoped(
                     Effect.gen(function* () {
                         const { store, read } = yield* install;
-                        expect(yield* read).toEqual({ id: "first", ready: prior });
+                        expect(yield* read).toEqual({ id: "first", ready: prior, status: "pending" });
                         expect((yield* store.lookup("first"))?.subscriptionId).toBe(prior.subscriptionId);
                         expect(yield* hasOntologyStorage(runtime.tables, "workflow-" + store.partition)).toBe(
                             false
@@ -1319,7 +1323,12 @@ it.effect(
                         // mutation checks the same lease under its writer lock.
                         yield* backend.storage.read(() => check);
                         yield* backend.storage.transaction(() => check);
-                        expect((yield* read)?.ready).not.toEqual(prior);
+                        // A queue-only claim leaves the owner's subscription
+                        // alone. The original delivery still cannot be replayed.
+                        expect(yield* read).toEqual({ id: "first", ready: prior, status: "pending" });
+                        expect(
+                            yield* store.claim({ id: "first", version: 0 }, prior.subscriptionId)
+                        ).toBeUndefined();
                         const drop = backend.storage.transaction((tx) => tx.delete("Letter", "first"));
                         const rollback = yield* Effect.result(
                             backend.storage.transaction((tx) =>
@@ -1355,8 +1364,31 @@ it.effect(
                         expect(second!.run.lease).not.toBe(claim!.run.lease);
                         expect(yield* Effect.isFailure(backend.storage.read(() => check))).toBe(true);
                         expect(yield* store.update({ ...claim!.run, status: "failed" })).toBe(false);
-                        expect(yield* store.update({ ...second!.run, status: "completed" })).toBe(true);
-                        expect(yield* read).toMatchObject({ id: "first" });
+                        // Dispatch has observable progress even if the worker
+                        // never returns. Its durable marker precedes the call.
+                        expect(
+                            yield* store.update({
+                                ...second!.run,
+                                attempt: 1,
+                                attempts: 1,
+                                dispatch: { id: "remote", signature: "send", at: 12345, windowMs: 0 },
+                            })
+                        ).toBe(true);
+                        expect((yield* read)?.status).toBe("running");
+                        const secondLease = second!.run.lease!;
+                        const beforeExpiry = store.check!("first", secondLease);
+                        yield* backend.storage.read(() => beforeExpiry);
+                        yield* TestClock.adjust(60_000);
+                        const replacement = yield* store.claim(
+                            { id: "first", version: second!.run.version },
+                            secondLease
+                        );
+                        expect(replacement!.run.lease).not.toBe(secondLease);
+                        expect((yield* read)?.ready).toEqual({ subscriptionId: replacement!.run.lease });
+                        expect(yield* Effect.isFailure(backend.storage.read(() => beforeExpiry))).toBe(true);
+                        expect(yield* store.update({ ...second!.run, status: "completed" })).toBe(false);
+                        expect(yield* store.update({ ...replacement!.run, status: "completed" })).toBe(true);
+                        expect(yield* read).toMatchObject({ id: "first", status: "completed" });
                         expect((yield* read)?.ready).toBeUndefined();
                         expect(yield* store.state("first")).toBeUndefined();
                         expect(yield* store.lookup("first")).toBeUndefined();
