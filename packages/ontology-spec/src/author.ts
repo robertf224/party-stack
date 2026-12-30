@@ -1,6 +1,9 @@
+import { structScope } from "./codecs/struct.js";
 import { checkedEgressLimits, type EgressLimits, type EgressRequirement } from "./egress.js";
+import { cloneDefinition } from "./ir/clone.js";
 import { TypeDef as IRType, StringConstraint, AttachmentContentConstraint } from "./ir/generated/builders.js";
 import { moduleReferenceType, referenceTarget } from "./ir/ontologyReference.js";
+import canonical from "./ir/schema.js";
 import { validate } from "./ir/validate.js";
 import { atomicProgram, createFor, type ObjectParameter, type UserReference } from "./program.js";
 import { exprIr, inputReferences, user as userExpression, type Expr, type Ref } from "./query/typed.js";
@@ -37,6 +40,7 @@ export interface Value<A = unknown, Input = A> {
 }
 type Dependency =
     | { name: string; declaration: Declaration; origin?: string }
+    | { name: string; declaration: TypeOptions & { type: Value }; embedded: true }
     | { object: string; key: "string" | "integer" | { reference: string } };
 type FieldOptions = Partial<Omit<ActionParameterDef, "type" | "name">>;
 type Fields = Record<string, Value>;
@@ -234,6 +238,22 @@ export function struct<const F extends Entries>(members: F & Checked<NoInfer<F>>
         IRType.struct(fields(normalized)),
         Object.values(normalized)
     );
+}
+
+/** A serializable expression, e.g. a policy supplied by the installer. Its
+ * recursive value type comes from the same definition that generates the IR.
+ * The consuming ontology still checks bindings and expression semantics. */
+export function expression(): Value<Expression> {
+    const type = IRType.reference("Expression");
+    const scope = structScope(canonical, [{ name: "expression", displayName: "Expression", type }]);
+    return {
+        ...value<Expression>(type),
+        dependencies: cloneDefinition(scope.types).map(({ name, type, ...options }) => ({
+            name,
+            declaration: { ...options, type: value(type) },
+            embedded: true,
+        })),
+    };
 }
 
 /** Portable trigger data. Query selections are decoded against the query
@@ -568,8 +588,16 @@ export function ontology<
         definition.context = { ...context, type: context.type.ir };
     }
     const byName = new Map(definition.objectTypes.map((obj) => [obj.name, obj]));
+    const embedded = new Set<string>();
     for (const dep of dependencies) {
-        if (!("object" in dep)) {
+        if ("embedded" in dep) {
+            if (Object.hasOwn(declared, dep.name) || byName.has(dep.name))
+                throw new TypeError("Conflicting embedded type " + dep.name);
+            if (embedded.has(dep.name)) continue;
+            embedded.add(dep.name);
+            const { type, ...options } = dep.declaration;
+            types.push({ ...options, name: dep.name, type: type.ir });
+        } else if (!("object" in dep)) {
             if (dep.origin !== undefined && dep.origin !== options.id)
                 throw new TypeError("Named type belongs to another ontology: " + dep.name);
             if (declared[dep.name] !== dep.declaration)

@@ -5,7 +5,9 @@ Salesforce service integration, metadata, and ontology backends.
 ## Hosted forms
 
 An installed module can expose each Salesforce account as an ontology. Give
-the adapter an approved HTTP handle from Connect. It discovers the selected
+the adapter an approved HTTP handle from Connect. Restrict the issuer’s grant to
+`GET` and `POST` under `/services/data/v65.0`. Both the form and the adapter
+accept that grant through `s.egressReference()`. The adapter discovers the selected
 objects and actions when the account is opened.
 
 ```ts
@@ -32,7 +34,7 @@ const crm = adapter(
                 maxConcurrentRequests: 4,
             });
         }),
-    { imports: { api: s.egressReference({ pathPrefix: "/services/data/v65.0", methods: ["GET", "POST"] }) } }
+    { imports: { api: s.egressReference() } }
 );
 ```
 
@@ -52,7 +54,7 @@ import { instantiate, lookup } from "@party-stack/ontology-spec/program";
 import { module } from "@party-stack/ontology/module";
 
 const crm = module({
-    imports: { api: s.egressReference({ pathPrefix: "/services/data/v65.0", methods: ["GET", "POST"] }) },
+    imports: { api: s.egressReference() },
     exports: { ontology: "crm" },
 });
 const connector = { id: s.string(), deployment: s.moduleReference(crm) };

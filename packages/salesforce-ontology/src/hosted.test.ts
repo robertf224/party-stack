@@ -64,7 +64,6 @@ const intake = module({
                     methods: ["GET", "POST"],
                 },
             },
-        })({
             serviceUser,
             instances: [
                 {

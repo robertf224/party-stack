@@ -57,29 +57,52 @@ const options = {
     use: literal(true),
 };
 test("an installation form can inspect the public inputs and supply different service registrations", () => {
-    const crm = connectModule(options);
-    const ir = JSON.parse(JSON.stringify(crm.ir));
+    // Only the serialized declaration and proposed inputs go to the installer.
+    const ir = JSON.parse(JSON.stringify(connectModule.ir));
+    const input = {
+        ...options,
+        ...installationInputs,
+        useShared: literal(false),
+        egress: {
+            api: { objectType: "OAuthConnection", serviceInstance: service.id, methods: ["GET"] },
+        },
+    } as const;
     expect(ir.imports.map((field: { name: string }) => field.name)).toEqual([
         "serviceUser",
         "instances",
         "applications",
+        "manage",
+        "use",
+        "useShared",
+        "egress",
     ]);
-    expect(checkModuleInputs(ir, installationInputs)).toEqual(installationInputs);
-    expect(() =>
-        checkModuleInputs(ir, { ...installationInputs, applications: [{ ...robot, clientSecret: "secret" }] })
-    ).toThrow(/Invalid module input/);
-    expect(() =>
-        checkModuleInputs(ir, {
-            ...installationInputs,
-            instances: [{ ...config, oauth: { ...config.oauth, token: "//secrets" } }],
-        })
-    ).toThrow(/Invalid module input/);
-    const app = crm(installationInputs);
+    expect(ir.types.map((type: { name: string }) => type.name)).toContain("Expression");
+    const grant = ir.imports.find((field: { name: string }) => field.name === "egress");
+    expect(grant.type.value.type.value.valueType.value.fields).toContainEqual(
+        expect.objectContaining({ name: "serviceInstance", type: s.objectReference("ServiceInstance").ir })
+    );
+    const fromForm = JSON.parse(JSON.stringify(input)) as typeof input;
+    expect(checkModuleInputs(ir, fromForm)).toEqual(input);
+    expect(() => checkModuleInputs(ir, installationInputs)).toThrow(/Missing module input manage/);
+    for (const invalid of [
+        { manage: true },
+        { useShared: { kind: "unknownPolicy" } },
+        { use: { kind: "eq", value: {} } },
+        { egress: { api: { ...input.egress.api, methods: ["INVALID"] } } },
+        { egress: { api: { ...input.egress.api, objectType: "WrongConnection" } } },
+        { egress: { api: { ...input.egress.api, clientSecret: "secret" } } },
+        { applications: [{ ...robot, clientSecret: "secret" }] },
+        { instances: [{ ...config, oauth: { ...config.oauth, token: "//secrets" } }] },
+    ])
+        expect(() => checkModuleInputs(ir, { ...input, ...invalid })).toThrow(/Invalid module input/);
+    const app = connectModule(fromForm);
+    expect(build(app.connections).id).toEqual(build(connectModule(input).connections).id);
     expect(app.callbackRouter.routes["/callback"]).toMatchObject({
         method: "GET",
         actionType: "completeAuthorization",
     });
-    const other = crm({
+    const other = connectModule({
+        ...options,
         serviceUser: "agent",
         instances: [{ ...config, instanceUrl: "https://another.example" }],
     });
@@ -95,7 +118,8 @@ test("only configured account types expose approval actions with their own slot 
             search: { objectType: "OAuthConnection", serviceInstance: service.id, pathPrefix: "/query" },
             lookup: { objectType: "ApiKeyConnection", serviceInstance: service.id, pathPrefix: "/lookup" },
         },
-    })(installationInputs);
+        ...installationInputs,
+    });
     type Model = typeof connections.ontology.Type;
     type Actions = Model["actionTypes"];
     expectTypeOf<Actions["setOAuthAccess"]["parameters"]>().toEqualTypeOf<{
@@ -110,11 +134,11 @@ test("only configured account types expose approval actions with their own slot 
 
     const fromConfig = (egress?: {
         submit: { objectType: "OAuthConnection"; serviceInstance: string; pathPrefix: string };
-    }) => connectModule({ ...options, egress })(installationInputs).connections.ontology;
+    }) => connectModule({ ...options, egress, ...installationInputs }).connections.ontology;
     type Dynamic = ReturnType<typeof fromConfig>["Type"]["actionTypes"];
     expectTypeOf<undefined>().toExtend<Dynamic["setOAuthAccess"]>();
 
-    const noSlots = connectModule(options)(installationInputs).connections.ontology;
+    const noSlots = connectModule({ ...options, ...installationInputs }).connections.ontology;
     expectTypeOf<typeof noSlots.Type.actionTypes>().not.toHaveProperty("setOAuthAccess");
     expectTypeOf<typeof noSlots.Type.actionTypes>().not.toHaveProperty("handleEgress");
     const names = (ir: OntologyIR) =>
@@ -154,7 +178,7 @@ const start = Effect.fnUntraced(function* (
     lostReply = false,
     beforeRefresh: Effect.Effect<void> = Effect.void
 ) {
-    const { connections } = connectModule(options)(installationInputs);
+    const { connections } = connectModule({ ...options, ...installationInputs });
     const graph = decodeGraph(encodeGraph(build(connections)));
     const requests: unknown[] = [];
     const loggedOut: string[] = [];
@@ -354,7 +378,7 @@ testHosted(
 );
 test("an install cannot carry a client secret even from an untyped caller", () => {
     const unsafe = { ...oauth, clientSecret: "bad" };
-    expect(() => connectModule(options)({ ...installationInputs, applications: [unsafe] })).toThrow(
+    expect(() => connectModule({ ...options, ...installationInputs, applications: [unsafe] })).toThrow(
         /Invalid module input/
     );
 });
@@ -396,7 +420,7 @@ for (const remove of [true, false])
         "a directory and Connect share an authority and check the installer on wake " +
             (remove ? "after removal" : "while active"),
         Effect.gen(function* () {
-            const { connections } = connectModule(options)(installationInputs);
+            const { connections } = connectModule({ ...options, ...installationInputs });
             const workspace = owned(compose({ id: "workspace", imports: { people, connections } }));
             let calls = 0;
             const host = yield* testHost(
@@ -560,21 +584,24 @@ test("a release rejects unconfigured protocols, bad origins and embedded secrets
                 egress: {
                     crm: { objectType: "ApiKeyConnection", serviceInstance: target.id },
                 },
-            })({ ...installationInputs, instances: [target] })
+                ...installationInputs,
+                instances: [target],
+            })
         ).toThrow();
     }
 });
 const crm = { serviceInstance: service.id, objectType: "ApiKeyConnection" } as const;
 test("a slot has a single destination, including after combination and release encoding", () => {
     expect(() =>
-        connectModule({ ...options, egress: { crm: { ...crm, serviceInstance: "unknown" } } })(
-            installationInputs
-        )
+        connectModule({
+            ...options,
+            egress: { crm: { ...crm, serviceInstance: "unknown" } },
+            ...installationInputs,
+        })
     ).toThrow(/Unknown service instance/);
     const mutable = { ...crm, pathPrefix: "/api" };
-    const declaration = connectModule({ ...options, egress: { crm: mutable } });
+    const { connections } = connectModule({ ...options, egress: { crm: mutable }, ...installationInputs });
     mutable.pathPrefix = "/";
-    const { connections } = declaration(installationInputs);
     const graph = decodeGraph(encodeGraph(build(connections)));
     expect(graph.nodes[graph.root]!.egress?.crm).toMatchObject({ pathPrefix: "/api", methods: ["GET"] });
     const another = implementation(
@@ -597,7 +624,8 @@ const accessDeployment = Effect.fnUntraced(function* () {
         ...options,
         useShared: eq(user(), literal("bob")),
         egress: { crm: { ...crm, pathPrefix: "/api", methods: ["GET"] } },
-    })(installationInputs);
+        ...installationInputs,
+    });
     const assembly = owned(
         compose({
             id: "directory",
@@ -709,7 +737,7 @@ testHosted(
     "a hosted HTTP request can renew its own token but a new login must be approved again",
     Effect.gen(function* () {
         const egress = { crm: { ...crm, objectType: "OAuthConnection" } } as const;
-        const { connections } = connectModule({ ...options, egress })(installationInputs);
+        const { connections } = connectModule({ ...options, egress, ...installationInputs });
         const graph = build(connections);
         const calls: string[] = [];
         let issued = 0;
@@ -819,7 +847,6 @@ testHosted(
                     methods: ["GET", "POST"],
                 },
             },
-        })({
             ...installationInputs,
             instances: [{ ...config, oauth: { ...config.oauth, authentication: "client_secret_post" } }],
         });

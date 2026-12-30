@@ -15,11 +15,10 @@ const { connections, callbackRouter } = connectModule({
         api: {
             objectType: "OAuthConnection",
             serviceInstance: "org",
-            pathPrefix: "/services/data",
+            pathPrefix: "/services/data/v65.0",
             methods: ["GET", "POST"],
         },
     },
-})({
     serviceUser: "issuer",
     instances: [
         {
@@ -58,7 +57,7 @@ const { connections, callbackRouter } = connectModule({
 // author a form. The installer approves a separate package for this slot.
 const crm = module({
     exports: { ontology: "crm" },
-    imports: { api: s.egressReference({ pathPrefix: "/services/data/v65.0", methods: ["GET", "POST"] }) },
+    imports: { api: s.egressReference() },
 });
 const connector = { id: s.string(), deployment: moduleReference(crm) };
 

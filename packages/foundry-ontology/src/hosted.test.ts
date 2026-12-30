@@ -42,7 +42,6 @@ const { connections } = connectModule({
             webSocket: true,
         },
     },
-})({
     serviceUser: "issuer",
     instances: [
         {

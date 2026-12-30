@@ -18,5 +18,5 @@ export default adapter(
                 maxConcurrentRequests: 1,
             });
         }),
-    { imports: { api: s.egressReference({ pathPrefix: "/services/data/v65.0", methods: ["GET", "POST"] }) } }
+    { imports: { api: s.egressReference() } }
 );

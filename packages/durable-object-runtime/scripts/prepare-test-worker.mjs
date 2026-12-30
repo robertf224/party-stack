@@ -63,7 +63,6 @@ const account = connectModule({
     egress: {
         userProfile: { objectType: "OAuthConnection", serviceInstance: "login", pathPrefix: "/profile" },
     },
-})({
     serviceUser: "issuer",
     instances: [
         {

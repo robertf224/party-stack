@@ -49,7 +49,6 @@ test("a fresh host with neither application package can run workflow and Connect
         manage: eq(user(), literal("alice")),
         useShared: eq(user(), literal("bob")),
         egress: { data: { objectType: "OAuthConnection", serviceInstance: "api", pathPrefix: "/records" } },
-    })({
         serviceUser: "issuer",
         instances: [
             {

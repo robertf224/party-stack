@@ -41,7 +41,6 @@ const { connections, activity: runHistory } = connectModule({
             methods: ["POST"],
         },
     },
-})({
     serviceUser: installer.user,
     instances: [
         {

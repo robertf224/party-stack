@@ -18,7 +18,6 @@ const upstream = connectModule({
             webSocket: true,
         },
     },
-})({
     serviceUser: "issuer",
     instances: [
         {

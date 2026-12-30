@@ -277,7 +277,6 @@ test("a mounted OAuth callback uses the signed-in owner's ordinary Connect actio
             const app = connectModule({
                 manage: eq(user(), literal("admin")),
                 use: literal(true),
-            })({
                 serviceUser: "admin",
                 instances: [
                     {
