@@ -11,6 +11,7 @@ it("a connection DO shares across RPCs, stops on last release and reopens the sa
     const b = namespace.getByName(address);
     const { connection, logins } = await a.boot();
     expect(logins).toBe(1);
+    expect(await b.read()).toEqual(["sample"]);
     expect((await a.status()).sockets).toBe(0);
     const first = await a.watch();
     const second = await b.watch();
@@ -35,7 +36,9 @@ it("a connection DO shares across RPCs, stops on last release and reopens the sa
     expect(await cold.boot()).toEqual({ connection, logins: 0 });
     const next = await cold.watch();
     expect(await cold.refresh(next)).toBe(true);
+    expect(await cold.read()).toEqual(["sample"]);
     await cold.revoke();
+    await expect(Promise.resolve(cold.read())).rejects.toThrow(/Resource not found/);
     await expect(Promise.resolve(cold.watch())).rejects.toThrow(/Resource not found/);
     expect(await cold.status()).toMatchObject({ registrations: 1, sockets: 1, listeners: 1 });
     expect(await cold.refresh(next)).toBe(false);

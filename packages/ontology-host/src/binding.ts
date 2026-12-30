@@ -13,6 +13,7 @@ export {
 import { contractId } from "@party-stack/ontology-storage/module";
 import { Effect, type Scope } from "effect";
 import { failure } from "./deployments.js";
+import type { AdapterResult } from "./adapterResult.js";
 import type { Deployment } from "./deployments.js";
 import type { BackendError, OntologyBackendService } from "@party-stack/ontology-backend";
 import type { OntologyDescription } from "@party-stack/ontology-backend/description";
@@ -94,17 +95,17 @@ export interface InstanceRequest extends Invocation {
     readonly partition: RuntimePartition["Service"];
 }
 /** Open only handles issued to this adapter or obtained from an authorized view. */
-export type AdapterRequest = InstanceRequest &
-    Omit<Effect.Success<ReturnType<typeof bindInvocation>>, "env"> & {
+export type AdapterRequest = InstanceRequest & { readonly dynamic?: true } & Omit<
+        Effect.Success<ReturnType<typeof bindInvocation>>,
+        "env"
+    > & {
         /** Only declared parameters and issued imports, after validation. */
         readonly env: Readonly<Record<string, unknown>>;
     };
 export interface BackendAdapter {
     readonly version: string;
     /** Supply the backend to which the module's own policy and exports will be applied. */
-    readonly open: (
-        request: AdapterRequest
-    ) => Effect.Effect<OntologyBackendService, BackendError, Scope.Scope>;
+    readonly open: (request: AdapterRequest) => Effect.Effect<AdapterResult, BackendError, Scope.Scope>;
 }
 /** Low-level adapters may need to open imports from an Effect callback.
  * Module functions receive the same references in env directly.

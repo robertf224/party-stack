@@ -29,6 +29,8 @@ export interface PlannedModule {
         | "replica"
         | "composed"
         | "parentObject";
+    readonly dynamic?: true;
+    readonly parameters?: ReleaseNode["parameters"];
     readonly adapter?:
         | { readonly name: string; readonly version: string }
         | { readonly artifact: string; readonly export: string };
@@ -116,6 +118,8 @@ export function describePlan(
             implementation: impl.kind === "upstream" ? impl.mode : impl.kind,
             ...(node.version && { version: node.version }),
             ...(adapter && { adapter }),
+            ...(impl.kind === "adapter" && impl.dynamic && { dynamic: true as const }),
+            ...(node.parameters && { parameters: node.parameters }),
             ...(node.egress && { egress: node.egress }),
             ...(impl.kind === "owned" && {
                 storage: impl.storage ?? "isolated",

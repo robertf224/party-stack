@@ -547,6 +547,44 @@ context borrow one active adapter. Sharing a service credential still keeps
 different local callers separate. The issuer rechecks access to the stored
 reference and its account on use, including on socket traffic.
 
+For a remote schema that differs between accounts, supply a stable local ID
+to `adapter` and return the same `{ definition, backend }` pair used by a
+replica. Discovery runs on first open and fixes the schema for this activation.
+
+```ts
+const foundry = adapter(
+    "foundry",
+    ({ env, egress, context }) =>
+        Effect.gen(function* () {
+            return yield* makeFoundryAdapter({
+                baseUrl: "https://stack.example",
+                ontologyId: env.ontologyId,
+                egress: yield* egress.open(env.api),
+                context,
+            });
+        }),
+    {
+        imports: {
+            api: egress({ pathPrefix: "/api", methods: ["GET", "POST"], webSocket: true }),
+            ontologyId: s.string(),
+        },
+    }
+);
+```
+
+Bind `foundry` behind a `s.ontologyReference("foundry")` field and create
+it with `instantiate(foundry, { api, ontologyId })`. Package this entry with
+`bundleDeployment`. The host validates the discovered definition and exposes
+it when opening the handle. A fixed contract can declare projections at
+installation. A discovered contract is available only after resolving its inputs.
+
+In a Dynamic Worker, overlapping watches of one instance share an adapter
+activation. The adapter can multiplex them on one socket. Each watch controls
+its own demand and cancellation. Registration times out after 30 seconds,
+with no timeout for a silent active watch. Closing the last scope releases the
+worker and the socket. Other requests run in fresh isolates. Each HTTP upload
+and response uses a byte stream capped by the executor's `maxBytes` limit.
+
 A property such as `egress: s.egressReference("saved")` declares a row-selected
 slot. Bind it on the module that owns the property, for example
 `provide(inventory, { saved: egress(origin + "/api") })`.

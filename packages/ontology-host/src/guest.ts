@@ -4,7 +4,9 @@ import { compileQuery, isTypedQuery } from "@party-stack/ontology-spec/query";
 export { guestAction } from "@party-stack/ontology-storage/module";
 import { Table } from "@party-stack/ontology-storage/tables";
 import { Effect, Scope, Stream, Schema } from "effect";
+import { backendFor, discover, type AdapterResult } from "./adapterResult.js";
 import { frame, encodeFrame, decodeFrame } from "./socketFrame.js";
+import { guestWatches, type WatchCommand } from "./watchGroup.js";
 import type { OntologyBackendService } from "@party-stack/ontology-backend";
 import type {
     EgressClient,
@@ -13,10 +15,11 @@ import type {
     EffectEgressSocket,
     EgressSocket,
     QueryDocument,
+    OntologyIR,
 } from "@party-stack/ontology-spec";
 
 type Values = Record<string, unknown>;
-type Callback = (message: string) => Promise<string | Response>;
+type Callback = (message: string, upload?: ReadableStream<Uint8Array>) => Promise<string | Response>;
 type Run = (...args: never[]) => unknown;
 const wire = Table.make<unknown>({ name: "ontology-worker" });
 const finish = (value: unknown) =>
@@ -47,11 +50,12 @@ function bridge(body: string, dispatch: Callback) {
         env: Values;
         context: Values;
         parentObject: unknown;
-        ontology: unknown;
+        ontology: OntologyIR;
         parameters: Values;
         operation:
+            | { kind: "discover" }
             | { kind: "watches"; documents: QueryDocument[] }
-            | { kind: "watch"; document: QueryDocument }
+            | { kind: "watch" }
             | { kind: "query"; document: QueryDocument; options?: Values }
             | { kind: "action"; invocation: Parameters<OntologyBackendService["applyAction"]>[0] }
             | { kind: "function"; name: string; parameters: Values };
@@ -79,6 +83,7 @@ function bridge(body: string, dispatch: Callback) {
         const connect = async (ref: unknown): Promise<EgressClient> => {
             const handle = await call<number>({ kind: "egress", port, ...locate(ref) });
             return {
+                check: () => call<void>({ kind: "check", handle }),
                 webSocket: async (path: string): Promise<EgressSocket> => {
                     const socket = await call<number>({ kind: "socket", handle, path });
                     return {
@@ -91,18 +96,17 @@ function bridge(body: string, dispatch: Callback) {
                     };
                 },
                 fetch: async (path: string, init?: EgressRequest) => {
-                    if (init?.body !== undefined && init.body !== null && typeof init.body !== "string")
-                        throw new Error("Expected a text request body.");
                     if (init?.signal?.aborted) throw new Error("Aborted.");
+                    const payload = new Response(init?.body, { headers: init?.headers });
                     const response = await dispatch(
                         wire.encode({
                             kind: "fetch",
                             handle,
                             path,
                             method: init?.method ?? "GET",
-                            headers: Object.fromEntries(new Headers(init?.headers)),
-                            body: init?.body ?? null,
-                        })
+                            headers: Object.fromEntries(payload.headers),
+                        }),
+                        payload.body ?? undefined
                     );
                     if (typeof response === "string") throw new Error("Expected an HTTP response.");
                     return response;
@@ -116,6 +120,7 @@ function bridge(body: string, dispatch: Callback) {
                     Effect.tryPromise(async () => {
                         const client = await connect(ref);
                         return {
+                            check: Effect.tryPromise(() => client.check()),
                             webSocket: (path: string) =>
                                 Effect.acquireRelease(
                                     Effect.tryPromise(() => client.webSocket(path)),
@@ -150,6 +155,7 @@ function bridge(body: string, dispatch: Callback) {
         parameters,
         operation,
         fn: { ...base, ontology: { ...root, context, effect: asEffect(root) } },
+        next: Effect.tryPromise(() => call<WatchCommand>({ kind: "nextWatch" })),
         adapter: { ...base, ontology, open: asEffect(root).open, egress: root.effect.egress },
     };
 }
@@ -172,13 +178,14 @@ export function guestFunction(handler: Run) {
 export function guestAdapter(handler: Run) {
     return (input: string, port: Callback) => {
         const { operation, adapter } = bridge(input, port);
-        const create = handler as (
-            api: unknown
-        ) => Effect.Effect<OntologyBackendService, unknown, Scope.Scope>;
+        const create = handler as (api: unknown) => Effect.Effect<AdapterResult, unknown, Scope.Scope>;
         return Effect.runPromise(
             Effect.scoped(
                 Effect.gen(function* () {
-                    const backend = yield* create(adapter);
+                    const source = yield* create(adapter);
+                    if (operation.kind === "discover")
+                        return wire.encode(yield* discover(source, adapter.ontology.id!));
+                    const backend = yield* backendFor(source, adapter.ontology);
                     switch (operation.kind) {
                         case "watches":
                             // Probe only. Acquiring the registration is a separate scoped effect.
@@ -224,23 +231,14 @@ export function guestAdapterStream(handler: Run) {
     return (input: string, port: Callback) =>
         outbound(
             Effect.gen(function* () {
-                const { operation, adapter } = bridge(input, port);
-                const backend = yield* (
-                    handler as (api: unknown) => Effect.Effect<OntologyBackendService, unknown, Scope.Scope>
+                const { operation, adapter, next } = bridge(input, port);
+                const result = yield* (
+                    handler as (api: unknown) => Effect.Effect<AdapterResult, unknown, Scope.Scope>
                 )(adapter);
+                const backend = yield* backendFor(result, adapter.ontology);
                 if (operation.kind === "function" && backend.streamFunction)
                     return backend.streamFunction(operation.name, operation.parameters);
-                if (operation.kind === "watch") {
-                    const acquire = backend.watch?.(operation.document);
-                    if (!acquire) return Stream.make("unsupported");
-                    const events = yield* acquire;
-                    // Registration is complete before yielding readiness. Raw upstream
-                    // rows never become the host's query result or enter its cache.
-                    return Stream.concat(
-                        Stream.make("ready"),
-                        events.pipe(Stream.map((event) => (event === "reset" ? "reset" : "invalidate")))
-                    );
-                }
+                if (operation.kind === "watch") return guestWatches(backend, next);
                 return yield* Effect.fail(new Error("Unsupported adapter stream."));
             })
         );

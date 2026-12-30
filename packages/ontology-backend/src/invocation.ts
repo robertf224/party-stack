@@ -301,6 +301,7 @@ const prepare = (
                         run(
                             Effect.map(connect(ref), (remote) =>
                                 Object.freeze({
+                                    check: () => run(remote.check),
                                     fetch: (path: string, options?: EgressRequest) =>
                                         run(remote.fetch(path, options)),
                                     webSocket: (path: string) =>

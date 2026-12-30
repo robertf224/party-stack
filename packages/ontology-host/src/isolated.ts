@@ -5,7 +5,7 @@ import {
     queryHandler,
     watchObjects,
 } from "@party-stack/ontology-backend";
-import { acquireWatch, objectDocument } from "@party-stack/ontology-backend/query";
+import { objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { egressMethods } from "@party-stack/ontology-spec";
 import {
@@ -17,8 +17,10 @@ import { wasmLibrary } from "@party-stack/ontology-storage/module";
 import { Table } from "@party-stack/ontology-storage/tables";
 import { ExecutionError, type Executor, type Executable } from "@party-stack/runtime";
 import { Effect, Schema, Scope, Stream, Exit } from "effect";
+import { checkedDefinition } from "./adapterResult.js";
 import { failure, identity } from "./deployments.js";
 import { frame, encodeFrame, decodeFrame } from "./socketFrame.js";
+import { watchGroup, type WatchCommand } from "./watchGroup.js";
 import type { AdapterRequest, BackendAdapter, OntologyView } from "./binding.js";
 import type { OntologyBackendService } from "@party-stack/ontology-backend";
 import type { FunctionResolvers } from "@party-stack/ontology-backend/owned";
@@ -58,6 +60,8 @@ const wire = Table.make<unknown>({ name: "ontology-worker" });
 const fields = Schema.Record(Schema.String, Schema.Unknown);
 const port = Schema.Int;
 const message = Schema.Union([
+    Schema.Struct({ kind: Schema.Literal("nextWatch") }),
+    Schema.Struct({ kind: Schema.Literal("check"), handle: port }),
     Schema.Struct({ kind: Schema.Literal("socket"), handle: port, path: Schema.String }),
     Schema.Struct({ kind: Schema.Literal("send"), socket: port, data: frame }),
     Schema.Struct({ kind: Schema.Literal("receive"), socket: port }),
@@ -86,7 +90,6 @@ const message = Schema.Union([
         path: Schema.String,
         method: Schema.Literals(egressMethods),
         headers: Schema.Record(Schema.String, Schema.String),
-        body: Schema.NullOr(Schema.String),
     }),
 ]);
 const denied = () => new ExecutionError({ reason: "Denied" });
@@ -101,9 +104,17 @@ const adapt = (
 
 // A guest can only address imports actually granted to this invocation.
 // Each subsequent query and dispatch still runs through the original host view.
-const dispatchFor = (env: Context["env"], root: View, scope: Scope.Scope) => {
+const dispatchFor = (
+    env: Context["env"],
+    root: View,
+    scope: Scope.Scope,
+    next?: Effect.Effect<WatchCommand>
+) => {
     const views: View[] = [root];
     const remotes: Remote[] = [];
+    // A long-lived adapter can reopen the same import for each logical watch.
+    // Reuse only installation slots. Dynamic references carry their own grant.
+    const slots = new Map<string, number>();
     // Handles are local to this invocation and never reused. Closing a socket
     // releases its native transport even if the owning stream stays open.
     const sockets = new Map<number, { peer: EffectEgressSocket; lifetime: Scope.Closeable }>();
@@ -123,11 +134,13 @@ const dispatchFor = (env: Context["env"], root: View, scope: Scope.Scope) => {
                 )
             );
         });
-    const execute = Effect.fnUntraced(function* (input: string) {
+    const execute = Effect.fnUntraced(function* (input: string, body?: ReadableStream<Uint8Array>) {
         const request = yield* Effect.try({
             try: () => Schema.decodeUnknownSync(message)(wire.decode(input)),
             catch: denied,
         });
+        if (body && request.kind !== "fetch") return yield* denied();
+        if (request.kind === "nextWatch") return yield* next ?? Effect.fail(denied());
         if (request.kind === "socket") {
             const remote = remotes[request.handle];
             if (!remote) return yield* denied();
@@ -155,10 +168,15 @@ const dispatchFor = (env: Context["env"], root: View, scope: Scope.Scope) => {
             const data = yield* opened.peer.receive();
             return data === null ? null : encodeFrame(data);
         }
+        if (request.kind === "check") {
+            const remote = remotes[request.handle];
+            if (!remote) return yield* denied();
+            return yield* remote.check;
+        }
         if (request.kind === "fetch") {
             const remote = remotes[request.handle];
             if (!remote) return yield* denied();
-            const { method, headers, body, path } = request;
+            const { method, headers, path } = request;
             return yield* remote.fetch(path, { method, headers, body });
         }
         const view = views[request.port];
@@ -180,10 +198,18 @@ const dispatchFor = (env: Context["env"], root: View, scope: Scope.Scope) => {
             return views.push(yield* retain(view.open(handle))) - 1;
         }
         if (!("egress" in handle) || !view.egress) return yield* denied();
-        return remotes.push(yield* retain(view.egress.open(handle))) - 1;
+        const known = slot === undefined ? undefined : slots.get(slot);
+        if (known !== undefined) {
+            yield* remotes[known]!.check;
+            return known;
+        }
+        const remote = yield* retain(view.egress.open(handle));
+        const index = remotes.push(remote) - 1;
+        if (slot !== undefined) slots.set(slot, index);
+        return index;
     });
-    return (input: string) =>
-        execute(input).pipe(
+    return (input: string, body?: ReadableStream<Uint8Array>) =>
+        execute(input, body).pipe(
             Scope.provide(scope),
             Effect.flatMap((value) =>
                 Effect.try({
@@ -208,13 +234,14 @@ function workerEntry(executor: Executor, code: Executable) {
     const prepare = Effect.fnUntraced(function* (
         client: View,
         { context, parentObject, env }: Context,
-        params: Values
+        params: Values,
+        next?: Effect.Effect<WatchCommand>
     ) {
         const input = yield* Effect.try({
             try: () => wire.encode({ context, parentObject, env, ...params }),
             catch: invalid,
         });
-        return { input, dispatch: dispatchFor(env, client, yield* Effect.scope) };
+        return { input, dispatch: dispatchFor(env, client, yield* Effect.scope, next) };
     });
     const decode = (output: string) => Effect.try({ try: () => wire.decode(output), catch: invalid });
     const invoke = (...args: Parameters<typeof prepare>) =>
@@ -236,10 +263,15 @@ function workerEntry(executor: Executor, code: Executable) {
             )
         );
     const adapter: BackendAdapter["open"] = (request: AdapterRequest) => {
-        const run = (operation: Values) =>
-            invoke(adapt(request), request, { ontology: request.ontology, operation });
         return Effect.gen(function* () {
-            const types = request.ontology.objectTypes;
+            const ontology = request.dynamic
+                ? yield* invoke(adapt(request), request, {
+                      ontology: request.ontology,
+                      operation: { kind: "discover" },
+                  }).pipe(Effect.flatMap((ir) => checkedDefinition(ir, request.ontology.id!)))
+                : request.ontology;
+            const run = (operation: Values) => invoke(adapt(request), request, { ontology, operation });
+            const types = ontology.objectTypes;
             const documents = types.map((type) => objectDocument(objectSubset(type.name)));
             const supported = documents.length
                 ? yield* run({ kind: "watches", documents }).pipe(
@@ -251,34 +283,20 @@ function workerEntry(executor: Executor, code: Executable) {
             const observed = new Map(
                 types.flatMap(({ name }, i) => (supported[i] ? [[name, documents[i]!] as const] : []))
             );
-            return {
-                // Probe and register the exact same type-wide document. A provider can
-                // invalidate a projection without sending its raw rows to another caller.
-                watch: observed.size
+            const start = observed.size
+                ? yield* watchGroup((next) =>
+                      stream(adapt(request), request, { ontology, operation: { kind: "watch" } }, next)
+                  )
+                : undefined;
+            const backend = {
+                watch: start
                     ? watchObjects((selection) => {
                           const document = observed.get(selection.from.source.objectType);
-                          if (!document) return;
-                          const events = stream(adapt(request), request, {
-                              ontology: request.ontology,
-                              operation: { kind: "watch", document },
-                          });
-                          return acquireWatch(events, "ready", "isolated.watch").pipe(
-                              Effect.map((rest) =>
-                                  rest.pipe(
-                                      Stream.mapEffect((event) =>
-                                          event === "reset"
-                                              ? Effect.succeed("reset" as const)
-                                              : event === "invalidate"
-                                                ? Effect.void
-                                                : Effect.fail(invalid())
-                                      )
-                                  )
-                              )
-                          );
+                          return document && start(document);
                       })
                     : undefined,
                 sourceId: identity(["adapter", request.partition, request.node, request.deployment.release]),
-                name: request.ontology.id ?? "adapter",
+                name: ontology.id ?? "adapter",
                 supportsIdempotency: false,
                 query: queryHandler(
                     (document, options) =>
@@ -298,7 +316,7 @@ function workerEntry(executor: Executor, code: Executable) {
                         : run({ kind: "function", name, parameters }),
                 streamFunction: (name, parameters) =>
                     stream(adapt(request), request, {
-                        ontology: request.ontology,
+                        ontology,
                         operation: { kind: "function", name, parameters },
                     }),
                 applyAction: (invocation) =>
@@ -310,6 +328,9 @@ function workerEntry(executor: Executor, code: Executable) {
                               Effect.filterOrFail((receipt) => receipt.operationId === invocation.id, invalid)
                           ),
             } satisfies OntologyBackendService;
+            return request.dynamic
+                ? { definition: { kind: "static" as const, ir: ontology }, backend }
+                : backend;
         });
     };
     return {

@@ -97,18 +97,14 @@ class Peer extends EventTarget {
     }
 }
 
-const shape = s.ontology({
-    id: "foundry",
-    objectTypes: {
-        Task: s.objectType({ primaryKey: "id", properties: { id: s.string() } }),
-        Team: s.objectType({ primaryKey: "id", properties: { id: s.string() } }),
+// Installation approves a connector. Each published reference chooses an
+// account and ontology, whose schema the adapter can discover only on open.
+const remote = adapter("foundry", "foundry", {
+    imports: {
+        api: egress({ pathPrefix: "/api", methods: ["GET", "POST"], webSocket: true }),
+        ontologyId: s.string(),
     },
 });
-const remote = adapter(shape, "foundry", {
-    imports: { api: egress({ pathPrefix: "/api", methods: ["GET", "POST"], webSocket: true }) },
-});
-// A workspace address points to one Connect account. Installing a connector
-// pins the contract. Publishing a connection only stores the reference.
 const directory = s.ontology({
     id: "directory",
     user: s.optional(s.string()),
@@ -120,9 +116,9 @@ const directory = s.ontology({
     },
     actionTypes: ({ createObject }) => ({
         publish: s.actionType({
-            parameters: { account: s.string(), api: s.egressReference("api") },
-            program: ({ account, api }) => [
-                createObject("Source", { account, data: instantiate(remote, { api }) }),
+            parameters: { account: s.string(), api: s.egressReference("api"), ontologyId: s.string() },
+            program: ({ account, api, ontologyId }) => [
+                createObject("Source", { account, data: instantiate(remote, { api, ontologyId }) }),
             ],
         }),
     }),
@@ -181,15 +177,16 @@ const fixture = Effect.fnUntraced(function* (types: readonly (typeof task)[] = [
         providers: [
             adapterProvider("foundry", {
                 version: "1",
-                open: Effect.fnUntraced(function* ({ env, egress, ontology, principal }) {
+                open: Effect.fnUntraced(function* ({ env, egress, principal }) {
                     const client = yield* egress.open(env.api as EgressReference);
                     opens.push(String(principal.user));
-                    return yield* (yield* makeFoundryAdapter({
+                    return yield* makeFoundryAdapter({
                         baseUrl,
-                        ontologyId,
+                        ontologyId: String(env.ontologyId),
                         egress: client,
                         context: principal,
-                    })).backend(ontology);
+                        select: { ...select, objectTypeNames: types.map((t) => t.apiName) },
+                    });
                 }),
             }),
         ],
@@ -550,7 +547,7 @@ const publish = Effect.fnUntraced(function* (
     yield* workspace.backend.applyAction({
         name: "publish",
         id: "publish-" + account,
-        parameters: { account, api: credential.ref },
+        parameters: { account, api: credential.ref, ontologyId },
     });
     const sources = compileQuery(
         queryBuilder<typeof directory.Type>()
@@ -582,7 +579,7 @@ test("an ontology reference opens a hosted adapter that multiplexes two object t
                 displayName: "Team",
                 pluralDisplayName: "Teams",
             };
-            const { binding: root, enroll, peers, requests, opens } = yield* fixture([task, team]);
+            const { binding: root, enroll, peers, requests, opens, metadata } = yield* fixture([task, team]);
             const alice = yield* enroll("alice", "a");
             const workspace = yield* root.get({ user: "alice" });
             const denied = yield* root.get({ user: "ben" });
@@ -590,7 +587,7 @@ test("an ontology reference opens a hosted adapter that multiplexes two object t
                 denied.backend.applyAction({
                     id: crypto.randomUUID(),
                     name: "publish",
-                    parameters: { account: "forged", api },
+                    parameters: { account: "forged", api, ontologyId },
                 });
             expect(yield* Effect.isFailure(attempt({ egress: "api" }))).toBe(true);
             expect(yield* Effect.isFailure(attempt(alice.ref))).toBe(true);
@@ -607,6 +604,11 @@ test("an ontology reference opens a hosted adapter that multiplexes two object t
                 { concurrency: 2 }
             );
             expect(opens).toEqual(["alice"]);
+            expect(a.ir.objectTypes.map((o) => o.name).sort()).toEqual(["Task", "Team"]);
+            expect(a.ir.id).toBe("foundry");
+            // One object type batch and one link batch across both opens.
+            expect(metadata).toHaveLength(2);
+            expect(metadata).toEqual(expect.arrayContaining([false, true]));
             expect(peers).toHaveLength(0);
             const watch = (type: string) => objectDocument(objectSubset(type));
             yield* Scope.provide(a.backend.watch!(watch("Task"))!, first);

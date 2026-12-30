@@ -2,7 +2,8 @@ import { CurrentUser } from "@party-stack/ontology-backend/policy";
 import { objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { makeHost } from "@party-stack/ontology-host";
-import { egress } from "@party-stack/ontology-spec";
+import { egress, type OntologyReference } from "@party-stack/ontology-spec";
+import { field, sub, selectField } from "@party-stack/ontology-spec/query/ir";
 import { nodeContract, decodeGraph } from "@party-stack/ontology-storage/module";
 import { MemoryRuntime, Platform } from "@party-stack/runtime";
 import { env } from "cloudflare:workers";
@@ -11,6 +12,7 @@ import { expect, it } from "vite-plus/test";
 import { workerExecutor } from "../src/executor.js";
 import { workerWebSocket } from "../src/webSocket.js";
 import account from "../temp/account.graph?raw";
+import catalog from "../temp/catalog.graph?raw";
 import directory from "../temp/directory.graph?raw";
 import source from "../temp/isolated.graph?raw";
 
@@ -144,12 +146,26 @@ it("isolated adapters scope registration, invalidate without exposing raw events
                         const stream = yield* watch!;
                         expect(requests).toEqual(["/watch/start"]);
                         expect(opened).toEqual(["https://external.example/watch/stream"]);
+                        // A second type borrows the same guest and socket. It can
+                        // progress before the first listener has issued a pull.
+                        yield* Effect.scoped(
+                            Effect.gen(function* () {
+                                const other = yield* view.backend.watch!(
+                                    objectDocument(objectSubset("Team"))
+                                )!;
+                                expect(yield* other.pipe(Stream.take(2), Stream.runCollect)).toEqual([
+                                    undefined,
+                                    undefined,
+                                ]);
+                                expect(opened).toHaveLength(1);
+                            })
+                        );
                         expect(yield* stream.pipe(Stream.take(41), Stream.runCollect)).toEqual(
                             Array(41).fill(undefined)
                         );
                     })
                 );
-                expect(requests).toEqual(["/watch/start", "/watch/event"]);
+                expect(requests).toEqual(["/watch/start", "/watch/event", "/watch/event"]);
                 expect(yield* Stream.runCollect(view.backend.streamFunction!("events", {}))).toEqual([
                     "alice",
                     "tail",
@@ -251,6 +267,74 @@ it("Connect logs in and signs requests in an isolated worker with only the insta
         ).pipe(
             Effect.provide(
                 Platform.layer(MemoryRuntime.layer, {
+                    executor: workerExecutor({ loader: env.LOADER, compatibilityDate: "2026-08-27" }),
+                })
+            )
+        )
+    );
+}, 30000);
+
+it("a packaged connector discovers a customer's definition over a runtime-bound grant", async () => {
+    const calls: string[] = [];
+    await Effect.runPromise(
+        Effect.gen(function* () {
+            const graph = decodeGraph(catalog);
+            const host = yield* makeHost();
+            const plan = yield* host.plan("catalog", graph);
+            expect(plan.nodes.find((n) => n.dynamic)?.parameters?.imports.map((f) => f.name)).toEqual([
+                "api",
+                "version",
+            ]);
+            yield* host.deploy(plan);
+            const app = yield* (yield* host.bind("catalog", nodeContract(graph).ontology)).get({
+                user: "alice",
+            });
+            yield* app.backend.applyAction({
+                id: "key",
+                name: "enroll",
+                parameters: { id: "account", api: { egress: "network" } },
+            });
+            yield* app.backend.applyAction({
+                id: "data",
+                name: "attach",
+                parameters: { account: "account", version: "v2" },
+            });
+            const result = yield* app.backend.query({
+                select: [
+                    sub("all", {
+                        from: { source: { objectType: "Source" }, binding: "s" },
+                        select: [selectField("data", field("s", "data"))],
+                    }),
+                ],
+            });
+            const ref = (result.all as { data: OntologyReference }[])[0]!.data;
+            expect(calls).toEqual([]);
+            const first = yield* app.open(ref);
+            const second = yield* app.open(ref);
+            expect(first.ir.objectTypes.map((o) => o.name)).toEqual(["Person"]);
+            expect((yield* second.backend.query(objectSubset("Person"))).rows[0]?.key).toBe("ok");
+            expect(calls).toEqual(["/data/v2/type", "/data/v2/items"]);
+            yield* app.backend.applyAction({
+                id: "remove",
+                name: "revoke",
+                parameters: { account: "account" },
+            });
+            expect(yield* Effect.isFailure(first.backend.query(objectSubset("Person")))).toBe(true);
+            expect(calls).toHaveLength(2);
+        }).pipe(
+            Effect.scoped,
+            Effect.provide(
+                Platform.layer(MemoryRuntime.layer, {
+                    egress: {
+                        version: "1",
+                        allow: ["https://remote.example"],
+                        fetch: (req) =>
+                            Effect.sync(() => {
+                                const path = new URL(req.url).pathname;
+                                calls.push(path);
+                                return new Response(path.endsWith("/type") ? "Person" : "ok");
+                            }),
+                    },
                     executor: workerExecutor({ loader: env.LOADER, compatibilityDate: "2026-08-27" }),
                 })
             )

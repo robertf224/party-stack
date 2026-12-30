@@ -68,13 +68,20 @@ const catalog = s.ontology({
     }),
 });
 const origin = "https://directory.example";
-const graph = (mode: string) => {
+const graph = (mode: string, dynamic = false) => {
+    const source = dynamic
+        ? adapter("directory", "people", { imports: resources.data.parameters })
+        : resources.data;
+
     const target =
         mode === "direct"
-            ? resources.data
-            : provide((mode === "proxy" ? proxy : mode === "replica" ? replica : cachedProxy)(remote), {
-                  upstream: resources.data,
-              });
+            ? source
+            : provide(
+                  (mode === "proxy" ? proxy : mode === "replica" ? replica : cachedProxy)(source.ontology),
+                  {
+                      upstream: source,
+                  }
+              );
     return decodeGraph(
         encodeGraph(
             build(
@@ -105,108 +112,120 @@ const selection = {
     ],
 };
 const installer = session("admin");
-for (const mode of ["direct", "proxy", "cachedProxy", "replica"])
-    it.live(
-        "an instance keeps its inputs and current grant across callers, scopes and revocation (" + mode + ")",
-        () =>
-            Effect.gen(function* () {
-                const accesses: string[] = [];
-                const opens: string[] = [];
-                const requests: string[] = [];
-                const host = yield* authenticatedHost({
-                    providers: [
-                        adapterProvider("people", {
-                            version: "1",
-                            open: ({ env, partition, ontology, principal, egress }) =>
-                                Effect.gen(function* () {
-                                    opens.push(String(principal.user));
-                                    expect(Object.keys(env).sort()).toEqual(["api", "version"]);
-                                    expect(env.version).toBe("v42");
-                                    expect(env.api).toEqual({ egress: "api" });
-                                    const client = yield* egress.open(env.api as EgressReference);
-                                    expect(yield* Effect.isFailure(client.fetch("/private"))).toBe(true);
-                                    expect(
-                                        yield* Effect.isFailure(client.fetch("/people", { method: "POST" }))
-                                    ).toBe(true);
-                                    return makeOntologyBackend({
-                                        ir: ontology,
-                                        name: "directory",
-                                        sourceId: partition.namespace,
-                                        action: () => undefined,
-                                        executeFunction: () => Effect.die("Unexpected function"),
-                                        scan: () =>
-                                            Effect.gen(function* () {
-                                                accesses.push(String(principal.user));
-                                                const response = yield* client.fetch(
-                                                    "/people/" + String(env.version)
-                                                );
-                                                expect(response.status).toBe(200);
-                                                return {
-                                                    rows: [
-                                                        {
-                                                            key: "1",
-                                                            value: { id: "1", name: principal.user },
-                                                        },
-                                                    ],
-                                                    complete: true,
-                                                };
-                                            }),
-                                    });
-                                }),
-                        }),
-                    ],
-                }).pipe(
-                    Effect.provideService(Platform, {
-                        ...(yield* Platform),
-                        egress: {
-                            allow: [origin],
-                            version: "1",
-                            fetch: (req) =>
-                                Effect.sync(() => {
-                                    requests.push(req.url);
-                                    return new Response("ok");
-                                }),
-                        },
-                    })
-                );
-                yield* host.deploy("directory", graph(mode), installer);
-                const parent = yield* host.bind("directory", catalog);
-                const alice = yield* parent.get({ user: "alice" });
-                yield* alice.backend.applyAction(connect);
-                yield* alice.backend.applyAction(attach);
-                yield* alice.backend.applyAction(attach);
-                expect(opens).toEqual([]);
-                const sources = yield* alice.backend.query(selection);
-                expect(sources.rows).toHaveLength(1);
-                expect(JSON.stringify(sources)).not.toMatch(/private-account|directoryApi|v42/);
-                const ref = (sources.rows as { data: OntologyReference }[])[0]!.data;
-                expect(yield* Effect.isFailure(alice.open({ ...ref, id: "forged" }))).toBe(true);
-                const first = yield* Scope.make();
-                const one = yield* Scope.provide(alice.open(ref), first);
-                const people = objectSubset("Person");
-                expect((yield* one.backend.query(people)).rows[0]?.value.name).toBe("alice");
-                const two = yield* alice.open(ref);
-                yield* Scope.close(first, Exit.void);
-                expect(yield* Effect.isFailure(one.backend.query(people))).toBe(true);
-                expect((yield* two.backend.query(people)).rows[0]?.value.name).toBe("alice");
-                const other = yield* (yield* parent.get({ user: "bob" })).open(ref);
-                expect((yield* other.backend.query(people)).rows[0]?.value.name).toBe("bob");
-                expect(opens).toEqual(["alice", "bob"]);
-                expect(accesses).toContain("alice");
-                expect(accesses).toContain("bob");
-                expect(new Set(requests)).toEqual(new Set([origin + "/people/v42"]));
-                yield* alice.backend.applyAction({
-                    name: "remove",
-                    id: "revoke",
-                    parameters: { account: "private-account" },
-                });
-                const count = requests.length;
-                for (const view of [two, other])
-                    expect(yield* Effect.isFailure(view.backend.query(people))).toBe(true);
-                expect(yield* Effect.isFailure(alice.open(ref))).toBe(true);
-                expect(requests.length).toBe(count);
-            }).pipe(Effect.scoped, Effect.provide(Platform.layer(MemoryRuntime.layer)))
-    );
+for (const dynamic of [false, true])
+    for (const mode of ["direct", "proxy", "cachedProxy", "replica"])
+        it.live(
+            "an instance keeps its inputs and current grant across callers, scopes and revocation (" +
+                mode +
+                ", " +
+                (dynamic ? "dynamic" : "fixed") +
+                ")",
+            () =>
+                Effect.gen(function* () {
+                    const accesses: string[] = [];
+                    const opens: string[] = [];
+                    const requests: string[] = [];
+                    const host = yield* authenticatedHost({
+                        providers: [
+                            adapterProvider("people", {
+                                version: "1",
+                                open: ({ env, partition, ontology, principal, egress }) =>
+                                    Effect.gen(function* () {
+                                        opens.push(String(principal.user));
+                                        expect(Object.keys(env).sort()).toEqual(["api", "version"]);
+                                        expect(env.version).toBe("v42");
+                                        expect(env.api).toEqual({ egress: "api" });
+                                        const client = yield* egress.open(env.api as EgressReference);
+                                        expect(yield* Effect.isFailure(client.fetch("/private"))).toBe(true);
+                                        expect(
+                                            yield* Effect.isFailure(
+                                                client.fetch("/people", { method: "POST" })
+                                            )
+                                        ).toBe(true);
+                                        const backend = makeOntologyBackend({
+                                            ir: dynamic ? remote : ontology,
+                                            name: "directory",
+                                            sourceId: partition.namespace,
+                                            action: () => undefined,
+                                            executeFunction: () => Effect.die("Unexpected function"),
+                                            scan: () =>
+                                                Effect.gen(function* () {
+                                                    accesses.push(String(principal.user));
+                                                    const response = yield* client.fetch(
+                                                        "/people/" + String(env.version)
+                                                    );
+                                                    expect(response.status).toBe(200);
+                                                    return {
+                                                        rows: [
+                                                            {
+                                                                key: "1",
+                                                                value: { id: "1", name: principal.user },
+                                                            },
+                                                        ],
+                                                        complete: true,
+                                                    };
+                                                }),
+                                        });
+                                        return dynamic
+                                            ? { definition: { kind: "static" as const, ir: remote }, backend }
+                                            : backend;
+                                    }),
+                            }),
+                        ],
+                    }).pipe(
+                        Effect.provideService(Platform, {
+                            ...(yield* Platform),
+                            egress: {
+                                allow: [origin],
+                                version: "1",
+                                fetch: (req) =>
+                                    Effect.sync(() => {
+                                        requests.push(req.url);
+                                        return new Response("ok");
+                                    }),
+                            },
+                        })
+                    );
+                    yield* host.deploy("directory", graph(mode, dynamic), installer);
+                    const parent = yield* host.bind("directory", catalog);
+                    const alice = yield* parent.get({ user: "alice" });
+                    yield* alice.backend.applyAction(connect);
+                    yield* alice.backend.applyAction(attach);
+                    yield* alice.backend.applyAction(attach);
+                    expect(opens).toEqual([]);
+                    const sources = yield* alice.backend.query(selection);
+                    expect(sources.rows).toHaveLength(1);
+                    expect(JSON.stringify(sources)).not.toMatch(/private-account|directoryApi|v42/);
+                    const ref = (sources.rows as { data: OntologyReference }[])[0]!.data;
+                    expect(yield* Effect.isFailure(alice.open({ ...ref, id: "forged" }))).toBe(true);
+                    const first = yield* Scope.make();
+                    const one = yield* Scope.provide(alice.open(ref), first);
+                    expect(one.ir.objectTypes.map((t) => t.name)).toEqual(["Person"]);
+                    expect(one.context.user).toBe("alice");
+                    const people = objectSubset("Person");
+                    expect((yield* one.backend.query(people)).rows[0]?.value.name).toBe("alice");
+                    const two = yield* alice.open(ref);
+                    yield* Scope.close(first, Exit.void);
+                    expect(yield* Effect.isFailure(one.backend.query(people))).toBe(true);
+                    expect((yield* two.backend.query(people)).rows[0]?.value.name).toBe("alice");
+                    const other = yield* (yield* parent.get({ user: "bob" })).open(ref);
+                    expect((yield* other.backend.query(people)).rows[0]?.value.name).toBe("bob");
+                    expect(opens).toEqual(["alice", "bob"]);
+                    expect(accesses).toContain("alice");
+                    expect(accesses).toContain("bob");
+                    expect(new Set(requests)).toEqual(new Set([origin + "/people/v42"]));
+                    yield* alice.backend.applyAction({
+                        name: "remove",
+                        id: "revoke",
+                        parameters: { account: "private-account" },
+                    });
+                    const count = requests.length;
+                    for (const view of [two, other])
+                        expect(yield* Effect.isFailure(view.backend.query(people))).toBe(true);
+                    expect(yield* Effect.isFailure(alice.open(ref))).toBe(true);
+                    expect(requests.length).toBe(count);
+                }).pipe(Effect.scoped, Effect.provide(Platform.layer(MemoryRuntime.layer)))
+        );
 
 it("rejects unbound instance inputs at a fixed root", () => {
     expect(() => build(resources.data)).toThrow(/referenced adapter/);

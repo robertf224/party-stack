@@ -219,3 +219,38 @@ it("releases an unread RPC response on return and on early stream close", async 
     ).toEqual(["200"]);
     expect(cancelled).toBe(2);
 });
+
+it("dispatch accepts streamed binary bodies and limits the entire upload", async () => {
+    const code = {
+        kind: "javascript",
+        source: `export async function upload(input, send) {
+            const body = new ReadableStream({
+                type:"bytes",
+                start(out) {
+                    out.enqueue(Uint8Array.of(0,255));
+                    out.enqueue(Uint8Array.of(128,42));
+                    out.close();
+                }
+            });
+            return await send(input, body);
+        }`,
+    } as const;
+    const post = (maxBytes: number) =>
+        run(
+            workerExecutor({ loader: env.LOADER, compatibilityDate: "2026-08-27", maxBytes }).invoke(
+                code,
+                "upload",
+                "ok",
+                (name, body) =>
+                    Effect.tryPromise({
+                        try: async () => {
+                            const bytes = new Uint8Array(await new Response(body).arrayBuffer());
+                            return bytes.join() === "0,255,128,42" ? name : "no";
+                        },
+                        catch: () => new ExecutionError({ reason: "Denied" }),
+                    })
+            )
+        );
+    expect(await post(4)).toBe("ok");
+    await expect(post(3)).rejects.toMatchObject({ reason: "Failed" });
+});

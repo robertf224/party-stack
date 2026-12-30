@@ -68,10 +68,13 @@ export interface EgressSocket {
     close(): Promise<void>;
 }
 export interface EffectEgressClient {
+    /** Revalidate the grant before delivering cached or buffered data. */
+    readonly check: Effect.Effect<void, unknown>;
     webSocket(path: string): Effect.Effect<EffectEgressSocket, unknown, Scope.Scope>;
     fetch(path: string, options?: EgressRequest): Effect.Effect<Response, unknown>;
 }
 export interface EgressClient {
+    check(): Promise<void>;
     webSocket(path: string): Promise<EgressSocket>;
     fetch(path: string, options?: EgressRequest): Promise<Response>;
 }

@@ -62,6 +62,8 @@ type AdapterInput = AdapterSource | InlineAdapter;
 export interface AdapterModule<IR extends OntologyIR = OntologyIR> extends ModuleComposition<IR> {
     readonly ontology: IR;
     readonly adapter: AdapterInput;
+    /** A dynamic target obtains its public definition from the selected account. */
+    readonly dynamic?: true;
     readonly egress?: readonly string[];
     /** Unbound imports travel with a reference instance, never in deployment credentials. */
     readonly parameters?: Readonly<Record<string, EgressRequirement | Value>>;
@@ -105,6 +107,12 @@ type Adapted<M, E extends GrantInputs> = Omit<M, "adapter" | "egress"> & {
 };
 
 export interface AdapterBuilder<Open extends InlineAdapter = InlineAdapter> {
+    /** Supply a logical identifier when the authority describes its own schema on open. */
+    <const Id extends string, const E extends GrantInputs = {}>(
+        id: Id,
+        implementation: AdapterSource | WithEnvironment<Open, OntologyIR, {}, E>,
+        options?: AdapterOptions<E>
+    ): Adapted<{ readonly ontology: OntologyIR & { readonly id: Id }; readonly dynamic: true }, E>;
     <const IR extends OntologyIR, const E extends GrantInputs = {}>(
         ontology: IR,
         implementation: AdapterSource | WithEnvironment<Open, IR, {}, E>,
@@ -124,16 +132,32 @@ export interface AdapterBuilder<Open extends InlineAdapter = InlineAdapter> {
     ): Adapted<M, E>;
 }
 
-export const makeAdapterBuilder =
-    <Open extends InlineAdapter = InlineAdapter>(): AdapterBuilder<Open> =>
-    (
-        contract: OntologyIR | Adaptable,
+export const makeAdapterBuilder = <Open extends InlineAdapter = InlineAdapter>(): AdapterBuilder<Open> =>
+    ((
+        contract: OntologyIR | Adaptable | string,
         implementation: AdapterInput,
         options?: AdapterOptions<GrantInputs>
     ) => {
         if (typeof implementation === "string" && !implementation.trim())
             throw new TypeError("An adapter must have a binding name.");
-        const module = "ontology" in contract ? contract : { ontology: contract };
+        if (typeof contract === "string" && (!contract.trim() || contract.trim() !== contract))
+            throw new TypeError("Expected a dynamic ontology ID.");
+        const module =
+            typeof contract === "string"
+                ? {
+                      ontology: {
+                          id: contract,
+                          types: [],
+                          objectTypes: [],
+                          linkTypes: [],
+                          actionTypes: [],
+                          functions: [],
+                      },
+                      dynamic: true as const,
+                  }
+                : "ontology" in contract
+                  ? contract
+                  : { ontology: contract };
         if (options && !("imports" in options))
             throw new TypeError("Declare adapter imports beside the handler.");
         const fixed: Record<string, EgressBinding> = Object.create(null);
@@ -153,7 +177,7 @@ export const makeAdapterBuilder =
             bindings,
             parameters,
         });
-    };
+    }) as AdapterBuilder<Open>;
 export const adapter = makeAdapterBuilder();
 /** A storage name selects a host-provided implementation, never a URL or credentials. */
 export type StorageLayout =

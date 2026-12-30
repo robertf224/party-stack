@@ -1,18 +1,24 @@
-import { makeFoundryAdapter } from "@party-stack/foundry-ontology";
-import { pull } from "@party-stack/ontology-backend/meta";
 import { objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { makeHost } from "@party-stack/ontology-host";
 import { egress } from "@party-stack/ontology-spec";
+import { SourcedOntologyReference } from "@party-stack/ontology-spec/effect";
+import { field, sub, selectField } from "@party-stack/ontology-spec/query/ir";
 import { decodeGraph, nodeContract } from "@party-stack/ontology-storage/module";
 import { MemoryRuntime, Platform, Runtime, RuntimeError, RuntimePartition } from "@party-stack/runtime";
 import { DurableObject } from "cloudflare:workers";
-import { Effect, Exit, Layer, Scope, Stream } from "effect";
+import { Effect, Exit, Layer, Scope, Stream, Schema } from "effect";
 import { makeDurableObjectRuntime, workerExecutor, workerWebSocket } from "../src/index.js";
-import source from "../temp/upstream.graph.js";
 
 const origin = "https://stack.example";
-const select = { objectTypeNames: ["Task"], actionTypeNames: [], functionNames: [] };
+const sources = {
+    select: [
+        sub("rows", {
+            from: { source: { objectType: "Source" }, binding: "s" },
+            select: [selectField("data", field("s", "data"))],
+        }),
+    ],
+};
 const task = {
     rid: "test-task",
     apiName: "Task",
@@ -30,7 +36,7 @@ class Upstream {
     logins = 0;
     peers: WebSocket[] = [];
     fetch = (request: Request) =>
-        Effect.sync(() => {
+        Effect.promise(async () => {
             if (request.headers.get("authorization") !== "Bearer fixture")
                 throw new Error("Missing HTTP grant");
             const path = new URL(request.url).pathname;
@@ -38,8 +44,15 @@ class Upstream {
                 this.logins++;
                 return Response.json({ sub: "example" });
             }
-            if (path.endsWith("/getFullMetadataBatch"))
+            if (path.endsWith("/getFullMetadataBatch")) {
+                const body = await request.json();
+                Schema.decodeUnknownSync(Schema.Struct({ includeLinkTypes: Schema.Boolean }))(body);
                 return Response.json({ data: [{ objectType: task, linkTypes: [] }] });
+            }
+            if (path.endsWith("/loadObjects") || path.endsWith("/load")) {
+                await request.json();
+                return Response.json({ data: [{ __apiName: "Task", __primaryKey: "sample", id: "sample" }] });
+            }
             return Response.json({ data: [] });
         });
     createWebSocket = workerWebSocket(async (request) => {
@@ -74,7 +87,8 @@ class Upstream {
 const start = Effect.fnUntraced(function* (
     storage: DurableObjectStorage,
     loader: WorkerLoader,
-    upstream: Upstream
+    upstream: Upstream,
+    source: string
 ) {
     // This fixture has one durable account per DO. A production keyring
     // would be supplied through Workers secrets and retained across boots.
@@ -143,38 +157,56 @@ const start = Effect.fnUntraced(function* (
                 });
                 connection = (receipt.result as { connectionId: string }).connectionId;
                 yield* allow(connection, true);
+                yield* alice.backend.applyAction({
+                    name: "publish",
+                    id: crypto.randomUUID(),
+                    parameters: {
+                        account: connection,
+                        ontologyId: "example",
+                        api: {
+                            egress: "api",
+                            source: {
+                                objectType: "ApiKeyConnection",
+                                primaryKey: connection,
+                                property: "access",
+                            },
+                        },
+                    },
+                });
             }
             if (typeof connection !== "string") throw new Error("Expected a saved account.");
-            const api = yield* alice.egress!.open({
-                egress: "api",
-                source: { objectType: "ApiKeyConnection", primaryKey: connection, property: "access" },
-            });
-            const adapter = yield* makeFoundryAdapter({
-                baseUrl: origin,
-                ontologyId: "example",
-                egress: api,
-                context: alice.context,
-                select,
-            });
-            const ir = yield* pull(adapter.definition.meta, select);
-            const backend = yield* adapter.backend(ir);
+            const { rows: saved } = yield* alice.backend.query(sources);
+            const [{ data }] = Schema.decodeUnknownSync(
+                Schema.NonEmptyArray(Schema.Struct({ data: SourcedOntologyReference }))
+            )(saved);
+            const { backend } = yield* alice.open(data);
             const watch = backend.watch!(objectDocument(objectSubset("Task")))!;
-            return { connection, watch, revoke: allow(connection, false) };
+            return {
+                connection,
+                watch,
+                read: backend.query(objectSubset("Task")),
+                revoke: allow(connection, false),
+            };
         }).pipe(Scope.provide(scope))
     );
     return { wake, open };
 });
-const ready = (ctx: DurableObjectState, loader: WorkerLoader, upstream: Upstream, scope: Scope.Closeable) =>
-    Effect.runPromise(start(ctx.storage, loader, upstream).pipe(Scope.provide(scope)));
+const ready = (
+    ctx: DurableObjectState,
+    loader: WorkerLoader,
+    upstream: Upstream,
+    scope: Scope.Closeable,
+    source: string
+) => Effect.runPromise(start(ctx.storage, loader, upstream, source).pipe(Scope.provide(scope)));
 
 // Test-only RPCs put each consumer in a separate request. Only the grant
 // authority and the adapter live for the entire activation.
-export class ConnectionTest extends DurableObject<{ LOADER: WorkerLoader }> {
+export class ConnectionTest extends DurableObject<{ LOADER: WorkerLoader; CONNECTION_GRAPH: string }> {
     readonly #upstream = new Upstream();
     readonly #scope = Scope.makeUnsafe();
     readonly #listeners = new Map<string, { close: () => Promise<void>; next: () => Promise<boolean> }>();
     readonly #ready = this.ctx.blockConcurrencyWhile(() =>
-        ready(this.ctx, this.env.LOADER, this.#upstream, this.#scope)
+        ready(this.ctx, this.env.LOADER, this.#upstream, this.#scope, this.env.CONNECTION_GRAPH)
     );
     async alarm() {
         await Effect.runPromise((await this.#ready).wake);
@@ -185,6 +217,9 @@ export class ConnectionTest extends DurableObject<{ LOADER: WorkerLoader }> {
     async boot() {
         const { connection } = await this.#open();
         return { connection, logins: this.#upstream.logins };
+    }
+    async read() {
+        return (await Effect.runPromise((await this.#open()).read)).rows.map((row) => row.key);
     }
     async watch() {
         const { watch } = await this.#open();

@@ -91,11 +91,13 @@ const instance = Schema.Struct({
         }),
         Schema.Struct({
             kind: Schema.Literal("adapter"),
+            dynamic: Schema.optionalKey(Schema.Literal(true)),
             name: text,
             ontology: OntologyIRSchema,
         }),
         Schema.Struct({
             kind: Schema.Literal("adapter"),
+            dynamic: Schema.optionalKey(Schema.Literal(true)),
             artifact: text,
             export: text,
             ontology: OntologyIRSchema,
@@ -281,6 +283,22 @@ export function verifyGraph(input: unknown, expectedId?: string): ReleaseGraph {
             }
         }
         if (impl.kind === "adapter") {
+            if (impl.dynamic) {
+                if (
+                    !origin ||
+                    !ir.id ||
+                    node.exports ||
+                    ir.policy ||
+                    ir.user ||
+                    ir.context ||
+                    ir.types.length ||
+                    ir.linkTypes.length ||
+                    ir.objectTypes.length ||
+                    ir.actionTypes.length ||
+                    ir.functions.length
+                )
+                    throw new TypeError("Only an unprojected reference can discover its own ontology.");
+            }
             if ("artifact" in impl) {
                 const source =
                     graph.artifacts &&
@@ -570,16 +588,20 @@ export function build(
                 history !== undefined ||
                 storage !== undefined ||
                 Object.keys(source).some(
-                    (k) => k !== "ontology" && k !== kind && !(kind === "adapter" && k === "egress")
+                    (k) =>
+                        k !== "ontology" &&
+                        k !== kind &&
+                        !(kind === "adapter" && (k === "egress" || k === "dynamic"))
                 )
             )
                 throw new TypeError("Unexpected implementation options for " + kind);
             if ("adapter" in source) {
                 const driver = source.adapter;
+                const dynamic = source.dynamic === undefined ? {} : { dynamic: source.dynamic };
                 if (typeof driver === "function")
                     throw new TypeError("Bundle inline adapters with bundleDeployment.");
                 if (typeof driver === "string")
-                    implementation = { kind: "adapter", name: driver, ontology: source.ontology };
+                    implementation = { kind: "adapter", ...dynamic, name: driver, ontology: source.ontology };
                 else {
                     if (Object.keys(driver).some((k) => k !== "javascript" && k !== "export"))
                         throw new TypeError("Unexpected adapter options.");
@@ -587,6 +609,7 @@ export function build(
                     drivers.set(artifact, driver.javascript);
                     implementation = {
                         kind: "adapter",
+                        ...dynamic,
                         artifact,
                         export: driver.export ?? "default",
                         ontology: source.ontology,

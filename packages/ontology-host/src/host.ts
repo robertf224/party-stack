@@ -24,6 +24,7 @@ import {
 } from "@party-stack/ontology-storage/module";
 import { Runtime, Platform } from "@party-stack/runtime";
 import { Effect, RcMap, Schema, Scope } from "effect";
+import { backendFor, discover } from "./adapterResult.js";
 import { makeAdmission, type Admission } from "./admission.js";
 import { exposeBinding, makeHostProjector } from "./authorization.js";
 import { CurrentInvocation, type FollowReference, type InvocationImport } from "./binding.js";
@@ -612,7 +613,7 @@ export const makeHost = Effect.fn("Host.make")(function* <C = never>(
             observe = composed.observe;
             upstreamFollow = composed.follow;
             upstreamEgress = composed.egress;
-        } else if (impl.kind === "adapter" && params && path.issuers && !path.detached) {
+        } else if (impl.kind === "adapter" && (impl.dynamic || params) && path.issuers && !path.detached) {
             // A referenced adapter can own subscriptions and a request budget. Give
             // all borrowers of this exact authorized instance one scoped activation.
             const shared = yield* adapterInstances.get({
@@ -653,6 +654,7 @@ export const makeHost = Effect.fn("Host.make")(function* <C = never>(
                         Object.freeze({
                             ...request,
                             ...bindings,
+                            ...(impl.dynamic && { dynamic: true as const }),
                             ...(params && {
                                 env: Object.freeze({ ...bindings.env, ...params.data }),
                                 open: (ref: OntologyReference) =>
@@ -664,7 +666,19 @@ export const makeHost = Effect.fn("Host.make")(function* <C = never>(
             );
             if (!Effect.isEffect(effect))
                 return yield* failure("InvalidConfiguration", "Expected an adapter Effect.");
-            backend = yield* effect.pipe(Effect.provideService(CurrentInvocation, handler));
+            const result = yield* effect.pipe(Effect.provideService(CurrentInvocation, handler));
+            if (impl.dynamic)
+                source = yield* discover(result, ir.id!).pipe(
+                    Effect.provideService(CurrentInvocation, handler)
+                );
+            else if ("definition" in result)
+                return yield* failure(
+                    "InvalidConfiguration",
+                    "A pinned adapter must implement the installed contract."
+                );
+            backend = yield* backendFor(result, source).pipe(
+                Effect.provideService(CurrentInvocation, handler)
+            );
         } else if (impl.kind === "owned") {
             const instance = yield* activate(
                 deployment,
@@ -804,7 +818,9 @@ export const makeHost = Effect.fn("Host.make")(function* <C = never>(
             yield* check;
         }
         if (!source.policy) surface ??= source;
-        const projection = { backend, ir: source, surface, context, guard };
+        const visibleContext =
+            source === ir ? context : yield* validateContext(source, delegateContext(source, actor));
+        const projection = { backend, ir: source, surface, context: visibleContext, guard };
         const projected = yield* projectOntologyBackend(
             projection,
             impl.kind === "owned"

@@ -11,9 +11,12 @@ export interface Executor {
         code: Executable,
         name: string,
         input: string,
-        /** The host can return a sanitized HTTP response. Its body is pulled
-         * within this invocation and cancelled when the caller stops. */
-        dispatch?: (message: string) => Effect.Effect<string | Response, ExecutionError>
+        /** Only the host interprets messages. Optional uploads and response
+         * bodies are pulled on demand and bound to this invocation's lifetime. */
+        dispatch?: (
+            message: string,
+            upload?: ReadableStream<Uint8Array>
+        ) => Effect.Effect<string | Response, ExecutionError>
     ) => Effect.Effect<string, ExecutionError>;
     /** Demand drives one pull at a time. Closing the stream releases the guest and its port. */
     readonly stream: (...args: Parameters<Executor["invoke"]>) => Stream.Stream<string, ExecutionError>;

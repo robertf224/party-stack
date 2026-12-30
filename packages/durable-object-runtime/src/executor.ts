@@ -2,7 +2,7 @@ import { ExecutionError, type Executor, type Executable } from "@party-stack/run
 import { Effect, FiberSet, Scope, Exit, Stream } from "effect";
 import type { WorkerEntrypoint, RpcTarget } from "cloudflare:workers";
 
-type Port = (message: string) => Promise<string | Response | null>;
+type Port = (message: string, upload?: ReadableStream<Uint8Array>) => Promise<string | Response | null>;
 declare class Channel extends RpcTarget {
     pull(): Promise<string | false | null>;
     close(): Promise<void>;
@@ -20,9 +20,9 @@ import { WorkerEntrypoint, RpcTarget } from "cloudflare:workers";
 import * as mod from "./code.js";
 const asPort = dispatch => {
     const bodies=new Set();
-    const call=async message=>{
+    const call=async (message,upload)=>{
         if (typeof message!=="string") throw new Error("Denied");
-        const value=await dispatch(message);
+        const value=await dispatch(message,upload);
         if (value === null) throw new Error("Denied");
         if (value instanceof Response && value.body) {
             for (const response of bodies) if (response.bodyUsed || response.body.locked) bodies.delete(response);
@@ -149,18 +149,55 @@ export function workerExecutor({
             return Scope.close(lifetime, Exit.void);
         });
         yield* Effect.addFinalizer(() => close);
-        const call: Port = async (message) => {
+        const boundBody = (source: ReadableStream<Uint8Array>) => {
+            const reader = source.getReader();
+            readers.add(reader);
+            // RPC transfers byte streams. Keep the original reader here so
+            // closing the invocation also cancels a partially read response.
+            let bytes = 0;
+            return new ReadableStream<Uint8Array>({
+                type: "bytes",
+                async pull(sink) {
+                    try {
+                        const chunk = await reader.read();
+                        if (chunk.done) {
+                            readers.delete(reader);
+                            sink.close();
+                            return;
+                        }
+                        bytes += chunk.value.byteLength;
+                        if (!(chunk.value instanceof Uint8Array) || !active || bytes > maxBytes)
+                            throw new Error();
+                        sink.enqueue(chunk.value.slice());
+                    } catch {
+                        readers.delete(reader);
+                        void reader.cancel().catch(() => {});
+                        sink.error(new Error("Body unavailable."));
+                    }
+                },
+                cancel() {
+                    readers.delete(reader);
+                    return reader.cancel().catch(() => {});
+                },
+            });
+        };
+        const call: Port = async (message, upload) => {
             if (
                 !active ||
                 !dispatch ||
                 --remaining < 0 ||
                 running + readers.size >= maxCalls ||
-                !valid(message)
-            )
+                !valid(message) ||
+                (upload !== undefined && !(upload instanceof ReadableStream))
+            ) {
+                if (upload instanceof ReadableStream) void upload.cancel().catch(() => {});
                 return null;
+            }
             running++;
+            let body: ReadableStream<Uint8Array> | undefined;
             try {
-                const value = await run(Effect.suspend(() => dispatch(message)));
+                body = upload && boundBody(upload);
+                const value = await run(Effect.suspend(() => dispatch(message, body)));
                 if (typeof value === "string") return active && valid(value) ? value : null;
                 if (!active || !valid(JSON.stringify(Object.fromEntries(value.headers)))) {
                     void value.body?.cancel().catch(() => {});
@@ -168,39 +205,11 @@ export function workerExecutor({
                 }
                 const { headers, status } = value;
                 if (!value.body) return new Response(null, { headers, status });
-                const reader = value.body.getReader();
-                readers.add(reader);
-                // RPC transfers byte streams. Keep the original reader here so
-                // closing the invocation also cancels a partially read response.
-                let bytes = 0;
-                const body = new ReadableStream<Uint8Array>({
-                    type: "bytes",
-                    async pull(sink) {
-                        try {
-                            const chunk = await reader.read();
-                            if (chunk.done) {
-                                readers.delete(reader);
-                                sink.close();
-                                return;
-                            }
-                            bytes += chunk.value.byteLength;
-                            if (!active || bytes > maxBytes) throw new Error();
-                            sink.enqueue(chunk.value.slice());
-                        } catch {
-                            readers.delete(reader);
-                            void reader.cancel().catch(() => {});
-                            sink.error(new Error("Response unavailable."));
-                        }
-                    },
-                    cancel() {
-                        readers.delete(reader);
-                        return reader.cancel().catch(() => {});
-                    },
-                });
-                return new Response(body, { headers, status });
+                return new Response(boundBody(value.body), { headers, status });
             } catch {
                 return null;
             } finally {
+                if (body && !body.locked) void body.cancel().catch(() => {});
                 running--;
             }
         };
