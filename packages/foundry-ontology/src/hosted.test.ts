@@ -1,12 +1,14 @@
 import { connectModule } from "@party-stack/connect/server";
-import { requestBudget, type BackendError } from "@party-stack/ontology-backend";
+import { requestBudget, BackendError } from "@party-stack/ontology-backend";
 import { pull } from "@party-stack/ontology-backend/meta";
 import { objectDocument, queryMaterializer } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
-import { makeHost, makeInstancePool } from "@party-stack/ontology-host";
+import { adapterProvider, makeHost, makeInstancePool } from "@party-stack/ontology-host";
 import { loadTrustedJavaScript } from "@party-stack/ontology-host/node";
 import { makeReplica } from "@party-stack/ontology-replica";
-import { SourcedEgressReference } from "@party-stack/ontology-spec/effect";
+import { adapter, implementation, provide, schema as s } from "@party-stack/ontology-spec";
+import { SourcedEgressReference, SourcedOntologyReference } from "@party-stack/ontology-spec/effect";
+import { createOntology } from "@party-stack/ontology-spec/program";
 import { compileQuery, queryBuilder, eq as equal } from "@party-stack/ontology-spec/query";
 import { eq, literal, user } from "@party-stack/ontology-spec/query/ir";
 import { build, moduleFingerprint } from "@party-stack/ontology-storage/module";
@@ -85,7 +87,7 @@ class Peer extends EventTarget {
     }
 }
 
-const fixture = Effect.fnUntraced(function* () {
+const fixture = Effect.fnUntraced(function* (types: readonly (typeof task)[] = [task]) {
     const peers: Peer[] = [];
     let currentId = "hello";
     const metadata: boolean[] = [];
@@ -107,7 +109,9 @@ const fixture = Effect.fnUntraced(function* () {
                         Schema.decodeUnknownSync(Schema.Struct({ includeLinkTypes: Schema.Boolean }))(body)
                             .includeLinkTypes
                     );
-                    return Response.json({ data: [{ objectType: task, linkTypes: [] }] });
+                    return Response.json({
+                        data: types.map((objectType) => ({ objectType, linkTypes: [] })),
+                    });
                 }
                 if (path.endsWith("/loadObjects") || path.endsWith("/load"))
                     return Response.json({
@@ -468,6 +472,152 @@ test("a buffered watch event cannot be delivered under a revoked grant", async (
             expect(error.kind).toBe("NotFound");
             expect(error.operation).toBe("egress.open");
             expect(requests).toHaveLength(count);
+        })
+    );
+}, 15000);
+
+// A workspace address points to one Connect account. Installing a connector
+// pins the contract. Publishing a connection only stores the reference.
+const directory = s.ontology({
+    id: "directory",
+    user: s.string(),
+    objectTypes: {
+        Source: s.objectType({
+            primaryKey: "account",
+            properties: { account: s.string(), data: s.ontologyReference("foundry") },
+        }),
+    },
+    actionTypes: ({ createObject }) => ({
+        publish: s.actionType({
+            parameters: { account: s.string() },
+            program: ({ account }) => [createObject("Source", { account, data: createOntology("foundry") })],
+        }),
+    }),
+});
+test("an ontology reference opens a hosted adapter that multiplexes two object types on one authorized socket", async () => {
+    await run(
+        Effect.gen(function* () {
+            const team = {
+                ...task,
+                rid: "test-team",
+                apiName: "Team",
+                displayName: "Team",
+                pluralDisplayName: "Teams",
+            };
+            const { binding, enroll, peers, requests } = yield* fixture([task, team]);
+            const alice = yield* enroll("alice", "a");
+            const contract = {
+                ...(yield* pull(alice.adapter.definition.meta, {
+                    ...select,
+                    objectTypeNames: ["Task", "Team"],
+                })),
+                id: "foundry",
+            };
+            let opened = 0;
+            // One pool for this installation, origin, target ontology and adapter.
+            // This app uses immutable account IDs as the source records' keys.
+            const pool = yield* makeInstancePool(
+                Effect.fnUntraced(function* ({ user, account }: { user: string; account: string }) {
+                    const accounts = yield* binding.get({ user });
+                    // The locator is public. The issuer checks the user's current
+                    // access to this exact field and slot before granting it.
+                    const egress = yield* accounts.egress!.open({
+                        egress: "api",
+                        source: { objectType: "ApiKeyConnection", primaryKey: account, property: "access" },
+                    });
+                    opened++;
+                    return {
+                        egress,
+                        adapter: yield* makeFoundryAdapter({
+                            baseUrl,
+                            ontologyId,
+                            egress,
+                            context: accounts.context,
+                        }),
+                    };
+                })
+            );
+            const host = yield* makeHost({
+                providers: [
+                    adapterProvider("foundry", {
+                        version: "1",
+                        open: Effect.fnUntraced(function* ({ parentObject, context, ontology }) {
+                            if (
+                                parentObject?.objectType !== "Source" ||
+                                typeof parentObject.primaryKey !== "string" ||
+                                typeof context.user !== "string"
+                            )
+                                return yield* new BackendError({
+                                    kind: "NotFound",
+                                    operation: "open",
+                                    message: "Missing source.",
+                                    retryable: false,
+                                });
+                            const source = yield* pool.get({
+                                user: context.user,
+                                account: parentObject.primaryKey,
+                            });
+                            yield* source.egress.check;
+                            return yield* source.adapter.backend(ontology);
+                        }),
+                    }),
+                ],
+            });
+            const app = provide(implementation(directory), { foundry: adapter(contract, "foundry") });
+            yield* host.deploy("directory", build(app));
+            const root = yield* host.bind("directory", directory);
+            const workspace = yield* root.get({ user: "alice" });
+            const account = alice.connectionId;
+            yield* workspace.backend.applyAction({ name: "publish", id: "publish", parameters: { account } });
+            const sources = compileQuery(
+                queryBuilder<typeof directory.Type>()
+                    .from({ source: "Source" })
+                    .select(({ source }) => ({ data: source.data })),
+                { ir: workspace.ir }
+            );
+            const result = sources.unwrap(yield* workspace.backend.query(sources.document));
+            const records = Schema.decodeUnknownSync(
+                Schema.Array(Schema.Struct({ data: SourcedOntologyReference }))
+            )(result);
+            const ref = records[0]!.data;
+            expect(ref).toEqual({
+                ontology: "foundry",
+                id: expect.any(String),
+                source: { objectType: "Source", primaryKey: account, property: "data" },
+            });
+            expect(opened).toBe(0);
+            const first = yield* Scope.fork(yield* Effect.scope);
+            const second = yield* Scope.fork(yield* Effect.scope);
+            const open = Effect.fnUntraced(function* (user: string) {
+                const view = yield* root.get({ user });
+                return yield* view.open(ref);
+            });
+            const [a, b] = yield* Effect.all(
+                [Scope.provide(open("alice"), first), Scope.provide(open("alice"), second)],
+                { concurrency: 2 }
+            );
+            expect(opened).toBe(1);
+            expect(peers).toHaveLength(0);
+            const watch = (type: string) => objectDocument(objectSubset(type));
+            yield* Scope.provide(a.backend.watch!(watch("Task"))!, first);
+            const updates = yield* Scope.provide(b.backend.watch!(watch("Task"))!, second);
+            expect(peers[0]!.registrations).toEqual([["Task"]]);
+            yield* Scope.provide(b.backend.watch!(watch("Team"))!, second);
+            expect(peers).toHaveLength(1);
+            expect(peers[0]!.registrations.at(-1)).toEqual(["Task", "Team"]);
+            const before = requests.length;
+            expect(yield* Effect.flip(open("ben"))).toMatchObject({ kind: "NotFound" });
+            expect(requests).toHaveLength(before);
+            yield* Scope.close(first, Exit.void);
+            expect(peers[0]!.readyState).toBe(1);
+            peers[0]!.refresh();
+            expect((yield* Stream.runHead(updates))._tag).toBe("Some");
+            yield* alice.revoke;
+            expect(yield* Effect.flip(open("alice"))).toMatchObject({ kind: "NotFound" });
+            expect(yield* Effect.isFailure(b.backend.query(objectSubset("Task")))).toBe(true);
+            expect(requests).toHaveLength(before);
+            yield* Scope.close(second, Exit.void);
+            yield* Effect.promise(() => peers[0]!.closed);
         })
     );
 }, 15000);
