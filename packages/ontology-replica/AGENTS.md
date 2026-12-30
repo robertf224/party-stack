@@ -95,6 +95,10 @@ the state involved. Each fact below cites where to verify it.
   A healthy leading page whose limit exceeds the known row count also maintains that
   filter. On release, `releaseWatch` invalidates the page and filter together unless
   another live watch maintains the proof. Cursor, offset and full pages cannot do this.
+  Exact changes can fill an initially short page. `settleShortWindows` then records
+  its boundary and retires the whole-filter proof unless a wider watch maintains it.
+  When the unlimited reader leaves, check the remaining pages against the current base
+  since their watches may have opened after additions to the initial snapshot.
 - **Full windows.** A source may answer an ordered, limited subset with only that window, so
   the rows after it are not in the cache. Its coverage row records where the loaded rows ended
   (`windowEnd`: the last row's order values and key). The window stays proven while the cache

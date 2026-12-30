@@ -1389,14 +1389,14 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
     const windowsByFilter = new Map<string, Set<DemandEntry>>();
     const withinWindow = (entry: DemandEntry, record: Coverage) =>
         (record.rowKeys?.length ?? Infinity) < (entry.subset.query?.limit ?? 0);
-    const maintains = (entry: DemandEntry | undefined, except: DemandEntry) =>
+    const maintains = (entry: DemandEntry | undefined, except?: DemandEntry) =>
         entry &&
         entry !== except &&
         entry.watchers > 0 &&
         entry.pollIntervalMs === undefined &&
         !entry.watchFailure &&
         entry.installed === entry.revision;
-    const stillWatched = (record: Row<Coverage>, except: DemandEntry) => {
+    const stillWatched = (record: Row<Coverage>, except?: DemandEntry) => {
         if (!record.value.complete || record.value.invalidated) return false;
         const key = String(record.key);
         if (maintains(demands.get(key), except)) return true;
@@ -1418,7 +1418,16 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
             Effect.gen(function* () {
                 const records = yield* tx.getMany(coverage, filter ? [key, filter] : [key]);
                 for (const record of records) {
-                    if (record.value.invalidated || stillWatched(record, current)) continue;
+                    if (record.value.invalidated) continue;
+                    if (record.value.complete && record.key === key && windowsByFilter.has(key)) {
+                        // The last unlimited reader may have seen additions before
+                        // any of the remaining pages opened.
+                        yield* settleShortWindows(tx, views.get(current.subset.objectType)!.base, record, {
+                            released: current,
+                        });
+                        continue;
+                    }
+                    if (stillWatched(record, current)) continue;
                     // A full page never certified the rest of the filter.
                     if (record.key === filter && !withinWindow(current, record.value)) continue;
                     yield* tx.put(coverage, record.key, { ...record.value, invalidated: true });
@@ -2523,6 +2532,70 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
     // cursor directly. Any other write makes us check the confirmed index.
     const windowVersions = new Map<string, { readonly installed?: string }>();
     const retryWindow = Symbol("retry-window");
+    // A put can fill a previously short watch without sending an invalidation
+    // hint. That watch now proves only its own prefix. A larger watch may still
+    // be short, including when it borrowed the original proof and never loaded
+    // a page of its own. Materialize a boundary only on crossing a limit.
+    const settleShortWindows = Effect.fnUntraced(function* (
+        tx: Transaction,
+        base: ReadTable<ObjectValue>,
+        proof: Row<Coverage>,
+        event: { changes: readonly SubsetWatchChange[] } | { released: DemandEntry }
+    ) {
+        const windows = windowsByFilter.get(String(proof.key));
+        const { rowKeys, subset } = proof.value;
+        if (!windows || !rowKeys) return;
+        const released = "released" in event ? event.released : undefined;
+        if (maintains(demands.get(String(proof.key)), released)) return;
+        let updated: Key[];
+        if ("changes" in event) {
+            // A common update changes no membership. Avoid allocating the
+            // whole key set or writing coverage for it.
+            if (event.changes.length === 1) {
+                const change = event.changes[0]!;
+                if (
+                    change.kind === "exit" ||
+                    rowKeys.includes(change.key) ===
+                        (change.kind === "put" && affectsCoverage(change, subset.query))
+                )
+                    return;
+            }
+            const keys = new Set(rowKeys);
+            let changed = false;
+            for (const change of event.changes) {
+                if (change.kind === "exit") continue; // Its identity repair could still match this filter.
+                if (change.kind === "put" && affectsCoverage(change, subset.query)) {
+                    if (!keys.has(change.key)) {
+                        keys.add(change.key);
+                        changed = true;
+                    }
+                } else if (keys.delete(change.key)) changed = true;
+            }
+            if (!changed) return;
+            updated = [...keys];
+        } else {
+            let limit = 0;
+            for (const entry of windows) limit = Math.max(limit, entry.subset.query!.limit!);
+            const rows = yield* tx.query(base, { where: subset.query?.where, limit });
+            updated = rows.map((row) => row.key);
+        }
+        const next = { ...proof.value, rowKeys: updated };
+        for (const entry of windows) {
+            if ((!released && !withinWindow(entry, proof.value)) || withinWindow(entry, next)) continue;
+            const { query, objectType } = entry.subset;
+            const rows = yield* tx.query(base, query);
+            const end = windowEnd(objectType, query, rows);
+            if (!end) continue;
+            yield* tx.put(coverage, subsetKey(entry.subset), {
+                ...next,
+                subset: entry.subset,
+                rowKeys: rows.map((row) => row.key),
+                windowEnd: end,
+            });
+        }
+        if (!stillWatched({ key: proof.key, value: next }, released)) next.invalidated = true;
+        yield* tx.put(coverage, proof.key, next);
+    });
     // A full window stays proven while the cache holds as many rows at or before where it
     // ended as its limit: rows entering the window arrive through a watch or another load,
     // but when one leaves (changed, removed, or kept out of an install by a newer write) the
@@ -2532,7 +2605,8 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
     const settleWindows = Effect.fnUntraced(function* (
         tx: Transaction,
         objectType: string,
-        installed?: string
+        installed?: string,
+        changes?: readonly SubsetWatchChange[]
     ) {
         if (journalFor(objectType)) return;
         afterCommit(tx, () => windowVersions.set(objectType, { installed }));
@@ -2541,7 +2615,12 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
         for (const { key, value: record } of yield* tx.query(coverage, {
             where: usableCoverageFor(objectType),
         })) {
-            if (!record.complete || record.invalidated || !record.windowEnd) continue;
+            if (!record.complete || record.invalidated) continue;
+            if (!record.windowEnd) {
+                if (changes && windowsByFilter.has(String(key)))
+                    yield* settleShortWindows(tx, v.base, { key, value: record }, { changes });
+                continue;
+            }
             const window = retentionQuery(record.subset.query);
             const [last] = yield* tx.query(v.base, { ...window, offset: window.limit! - 1, limit: 1 });
             if (last && !pastEnd(last, window, record.windowEnd)) continue;
@@ -3506,7 +3585,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                             yield* base.flush();
                             // A change can move a row out of a loaded window, whose next row
                             // was never fetched.
-                            yield* settleWindows(tx, objectType);
+                            yield* settleWindows(tx, objectType, undefined, changes);
                             yield* rebase(tx);
                         })
                     )
@@ -6210,26 +6289,12 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                     const records = yield* tx.query(coverage, {
                         where: usableCoverageFor(copy.objectType),
                     });
-                    // A healthy watcher maintains its actual requested scope, never a broader
-                    // expanded fulfillment advertised by its adapter. A watch reports every change
-                    // relevant to its window, though, and while a window is short (complete, with
-                    // fewer rows than its limit) every row its filter matches is in it and a new
-                    // match enters it: the watch then maintains the filter itself, which is the
-                    // record the short window wrote for it (see `shortWindowFilter`). The change
-                    // that fills the window is reported too, and invalidates the type's coverage.
-                    const scope = (proof: Coverage): CompiledSubset => {
-                        const whole = shortWindowFilter(
-                            proof.subset.query,
-                            proof.complete === true,
-                            proof.rowKeys?.length ?? Number.POSITIVE_INFINITY
-                        );
-                        return whole === false
-                            ? proof.subset
-                            : { objectType: proof.subset.objectType, ...(whole ? { query: whole } : {}) };
-                    };
+                    // A short watch maintains the separate filter proof until its
+                    // limit fills. Never infer that proof again from the original
+                    // page's row count after an exact change.
                     const maintained = records
                         .filter((record) => stillWatched(record, demand))
-                        .map((record) => scope(record.value));
+                        .map((record) => record.value.subset);
                     let invalidated = false;
                     for (const record of records) {
                         if (

@@ -1,5 +1,5 @@
 import { it } from "@effect/vitest";
-import { makeOntologyBackend } from "@party-stack/ontology-backend";
+import { makeOntologyBackend, type SubsetWatchEvent } from "@party-stack/ontology-backend";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
 import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import { and, eq, evaluateQuery, field } from "@party-stack/ontology-storage";
@@ -47,8 +47,8 @@ const fixture = (
     Effect.gen(function* () {
         const truth = new Map(initial.map((item) => [item.id, item]));
         const fetches: Query[] = [];
-        // What the watch reports: a hint that something it covers changed.
-        const hints = yield* PubSub.unbounded<void>();
+        // Broadcast hints or exact changes to every open watch.
+        const hints = yield* PubSub.unbounded<SubsetWatchEvent>();
         const backend = makeOntologyBackend({
             ir,
             name: "short-window",
@@ -56,7 +56,6 @@ const fixture = (
             supportsIdempotency: false,
             applyAction: () => Effect.die("Unexpected action"),
             executeFunction: () => Effect.void,
-            // A healthy watch that reports nothing: the data does not change.
             ...(options?.watch
                 ? {
                       watch: () => PubSub.subscribe(hints).pipe(Effect.map(Stream.fromSubscription)),
@@ -97,7 +96,19 @@ const fixture = (
                 [...truth.values()].map((value) => ({ key: value.id, value })),
                 query
             ).map((row) => row.value);
+        const insert = (id: string, rank: number) =>
+            Effect.gen(function* () {
+                const value = { id, rank, group: "a" };
+                truth.set(id, value);
+                yield* PubSub.publish(hints, { changes: [{ kind: "put", key: id, value }] });
+                yield* replica.statuses.pipe(
+                    Stream.mapEffect(() => replica.get("Item", id)),
+                    Stream.filter(Boolean),
+                    Stream.runHead
+                );
+            });
         return {
+            insert,
             truth,
             fetches,
             hints,
@@ -408,5 +419,82 @@ it.effect("a full page cannot keep a larger reader's proof of the whole filter a
         // Outside the remaining watch. There is no push notification.
         truth.set("new", { id: "new", group: "a", rank: 99 });
         expect(yield* read(page)).toEqual(expected(page.query!));
+    })
+);
+
+it.effect("an exact insert that fills a short page ends its proof of the unseen tail", () =>
+    Effect.gen(function* () {
+        const { truth, fetches, read, expected, insert } = yield* fixture(items("a"), {
+            watch: true,
+        });
+        const page = window("a", 2);
+        expect(yield* read(page)).toEqual(expected(page.query!));
+        yield* insert("second", 1);
+        expect(fetches).toHaveLength(1);
+        // A new key after the last watched row need never send a delta.
+        truth.set("third", { id: "third", group: "a", rank: 2 });
+        const wide = window("a", 5);
+        expect(yield* read(wide)).toEqual(expected(wide.query!));
+    })
+);
+
+// Signaling the same insert to every reader models overlapping physical watches.
+for (const close of ["narrow", "wide"] as const) {
+    it.effect("the last covering window can fill after the " + close + " one leaves", () =>
+        Effect.gen(function* () {
+            const { truth, fetches, read, expected, replica, insert, covered } = yield* fixture(items("a"), {
+                watch: true,
+                idleRetentionMs: 0,
+            });
+            const narrow = window("a", 2);
+            const wide = window("a", 3);
+            const filter = { objectType: "Item", query: { where: narrow.query!.where } };
+            const a = yield* Scope.fork(yield* Effect.scope);
+            const b = yield* Scope.fork(yield* Effect.scope);
+            yield* Scope.provide(read(narrow), a);
+            yield* Scope.provide(read(wide), b);
+            yield* replica.statuses.pipe(
+                Stream.filter((s) => s.demands.filter((d) => d.watchers > 0).length === 2),
+                Stream.runHead
+            );
+            yield* insert("second", 1);
+            expect(yield* covered(filter)).toBe(true);
+            yield* Scope.close(close === "narrow" ? a : b, Exit.void);
+            if (close === "narrow") {
+                expect(yield* covered(filter)).toBe(true);
+                yield* insert("third", 2);
+            }
+            expect(yield* covered(filter)).toBe(false);
+            expect(yield* covered(close === "narrow" ? wide : narrow)).toBe(true);
+            expect(fetches).toHaveLength(1);
+            truth.set("fourth", { id: "fourth", group: "a", rank: 3 });
+            const all = window("a", 5);
+            expect(yield* read(all)).toEqual(expected(all.query!));
+        })
+    );
+}
+
+it.effect("a page opened after exact additions to a larger subscription cannot extend its scope", () =>
+    Effect.gen(function* () {
+        const { truth, fetches, read, expected, insert, replica, covered } = yield* fixture(items("a"), {
+            watch: true,
+            idleRetentionMs: 0,
+        });
+        const larger = yield* Scope.fork(yield* Effect.scope);
+        const narrow = window("a", 2);
+        const filter = { objectType: "Item", query: { where: narrow.query!.where } };
+        yield* Scope.provide(read(filter), larger);
+        yield* insert("second", 1);
+        expect(yield* read(narrow)).toEqual(expected(narrow.query!));
+        yield* replica.statuses.pipe(
+            Stream.filter((s) => s.demands.filter((d) => d.watchers > 0).length === 2),
+            Stream.runHead
+        );
+        yield* Scope.close(larger, Exit.void);
+        expect(yield* covered(filter)).toBe(false);
+        expect(fetches).toHaveLength(1);
+        truth.set("third", { id: "third", group: "a", rank: 2 });
+        const wide = window("a", 5);
+        expect(yield* read(wide)).toEqual(expected(wide.query!));
     })
 );
