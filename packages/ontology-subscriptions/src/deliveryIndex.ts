@@ -23,7 +23,7 @@ const available = field("observation", "available");
 const follows = field("observation", "follows");
 
 /** A resumable computation owns just one next delivery. Its owner row is
- * either the application object or, for headless work, the receipt. */
+ * the application object. Headless deliveries can index their own handle. */
 export interface Activation {
     version: number;
     readonly deadline?: number;
@@ -31,7 +31,8 @@ export interface Activation {
     writes?: QueryWrites | null;
     observation?: Observation;
 }
-interface Slot extends Subscription {
+export interface Slot<T> extends Subscription {
+    checkpoint?: T;
     version: number;
     managedAt?: number;
     interests: string[];
@@ -52,31 +53,31 @@ const invalid = () =>
 /** Index the next activation of a single delivery or a longer program.
  * Invalidations never need the recipient's data. Only a transaction writing
  * the owner itself can remove or replace the corresponding handle. */
-export const deliveryIndex = Effect.fnUntraced(function* (
-    owner: OwnedBackendService,
+export const deliveryIndex = Effect.fnUntraced(function* <T = never>(
+    owner: OwnedBackendService | undefined,
     config: {
         partition: string;
-        objectType: string;
-        property: string;
-        detached?: (id: string) => Effect.Effect<void, BackendError | OntologyStorageError>;
+        objectType?: string;
+        property?: string;
+        detached?: (id: string, checkpoint: T) => Effect.Effect<void, BackendError | OntologyStorageError>;
     }
 ) {
     const { tables, scheduler } = yield* Runtime;
     const { partition, objectType, property } = config;
-    const slots = Table.make<Slot>({ name: "party-stack:subscription:once:" + partition });
+    const slots = Table.make<Slot<T>>({ name: "party-stack:subscription:once:" + partition });
     const queue = yield* deadlineQueue(slots, "subscriptions:" + partition);
     yield* tables.ensureIndex(slots, interestsIndex);
     yield* tables.ensureIndex(slots, { name: "available", field: available });
     yield* tables.ensureIndex(slots, { name: "follows", field: follows });
     const leased = field("claimed");
     yield* tables.ensureIndex(slots, { name: "claimed", field: leased });
-    const manage = owner.storage.manageSubscriptions;
-    if (!manage) return yield* invalid();
+    const manage = owner?.storage.manageSubscriptions;
+    if (owner && (!manage || !objectType || !property)) return yield* invalid();
     const waitState = (id: string) => ({ tables, scope: JSON.stringify(["wait", partition, id]) });
     const path = JSON.stringify([property]);
     // Admit only to a clean, installed wait. The join writes its ticket
     // holder too, fencing a concurrent close even under snapshot isolation.
-    const join = Effect.fnUntraced(function* (id: string, slot: Slot, key: string) {
+    const join = Effect.fnUntraced(function* (id: string, slot: Slot<T>, key: string) {
         const [candidate] = yield* tables.query(slots, { where: eq(available, key), limit: 1 });
         if (!candidate || candidate.key === id) return false;
         const observer = yield* tables.get(slots, candidate.key, { forUpdate: true });
@@ -113,7 +114,7 @@ export const deliveryIndex = Effect.fnUntraced(function* (
     const release = Effect.fnUntraced(function* (watch: Observation | undefined, matched: boolean) {
         if (watch?.kind !== "watch" || watch.members <= 1) return;
         const members = yield* tables.query(slots, { where: eq(follows, watch.ticket) });
-        const changes: Row<Slot>[] = [];
+        const changes: Row<Slot<T>>[] = [];
         const at = yield* Clock.currentTimeMillis;
         for (const { key } of members) {
             const prior = yield* tables.get(slots, key, { forUpdate: true });
@@ -135,63 +136,66 @@ export const deliveryIndex = Effect.fnUntraced(function* (
         }
     });
 
-    yield* manage({
-        project: () => Effect.fail(invalid()),
-        commit: ({ objectType: type, key: id }, handles) =>
-            Effect.gen(function* () {
-                if (type !== objectType || typeof id !== "string") return yield* invalid();
-                const slot = yield* tables.get(slots, id, { forUpdate: true });
-                if (handles.size) {
-                    if (!slot || handles.size !== 1 || handles.get(slot.subscriptionId)?.path !== path)
-                        return yield* invalid();
-                    return;
-                }
-                if (!slot) return;
-                if (config.detached) yield* config.detached(id);
-                yield* release(slot.observation, false);
-                yield* tables.delete(slots, id);
-                if (slot.interests.length) yield* forgetQueryState(tables, waitState(id).scope);
-                yield* scheduler.refresh;
-            }),
+    const lookup = (id: string, locked = false) => tables.get(slots, id, { forUpdate: locked });
+    const drop = Effect.fnUntraced(function* (id: string) {
+        const slot = yield* lookup(id, true);
+        if (!slot) return;
+        if (slot.checkpoint !== undefined && config.detached) yield* config.detached(id, slot.checkpoint);
+        yield* release(slot.observation, false);
+        yield* tables.delete(slots, id);
+        if (slot.interests.length) yield* forgetQueryState(tables, waitState(id).scope);
+        yield* scheduler.refresh;
     });
-    const arm = Effect.fnUntraced(function* (id: string, next: Activation, claimed: boolean) {
-        const subscriptionId = crypto.randomUUID();
-        yield* tables.put(slots, id, {
+    if (manage)
+        yield* manage({
+            project: () => Effect.fail(invalid()),
+            commit: ({ objectType: type, key: id }, handles) =>
+                Effect.gen(function* () {
+                    if (type !== objectType || typeof id !== "string") return yield* invalid();
+                    if (handles.size) {
+                        const slot = yield* lookup(id, true);
+                        if (!slot || handles.size !== 1 || handles.get(slot.subscriptionId)?.path !== path)
+                            return yield* invalid();
+                        return;
+                    }
+                    yield* drop(id);
+                }),
+        });
+    const arm = Effect.fnUntraced(function* (
+        id: string,
+        next: Activation,
+        {
+            claimed,
+            checkpoint,
+            fresh,
+            lease,
+        }: { claimed: boolean; checkpoint?: T; fresh?: boolean; lease?: string }
+    ) {
+        const subscriptionId = lease ?? crypto.randomUUID();
+        const slot: Slot<T> = {
             subscriptionId,
+            checkpoint,
             version: next.version,
             managedAt: !claimed && next.writes !== undefined ? -1 : next.deadline,
             interests: next.interests ?? [],
             pending: next.writes,
             observation: next.observation,
             claimed,
-        });
+        };
+        if (!fresh) yield* tables.put(slots, id, slot);
+        else if (!(yield* tables.insert(slots, id, slot))) return yield* invalid();
         yield* scheduler.refresh;
         return { subscriptionId };
     });
-    const read = Effect.fnUntraced(function* (
-        id: string,
-        handle: Subscription | undefined,
-        version: number,
-        locked: boolean
-    ) {
-        const slot = yield* tables
-            .get(slots, id, { forUpdate: locked })
-            .pipe(Effect.mapError((error) => classifyBackendFailure("storage", error)));
-        if (!handle || slot?.subscriptionId !== handle.subscriptionId || slot.version !== version)
-            return yield* invalid();
-        return {
-            version: slot.version,
-            deadline: slot.managedAt === undefined ? undefined : Math.max(0, slot.managedAt),
-            interests: slot.interests,
-            writes: slot.pending,
-            observation: slot.observation,
-        };
-    });
-    const listen = (id: string, version: number, interests: string[], key?: string) =>
+    // A claim is identified by its handle, including when a deleted owner
+    // reuses the same primary key and starts again at version zero.
+    const holds = (slot: Slot<T> | undefined, lease: string | undefined): slot is Slot<T> =>
+        slot?.claimed === true && slot.subscriptionId === lease;
+    const listen = (id: string, lease: string | undefined, interests: string[], key?: string) =>
         tables.withTransaction(
             Effect.gen(function* () {
                 const slot = yield* tables.get(slots, id, { forUpdate: true });
-                if (!slot?.claimed || slot.version !== version) return;
+                if (!holds(slot, lease)) return;
                 const prior = slot.observation;
                 if (key && prior?.key === key) {
                     if (prior.kind === "matched") return prior;
@@ -235,40 +239,47 @@ export const deliveryIndex = Effect.fnUntraced(function* (
     return {
         arm,
         // Recheck ownership after the request queues for its destination.
-        check: (id: string, version: number) =>
+        check: (id: string, lease: string | undefined) =>
             Effect.gen(function* () {
                 const slot = yield* readAtDispatch(tables, slots, id);
-                if (!slot?.claimed || slot.version !== version) return yield* invalid();
+                if (!holds(slot, lease)) return yield* invalid();
             }).pipe(Effect.mapError((error) => classifyBackendFailure("storage", error))),
-        renew: (id: string, version: number, managedAt: number) =>
+        renew: (id: string, lease: string | undefined, managedAt: number) =>
             Effect.gen(function* () {
                 const slot = yield* tables.get(slots, id, { forUpdate: true });
-                if (!slot?.claimed || slot.version !== version) return yield* invalid();
+                if (!holds(slot, lease)) return yield* invalid();
                 yield* tables.put(slots, id, { ...slot, managedAt });
                 yield* scheduler.refresh;
             }),
-        // Recover the already indexed handle when transferring a receipt
-        // into an application's own subscription property during an upgrade.
-        existing: (id: string, version: number) =>
-            Effect.flatMap(tables.get(slots, id), (slot) =>
-                slot?.version === version
-                    ? Effect.succeed({ subscriptionId: slot.subscriptionId })
-                    : Effect.fail(invalid())
-            ),
+        lookup,
+        drop,
+        any: Effect.map(tables.keys(slots, { limit: 1 }), (rows) => rows.length !== 0),
+        entries: tables.query(slots),
+        // Transfer the old private payload without changing the installed
+        // handle, claim version, pending invalidations or precise deadline.
+        adopt: (id: string, version: number, handle: Subscription | undefined, checkpoint: T) =>
+            Effect.gen(function* () {
+                const slot = yield* lookup(id, true);
+                if (
+                    !slot ||
+                    slot.version !== version ||
+                    (handle && slot.subscriptionId !== handle.subscriptionId) ||
+                    slot.checkpoint !== undefined
+                )
+                    return yield* invalid();
+                yield* tables.put(slots, id, { ...slot, checkpoint });
+            }),
         // Only the small set of active leases is visited during activation.
         claims: Effect.map(tables.query(slots, { where: eq(leased, true) }), (rows) =>
             rows.map((row) => ({ id: String(row.key), version: row.value.version }))
         ),
-        read,
         listen,
         release,
         observe,
         waitState,
-        pending: (id: string, version: number, claimed: QueryWrites | null) =>
+        pending: (id: string, lease: string | undefined, claimed: QueryWrites | null) =>
             Effect.map(tables.get(slots, id), (slot) =>
-                slot?.claimed && slot.version === version
-                    ? (mergeWrites(claimed, slot.pending) ?? null)
-                    : null
+                holds(slot, lease) ? (mergeWrites(claimed, slot.pending) ?? null) : null
             ).pipe(Effect.mapError((error) => classifyBackendFailure("storage", error))),
         due: Effect.flatMap(Clock.currentTimeMillis, (now) =>
             Effect.map(queue.due(now, 32), (rows) =>

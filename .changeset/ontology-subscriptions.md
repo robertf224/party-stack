@@ -63,7 +63,7 @@ Use `makeSalesforceAdapter` from `@party-stack/salesforce-ontology/connect` to s
 
 Regenerate definitions and client code for the updated action IR. Replace `logic` with `program: { kind: "atomic", edits }`. Ordinary actions and durable programs now share the same atomic block. Use `prediction` for distinct client edits, including actions implemented by an adapter. Owned backends never execute a prediction as the authoritative program.
 
-The workflow and streaming examples now keep the next subscription on their own private object. A custom program activity can accept `next` in its two lifecycle actions and export a policy-controlled action that clears the subscription. Deleting an owner also cancels its pending work. The runtime checkpoints execution independently of the visible run history.
+The workflow and streaming examples now keep the next subscription on their own private object. A custom program activity can accept `next` in its two lifecycle actions and export a policy-controlled action that clears the subscription. Deleting an owner also cancels its pending work. The scheduler saves private resume data on the subscription itself. Existing waits retain their handles when upgrading. On completion only the module retains its history.
 
 Install a separately packaged adapter for an application's `installedAdapter` slot. Use `adapterRelease()` as an action parameter and pass the approved deployment coordinates to `instantiate`. The app fixes the contract and grants. A customer package runs in an isolated executor, with access checked against both installations on every use.
 

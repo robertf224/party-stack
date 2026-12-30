@@ -124,7 +124,7 @@ const inputsFor = (step: Waiting | Batch, values: Values) =>
 
 export const deliveryScope = (identity: string, ir: OntologyIR) => fingerprint([identity, ir.id]);
 
-/** The scheduling authority is a subscription over the private execution ontology.
+/** Each live subscription carries its own current instruction and saved inputs.
  * A caller can close this scope at any instruction and reopen from durable state. */
 export const activateDeliveries = Effect.fn("Delivery.activate")(function* (
     options: DeliveryOptions | HostedDeliveries,
@@ -548,7 +548,7 @@ export const activateDeliveries = Effect.fn("Delivery.activate")(function* (
                 { id, name, parameters },
                 run.dispatch && marker,
                 owner,
-                hosted ? (options.guard?.(run.id) ?? store.check?.(run.id, run.version)) : undefined
+                hosted ? (options.guard?.(run.id) ?? store.check?.(run.id, run.lease)) : undefined
             )
         );
         if (reply._tag === "Failure") return yield* failed(running, reply.failure, undefined, !!run.dispatch);
@@ -625,7 +625,7 @@ export const activateDeliveries = Effect.fn("Delivery.activate")(function* (
         return yield* dispatch(source.backend, run, plan, step);
     });
     const runner = { start, state: store.state };
-    if (projection?.retired && !store.initial?.active) return { store, runner };
+    if (projection?.retired && !store.hasPending) return { store, runner };
     const session = yield* Scope.fork(yield* Effect.scope);
     yield* Effect.gen(function* () {
         if (owner) yield* store.observe(owner);

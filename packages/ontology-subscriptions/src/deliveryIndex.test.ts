@@ -76,7 +76,7 @@ it.effect(
                                     deadline: 1000 + i,
                                     interests: [interestKey("Approval", String(i % 1000))],
                                 },
-                                false
+                                { claimed: false }
                             );
                             objects.push({ id, wake, body: "long-running step " + id });
                         }

@@ -10,8 +10,7 @@ export const useProgram = (...args: Parameters<typeof activateDeliveries>) =>
             // Use the same live subscription identity required by the private action.
             claim: (row: { id: string; version: number }) =>
                 Effect.gen(function* () {
-                    const current = yield* store.database.storage.read((tx) => tx.get("WorkflowRun", row.id));
-                    const wake = current?.wake as { subscriptionId: string } | undefined;
+                    const wake = yield* store.lookup(row.id);
                     return wake ? yield* store.claim(row, wake.subscriptionId) : undefined;
                 }),
         },

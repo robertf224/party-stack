@@ -3,6 +3,8 @@ import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { makeHost, type BoundOntology } from "@party-stack/ontology-host";
 import {
     implementation,
+    programAction,
+    exportedOntology,
     provide,
     owned,
     isolated,
@@ -10,7 +12,7 @@ import {
     schema as s,
     type OntologyReference,
 } from "@party-stack/ontology-spec";
-import { createOntology } from "@party-stack/ontology-spec/program";
+import { createOntology, updateObject } from "@party-stack/ontology-spec/program";
 import { sub, selectField, field } from "@party-stack/ontology-spec/query/ir";
 import { build, generateMigration } from "@party-stack/ontology-storage/module";
 import { MemoryBlobBytesStore, Platform } from "@party-stack/runtime";
@@ -388,6 +390,114 @@ test("one catalog deployment isolates workspace schemas and shares each workspac
                         const doc = yield* openPad(yield* root.open(ref), id);
                         expect((yield* doc.backend.query(rows)).rows).toMatchObject([{ value: { body } }]);
                     }
+                }).pipe(Effect.scoped, Effect.provide(platform()));
+            })
+        ).pipe(Effect.provide(PgClient.layer({ url: Redacted.make(url) })))
+    );
+}, 30_000);
+
+test("object-owned continuations share a wait and resume across a cold PostgreSQL host", async () => {
+    // This application owns its own progress and uses only generic program instructions.
+    const job = { id: s.string(), status: s.string(), next: s.optional(s.subscription()) };
+    const log = s.ontology({
+        id: "print-history",
+        objectTypes: { Job: s.objectType({ primaryKey: "id", properties: job }) },
+        actionTypes: (actions) => ({
+            accepted: s.actionType({ parameters: job, program: (p) => [actions.createObject("Job", p)] }),
+            changed: s.actionType({
+                parameters: { ...job, id: actions.objectReference("Job") },
+                program: ({ id, ...changes }) => [updateObject(id, changes)],
+            }),
+        }),
+    });
+    const selection = { objectTypes: { Job: ["id", "status"] } };
+    const history = exportedOntology(log, selection);
+    const print = programAction(
+        {
+            name: "printer",
+            state: implementation(log),
+            exports: selection,
+            receive: { accepted: "accepted", changed: "changed" },
+        },
+        { receipt: "id" }
+    );
+    const queue = s.ontology({
+        id: "printer",
+        user: s.string(),
+        objectTypes: {
+            Ready: s.objectType({ primaryKey: "id", properties: { id: s.string() } }),
+            Printed: s.objectType({ primaryKey: "id", properties: { id: s.string() } }),
+        },
+        actionTypes: ({ createObject }) => ({
+            submit: s.actionType({
+                parameters: { id: s.string() },
+                returnType: s.struct({ id: s.string() }),
+            }),
+            release: s.actionType({
+                parameters: { id: s.string() },
+                program: (p) => [createObject("Ready", p)],
+            }),
+        }),
+    });
+    const graph = build(
+        implementation(queue, {
+            actionTypes: {
+                submit: print(({ parameters, query, waitFor, atomic }) => {
+                    waitFor(query.from({ r: "Ready" }).select(({ r }) => ({ id: r.id })));
+                    atomic(({ createObject }) => [createObject("Printed", { id: parameters.id })]);
+                }),
+            },
+        })
+    );
+    await Effect.runPromise(
+        Effect.scoped(
+            Effect.gen(function* () {
+                const { platform } = yield* tenants();
+                const batch = Array.from({ length: 6 }, (_, n) => String(n));
+                const open = Effect.fnUntraced(function* (fresh: boolean) {
+                    const host = yield* makeHost();
+                    if (fresh) yield* host.deploy("print", graph);
+                    const root = yield* (yield* host.bind("print", queue)).get({ user: "sam" });
+                    const logView = yield* root.openExport(history);
+                    const submit = (id: string) =>
+                        root.backend.applyAction({ id: "submit-" + id, name: "submit", parameters: { id } });
+                    const verify = Effect.fnUntraced(function* (status: string) {
+                        for (let i = 0; i < 160; i++) {
+                            const result = yield* logView.backend.query(objectSubset("Job"));
+                            if (
+                                result.rows.length === batch.length &&
+                                result.rows.every(({ value }) => value.status === status)
+                            )
+                                return;
+                            if (i === 159)
+                                expect(result.rows.map(({ value }) => value.status)).toEqual(
+                                    batch.map(() => status)
+                                );
+                            yield* Effect.sleep(30);
+                        }
+                    });
+                    return { verify, submit, backend: root.backend };
+                });
+                const initial = yield* Effect.gen(function* () {
+                    const { submit, verify } = yield* open(true);
+                    const receipts = yield* Effect.forEach(batch, submit, { concurrency: 3 });
+                    yield* verify("waiting");
+                    return receipts.map((r) => r.result);
+                }).pipe(Effect.scoped, Effect.provide(platform()));
+                yield* Effect.gen(function* () {
+                    const { backend, submit, verify } = yield* open(false);
+                    yield* verify("waiting");
+                    yield* backend.applyAction({
+                        name: "release",
+                        id: "release",
+                        parameters: { id: "ready" },
+                    });
+                    yield* verify("completed");
+                    const duplicate = yield* Effect.forEach(batch, submit, { concurrency: 3 });
+                    expect(duplicate.map((r) => r.result)).toEqual(initial);
+                    expect(
+                        new Set((yield* backend.query(objectSubset("Printed"))).rows.map((r) => r.key))
+                    ).toEqual(new Set(batch));
                 }).pipe(Effect.scoped, Effect.provide(platform()));
             })
         ).pipe(Effect.provide(PgClient.layer({ url: Redacted.make(url) })))

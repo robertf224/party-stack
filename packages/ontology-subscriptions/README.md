@@ -174,11 +174,16 @@ A private action edits only its own state. Admission, the receipt and the first
 wake commit together. Replacing the public action stops new submissions without
 losing its pending deliveries.
 
-Each live run owns one private `wake` subscription. Replacing the continuation
-replaces its wake in the same transaction. Completion retires the handle.
+A module can keep a private `next` subscription on its own object. The
+subscription holds the current instruction, arguments, and dispatch marker.
+Only the progress fields and the next handle reach the receiver. The engine
+doesn’t create another workflow history. Clearing `next`, deleting the object,
+or finishing the run retires its saved state in the same transaction. A
+replacement run with the same key gets a new handle and cannot inherit an
+old claim. Headless deliveries keep a compact result for repeat requests.
+
 Timers and query dependencies share an indexed queue for all runs in the
-installation. A matching write records the changed keys on the subscription
-without loading the workflow's arguments. A write during a claim stays pending
+installation. A matching write records the changed keys on the subscription. A write during a claim stays pending
 until the reader checkpoints or its lease expires. A restart fences outstanding
 reads immediately. A delivery that might have left the process retains its lease.
 

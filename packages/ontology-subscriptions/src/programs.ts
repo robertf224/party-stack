@@ -75,9 +75,7 @@ function callbacks(activity: ProgramActivity, backend: OwnedBackendService): Rec
         if (!handler) return Effect.void;
         // Omission in an action preserves the old property. A lifecycle
         // event is a snapshot, so an absent optional field must clear it.
-        const parameters = Object.fromEntries(
-            handler.fields.map((key) => [key, event[key === "next" ? "wake" : key] ?? null])
-        );
+        const parameters = Object.fromEntries(handler.fields.map((key) => [key, event[key] ?? null]));
         return deliverPrivate(backend, { id: crypto.randomUUID(), name: handler.name, parameters });
     };
 }
@@ -256,7 +254,7 @@ export function preparePrograms(input: ModuleRelease, environments?: HostedDeliv
                 },
                 { receive, owner, retired: !declared.has(name) }
             );
-            if (!declared.has(name) && !store.initial?.active) continue;
+            if (!declared.has(name) && !store.hasPending) continue;
             yield* Effect.acquireRelease(
                 Effect.sync(() => {
                     active.set(name, runner);
