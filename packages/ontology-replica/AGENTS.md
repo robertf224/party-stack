@@ -92,6 +92,9 @@ the state involved. Each fact below cites where to verify it.
   (`shortWindowFilter`), recorded both when a window loads (`prepareSnapshotIn`) and when a
   child installs a delivered window (counting its local matches). Children find those
   derived proofs through `coverageFor`, so a live query's follow-up reads stay local.
+  A healthy leading page whose limit exceeds the known row count also maintains that
+  filter. On release, `releaseWatch` invalidates the page and filter together unless
+  another live watch maintains the proof. Cursor, offset and full pages cannot do this.
 - **Full windows.** A source may answer an ordered, limited subset with only that window, so
   the rows after it are not in the cache. Its coverage row records where the loaded rows ended
   (`windowEnd`: the last row's order values and key). The window stays proven while the cache

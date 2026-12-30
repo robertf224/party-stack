@@ -56,6 +56,9 @@ const task = {
 };
 
 class Peer extends EventTarget {
+    readonly closed = new Promise<void>((resolve) =>
+        this.addEventListener("close", () => resolve(), { once: true })
+    );
     readyState = 1;
     bufferedAmount = 0;
     registrations: string[][] = [];
@@ -334,7 +337,7 @@ test("the connection instance owns the grant across two overlapping request scop
     );
 }, 15000);
 
-test("one replica holds the connection for overlapping live queries until the last request releases it", async () => {
+const sharedWatch = async (idleRetentionMs: number) => {
     await run(
         Effect.gen(function* () {
             const { binding, peers, enroll, setTask, metadata, requests } = yield* fixture();
@@ -359,7 +362,10 @@ test("one replica holds the connection for overlapping live queries until the la
                         namespace: moduleFingerprint(["deployment", baseUrl, key]),
                     });
                     activations++;
-                    const replica = yield* makeReplica(adapter).pipe(Effect.provideService(Runtime, runtime));
+                    const replica = yield* makeReplica({
+                        ...adapter,
+                        demand: { idleRetentionMs: 0 },
+                    }).pipe(Effect.provideService(Runtime, runtime));
                     // The pool owns a trusted object. A new request can read
                     // complete coverage without touching the remote backend.
                     return (query: QueryDocument) =>
@@ -369,7 +375,7 @@ test("one replica holds the connection for overlapping live queries until the la
                             )
                         ).pipe(Stream.tap(() => egress.check));
                 }),
-                { idleRetentionMs: 0 }
+                { idleRetentionMs }
             );
             const document = objectDocument(objectSubset("Task"), ["id"]);
             const observe = Effect.fnUntraced(function* () {
@@ -399,6 +405,22 @@ test("one replica holds the connection for overlapping live queries until the la
             setTask("next");
             peers[0]!.refresh();
             expect(yield* b).toEqual([{ id: "next" }]);
+            let last = second;
+            if (idleRetentionMs) {
+                // Keep the replica alive with no active demand and miss an
+                // edit on purpose. A fresh watch alone cannot recover it.
+                yield* Scope.close(second, Exit.void);
+                const old = peers[0]!;
+                yield* Effect.promise(() => old.closed);
+                expect(old.readyState).toBe(3);
+                setTask("while-away");
+                last = yield* Scope.fork(yield* Effect.scope);
+                const c = yield* observe().pipe(Scope.provide(last));
+                expect(yield* c).toEqual([{ id: "while-away" }]);
+                expect(peers).toHaveLength(2);
+                expect(peers[1]!.registrations).toEqual([["Task"]]);
+                expect(activations).toBe(1);
+            }
             yield* revoke;
             const count = requests.length;
             // The cache has a complete result. No I/O with Foundry is needed
@@ -407,14 +429,25 @@ test("one replica holds the connection for overlapping live queries until the la
             expect(denied).toMatchObject({ kind: "NotFound", operation: "egress.open" });
             expect(requests).toHaveLength(count);
             expect(activations).toBe(1);
-            yield* Scope.close(second, Exit.void);
-            expect(peers[0]!.readyState).toBe(3);
+            yield* Scope.close(last, Exit.void);
+            yield* Effect.promise(() => Promise.all(peers.map((peer) => peer.closed)));
+            expect(peers.every((peer) => peer.readyState === 3)).toBe(true);
             // One object lookup and one link lookup for all consumers.
             expect(metadata).toHaveLength(2);
             expect(metadata).toEqual(expect.arrayContaining([false, true]));
         })
     );
-}, 15000);
+};
+test(
+    "one replica holds the connection for overlapping live queries until the last request releases it",
+    () => sharedWatch(0),
+    15000
+);
+test(
+    "a warm instance closes an idle socket and repairs the first completed read on return",
+    () => sharedWatch(60_000),
+    15000
+);
 
 test("a buffered watch event cannot be delivered under a revoked grant", async () => {
     await run(

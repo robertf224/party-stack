@@ -174,14 +174,17 @@ const instances = Effect.gen(function* () {
                 owner: user,
                 namespace: moduleFingerprint([deploymentId, baseUrl, address]),
             });
-            const replica = yield* makeReplica(adapter).pipe(Effect.provideService(Runtime, runtime));
+            const replica = yield* makeReplica({
+                ...adapter,
+                demand: { idleRetentionMs: 0 },
+            }).pipe(Effect.provideService(Runtime, runtime));
 
             // Only this host sees the raw cache. Check the current grant
             // when a request arrives and when delivering a cached batch.
             return (query: QueryDocument) =>
-                Stream.unwrap(grant.check.pipe(Effect.map(() => replica.liveQuery(query)))).pipe(
-                    Stream.tap(() => grant.check)
-                );
+                Stream.unwrap(
+                    grant.check.pipe(Effect.map(() => replica.liveQuery(query, { waitFor: "complete" })))
+                ).pipe(Stream.tap(() => grant.check));
         }),
         { idleRetentionMs: 60_000 }
     );
@@ -209,10 +212,19 @@ effect to erase persistent state if required. Reopen under the current
 grants after an identity change.
 
 The first upstream watch opens the socket. Equivalent object sets share a
-registration. Closing the last watch closes the socket. Retaining a bare
-adapter costs no idle socket, but a replica with active demand such as a pin
-can keep watching. Set `idleRetentionMs: 0` to release the replica with the
-last borrower. Pass `watch: false` for HTTP alone or set `heartbeatMs`,
+registration. Closing the last watch closes the socket. The pool and
+the replica have separate lifetimes. The example keeps the instance warm
+for a minute but releases idle demand immediately. The replica normally
+holds a released query for five seconds to absorb remounts. A persistent
+pin can keep that query active. Set the pool's `idleRetentionMs` to zero
+to release the entire replica with the last borrower.
+
+On return, a live read can show retained data while it catches up.
+`waitFor: "complete"` waits for valid coverage, including a new snapshot
+when a disconnected page was the only proof of its filter. Completeness
+describes one revision and carries no general freshness guarantee.
+
+Pass `watch: false` for HTTP alone or set `heartbeatMs`,
 `responseTimeoutMs` and `retryDelayMs` inside `watch`. A lagging consumer
 that overflows its queue invalidates its coverage and reads a new snapshot.
 Sibling consumers can keep receiving row updates. Reconnects repair current

@@ -106,7 +106,13 @@ import {
     nextDispatch,
     unresolvedDispatch,
 } from "./actionPlan.js";
-import { hasWindow, isWholeCollection, primaryKeyLookup, shortWindowFilter } from "./coverage.js";
+import {
+    hasWindow,
+    isLeadingWindow,
+    isWholeCollection,
+    primaryKeyLookup,
+    shortWindowFilter,
+} from "./coverage.js";
 import { cachedCopy, withCachedCopy, preserveCachedCopies } from "./encryptedCache.js";
 import { guardBackend, requestsFor } from "./guardBackend.js";
 import { makeReplicaDiagnostics } from "./status.js";
@@ -1372,14 +1378,53 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
     });
     // A short first page may have confirmed the whole filter. Both keys are
     // indexed; a miss still needs the ordinary search for covering regions.
-    const directCoverageKeys = (subset: CompiledSubset, key: string) => {
-        const query = subset.query;
-        if (query?.limit === undefined) return [key];
-        const filter = subsetKey({
-            objectType: subset.objectType,
-            ...(query.where ? { query: { where: query.where } } : {}),
-        });
-        return [key, filter];
+    const filterKey = ({ objectType, query }: CompiledSubset) =>
+        subsetKey({ objectType, ...(query?.where ? { query: { where: query.where } } : {}) });
+    const directCoverageKeys = (subset: CompiledSubset, key: string) =>
+        subset.query?.limit === undefined ? [key] : [key, filterKey(subset)];
+    // A short leading page also maintains the full filter, even when it
+    // borrowed the answer from another page. Index the active candidates
+    // so releasing one watch only has to look up its two possible proofs.
+    type DemandEntry = NonNullable<ReturnType<typeof demands.get>>;
+    const windowsByFilter = new Map<string, Set<DemandEntry>>();
+    const withinWindow = (entry: DemandEntry, record: Coverage) =>
+        (record.rowKeys?.length ?? Infinity) < (entry.subset.query?.limit ?? 0);
+    const maintains = (entry: DemandEntry | undefined, except: DemandEntry) =>
+        entry &&
+        entry !== except &&
+        entry.watchers > 0 &&
+        entry.pollIntervalMs === undefined &&
+        !entry.watchFailure &&
+        entry.installed === entry.revision;
+    const stillWatched = (record: Row<Coverage>, except: DemandEntry) => {
+        if (!record.value.complete || record.value.invalidated) return false;
+        const key = String(record.key);
+        if (maintains(demands.get(key), except)) return true;
+        const windows = windowsByFilter.get(key);
+        if (!windows) return false;
+        for (const window of windows)
+            if (maintains(window, except) && withinWindow(window, record.value)) return true;
+        return false;
+    };
+    const releaseWatch = (key: string, current: DemandEntry) => {
+        coverageGenerations.set(current.subset.objectType, Symbol());
+        const filter = isLeadingWindow(current.subset.query) ? filterKey(current.subset) : undefined;
+        if (filter) {
+            const windows = windowsByFilter.get(filter);
+            windows?.delete(current);
+            if (!windows?.size) windowsByFilter.delete(filter);
+        }
+        return tables.transaction((tx) =>
+            Effect.gen(function* () {
+                const records = yield* tx.getMany(coverage, filter ? [key, filter] : [key]);
+                for (const record of records) {
+                    if (record.value.invalidated || stillWatched(record, current)) continue;
+                    // A full page never certified the rest of the filter.
+                    if (record.key === filter && !withinWindow(current, record.value)) continue;
+                    yield* tx.put(coverage, record.key, { ...record.value, invalidated: true });
+                }
+            })
+        );
     };
     // A previous confirmation is useful to readers even after a watch gap or
     // invalidation makes it stale. Residency is still required: collectors and
@@ -1628,15 +1673,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                                 const current = demands.get(key);
                                 if (current && current.count > 1) current.count--;
                                 else {
-                                    if (current?.watched) {
-                                        coverageGenerations.set(objectType, Symbol());
-                                        const previous = yield* tables.get(coverage, key);
-                                        if (previous)
-                                            yield* tables.put(coverage, key, {
-                                                ...previous,
-                                                invalidated: true,
-                                            });
-                                    }
+                                    if (current?.watched) yield* releaseWatch(key, current);
                                     demands.delete(key);
                                     if (current) yield* Deferred.succeed(current.released, undefined);
                                 }
@@ -4110,7 +4147,6 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
         }
         return stale;
     });
-    type DemandEntry = NonNullable<ReturnType<typeof demands.get>>;
     type DemandRef = {
         readonly key: string;
         readonly demand: DemandEntry;
@@ -6127,6 +6163,12 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
         const polling = journal ? undefined : planQueryPoll(adapter, document, options.demand?.refresh);
         const demand = demands.get(key)!;
         demand.watched = Boolean(backendWatch);
+        if (backendWatch && isLeadingWindow(copy.query)) {
+            const filter = filterKey(copy);
+            let windows = windowsByFilter.get(filter);
+            if (!windows) windowsByFilter.set(filter, (windows = new Set()));
+            windows.add(demand);
+        }
         demand.pollDisabled = !backendWatch && !polling;
         const pollIntervalMs = backendWatch ? undefined : polling?.intervalMs;
         if (pollIntervalMs !== undefined && (!Number.isFinite(pollIntervalMs) || pollIntervalMs < 100))
@@ -6168,19 +6210,6 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                     const records = yield* tx.query(coverage, {
                         where: usableCoverageFor(copy.objectType),
                     });
-                    const maintained = records.filter((record) => {
-                        const other = demands.get(String(record.key));
-                        return (
-                            record.value.complete &&
-                            !record.value.invalidated &&
-                            other &&
-                            other !== demand &&
-                            other.watchers > 0 &&
-                            other.pollIntervalMs === undefined &&
-                            !other.watchFailure &&
-                            other.installed === other.revision
-                        );
-                    });
                     // A healthy watcher maintains its actual requested scope, never a broader
                     // expanded fulfillment advertised by its adapter. A watch reports every change
                     // relevant to its window, though, and while a window is short (complete, with
@@ -6198,11 +6227,14 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                             ? proof.subset
                             : { objectType: proof.subset.objectType, ...(whole ? { query: whole } : {}) };
                     };
+                    const maintained = records
+                        .filter((record) => stillWatched(record, demand))
+                        .map((record) => scope(record.value));
                     let invalidated = false;
                     for (const record of records) {
                         if (
                             !record.value.invalidated &&
-                            !maintained.some((proof) => coversSubset(record.value.subset, scope(proof.value)))
+                            !maintained.some((proof) => coversSubset(record.value.subset, proof))
                         ) {
                             yield* tx.put(coverage, record.key, { ...record.value, invalidated: true });
                             invalidated = true;
@@ -6210,7 +6242,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                     }
                     return {
                         invalidated,
-                        maintained: maintained.some((proof) => coversSubset(copy, scope(proof.value))),
+                        maintained: maintained.some((proof) => coversSubset(copy, proof)),
                     };
                 })
             )
