@@ -41,11 +41,11 @@ const binding = {
             Schema.Struct({
                 name: Schema.String,
                 supportsIdempotency: Schema.Boolean,
-                conflictKeys: Schema.optional(
+                objectAccess: Schema.optional(
                     Schema.Array(
                         Schema.Struct({
                             objectType: Schema.String,
-                            parameter: Schema.String,
+                            parameter: Schema.optional(Schema.String),
                         })
                     )
                 ),

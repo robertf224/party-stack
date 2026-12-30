@@ -98,10 +98,17 @@ import {
     Stream,
     Tracer,
 } from "effect";
-import { conflictKeys, independentActions, nextDispatch, unresolvedDispatch } from "./actionPlan.js";
+import {
+    objectAccess,
+    recordKey,
+    type ObjectAccess,
+    independentActions,
+    nextDispatch,
+    unresolvedDispatch,
+} from "./actionPlan.js";
 import { hasWindow, isWholeCollection, primaryKeyLookup, shortWindowFilter } from "./coverage.js";
 import { cachedCopy, withCachedCopy, preserveCachedCopies } from "./encryptedCache.js";
-import { guardBackend } from "./guardBackend.js";
+import { guardBackend, requestsFor } from "./guardBackend.js";
 import { makeReplicaDiagnostics } from "./status.js";
 import {
     cacheView,
@@ -624,7 +631,8 @@ export const makeReplicaDeliveries = Effect.fnUntraced(function* (options: {
     } satisfies ReplicaDeliveries;
 });
 export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: ReplicaOptions) {
-    const adapter = guardBackend(options.backend);
+    const requests = requestsFor(options.backend);
+    const adapter = guardBackend(options.backend, requests);
     const { sourceId } = adapter;
     // Claim changes invalidate cached data without orphaning this account's queue.
     // Use the portable codec so key order, dates and optionals compare consistently.
@@ -692,9 +700,10 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
         return yield* fault("InvalidConfiguration", "Stale coverage age must be nonnegative or Infinity.");
     // Age-based revalidation only. A change journal keeps coverage exact instead.
     const serveStale = maxStaleAge > 0 && !parentSession && !fullJournal;
-    const concurrency = options.outbox?.concurrency ?? 1;
-    if (!Number.isSafeInteger(concurrency) || concurrency < 1)
+    const requestedConcurrency = options.outbox?.concurrency ?? 1;
+    if (!Number.isSafeInteger(requestedConcurrency) || requestedConcurrency < 1)
         return yield* fault("InvalidConfiguration", "Outbox concurrency must be a positive integer.");
+    const concurrency = Math.min(requestedConcurrency, requests.concurrency);
     const capabilities = new Map(adapter.actionCapabilities?.map((item) => [item.name, item]));
     const maxRetries = options.outbox?.maxRetries ?? 3;
     const retryDelayMs = options.outbox?.retryDelayMs ?? 1_000;
@@ -1189,13 +1198,16 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
         return yield* fault("InvalidConfiguration", "windowHeadroom must be a nonnegative integer.");
     const windowHeadroom = (limit: number) =>
         configuredHeadroom ?? Math.min(32, Math.max(4, Math.ceil(limit / 8)));
-    const maxConcurrentLoads = options.demand?.maxConcurrentLoads ?? 6;
+    const maxConcurrentLoads = options.demand?.maxConcurrentLoads ?? requests.concurrency;
     if (!Number.isSafeInteger(maxConcurrentLoads) || maxConcurrentLoads < 1)
         return yield* fault("InvalidConfiguration", "Concurrent loads must be a positive integer.");
-    const loadPermits = yield* Semaphore.make(maxConcurrentLoads);
-    // Loads no reader is waiting for (background passes, checkpoints, dependent reloads)
-    // also take one of these, leaving a fetch slot for reads.
-    const backgroundPermits = yield* Semaphore.make(Math.max(1, maxConcurrentLoads - 1));
+    // A replica can further restrict refreshes. Only the provider call
+    // itself occupies shared capacity, never an install waiting on the gate.
+    const loadPermits =
+        maxConcurrentLoads < requests.concurrency ? yield* Semaphore.make(maxConcurrentLoads) : undefined;
+    const backgroundPermits = loadPermits
+        ? yield* Semaphore.make(Math.max(1, maxConcurrentLoads - 1))
+        : undefined;
     // Fetches one load may repeat after mid-fetch invalidation before it completes anyway.
     const maxLoadRefetches = 2;
     // Detached loads install under `gate`, which the outbox also holds while it dispatches
@@ -3639,7 +3651,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
             limit: Math.min(512, 4 * concurrency),
         });
         if (candidates[0]?.value.invocation.id !== first.invocation.id) return [];
-        const access = new Map<string, Set<string>>();
+        const access = new Map<string, ObjectAccess>();
         const requests = new Map<string, PendingAction>();
         for (const { value: entry } of candidates) {
             if (
@@ -3651,28 +3663,20 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                 attachmentIds(entry.invocation).length
             )
                 break;
-            const keys = conflictKeys(capabilities.get(entry.invocation.name), entry.invocation);
+            const keys = objectAccess(capabilities.get(entry.invocation.name), entry.invocation);
             if (!keys) break;
             const id = entry.invocation.id;
             access.set(id, keys);
             requests.set(id, entry);
         }
         if (requests.size < 2) return [first];
-        // Local predictions can be broader than their remote actions. Include
-        // their observed reads and writes. A predicate read is a barrier even
-        // when it returned nothing (a concurrent insert can change it).
+        // A local prediction can read more than the authority. A predicate
+        // reserves its entire type, even if the read selected no rows.
         const where = inArray(field("action"), [...requests.keys()]);
-        const ranges = new Set((yield* tx.query(actionQueries, { where })).map((row) => row.value.action));
-        if (ranges.size) {
-            let stop = false;
-            for (const id of requests.keys()) {
-                if (ranges.has(id)) stop = true;
-                if (stop) access.delete(id);
-            }
-        }
-        if (access.size < 2) return [first];
+        for (const { value } of yield* tx.query(actionQueries, { where }))
+            access.get(value.action)!.set(value.subset.objectType, "all");
         for (const { value } of yield* tx.query(actionRows, { where }))
-            access.get(value.action)?.add(value.identity);
+            recordKey(access.get(value.action)!, value.objectType, value.key);
         return independentActions(access, concurrency).map((id) => requests.get(id)!);
     });
     const claim = Effect.fnUntraced(function* (
@@ -3705,6 +3709,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
         const result = yield* Effect.result(
             adapter.applyAction(head.invocation).pipe(
                 withTimeout(head.invocation),
+                requests.run,
                 Effect.flatMap((receipt) =>
                     Schema.decodeUnknownEffect(ActionReceiptSchema)(receipt).pipe(
                         Effect.mapError(
@@ -4264,16 +4269,19 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                     task.phase = "fetching";
                     task.revision = demand.revision;
                     task.revalidation = revalidateGenerations.get(type);
-                    const fetch = loadPermits.withPermit(
-                        prepareSnapshot(
-                            demand.subset,
-                            undefined,
-                            false,
-                            demand.installed === 0 ? "demand" : "refresh",
-                            refetches === 0
-                        )
+                    const prepare = prepareSnapshot(
+                        demand.subset,
+                        undefined,
+                        false,
+                        demand.installed === 0 ? "demand" : "refresh",
+                        refetches === 0
                     );
-                    const write = yield* task.foreground ? fetch : backgroundPermits.withPermit(fetch);
+                    const fetch = loadPermits ? loadPermits.withPermit(prepare) : prepare;
+                    const write = yield* task.foreground
+                        ? fetch
+                        : requests.background(
+                              backgroundPermits ? backgroundPermits.withPermit(fetch) : fetch
+                          );
                     // Invalidated loads can show rows provisionally. A stale extension
                     // cannot, so retry the original request within the same bounded loop.
                     const provisional =
@@ -7664,7 +7672,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                                 optimistic: entry.optimistic,
                                 view: clientView(yield* requestedView()),
                             };
-                            yield* source.submit(submission);
+                            yield* requests.run(Effect.suspend(() => source.submit(submission)));
                         })
                     );
                     if (result._tag === "Failure") {

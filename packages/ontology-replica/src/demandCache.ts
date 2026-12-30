@@ -36,9 +36,10 @@ export interface DemandPolicy {
     /** Active plus idle distinct subsets; idle entries are evicted before rejecting new work. */
     readonly maxSubsets?: number;
     /**
-     * Subset fetches in flight at once for backends without a change journal. Default 6.
+     * Optional lower limit on simultaneous demand loads for this replica. Defaults to the
+     * binding's shared request budget, which includes action submissions and receipt reads.
      *
-     * Six matches browsers' per-host connection limit over HTTP/1.1, beyond which extra
+     * The default budget of six matches browsers' per-host connection limit over HTTP/1.1, beyond which extra
      * fetches only queue, and Cloudflare Workers' limit on simultaneous outbound
      * connections. Over HTTP/2 a higher value can help; the backend's own rate and
      * concurrency limits still apply. Replicas fed by a parent `source`, such as tab

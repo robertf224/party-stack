@@ -1,4 +1,4 @@
-import { BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
+import { BackendError, makeOntologyBackend, requestBudget } from "@party-stack/ontology-backend";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
 import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import { eq, evaluateQuery, field } from "@party-stack/ontology-storage";
@@ -152,6 +152,7 @@ const Scenario = Schema.Struct({
     // unknown outcome instead of blocking it.
     idempotent: Schema.optional(Schema.Boolean),
     concurrent: Schema.optional(Schema.Boolean),
+    capacity: Schema.optional(Schema.Literals([1, 2, 3, 6])),
     // During the liveness window, a covered read of every subset is made at each step.
     lookups: Schema.optional(Schema.Boolean),
     operations: Schema.Array(Operation),
@@ -472,7 +473,22 @@ const simulate = (scenario: typeof Scenario.Type, source: Clock.Clock, device: {
             let timeoutNextAction = false;
             let hangNextAction = false;
             let terminalInjected = false;
+            let active = 0;
+            let peak = 0;
+            // Measure inside the physical provider, independently of admission.
+            const track = <A, E>(eff: Effect.Effect<A, E>) =>
+                Effect.acquireUseRelease(
+                    Effect.sync(() => {
+                        peak = Math.max(peak, ++active);
+                    }),
+                    () => eff,
+                    () =>
+                        Effect.sync(() => {
+                            active--;
+                        })
+                );
             const backend = makeOntologyBackend({
+                requestBudget: requestBudget(scenario.capacity),
                 ir,
                 name: "stale-oracle",
                 sourceId: "stale-oracle",
@@ -484,7 +500,7 @@ const simulate = (scenario: typeof Scenario.Type, source: Clock.Clock, device: {
                             supportsIdempotency: scenario.idempotent ?? false,
                             validate: false,
                             resolveParameters: false,
-                            conflictKeys: [{ objectType: "Item", parameter: "id" }],
+                            objectAccess: [{ objectType: "Item", parameter: "id" }],
                         },
                     ],
                 }),
@@ -529,7 +545,7 @@ const simulate = (scenario: typeof Scenario.Type, source: Clock.Clock, device: {
                             yield* Deferred.await(held);
                         }
                         return { complete: true, rows: early ?? read() };
-                    }),
+                    }).pipe(track),
                 applyAction: (request) =>
                     Effect.gen(function* () {
                         const id = String(request.parameters.id);
@@ -574,7 +590,7 @@ const simulate = (scenario: typeof Scenario.Type, source: Clock.Clock, device: {
                             outcome: "committed" as const,
                             affected: row ? [{ objectType: "Item", keys: [id] }] : [],
                         };
-                    }),
+                    }).pipe(track),
             });
             // The browser can be handed the same, increasingly old page on
             // every reopen. Only the first, empty store can consume its rows.
@@ -1123,6 +1139,8 @@ const simulate = (scenario: typeof Scenario.Type, source: Clock.Clock, device: {
                         fail(`${name}: a covered read differs from the converged source`);
                 }
             }
+            if (peak > (scenario.capacity ?? 6))
+                return yield* Effect.fail(new Error("Shared request budget exceeded: " + peak));
             // A typed failure keeps the violated invariant in the shrunk report.
             if (violation) return yield* Effect.fail(new Error(violation));
             return true;

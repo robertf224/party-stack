@@ -32,8 +32,9 @@ the state involved. Each fact below cites where to verify it.
   queued. The owner supplies the blocker in `pendingForView` because sequence numbers are
   local to each queue. A selected view omitting the blocker carries only a boolean.
 - **Independent dispatch.** `outbox.concurrency` defaults to one. A group requires
-  backend-certified conflict keys and idempotency, plus disjoint reads and writes
-  recorded by local predictions. Queries, attachments, unproven actions, ordered
+  a complete backend declaration of `objectAccess` and idempotency, plus disjoint
+  reads and writes recorded by local predictions. A predicate reserves its entire
+  object type, even if it matched nothing. Attachments, unproven actions, ordered
   parent sessions and discard-all stay serial. Claim the group atomically. Save
   each receipt separately and immediately. A failure may stop new work, but an
   already admitted sibling still resolves its own outcome. After a restart, retry
@@ -147,7 +148,10 @@ the state involved. Each fact below cites where to verify it.
   and tests nothing real.
 - **`passGate`** serializes pass planning for detached loads. It is never held while a
   load fetches.
-- **`loadPermits`** caps concurrent fetches (`demand.maxConcurrentLoads`).
+- **Request capacity** belongs to the upstream binding. Finite reads and outbox
+  dispatches share its permits. Acquire outside the send timeout and release before
+  taking the install gate. A watch or live subscription must never hold a permit
+  across its lifetime. Demand can impose a smaller per-replica load limit.
 - **Effect's `Semaphore` is not FIFO.** `release` wakes waiters on a scheduled task, so a
   fiber that releases and immediately takes again keeps the permit. Releasing a lock in a
   loop does not by itself let a waiter in.

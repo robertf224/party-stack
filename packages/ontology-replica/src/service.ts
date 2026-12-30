@@ -30,6 +30,7 @@ import {
 import { makeReplicaAttachments } from "./attachments/service.js";
 import { makeReplicaEncryptedValues } from "./decrypt.js";
 import { DEFAULT_IDLE_RETENTION_MS, makeReplicaKernel } from "./engine.js";
+import { guardBackend, requestsFor } from "./guardBackend.js";
 import { content, kernel, upstream } from "./internal.js";
 import { liveQuery, outboxQuery, queryOnce, type LiveQueryOptions } from "./liveQuery.js";
 import { makeQueryPin } from "./pins.js";
@@ -126,7 +127,8 @@ export interface ReplicaConfiguration {
     /** Can further constrain the physical reads of this replica's backend. */
     readonly readLimits?: Partial<ReadLimits>;
     readonly outbox?: {
-        /** Maximum simultaneous upstream actions. Defaults to 1. Only disjoint,
+        /** Maximum simultaneous upstream actions within the shared request budget.
+         * Defaults to 1. Only disjoint,
          * retry-safe actions certified by the backend can share a dispatch.
          * An admitted sibling may commit even when another fails. */
         readonly concurrency?: number;
@@ -373,7 +375,7 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
     );
     if (requested instanceof BackendError) return yield* requested;
     const limits = intersectReadLimits(source.readLimits, requested);
-    const backend: OntologyBackendService =
+    const transport: OntologyBackendService =
         requested.maxOverfetchFactor === Infinity && requested.maxUnboundedRows === Infinity
             ? source
             : {
@@ -391,6 +393,8 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
                           })
                   ),
               };
+    const requests = requestsFor(source);
+    const backend = guardBackend(transport, requests);
     const { speculative } = backend;
     const remoteAttachments = options.attachments ?? backend.attachments;
     const manager = options.blobs
@@ -535,7 +539,8 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
         ...options,
         customActions: new Set(Object.keys(options.mutators ?? {})),
         backend: {
-            ...backend,
+            ...transport,
+            requestBudget: requests,
             speculative: speculative && {
                 ...speculative,
                 submit: transfer(speculative.submit),
@@ -543,7 +548,7 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
             applyAction: (request: ActionRequest) =>
                 Effect.gen(function* () {
                     const prepared = yield* prepare(request);
-                    return yield* backend.applyAction({
+                    return yield* transport.applyAction({
                         ...request,
                         parameters: prepared.parameters,
                         attachmentUploads: prepared.attachmentUploads,

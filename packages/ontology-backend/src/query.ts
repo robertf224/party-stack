@@ -32,6 +32,7 @@ import {
     type ReadLimits,
 } from "./readLimits.js";
 import { referenceKeyHints } from "./referenceKeys.js";
+import { requestBudget } from "./requestBudget.js";
 import { compileObjectSubset, objectSubset, resolveSubsetSnapshot } from "./subset.js";
 import type { BackendSnapshot, OntologyBackendService } from "./index.js";
 import type { Expression, OntologyIR } from "@party-stack/ontology-spec";
@@ -476,7 +477,7 @@ function bindActions(ir: OntologyIR, action: NonNullable<ActionAdapter["action"]
     }
     const actionCapabilities = Array.from(bindings, ([name, binding]) => ({
         name,
-        ...(binding.conflictKeys?.length && { conflictKeys: binding.conflictKeys }),
+        ...(binding.objectAccess?.length && { objectAccess: binding.objectAccess }),
         supportsIdempotency: binding.supportsIdempotency,
         validate: !!binding.validate,
         resolveParameters: !!binding.resolveParameters,
@@ -961,6 +962,7 @@ export function makeOntologyBackend(
     };
     return {
         ...provider,
+        requestBudget: provider.requestBudget ?? requestBudget(),
         liveQuery:
             (openDelivery || maintain) &&
             liveQueryHandler(

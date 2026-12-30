@@ -1,5 +1,10 @@
 import { it } from "@effect/vitest";
-import { BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
+import {
+    BackendError,
+    makeOntologyBackend,
+    requestBudget,
+    type RequestBudget,
+} from "@party-stack/ontology-backend";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { schema as s } from "@party-stack/ontology-spec";
@@ -7,8 +12,9 @@ import { updateObject } from "@party-stack/ontology-spec/program";
 import { evaluateQuery } from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Deferred, Effect, Exit, Fiber, Schema, Scope, Stream } from "effect";
+import { TestClock } from "effect/testing";
 import { expect } from "vitest";
-import { independentActions, conflictKeys } from "./actionPlan.js";
+import { independentActions, objectAccess, type ObjectAccess, recordKey } from "./actionPlan.js";
 import { makeReplica } from "./testing.js";
 import type { ReplicaOutboxPolicy } from "./policies.js";
 import type { ActionReceipt } from "@party-stack/ontology-backend";
@@ -32,6 +38,8 @@ const problem = (retryable: boolean, unknown = false) =>
     });
 
 const setup = Effect.fnUntraced(function* (options?: {
+    readonly budget?: RequestBudget;
+    readonly onRead?: Effect.Effect<void>;
     readonly idempotent?: boolean;
     readonly certified?: boolean;
     readonly broad?: boolean;
@@ -48,11 +56,13 @@ const setup = Effect.fnUntraced(function* (options?: {
     const backend = makeOntologyBackend({
         ir,
         name: "counter",
+        requestBudget: options?.budget,
         sourceId: "counters",
         scan: (request) =>
             Effect.flatMap(compileObjectSubset(ir, request), (subset) =>
                 Effect.gen(function* () {
                     scans++;
+                    if (options?.onRead) yield* options.onRead;
                     if (unavailable) return yield* problem(true);
                     return {
                         rows: evaluateQuery(
@@ -65,7 +75,7 @@ const setup = Effect.fnUntraced(function* (options?: {
             ),
         action: () => ({
             supportsIdempotency: options?.idempotent ?? true,
-            conflictKeys:
+            objectAccess:
                 options?.certified === false ? undefined : [{ objectType: "Counter", parameter: "target" }],
             apply: ({ id, parameters }) =>
                 Effect.gen(function* () {
@@ -304,7 +314,7 @@ for (const mixed of [false, true]) {
                     tables: yield* Memory.make(),
                     mutators: { custom: () => Effect.void },
                 });
-                expect(owner.actionCapabilities?.map((c) => [c.name, c.conflictKeys])).toEqual([
+                expect(owner.actionCapabilities?.map((c) => [c.name, c.objectAccess])).toEqual([
                     ["create", [{ objectType: "Item", parameter: "id" }]],
                     ["change", [{ objectType: "Item", parameter: "item" }]],
                     ["custom", undefined],
@@ -364,15 +374,31 @@ it.effect.prop(
     "ready operations have no earlier overlapping read or write, including unscheduled predecessors",
     [
         Schema.Array(
-            Schema.Array(Schema.Literals(["a", "b", "c", "d", "e"])).check(Schema.isMinLength(1))
+            Schema.Array(Schema.Literals(["A1", "A2", "A3", "A*", "B1", "B2", "B*", "C1"])).check(
+                Schema.isMinLength(1)
+            )
         ).check(Schema.isMaxLength(32)),
         Schema.Literals([1, 2, 4, 8]),
     ],
     ([sets, limit]) =>
         Effect.sync(() => {
-            const plan = new Map(sets.map((keys, i) => [String(i), new Set(keys)]));
+            const plan = new Map<string, ObjectAccess>();
+            for (const [i, keys] of sets.entries()) {
+                const access: ObjectAccess = new Map();
+                for (const key of keys) {
+                    if (key[1] === "*") access.set(key[0]!, "all");
+                    else recordKey(access, key[0]!, key[1]!);
+                }
+                plan.set(String(i), access);
+            }
             const expected = sets.flatMap((keys, i) =>
-                sets.slice(0, i).some((previous) => previous.some((key) => keys.includes(key)))
+                sets
+                    .slice(0, i)
+                    .some((previous) =>
+                        previous.some((a) =>
+                            keys.some((b) => a === b || (a[0] === b[0] && (a[1] === "*" || b[1] === "*")))
+                        )
+                    )
                     ? []
                     : [String(i)]
             );
@@ -384,16 +410,19 @@ it.effect.prop(
 it("accepts lists of actual primary keys and treats missing inputs as a barrier", () => {
     const capability = {
         name: "change",
-        conflictKeys: [{ objectType: "Item", parameter: "target" }],
+        objectAccess: [{ objectType: "Item", parameter: "target" }],
         supportsIdempotency: true,
         validate: false,
         resolveParameters: false,
     };
     const access = (target: unknown) =>
-        conflictKeys(capability, { id: "op", name: "change", parameters: { target } });
+        objectAccess(capability, { id: "op", name: "change", parameters: { target } });
     for (const target of [undefined, null, NaN, [], ["a", null], true, {}])
         expect(access(target)).toBeUndefined();
-    expect(access([1, "1", 1])).toEqual(new Set(['["Item",1]', '["Item","1"]']));
+    expect(access([1, "1", 1])).toEqual(new Map([["Item", new Set([1, "1"])]]));
+    expect(objectAccess({ ...capability, objectAccess: [{ objectType: "Item" }] }, increment("a"))).toEqual(
+        new Map([["Item", "all"]])
+    );
 });
 
 it.effect("an arriving live-query frame cannot replay a prediction over its own unconfirmed commit", () =>
@@ -505,3 +534,70 @@ it.effect(
             expect((yield* client.confirmed.get("Item", "b"))?.text).toBe("created");
         })
 );
+
+it.effect(
+    "one finite request budget covers separate queues, cold reads, and receipt reads without charging queue time as an uncertain submission",
+    () =>
+        Effect.gen(function* () {
+            const budget = requestBudget(1);
+            const started = yield* Deferred.make<void>();
+            const release = yield* Deferred.make<void>();
+            const reader = yield* setup({
+                budget,
+                onRead: Deferred.succeed(started, undefined).pipe(Effect.andThen(Deferred.await(release))),
+            });
+            const writer = yield* setup({ budget });
+            const other = yield* setup({ budget });
+            const r = yield* reader.open();
+            const w = yield* writer.open({ concurrency: 4, timeoutMs: 10 });
+            const v = yield* other.open({ concurrency: 2, timeoutMs: 10 });
+            yield* r.demand({ objectType: "Counter" });
+            const scan = yield* Effect.forkChild(r.syncOnce);
+            yield* Deferred.await(started);
+            yield* w.enqueue(increment("a"));
+            yield* w.enqueue(increment("b"));
+            yield* v.enqueue(increment("c"));
+            const one = yield* Effect.forkChild(w.syncOnce);
+            const two = yield* Effect.forkChild(v.syncOnce);
+            yield* TestClock.adjust(500);
+            expect(writer.calls).toEqual([]);
+            expect(other.calls).toEqual([]);
+            yield* Deferred.succeed(release, undefined);
+            yield* Fiber.join(scan);
+            yield* Fiber.join(one);
+            yield* Fiber.join(two);
+            expect(writer.calls).toEqual(["a", "b"]);
+            expect(other.calls).toEqual(["c"]);
+            expect(yield* w.pending).toEqual([]);
+            expect(yield* v.pending).toEqual([]);
+        })
+);
+
+it.effect("cancelled reads and failed actions return capacity to waiting requests", () =>
+    Effect.gen(function* () {
+        const budget = requestBudget(1);
+        const entered = yield* Deferred.make<void>();
+        const active = yield* Effect.forkChild(
+            budget.run(Deferred.succeed(entered, undefined).pipe(Effect.andThen(Effect.never)))
+        );
+        yield* Deferred.await(entered);
+        const f = yield* setup({ budget, before: () => Effect.fail(problem(false)) });
+        const replica = yield* f.open();
+        yield* replica.enqueue(increment("a"));
+        const write = yield* Effect.forkChild(Effect.result(replica.syncOnce));
+        yield* TestClock.adjust(1);
+        expect(f.calls).toEqual([]);
+        yield* Fiber.interrupt(active);
+        expect((yield* Fiber.join(write))._tag).toBe("Failure");
+        const read = yield* setup({ budget });
+        const ready = yield* read.open();
+        yield* ready.demand({ objectType: "Counter" });
+        yield* ready.syncOnce;
+        expect(read.scans()).toBe(1);
+        expect(f.calls).toEqual(["a"]);
+    })
+);
+
+it("rejects invalid request budgets", () => {
+    for (const n of [0, NaN, -1, 0.5, Infinity]) expect(() => requestBudget(n)).toThrow(RangeError);
+});

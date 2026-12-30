@@ -50,10 +50,10 @@ import { Runtime } from "@party-stack/runtime";
 import { Clock, Effect, PubSub, Redacted, Schema, Semaphore, Stream } from "effect";
 import { Temporal } from "temporal-polyfill";
 import { executeAction, resolveReadActionParameters } from "./actions.js";
-import { programConflictKeys } from "./conflicts.js";
 import { makeDeliveryManager, scanSelectedRows } from "./delivery.js";
 import { openHistory } from "./history.js";
 import { parameterEncryption, type EncryptionFor } from "./inputEncryption.js";
+import { programObjectAccess } from "./objectAccess.js";
 import { subscriptionOwner, subscriptionDrafts } from "./subscriptions.js";
 export type { SubscriptionWriter } from "./subscriptions.js";
 export { sharedReadScope } from "./ivm/interests.js";
@@ -1408,19 +1408,19 @@ const makeOwnedCore = Effect.fnUntraced(function* (
         return { run, validate };
     });
     const capabilities = options.ir.actionTypes.map((action) => {
-        const conflictKeys = options.customActions.has(action.name)
+        const objectAccess = options.customActions.has(action.name)
             ? undefined
-            : programConflictKeys(options.ir, action);
+            : programObjectAccess(options.ir, action);
         return {
             name: action.name,
             supportsIdempotency: !external.has(action.name),
             validate: true,
             resolveParameters: true,
-            ...(conflictKeys && { conflictKeys }),
+            ...(objectAccess && { objectAccess }),
         };
     });
     const actionCapabilities =
-        external.size || capabilities.some((a) => a.conflictKeys) ? capabilities : undefined;
+        external.size || capabilities.some((a) => a.objectAccess) ? capabilities : undefined;
     return {
         name: "owned",
         networks: [],

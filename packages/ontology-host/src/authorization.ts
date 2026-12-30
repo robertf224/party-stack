@@ -515,11 +515,11 @@ const project = Effect.fnUntraced(function* (
         supportsIdempotency: backend.supportsIdempotency,
         readLimits: backend.readLimits,
         // A view can introduce authorization reads outside the underlying
-        // action's conflict keys. Never delegate a narrower ordering proof.
+        // action's declared object access. Never delegate a narrower ordering proof.
         actionCapabilities: backend.actionCapabilities
             ?.filter((a) => ir.actionTypes.some((t) => t.name === a.name))
-            .map(({ conflictKeys, ...rest }) =>
-                supports && conflictKeys ? { ...rest, conflictKeys } : rest
+            .map(({ objectAccess, ...rest }) =>
+                supports && objectAccess ? { ...rest, objectAccess } : rest
             ),
 
         query: queryHandler(

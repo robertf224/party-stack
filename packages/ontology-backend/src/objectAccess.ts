@@ -1,14 +1,14 @@
 import { getActionTargetType, unwrapType } from "@party-stack/ontology-spec/utils";
-import type { ActionConflictKey } from "./index.js";
+import type { ActionObjectAccess } from "./index.js";
 import type { Expression, OntologyIR } from "@party-stack/ontology-spec";
 
 /** Only the authoritative interpreter can make this inference. In particular
  * an adapter's optimistic program is not evidence about the remote writes.
  * All direct object inputs count, even those only read by a lookup. */
-export function programConflictKeys(
+export function programObjectAccess(
     ir: OntologyIR,
     action: OntologyIR["actionTypes"][number]
-): readonly ActionConflictKey[] | undefined {
+): readonly ActionObjectAccess[] | undefined {
     if (!action.logic.length || ir.policy) return;
     const keys = new Map<string, string>();
     for (const param of action.parameters) {

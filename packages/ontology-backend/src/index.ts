@@ -300,24 +300,27 @@ export type { SpeculativeReplication } from "./protocol.js";
 
 /** A complete ordering guarantee from the authority. Actions with disjoint
  * keys can commit in either order, independently of the other's success.
- * Include reads, policy dependencies and indirect effects. A parameter holds
- * one object key, or a list of keys. Omit the guarantee when in doubt. */
-export interface ActionConflictKey {
+ * Include reads, policy dependencies and indirect effects. Omit objectAccess
+ * entirely when the full set of types is unknown. This is stronger than a
+ * receipt's report of affected objects, which describes only writes. */
+export interface ActionObjectAccess {
     readonly objectType: string;
-    readonly parameter: string;
+    /** Parameter holding one primary key or a list of keys. Omit to cover
+     * every object of this type, including keys that don't exist yet. */
+    readonly parameter?: string;
 }
 
 /** Capabilities advertised by a bound action. A client must not infer the
  * safety of retrying one action from another, or from a parent session. */
 export interface ActionCapability {
-    readonly conflictKeys?: readonly ActionConflictKey[];
+    readonly objectAccess?: readonly ActionObjectAccess[];
     readonly name: string;
     readonly supportsIdempotency: boolean;
     readonly validate: boolean;
     readonly resolveParameters: boolean;
 }
 export interface ActionBinding {
-    readonly conflictKeys?: readonly ActionConflictKey[];
+    readonly objectAccess?: readonly ActionObjectAccess[];
     readonly supportsIdempotency: boolean;
     readonly apply: (request: Omit<ActionRequest, "name">) => Effect.Effect<ActionReceipt, BackendError>;
     readonly validate?: (
@@ -337,7 +340,11 @@ export const supportsActionRetry = (
         : backend.actionCapabilities.some((action) => action.name === name && action.supportsIdempotency);
 
 export { makeQueryCheck, type QueryCheck } from "./poll.js";
+export { requestBudget, type RequestBudget } from "./requestBudget.js";
 export interface OntologyBackendService {
+    /** Concurrent finite requests across replicas of this binding. By
+     * default each binding has six slots. A shared budget carries no data. */
+    readonly requestBudget?: import("./requestBudget.js").RequestBudget;
     /** When present this is authoritative per action. An adapter replacing
      * applyAction must also replace any inherited capabilities. Use [] when
      * revoking the upstream retry guarantee for every action. */

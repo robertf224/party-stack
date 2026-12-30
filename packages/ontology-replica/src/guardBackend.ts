@@ -1,4 +1,4 @@
-import { queryHandler } from "@party-stack/ontology-backend";
+import { queryHandler, requestBudget, type RequestBudget } from "@party-stack/ontology-backend";
 import { BackendError } from "@party-stack/ontology-backend";
 import { Effect, Stream } from "effect";
 import type { OntologyBackendService } from "@party-stack/ontology-backend";
@@ -28,35 +28,62 @@ const guard = <A>(
         Effect.catchDefect((defect) => Effect.fail(crashed(operation, defect, actionOutcome)))
     );
 
-/** Wraps a backend so that defects in its requests become `Internal` failures. */
-export const guardBackend = (backend: OntologyBackendService): OntologyBackendService => ({
-    ...backend,
-    ...(backend.maintenance && { maintenance: guard("maintenance", () => backend.maintenance!) }),
-    query: queryHandler(
-        (document, options) => guard("query", () => backend.query(document, options)),
-        (subset, settings) => guard("loadSubset", () => backend.query(subset, settings))
-    ),
+// Hand-written bindings also share capacity across replicas. A source id
+// describes data identity, not the transport or the account using it.
+const defaults = new WeakMap<OntologyBackendService, RequestBudget>();
+export function requestsFor(backend: OntologyBackendService) {
+    const current = backend.requestBudget ?? defaults.get(backend);
+    if (current) return current;
+    const created = requestBudget();
+    defaults.set(backend, created);
+    return created;
+}
 
-    ...(backend.resolveActionParameters && {
-        resolveActionParameters: (name, parameters) =>
-            guard("resolveActionParameters", () => backend.resolveActionParameters!(name, parameters)),
-    }),
-    ...(backend.validateAction && {
-        validateAction: (name, parameters, options) =>
-            guard("validateAction", () => backend.validateAction!(name, parameters, options)),
-    }),
-    applyAction: (invocation) => guard("applyAction", () => backend.applyAction(invocation), "unknown"),
-    executeFunction: (...call) => guard("executeFunction", () => backend.executeFunction(...call)),
-    ...(backend.streamFunction && {
-        streamFunction: (...args) =>
-            Stream.suspend(() => backend.streamFunction!(...args)).pipe(
-                Stream.catchDefect((defect) => Stream.fail(crashed("streamFunction", defect)))
-            ),
-    }),
-    ...(backend.changes && {
-        changes: {
-            ...backend.changes,
-            pull: (options) => guard("changes.pull", () => backend.changes!.pull(options)),
-        },
-    }),
-});
+/** Only finite provider calls take permits. Streams must not retain a slot
+ * for their lifetime. Dispatch acquires around the timed attempt in the
+ * engine, so waiting for capacity cannot turn into an unknown commit. */
+export function guardBackend(
+    backend: OntologyBackendService,
+    requests = requestsFor(backend)
+): OntologyBackendService {
+    const read = <A>(operation: string, request: () => Effect.Effect<A, BackendError>) =>
+        requests.run(guard(operation, request));
+    return {
+        ...backend,
+        requestBudget: requests,
+        ...(backend.check && {
+            check: (document) => {
+                const check = backend.check!(document);
+                return check && { ...check, version: requests.run(check.version) };
+            },
+        }),
+        ...(backend.maintenance && { maintenance: guard("maintenance", () => backend.maintenance!) }),
+        query: queryHandler(
+            (document, options) => read("query", () => backend.query(document, options)),
+            (subset, settings) => read("loadSubset", () => backend.query(subset, settings))
+        ),
+
+        ...(backend.resolveActionParameters && {
+            resolveActionParameters: (name, parameters) =>
+                read("resolveActionParameters", () => backend.resolveActionParameters!(name, parameters)),
+        }),
+        ...(backend.validateAction && {
+            validateAction: (name, parameters, options) =>
+                read("validateAction", () => backend.validateAction!(name, parameters, options)),
+        }),
+        applyAction: (invocation) => guard("applyAction", () => backend.applyAction(invocation), "unknown"),
+        executeFunction: (...call) => read("executeFunction", () => backend.executeFunction(...call)),
+        ...(backend.streamFunction && {
+            streamFunction: (...args) =>
+                Stream.suspend(() => backend.streamFunction!(...args)).pipe(
+                    Stream.catchDefect((defect) => Stream.fail(crashed("streamFunction", defect)))
+                ),
+        }),
+        ...(backend.changes && {
+            changes: {
+                ...backend.changes,
+                pull: (options) => read("changes.pull", () => backend.changes!.pull(options)),
+            },
+        }),
+    };
+}
