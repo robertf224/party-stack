@@ -662,7 +662,7 @@ it.live("a provider evaluates an outer host policy in its current read transacti
     }).pipe(Effect.scoped, Effect.provide(environment))
 );
 
-it.live("HTTP implementations transform requests under the original grant across instance eviction", () =>
+it.live("one action signs HTTP and socket upgrades and revokes live sockets across instances", () =>
     Effect.gen(function* () {
         const { options, network } = fixture();
         const platform = yield* Platform;
@@ -699,18 +699,35 @@ it.live("HTTP implementations transform requests under the original grant across
                 ...module.bindings,
                 saved: destination("https://api.example", {
                     ...bounds,
+                    webSocket: true,
                     requestHeaders: ["authorization"],
                     handler: { source, actionType: "sign" },
                 }),
             },
         });
         const calls: string[] = [];
+        const handshakes: unknown[] = [];
+        let epoch = "one";
+        const peer = new (class extends EventTarget {
+            readyState = 1;
+            bufferedAmount = 0;
+            send(data: string) {
+                this.dispatchEvent(new MessageEvent("message", { data }));
+            }
+            close() {
+                this.readyState = 3;
+            }
+        })();
         const host = yield* authenticatedHost({
             loadJavaScript: ({ kind }) =>
                 kind === "actionType"
                     ? Effect.succeed({
                           sign: guestAction(async (_, ctx) => {
-                              if (ctx.http?.kind !== "fetch" || !ctx.http.source) throw new Error();
+                              if (!ctx.http?.source) throw new Error();
+                              if (ctx.http.kind === "check") {
+                                  if (ctx.http.state !== epoch) throw new Error("Stale connection.");
+                                  return;
+                              }
                               const key = ctx.http.source.primaryKey;
                               const row = await ctx.transaction((tx) => tx.get("Connection", String(key)));
                               if (!row) throw new Error();
@@ -722,6 +739,13 @@ it.live("HTTP implementations transform requests under the original grant across
                                           ? { "x-unapproved": "no" }
                                           : { authorization: "Bearer " + String(row.id) },
                               };
+                              if (ctx.http.kind === "webSocket") {
+                                  return ctx.http.upgrade({
+                                      ...options,
+                                      protocols: ["updates.v2"],
+                                      state: epoch,
+                                  });
+                              }
                               await ctx.http.forward(options);
                               if (path === "/api/replay") await ctx.http.forward(options);
                           }),
@@ -733,6 +757,12 @@ it.live("HTTP implementations transform requests under the original grant across
                 ...retained,
                 egress: {
                     ...network,
+                    allow: [...network.allow, { origin: "https://api.example", ...bounds, webSocket: true }],
+                    createWebSocket: (url, init) =>
+                        Effect.sync(() => {
+                            handshakes.push({ url, ...init });
+                            return peer as unknown as WebSocket;
+                        }),
                     fetch: (request, ...extra: unknown[]) =>
                         Effect.sync(() => {
                             expect(extra).toEqual([]);
@@ -774,6 +804,23 @@ it.live("HTTP implementations transform requests under the original grant across
                     )
                 ).toBe(true);
                 const remote = yield* a.egress!.open(handle);
+                expect(yield* Effect.isFailure(remote.webSocket("/api/escape"))).toBe(true);
+                expect(yield* Effect.isFailure(remote.webSocket("/api/disallowed"))).toBe(true);
+                expect(handshakes).toEqual([]);
+                const socket = yield* remote.webSocket("/api/feed");
+                expect(handshakes).toEqual([
+                    {
+                        url: "wss://api.example/api/v2/feed",
+                        headers: { authorization: "Bearer one" },
+                        protocols: ["updates.v2"],
+                    },
+                ]);
+                yield* socket.send("watch");
+                expect(yield* socket.receive()).toBe("watch");
+                epoch = "two";
+                expect((yield* Effect.flip(socket.send("late"))).kind).toBe("Unauthenticated");
+                expect(peer.readyState).toBe(3);
+
                 expect(
                     yield* Effect.isFailure(
                         remote.fetch("/api/info", { headers: { authorization: "forged" } })

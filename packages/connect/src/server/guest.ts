@@ -208,7 +208,7 @@ async function execute(parameters: Record<string, unknown>, ctx: StateActionCont
         const shared =
             name === "connectClientCredentials" || (name === "connectApiKey" && parameters.shared === true);
         const ops = yield* logic.open(store, values, shared ? ctx.user : caller);
-        if (name !== "forwardRequest") return yield* ops.apply(request);
+        if (name !== "handleEgress") return yield* ops.apply(request);
         const http = ctx.http;
         if (!http?.source || http.source.property !== "access") return yield* denied();
         const { slot, source } = http;

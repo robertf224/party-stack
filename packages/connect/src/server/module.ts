@@ -188,7 +188,7 @@ function definition<const E extends Destinations>({
     // Keep ciphertext and private attempts out of every regular query,
     // including a service user's own reads. The additional projection is
     // available only during a credential operation while acting as that user.
-    const sensitive = new Set([...connectionActions, "configureOAuthSecret", "forwardRequest"]);
+    const sensitive = new Set([...connectionActions, "configureOAuthSecret", "handleEgress"]);
     const privateObjects = {
         select: [
             q.selectCase({
@@ -237,7 +237,7 @@ function definition<const E extends Destinations>({
             }),
             ...(Object.keys(egress ?? {}).length
                 ? {
-                      forwardRequest: s.actionType({ parameters: {} }),
+                      handleEgress: s.actionType({ parameters: {} }),
                   }
                 : {}),
             ...(oauth && {
@@ -303,9 +303,7 @@ function definition<const E extends Destinations>({
                 ],
             },
             actions: [
-                ...(Object.keys(egress ?? {}).length
-                    ? [{ actionType: "forwardRequest", check: service }]
-                    : []),
+                ...(Object.keys(egress ?? {}).length ? [{ actionType: "handleEgress", check: service }] : []),
                 ...[
                     "configureOAuthSecret",
                     ...(oauth ? ["setOAuthAccess"] : []),
@@ -383,7 +381,7 @@ type DestinationsOf<Options> = Options extends { readonly egress: infer Slots ex
       ? Destinations
       : {};
 type Contract<E extends Destinations> = ReturnType<typeof definition<E>>;
-type Slots<K, Action, E> = K extends "forwardRequest"
+type Slots<K, Action, E> = K extends "handleEgress"
     ? keyof E
     : Action extends { parameters: { allow: (infer Name)[] } }
       ? Name
@@ -454,7 +452,7 @@ export function connectModule<const Options extends ConnectModuleOptions>(defini
                             webSocket: grant.webSocket,
                             requestHeaders: ["authorization"],
                             handler: {
-                                actionType: "forwardRequest",
+                                actionType: "handleEgress",
                                 source: { objectType: grant.objectType, property: "access" },
                             },
                         }),
@@ -488,7 +486,7 @@ export function connectModule<const Options extends ConnectModuleOptions>(defini
                 [
                     ...connectionActions,
                     "configureOAuthSecret",
-                    ...(entries.length ? ["forwardRequest"] : []),
+                    ...(entries.length ? ["handleEgress"] : []),
                 ].map((name) => [
                     name,
                     {
